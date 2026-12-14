@@ -56,7 +56,8 @@ CODES = {
                ROX=24, ROLK=25, LSLK=26, LSRK=27, XSEW=28, CLRM=29, EWRST=30, FCDATA=31),
     # EWB: base suppress and base displacement size of the latched full-format extension word (8 ways);
     # EWI: its index suppress and index/indirect selection (16 ways)
-    'disp': dict(NONE=0, EAS=1, EA4=2, EWB=3, EWI=4, XB=6, IR50=7),
+    # OPX: opcode bits 10-8 (8 ways); in the DIVx.L row: bits 11-10 of the extension word, times 2 (4 pairs)
+    'disp': dict(NONE=0, EAS=1, EA4=2, EWB=3, EWI=4, OPX=5, XB=6, IR50=7),
     'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
                  ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
                  HC=16, MMLAST=17, MC3=18, EAMEM=19,
@@ -619,6 +620,59 @@ def build():
     w('ml64', wa='EW_D0', we=1, bsel='XBUS', src='PHI', fn='PASSB', sz='L', fl='LOGIC', next='ml64b')
     w('ml64b', wa='EW_D12', we=1, bsel='XBUS', src='PLO', fn='PASSB', sz='L', fl='ZS', last=1)
 
+    # ---- DIVU.L / DIVS.L.  Extension word: Dq in bits 14-12, signed in bit 11, 64-bit dividend (Dr:Dq)
+    # in bit 10, Dr in bits 2-0.  The divisor goes to T0 with N and Z set from it; then eight ways on
+    # the form and on Z.  The divider is unsigned, 64 by 32 bits; the quotient must fit in 32 bits,
+    # which "high half < divisor" guarantees.  Dr is written before Dq, so Dq wins when they are the same.
+    DV = dict(wa='T0', we=1, fn='PASSB', sz='L', fl='LOGIC', next='dv0')
+    w('dv_r', rb='RY_D', bsel='RFB', **DV)
+    w('dv_m', bsel='DIN', **DV)
+    w('dv_i', bsel='IMM', src='Q32', cons='C2', **DV)
+    w('dv_x', sp='EWRST', next='dv_m')
+    T3 = KREG['T3']
+    TST = lambda reg, **kw: dict(rb=reg, bsel='RFB', fn='PASSB', sz='L', fl='LOGIC', **kw)
+    SETX = lambda reg, src: dict(wa=reg, we=1, bsel='XBUS', src=src, fn='PASSB', sz='L')
+    w('dv0', disp='OPX', cond='Z', next=F.tab('dvu32', 'divz', 'dvu64', 'divz', 'dvs32', 'divz', 'dvs64', 'divz'))
+    # unsigned
+    w('dvu32', bsel='ZERO', fn='AND', sp='DIVHI', sz='L', next='dvu_go')
+    w('dvu64', ra='EW_D0', rb='T0', bsel='RFB', sz='L', next='dvu64b', **NEG_B)          # carry: Dr >= divisor
+    w('dvu64b', ra='EW_D0', bsel='ZERO', fn='SUM', sp='DIVHI', sz='L', cond='HC', next=('dvu_go', 'divov'))
+    w('dvu_go', ra='EW_D12', rb='T0', bsel='RFB', sp='DIVGO', sz='L', next='dvu_r')
+    w('dvu_r', next='dvu_q', **SETX('EW_D0', 'DREM'))
+    w('dvu_q', fl='LOGIC', last=1, **SETX('EW_D12', 'DQ'))
+    # signed: T2:T1 := |dividend|, T3 := sign of the quotient, T0 := |divisor|
+    w('dvs32', wa='T1', we=1, next='dvs32b', **TST('EW_D12'))
+    w('dvs32b', wa='KREG', k=T3, we=1, ra='T0', rb='T1', bsel='RFB', fn='XOR', sz='L', cond='N', next=('dvs32d', 'dvs32c'))
+    w('dvs32c', next='dvs32d', **NEGT('T1'))
+    w('dvs32d', wa='T2', we=1, bsel='ZERO', fn='PASSB', sz='L', next='dsd0')
+    w('dvs64', next='dvs64b', **MOVR('T1', 'EW_D12'))
+    w('dvs64b', wa='T2', we=1, next='dvs64c', **TST('EW_D0'))
+    w('dvs64c', wa='KREG', k=T3, we=1, ra='T0', rb='T2', bsel='RFB', fn='XOR', sz='L', cond='N', next=('dsd0', 'dvs64d'))
+    w('dvs64d', next='dvs64e', **NEGT('T1'))                                             # carry: the low half is 0
+    w('dvs64e', wa='T2', we=1, ra='ZERO', rb='T2', bsel='RFB', binv=1, fn='SUM', sz='L', cond='HC', next=('dsd0', 'dvs64f'))
+    w('dvs64f', wa='T2', we=1, ra='T2', bsel='IMM', src='K', k=1, fn='SUM', sz='L', next='dsd0')
+    w('dsd0', next='dsd1', **TST('T0'))
+    w('dsd1', ra='T2', bsel='ZERO', fn='SUM', sp='DIVHI', sz='L', cond='N', next=('dsd3', 'dsd2'))
+    w('dsd2', next='dsd3', **NEGT('T0'))
+    w('dsd3', ra='T2', rb='T0', bsel='RFB', sz='L', next='dsd4', **NEG_B)                # carry: quotient needs 33 bits
+    w('dsd4', k=T3, cond='HC', next=('dsd5', 'divov'), **TST('KREG'))                    # N: sign of the quotient
+    w('dsd5', ra='T1', rb='T0', bsel='RFB', sp='DIVGO', sz='L', next='dsd6')
+    w('dsd6', cond='N', next=('dsp0', 'dsn0'), **SETX('T1', 'DQ'))
+    # a quotient that is not negative must be below 2^31; a negative one not below -2^31
+    w('dsp0', next='dsp1', **TST('T1'))
+    w('dsp1', cond='N', next=('dsr0', 'divov'), **SETX('T2', 'DREM'))
+    w('dsn0', next='dsn1', **NEGT('T1'))
+    w('dsn1', next='dsn2', **TST('T1'))
+    w('dsn2', cond='GT', next=('dsr0', 'divov'), **SETX('T2', 'DREM'))
+    # the remainder takes the sign of the dividend, which is still in its register
+    w('dsr0', cond='EW10', next=('dsr32', 'dsr64'))
+    w('dsr32', next='dsr1', **TST('EW_D12'))
+    w('dsr64', next='dsr1', **TST('EW_D0'))
+    w('dsr1', cond='N', next=('dsw0', 'dsr2'))
+    w('dsr2', next='dsw0', **NEGT('T2'))
+    w('dsw0', next='dsw1', **MOVR('EW_D0', 'T2'))
+    w('dsw1', fl='LOGIC', last=1, **MOVR('EW_D12', 'T1'))
+
     def eas(dn, mem, idx, imm):
         """A table by mode class for rows that latch an extension word first."""
         return F.tab(dn, 'unimpl', mem, mem, mem, mem, idx, mem, mem, mem, idx, imm, *(['unimpl'] * 4))
@@ -887,6 +941,10 @@ def build():
                 P[r] = ('RD', 2)
                 e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
                          next=eas('ml_r', 'ml_m', 'ml_x', 'ml_i'))
+            elif r == 0x4C40 >> 6:                                  # DIVU.L, DIVS.L
+                P[r] = ('RD', 2)
+                e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
+                         next=eas('dv_r', 'dv_m', 'dv_x', 'dv_i'))
             elif r in (0x4C80 >> 6, 0x4CC0 >> 6):                   # MOVEM memory to registers
                 lng = r == 0x4CC0 >> 6
                 P[r] = ('AD', 2 if lng else 1)

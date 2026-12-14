@@ -169,6 +169,7 @@ localparam DISP_EAS = 1;
 localparam DISP_EA4 = 2;
 localparam DISP_EWB = 3;
 localparam DISP_EWI = 4;
+localparam DISP_OPX = 5;
 localparam DISP_XB = 6;
 localparam DISP_IR50 = 7;
 localparam COND_NEVER = 0;

@@ -773,6 +773,7 @@ module cr68020 (
                                       : (m == 4'd6 || m == 4'd10) ? 2'd3 : 2'd2};
             DISP_EWB:  dispt = {7'd0, ew[7], ew[5:4]};          // full format: base suppress, bd size
             DISP_EWI:  dispt = {6'd0, ew[6], ew[2:0]};          // index suppress, index/indirect
+            DISP_OPX:  dispt = (irx[15:7] == 9'b0100_1100_0) ? {7'd0, ew[11:10], 1'b0} : {7'd0, irx[10:8]};
             DISP_XB:   dispt = xbase;
             DISP_IR50: dispt = {4'd0, irx[5:0]};
             default:   dispt = 10'd0;
