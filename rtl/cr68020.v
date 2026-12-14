@@ -217,6 +217,22 @@ module cr68020 (
         rfpick = (code == RA_KREG) ? (kk[5] ? creg : kk[4:0]) : c[code * 5 +: 5];
     endfunction
     reg  [4:0]  ra_i, rb_i, wa_i;
+    // shift controls of the word in uw: {count from the B operand, left, type, count}
+    reg  [5:0]  sh_cnt_r;
+    reg  [1:0]  sh_type_r;
+    reg         sh_opb_r, sh_left_r;
+    reg         ccimm_r;      // the word's B operand is the condition of the opcode (Scc)
+    function [9:0] shctl(input [4:0] sp, input [5:0] kk, input [15:0] irx);
+        reg sk, mem;
+        begin
+            sk  = (sp == SP_ROLK) | (sp == SP_LSLK) | (sp == SP_LSRK);
+            mem = (irx[7:6] == 2'b11);
+            shctl[5:0] = sk ? kk : mem ? 6'd1 : {2'b00, irx[11:9] == 3'd0, irx[11:9]};
+            shctl[7:6] = sk ? ((sp == SP_ROLK) ? 2'd3 : 2'd1) : mem ? irx[10:9] : irx[4:3];
+            shctl[8]   = sk ? (sp != SP_LSRK) : irx[8];
+            shctl[9]   = ~sk & ~mem & irx[5];
+        end
+    endfunction
     wire [31:0] rfa_q = {rfa_h[ra_i], rfa_m[ra_i], rfa_l[ra_i]};
     wire [31:0] rfb_q = {rfb_h[rb_i], rfb_m[rb_i], rfb_l[rb_i]};
 
@@ -246,7 +262,8 @@ module cr68020 (
             IMM_BRD:   immval = (irx[7:0] == 8'h00) ? {{16{w0[15]}}, w0}
                               : (irx[7:0] == 8'hFF) ? {w0, w1w} : {{24{irx[7]}}, irx[7:0]};
             IMM_Q16Z:  immval = {16'd0, w0};
-            IMM_CC:    immval = {32{cc_true}};
+            // (all ones; the ALU clock turns it into the condition, see ccimm_r)
+            IMM_CC:    immval = 32'hFFFFFFFF;
             IMM_C80:   immval = 32'h00000080;
             IMM_C2000: immval = 32'h00002000;
             default:   immval = 32'd0;
@@ -362,7 +379,10 @@ module cr68020 (
             default: opb_s = cq_f;
         endcase
     end
-    wire [31:0] opbx = opb ^ {32{u_binv}};
+    // The Scc value: the B operand is all ones and is inverted here when the
+    // condition, registered in the operand clock, is false.  (As an operand
+    // it was the longest path: zero detect, condition, B mux, 32 flip-flops.)
+    wire [31:0] opbx = opb ^ {32{u_binv ^ (ccimm_r & ~cc_q)}};
     wire        cin  = (u_cin == CIN_ZERO) ? 1'b0 : (u_cin == CIN_ONE) ? 1'b1
                      : (u_cin == CIN_X) ? cc_x : ~cc_x;
     wire [32:0] sum  = {1'b0, opa} + {1'b0, opbx} + {32'd0, cin};
@@ -515,7 +535,7 @@ module cr68020 (
     //   pd: [3:0] mode class, [6:4] EA kind, [8:7] size, [9] built-in first EA
     //   step, [10] address-only substitution, [11] immediate substitution,
     //   [12] indexed mode, [16:13] [20:17] [24:21] ra rb wa codes of the first
-    //   word, [28:25] its immediate source, [29] mode allowed, [30] privileged,
+    //   word, [28:25] its immediate source, [29] its B operand is the condition (Scc), [30] privileged,
     //   [31] first word not applicable, [32] built-in step replaces the word
     //   [38:33] what the first word waits for (see 'need')
     //   [39] the effective address is worked out by the microcoded routine
@@ -583,7 +603,9 @@ module cr68020 (
                  (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
                      anq, mmld, immt, earm,
                      1'b0, pre_mul(row) & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
-                     sub, alt, pre_privx(w), 1'b0, fsrc, fwa, frb, fra,
+                     sub, alt, pre_privx(w),
+                     (pre_src(row) == IMM_CC) & pre_bimm(row) & ~(sub | adsub | immf | immt | mmld),   // [29]: Scc value
+                     fsrc, fwa, frb, fra,
                      has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
         end
     endfunction
@@ -675,6 +697,9 @@ module cr68020 (
             w1[F_SRC +: 4]  = (pre_isz == 2'd2) ? IMM_Q32 : IMM_Q16S;
             w1[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
         end
+        // the immediate or special source: from the early decode, which holds it
+        // for every one of the cases above (pre_src for the row's own word)
+        w1[F_SRC +: 4] = pd[28:25];
         if (use_anq) begin
             w1[F_SZ +: 2] = SZ_L;
             w1[F_FL +: 4] = FL_NONE;
@@ -823,6 +848,8 @@ module cr68020 (
                 wa_i <= rfpick(cand_d, w1_wa, 6'd0);
                 bm   <= pd[48:46];
                 need <= pd[38:33];
+                {sh_opb_r, sh_left_r, sh_type_r, sh_cnt_r} <= shctl(SP_NONE, 6'd0, ird);
+                ccimm_r <= pd[29];
                 dterm <= dispt(pd[51:49], mc_d, ird); dabs <= 1'b0;
                 eargo <= use_ear | use_earm;
                 // A full-format extension word behind the opcode: the built-in step
@@ -845,6 +872,8 @@ module cr68020 (
                 wa_i <= rfpick(cand_f, xq[F_WA +: 4], xq[F_K +: 6]);
                 bm   <= bmx(xq[F_BSEL +: 3], xq[F_SRC +: 4]);
                 need <= fneed(xq);
+                {sh_opb_r, sh_left_r, sh_type_r, sh_cnt_r} <= shctl(xq[F_SP +: 5], xq[F_K +: 6], ir);
+                ccimm_r <= (xq[F_BSEL +: 3] == BSEL_IMM) & (xq[F_SRC +: 4] == IMM_CC);
                 dterm <= dispt(xq[F_DISP +: 3], mc, ir); dabs <= (xq[F_DISP +: 3] == DISP_XB); eargo <= 1'b0;
                 cons_r <= fcons(xq); kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
             end else if (act) begin
@@ -863,7 +892,7 @@ module cr68020 (
                     exf <= 1'b1;
                 end else if (first & auto2) begin
                     // indexed mode, step 1 done: step 2 runs while the flow word is fetched
-                    uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ;
+                    uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ; ccimm_r <= 1'b0;
                     cons_r <= 2'd0; kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
                     need <= 6'b001000;      // MAR changes: the data port must be free
                 end else if (auto2) begin
@@ -1159,11 +1188,13 @@ module cr68020 (
     // Shift controls.  A register shift takes them from the opcode, a memory
     // shift (opcode bits 7-6 = 11) shifts by one, and the microcode can ask
     // for a rotate left, a shift left or a logical shift right by its k field.
+    // They are worked out when the word is loaded (shctl) and registered with
+    // it, so that the path to the multiplier's input registers starts at
+    // flip-flops: only the choice "count from the B operand" is left here.
     wire       sh_k   = (u_sp == SP_ROLK) | (u_sp == SP_LSLK) | (u_sp == SP_LSRK);
-    wire       sh_mem = (ir[7:6] == 2'b11);
-    wire [5:0] sh_cnt = sh_k ? u_k : sh_mem ? 6'd1 : ir[5] ? opb[5:0] : {2'b00, ir[11:9] == 3'd0, ir[11:9]};
-    wire [1:0] sh_type = sh_k ? ((u_sp == SP_ROLK) ? 2'd3 : 2'd1) : sh_mem ? ir[10:9] : ir[4:3];
-    wire       sh_left = sh_k ? (u_sp != SP_LSRK) : ir[8];
+    wire [5:0] sh_cnt = sh_opb_r ? opb[5:0] : sh_cnt_r;
+    wire [1:0] sh_type = sh_type_r;
+    wire       sh_left = sh_left_r;
     cr_mulsh u_mulsh (
         .clk(clk), .rst(rst),
         .start_mul(run & (u_sp == SP_MULU || u_sp == SP_MULS)), .mul_signed(u_sp == SP_MULS),

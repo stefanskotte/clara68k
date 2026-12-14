@@ -1028,7 +1028,8 @@ def write(outdir):
                 # a first word cannot wait for the multiplier or the divider, and XS is not loaded yet
                 assert b != CODES['bsel']['XS'], 'row %03x' % r
                 assert b != CODES['bsel']['XBUS'] or sr > CODES['xbus']['DREM'], 'row %03x' % r
-                return 0
+                # (the special source of a first word comes from here too, not from the entry ROM)
+                return sr if b == CODES['bsel']['XBUS'] else 0
             assert sr != CODES['imm']['ONEHOT'], 'row %03x' % r
             if sr == CODES['imm']['SIZE']:
                 assert (erom[r] >> zl) & 3 == P[r][1], 'row %03x: SIZE needs the row size' % r
