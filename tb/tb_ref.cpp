@@ -207,7 +207,7 @@ int main(int argc, char **argv) {
                 top->d_addr == get_reg(top, 18) + 4 * (uint32_t)R(vec) && R(sr_s) && !R(first))
                 { last_vec = R(vec); if (first_vec < 0) first_vec = last_vec; }
             if (verbose && dack) printf("   dack a=%08x we=%d fc=%d size=%d vbr=%08x vec=%d s=%d first=%d\n", top->d_addr, top->d_we, top->d_fc, top->d_size, get_reg(top, 18), (int)R(vec), (int)R(sr_s), (int)R(first));
-            int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
+            int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
             if (dack && loaded && !is_moves && top->d_fc != 7) {
                 bool prog = (top->d_fc & 3) == 2;
                 if (prog && top->d_we) fcwhy = " write-in-program-space";
@@ -220,7 +220,7 @@ int main(int argc, char **argv) {
             }
             if (dack && !top->d_we) {
                 if (rst_reads < 2) { top->d_rdata = rst_reads == 0 ? r.regs[16] : r.pc; rst_reads++; }
-                else top->d_rdata = rd(top->d_addr, sz) | (sz == 4 ? 0 : sz == 2 ? 0xABCD0000u : 0xABCDEF00u);
+                else top->d_rdata = rd(top->d_addr, sz) | (sz == 4 ? 0 : sz == 3 ? 0xAB000000u : sz == 2 ? 0xABCD0000u : 0xABCDEF00u);
             } else top->d_rdata = 0xDEADBEEF;
             if (dack && top->d_we) wr(top->d_addr, sz, top->d_wdata);
             top->ipl = loaded ? r.irq : 0;
@@ -253,7 +253,7 @@ int main(int argc, char **argv) {
                     next_pc = top->dbg_pc; done = true;
                     // a write that the instruction started is still on the port
                     if (top->d_req && top->d_we) {
-                        int s2 = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
+                        int s2 = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
                         wr(top->d_addr, s2, top->d_wdata);
                         if (is_cas) acc.push_back(1 | (top->d_rmw ? 2 : 0));
                     } else if (top->d_rmw) fcwhy = " rmw-output-left-high";

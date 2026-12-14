@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
         top->i_ack = iack_now; top->i_rdata = iack_now ? rd(p_iaddr, 4) : 0xDEADBEEF; top->i_berr = 0;
         bool dack = p_dpend && top->d_req && d_wait == 0;
         if (p_dpend && top->d_req && d_wait) d_wait--;
-        int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
+        int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
         bool cpu_space = dack && top->d_fc == 7;
         top->d_ack = dack; top->d_berr = 0; top->d_avec = 0;
         top->d_rdata = (dack && !top->d_we && !cpu_space) ? rd(top->d_addr, sz) : 0xDEADBEEF;

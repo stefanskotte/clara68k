@@ -34,7 +34,7 @@ module cr68020 (
     output reg         d_req,
     output reg         d_we,
     output wire [31:0] d_addr,
-    output reg  [1:0]  d_size,     // 0 byte, 1 word, 2 long
+    output reg  [1:0]  d_size,     // 0 byte, 1 word, 2 long, 3 three bytes (bit fields only)
     output wire [31:0] d_wdata,    // right-justified
     output reg  [2:0]  d_fc,
     output reg         d_rmw,
@@ -215,14 +215,56 @@ module cr68020 (
                     : (ew[2:0] == 3'd2) ? 5'd19 : (ew[2:0] == 3'd3) ? 5'd17 : 5'd16;
     function [4:0] rfpick(input [79:0] c, input [3:0] code, input [5:0] kk);
         // (k = 32: the control register of MOVEC; 33: the data register in bits 8-6 of the extension word)
-        rfpick = (code == RA_KREG) ? (kk[5] ? (kk[0] ? {2'b00, ew[8:6]} : creg) : kk[4:0]) : c[code * 5 +: 5];
+        // 34, 35: the register that holds a bit field's offset / width, or the zero register when the
+        // extension word holds the number itself
+        rfpick = (code != RA_KREG) ? c[code * 5 +: 5] : ~kk[5] ? kk[4:0]
+               : (kk[1:0] == 2'd0) ? creg : (kk[1:0] == 2'd1) ? {2'b00, ew[8:6]}
+               : (kk[1:0] == 2'd2) ? (ew[11] ? {2'b00, ew[8:6]} : 5'd31) : (ew[5] ? {2'b00, ew[2:0]} : 5'd31);
     endfunction
     reg  [4:0]  ra_i, rb_i, wa_i;
+    // ---- bit fields: offset (low five bits) and width (0 = 32) of the field, and what follows from them
+    reg  [4:0]  bfo, bfw;
+    wire [5:0]  bf_wd = {bfw == 5'd0, bfw};                          // width, 1 to 32
+    wire [5:0]  bf_t  = {3'd0, bfo[2:0]} + bf_wd;                    // bits from the start of the first byte to the end of the field
+    wire [5:0]  bf_t7 = bf_t + 6'd7;
+    wire [2:0]  bf_n  = bf_t7[5:3];                                  // bytes that hold the field, 1 to 5
+    wire        bf_5  = (bf_n == 3'd5);
+    // size of the access: 1, 2, 3 or 4 bytes (the fifth byte is an access of its own)
+    wire [1:0]  bf_plan = (bf_n == 3'd1) ? 2'd0 : (bf_n == 3'd2) ? 2'd1 : (bf_n == 3'd3) ? 2'd3 : 2'd2;
+    // shift that brings the field to the top of a long word: 32 - 8 * min(bytes, 4) + bit offset
+    wire [4:0]  bf_k1 = {(bf_n == 3'd1) ? 2'd3 : (bf_n == 3'd2) ? 2'd2 : (bf_n == 3'd3) ? 2'd1 : 2'd0, bfo[2:0]};
+    function [5:0] bfcnt(input [2:0] sel);
+        case (sel)
+            3'd0:    bfcnt = {1'b0, bfo};
+            3'd1:    bfcnt = {1'b0, 5'd0 - bfw};                     // 32 - width
+            3'd2:    bfcnt = {1'b0, bf_k1};
+            3'd3:    bfcnt = 6'd3;
+            default: bfcnt = {2'b00, 4'd8 - {1'b0, bfo[2:0]}};
+        endcase
+    endfunction
+    // the field's bits when it is at the top of a long word
+    function [31:0] bfmaskf(input [5:0] wd);
+        integer i;
+        for (i = 0; i < 32; i = i + 1) bfmaskf[i] = ((31 - i) < wd);
+    endfunction
+    wire [31:0] bf_mask = bfmaskf(bf_wd);
+    function [4:0] clz32(input [31:0] v);
+        reg [15:0] a; reg [7:0] b; reg [3:0] c; reg [1:0] d;
+        begin
+            clz32[4] = (v[31:16] == 16'd0); a = clz32[4] ? v[15:0] : v[31:16];
+            clz32[3] = (a[15:8] == 8'd0);   b = clz32[3] ? a[7:0] : a[15:8];
+            clz32[2] = (b[7:4] == 4'd0);    c = clz32[2] ? b[3:0] : b[7:4];
+            clz32[1] = (c[3:2] == 2'd0);    d = clz32[1] ? c[1:0] : c[3:2];
+            clz32[0] = ~d[1];
+        end
+    endfunction
+    reg  [5:0]  ffo_q;        // BFFFO: zeros in front of the first one of the last result, or the width
     // shift controls of the word in uw: {count from the B operand, left, type, count}
     reg  [5:0]  sh_cnt_r;
     reg  [1:0]  sh_type_r;
     reg         sh_opb_r, sh_left_r;
     reg         ccimm_r;      // the word's B operand is the condition of the opcode (Scc)
+    reg         amisc_r;      // the word's B operand is a MISC source and its A code is SPC: A is the shift result
     function [9:0] shctl(input [4:0] sp, input [5:0] kk, input [15:0] irx);
         reg sk, mem;
         begin
@@ -232,6 +274,9 @@ module cr68020 (
             shctl[7:6] = sk ? ((sp == SP_ROLK) ? 2'd3 : 2'd1) : mem ? irx[10:9] : irx[4:3];
             shctl[8]   = sk ? (sp != SP_LSRK) : irx[8];
             shctl[9]   = ~sk & ~mem & irx[5];
+            // a shift word of a bit-field instruction: everything from its k field
+            if ((sp == SP_SHIFT) & (irx[15:11] == 5'b11101) & (irx[7:6] == 2'b11))
+                shctl = {1'b0, kk[2], kk[1:0], bfcnt(kk[5:3])};
         end
     endfunction
     wire [31:0] rfa_q = {rfa_h[ra_i], rfa_m[ra_i], rfa_l[ra_i]};
@@ -309,9 +354,13 @@ module cr68020 (
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
             XBUS_RPC:    xstat = {rpc, 1'b0};
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
-            // rearrangements of the last result (PACK, UNPK)
-            XBUS_MISC:   xstat = (kk[1:0] == 2'd0) ? {24'd0, r[11:8], r[3:0]}
-                                 : (kk[1:0] == 2'd1) ? {20'd0, r[7:4], 4'd0, r[3:0]} : {24'd0, r[7:0]};
+            // rearrangements of the last result (PACK, UNPK), and the bit-field values: offset or
+            // width when the extension word holds it (else 0), the field mask, the BFFFO count
+            XBUS_MISC:   xstat = kk[5] ? (kk[0] ? {27'd0, ew[5] ? 5'd0 : ew[4:0]} : {27'd0, ew[11] ? 5'd0 : ew[10:6]})
+                                 : (kk[2:0] == 3'd0) ? {24'd0, r[11:8], r[3:0]}
+                                 : (kk[2:0] == 3'd1) ? {20'd0, r[7:4], 4'd0, r[3:0]}
+                                 : (kk[2:0] == 3'd2) ? {24'd0, r[7:0]}
+                                 : (kk[2:0] == 3'd6) ? bf_mask : {26'd0, ffo_q};
             default:     xstat = {16'd0, mm_mask};
         endcase
     endfunction
@@ -370,7 +419,7 @@ module cr68020 (
     always @* begin
         case (u_asel)
             ASEL_RFA: opa_s = rfa_q;
-            ASEL_SPC: opa_s = {spc, 1'b0};
+            ASEL_SPC: opa_s = amisc_r ? sh_res : {spc, 1'b0};    // (with a MISC B operand: the shift result)
             ASEL_MAR: opa_s = mar;
             default:  opa_s = din;
         endcase
@@ -479,6 +528,7 @@ module cr68020 (
             // the data port must be free before MAR changes: it is the port's address
             fneed[3] = (wd[F_BUS +: 2] != BUS_NONE) | (wd[F_MAR +: 2] != MAR_HOLD);
             fneed[4] = (xb & (wd[F_SRC +: 4] <= XBUS_SHRES)) | (wd[F_SP +: 5] == SP_MULU)
+                     | (xb & (wd[F_SRC +: 4] == XBUS_MISC) & (wd[F_ASEL +: 2] == ASEL_SPC))
                      | (wd[F_SP +: 5] == SP_MULS) | (wd[F_SP +: 5] == SP_SHIFT)
                      | (wd[F_SP +: 5] == SP_ROLK) | (wd[F_SP +: 5] == SP_LSLK) | (wd[F_SP +: 5] == SP_LSRK);
             fneed[5] = (xb & (wd[F_SRC +: 4] == XBUS_DQ || wd[F_SRC +: 4] == XBUS_DREM))
@@ -743,7 +793,7 @@ module cr68020 (
             COND_EAIMM:   cond_t = (mc == 4'd11);
             COND_EACPLX:  cond_t = (mc == 4'd6) | (mc == 4'd10);
             COND_HC:      cond_t = hc;
-            COND_MMLAST:  cond_t = (mm_mask == 16'd0);       // (in a word that steps the mask: it has done so)
+            COND_BF5:     cond_t = bf_5;                     // the bit field reaches into a fifth byte
             COND_MC3:     cond_t = (mc == 4'd3);
             COND_EAMEM:   cond_t = (mc >= 4'd2) & (mc <= 4'd10);
             COND_GT:      cond_t = ~cc_z & ~(cc_n ^ cc_v);
@@ -858,7 +908,7 @@ module cr68020 (
                 bm   <= pd[48:46];
                 need <= pd[38:33];
                 {sh_opb_r, sh_left_r, sh_type_r, sh_cnt_r} <= shctl(SP_NONE, 6'd0, ird);
-                ccimm_r <= pd[29];
+                ccimm_r <= pd[29]; amisc_r <= 1'b0;
                 dterm <= dispt(pd[51:49], mc_d, ird); dabs <= 1'b0;
                 eargo <= use_ear | use_earm;
                 // A full-format extension word behind the opcode: the built-in step
@@ -883,6 +933,7 @@ module cr68020 (
                 need <= fneed(xq);
                 {sh_opb_r, sh_left_r, sh_type_r, sh_cnt_r} <= shctl(xq[F_SP +: 5], xq[F_K +: 6], ir);
                 ccimm_r <= (xq[F_BSEL +: 3] == BSEL_IMM) & (xq[F_SRC +: 4] == IMM_CC);
+                amisc_r <= (xq[F_BSEL +: 3] == BSEL_XBUS) & (xq[F_SRC +: 4] == XBUS_MISC) & (xq[F_ASEL +: 2] == ASEL_SPC);
                 dterm <= dispt(xq[F_DISP +: 3], mc, ir); dabs <= (xq[F_DISP +: 3] == DISP_XB); eargo <= 1'b0;
                 cons_r <= fcons(xq); kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
             end else if (act) begin
@@ -901,7 +952,7 @@ module cr68020 (
                     exf <= 1'b1;
                 end else if (first & auto2) begin
                     // indexed mode, step 1 done: step 2 runs while the flow word is fetched
-                    uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ; ccimm_r <= 1'b0;
+                    uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ; ccimm_r <= 1'b0; amisc_r <= 1'b0;
                     cons_r <= 2'd0; kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
                     need <= 6'b001000;      // MAR changes: the data port must be free
                 end else if (auto2) begin
@@ -927,6 +978,8 @@ module cr68020 (
                     av <= 1'b0;
                 end
             end
+            // a bit-field instruction: the size of its memory access follows from offset and width
+            if ((ir[15:11] == 5'b11101) & (ir[7:6] == 2'b11) & ~first) isz <= bf_plan;
             // trace and stop state changed by the word in its ALU clock
             if (redir & t0q) tp <= 1'b1;                 // a change of flow with T0 set
             if (run) begin
@@ -1103,6 +1156,7 @@ module cr68020 (
     // The number of the next register is registered.  The mask is stepped in
     // the operand clock of a word, so that the number is there when the
     // register addresses of the following word are prepared.
+    always @(posedge clk) ffo_q <= (r == 32'd0) ? bf_wd : {1'b0, clz32(r)};
     reg  [3:0]  mm_reg_r;
     always @(posedge clk) mm_reg_r <= mm_pre ? ~mm_lo : mm_lo;   // -(An): mask bit 0 is A7, and A7 goes first
     assign mm_reg = mm_reg_r;
@@ -1123,6 +1177,10 @@ module cr68020 (
                     SP_MMNEXT: mm_mask <= mm_mask & (mm_mask - 16'd1);
                     default: ;
                 endcase
+            end
+            // a word that adds a bit field's offset or width (MISC source, k bit 5) loads the latch
+            if (run & (u_bsel == BSEL_XBUS) & (u_src == XBUS_MISC) & u_k[5]) begin
+                if (u_k[0]) bfw <= r0[4:0]; else bfo <= r0[4:0];
             end
             if (run) begin
                 case (u_sp)
@@ -1163,7 +1221,7 @@ module cr68020 (
                 d_req <= 1'b0;
                 avec_r <= d_avec; iberr_r <= d_berr;
                 if (!d_we) begin
-                    din <= (d_size == 2'd2) ? d_rdata
+                    din <= d_size[1] ? d_rdata                  // (three bytes: the top byte is not used)
                          : (d_size == 2'd1) ? {{16{d_rdata[15]}}, d_rdata[15:0]}
                          : {{24{d_rdata[7]}}, d_rdata[7:0]};
                     din_v <= 1'b1;

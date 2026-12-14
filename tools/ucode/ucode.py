@@ -60,12 +60,12 @@ CODES = {
     'disp': dict(NONE=0, EAS=1, EA4=2, EWB=3, EWI=4, OPX=5, XB=6, IR50=7),
     'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
                  ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
-                 HC=16, MMLAST=17, MC3=18, EAMEM=19,
+                 HC=16, BF5=17, MC3=18, EAMEM=19,
                  GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28, EW10=29, EW15=30, DCSAME=31),
     'eak': dict(NONE=0, RD=1, AD=2, RMW=3, WR=4),
     'vclass': dict(ANY=0, ALL=1, DATA=2, MEM=3, CTL=4, ALT=5, DALT=6, MALT=7, CALT=8,
                    CTLPOST=9, CALTPRE=10, DN=11, DATANI=12, REG=13, ALLNI=14, CTLDN=15,
-                   DALTI=16, MOVEMRM=17, CTLREG=18, MALTI=19),
+                   DALTI=16, MOVEMRM=17, CTLREG=18, MALTI=19, CALTDN=20),
     'pfx': dict(NONE=0, IMMT=1, MMLD=2),
 }
 CODES['rb'] = CODES['ra']; CODES['wa'] = CODES['ra']
@@ -73,9 +73,11 @@ CODES['rb'] = CODES['ra']; CODES['wa'] = CODES['ra']
 VMASK = dict(ANY=0x1FFF, ALL=0x0FFF, DATA=0x0FFD, MEM=0x0FFC, CTL=0x07E4, ALT=0x01FF,
              DALT=0x01FD, MALT=0x01FC, CALT=0x01E4, CTLPOST=0x07EC, CALTPRE=0x01F4,
              DN=0x0001, DATANI=0x07FD, REG=0x0003, ALLNI=0x07FF, CTLDN=0x07E5,
-             DALTI=0x09FD, MOVEMRM=0x01F5, CTLREG=0x07E7, MALTI=0x09FC)
+             DALTI=0x09FD, MOVEMRM=0x01F5, CTLREG=0x07E7, MALTI=0x09FC, CALTDN=0x01E5)
 KREG = dict(USP=28, ISP=16, MSP=17, VBR=18, CAAR=19, T0=20, T1=21, T2=22, T3=23, ZERO=31)
 KREG_CREG = 32      # k value: the control register named by the latched extension word (MOVEC)
+KREG_BFO, KREG_BFW = 34, 35   # k values: the offset / width register of a bit field, or the zero register when
+                              # the extension word holds the number itself (as a MISC source the same k gives that number)
 KREG_DU = 33        # k value: the data register in bits 8-6 of the latched extension word (CAS, CAS2: Du)
 NOTRACE = 32        # added to the k of a VECK: the instruction did not execute, so no trace exception follows
 
@@ -406,17 +408,17 @@ def build():
     # ---- MOVEM
     w('mmr0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmr1', 'done'))
     w('mmr1', asel='MAR', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
-    w('mmr2', wa='MOVEM', we=1, bsel='DIN', fn='PASSB', sz='L', sp='MMNEXT', cond='MMLAST', next=('mmr3', 'mmr4'))
+    w('mmr2', wa='MOVEM', we=1, bsel='DIN', fn='PASSB', sz='L', sp='MMNEXT', cond='MMEMPTY', next=('mmr3', 'mmr4'))
     w('mmr3', ra='T0', mar='A', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
     w('mmr4', cond='MC3', next=('done', 'mmr5'))
     w('mmr5', wa='RY_A', we=1, ra='T0', bsel='ZERO', fn='SUM', sz='L', last=1)
     w('mmw0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmw1', 'done'))
     w('mmw1', ra='T0', mar='A', rb='MOVEM', dsel='RFB', bus='WRITE', bsel='IMM', src='SIZE', fn='SUM',
-      wa='T0', we=1, sz='ISZ', sp='MMNEXT', cond='MMLAST', next=('mmw1', 'done'))
+      wa='T0', we=1, sz='ISZ', sp='MMNEXT', cond='MMEMPTY', next=('mmw1', 'done'))
     # -(An): An is first lowered by one operand, so that An in the list stores that value
     w('mmp0', ra='RY_A', bsel='IMM', src='SIZE', binv=1, cin='ONE', fn='SUM', wa='RY_A', we=1, sz='ISZ', next='mmp1')
     w('mmp1', ra='T0', bsel='IMM', src='SIZE', binv=1, cin='ONE', fn='SUM', mar='ALU', wa='T0', we=1,
-      rb='MOVEM', dsel='RFB', bus='WRITE', sz='ISZ', sp='MMNEXT', cond='MMLAST', next=('mmp1', 'mmp2'))
+      rb='MOVEM', dsel='RFB', bus='WRITE', sz='ISZ', sp='MMNEXT', cond='MMEMPTY', next=('mmp1', 'mmp2'))
     w('mmp2', wa='RY_A', we=1, ra='T0', bsel='ZERO', fn='SUM', sz='L', last=1)
 
     # ---- LINK, UNLK, returns
@@ -743,6 +745,64 @@ def build():
     w('c2_f1', cond='DCSAME', next=('c2_f2', 'done'), **DCDIN)
     w('c2_f2', sp='EWRST', next='c2_f3')
     w('c2_f3', wa='EW_D0', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='ISZ', last=1)
+
+    # ---- bit fields (BFTST BFEXTU BFCHG BFEXTS BFCLR BFFFO BFSET BFINS).  docs/ARCH.md section 14.
+    # The offset goes to T0 and its low five bits to the core's offset latch, the width to the width
+    # latch.  The field is brought to the top of a long word ("L"): a data register is rotated left by
+    # the offset; from memory the bytes that hold the field are read in one access (1, 2, 3 or 4
+    # bytes; the core works the size out) and shifted left, and a fifth byte, when the field needs
+    # one, is read on its own and joined.  T1 := L AND mask (the field's bits, the rest 0) gives the
+    # flags.  The instructions that change the field form the bits that change (in T1, same place)
+    # and exclusive-or them back: rotated right into the register, or shifted right onto the bytes read.
+    # Shift words in these rows take type (k bits 1-0: 0 arithmetic, 1 logical, 3 rotate), direction
+    # (bit 2: left) and count (bits 5-3: 0 offset, 1 32 - width, 2 memory alignment, 3 three,
+    # 5 eight minus the bit offset in the byte) from k.
+    VSH = lambda sel, typ, left=0, sz='L', **kw: dict(sp='SHIFT', k=(sel << 3) | (left << 2) | typ, sz=sz, **kw)
+    BFMASK, BFFFO = 6, 7
+    SHR = dict(bsel='XBUS', src='SHRES', sz='L')
+    WB = ('bf_wbm', 'bf_wbr')
+    w('bf_mx', sp='EWRST', next='bf_h1')
+    w('bf_h1', wa='T0', we=1, ra='KREG', k=KREG_BFO, bsel='XBUS', src='MISC', fn='SUM', sz='L', next='bf_h2')
+    w('bf_h2', ra='KREG', k=KREG_BFW, bsel='XBUS', src='MISC', fn='SUM', sz='L', cond='EAREG', next=('bf_m3', 'bf_r3'))
+    TAIL = F.tab('done', 'bf_xu', 'bf_chg', 'bf_xs', 'bf_clr', 'bf_ffo', 'bf_set', 'bf_ins')
+    FLAGS = dict(wa='T1', we=1, bsel='XBUS', src='MISC', k=BFMASK, fn='AND', sz='L', fl='LOGIC', disp='OPX', next=TAIL)
+    # a data register
+    w('bf_r3', next='bf_r4', **VSH(0, 3, 1, ra='RY_D'))
+    w('bf_r4', asel='SPC', **FLAGS)                     # (A operand: the shift result, see the core)
+    # memory: MAR := address + (offset >> 3), arithmetic
+    w('bf_m3', next='bf_m4', **VSH(3, 0, ra='T0'))
+    w('bf_m4', asel='MAR', fn='SUM', mar='ALU', bus='READ', next='bf_m5', **dict(SHR, sz='ISZ'))
+    w('bf_m5', asel='DIN', bsel='ZERO', fn='SUM', wa='T2', we=1, cond='BF5', next=('bf_m6', 'bf_f0'), **VSH(2, 1, 1))
+    w('bf_m6', asel='SPC', **FLAGS)
+    # five bytes: T2 holds the first four; the fifth supplies the field's last bits
+    chain('bf_f', dict(wa='T1', we=1, fn='PASSB', **SHR),
+          dict(asel='MAR', bsel='IMM', src='K', k=4, fn='SUM', mar='ALU', bus='READ', sz='B'),
+          VSH(5, 1, 0, sz='B', asel='DIN'),
+          dict(wa='T1', we=1, ra='T1', fn='OR', **SHR),
+          dict(ra='T1', **FLAGS))
+    # the tails
+    w('bf_xu', next='bf_x2', **VSH(1, 1, ra='T1'))
+    w('bf_xs', next='bf_x2', **VSH(1, 0, ra='T1'))
+    w('bf_x2', wa='EW_D12', we=1, fn='PASSB', last=1, **SHR)
+    w('bf_ffo', rb='T1', bsel='RFB', fn='PASSB', sz='L', cond='EAREG', next=('bf_ffm', 'bf_ffr'))
+    w('bf_ffm', wa='EW_D12', we=1, ra='T0', bsel='XBUS', src='MISC', k=BFFFO, fn='SUM', sz='L', last=1)
+    w('bf_ffr', wa='T0', we=1, ra='T0', bsel='IMM', src='K', k=31, fn='AND', sz='L', next='bf_ffr2')
+    w('bf_ffr2', rb='T1', bsel='RFB', fn='PASSB', sz='L', next='bf_ffm')
+    w('bf_chg', wa='T1', we=1, bsel='XBUS', src='MISC', k=BFMASK, fn='PASSB', sz='L', cond='EAREG', next=WB)
+    w('bf_set', wa='T1', we=1, ra='T1', bsel='XBUS', src='MISC', k=BFMASK, fn='XOR', sz='L', cond='EAREG', next=WB)
+    w('bf_clr', cond='EAREG', next=WB)
+    w('bf_ins', next='bf_ins2', **VSH(1, 1, 1, ra='EW_D12'))
+    w('bf_ins2', fn='PASSB', fl='LOGIC', next='bf_ins3', **SHR)                  # flags of the value inserted
+    w('bf_ins3', wa='T1', we=1, ra='T1', fn='XOR', cond='EAREG', next=WB, **SHR)
+    w('bf_wbr', next='bf_wbr2', **VSH(0, 3, 0, ra='T1'))
+    w('bf_wbr2', wa='RY_D', we=1, ra='RY_D', fn='XOR', last=1, **SHR)
+    w('bf_wbm', cond='BF5', next=('bf_wbm2', 'bf_w0'), **VSH(2, 1, 0, ra='T1'))
+    w('bf_wbm2', asel='DIN', fn='XOR', dsel='RES', bus='WRITE', last=1, **dict(SHR, sz='ISZ'))
+    chain('bf_w', dict(wa='T2', we=1, ra='T2', fn='XOR', **SHR),
+          VSH(5, 1, 1, ra='T1'),
+          dict(SHR, asel='DIN', fn='XOR', dsel='RES', bus='WRITE', sz='B'),
+          dict(asel='MAR', bsel='IMM', src='K', k=4, binv=1, cin='ONE', fn='SUM', mar='ALU',
+               rb='T2', dsel='RFB', bus='WRITE', sz='L', last=1))
 
     def eas(dn, mem, idx, imm):
         """A table by mode class for rows that latch an extension word first."""
@@ -1081,6 +1141,11 @@ def build():
                            dict(bsel='XBUS', src='SHRES', fn='PASSB', dsel='RES', bus='WRITE', sz='W',
                                 fl='SHIFT', last=1))
             e = dict(sz='W', vclass='MALT', next=nx)
+        elif line == 0xE:                                           # bit fields
+            P[r] = ('AD', 0)
+            e = dict(sp='EWLD', cons='C1', sz='L', ear=1, disp='EA4',
+                     vclass='CTLDN' if (op >> 8) & 7 in (0, 1, 3, 5) else 'CALTDN',
+                     next=F.tab('bf_h1', 'unimpl', 'bf_h1', 'bf_mx'))
         if e is None:
             P[r] = ('NONE', 0)      # no operand is fetched for an illegal word
         E[r] = e if e is not None else ILL

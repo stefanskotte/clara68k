@@ -23,7 +23,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # (mask, value, what): words the reference accepts and the core does not yet
 NOT_YET = [
-    (0xF8C0, 0xE8C0, "bit fields"),
 ]
 
 
