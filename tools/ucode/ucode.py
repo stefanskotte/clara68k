@@ -25,49 +25,56 @@ FIELDS = [  # name, lsb, width
     ('cons', 46, 2), ('sp', 48, 5),
     ('last', 53, 1), ('next', 54, 10), ('disp', 64, 3), ('cond', 67, 5),
     # entry-only bits (entry ROM is 90 bits wide)
-    ('vclass', 72, 4), ('aan', 76, 1), ('adn', 77, 1), ('amem', 78, 1),
-    ('aimm', 79, 1), ('priv', 80, 1), ('am', 81, 1), ('m6', 82, 6),
+    ('vclass', 72, 5), ('aan', 77, 1), ('adn', 78, 1), ('amem', 79, 1),
+    ('aimm', 80, 1), ('priv', 81, 1), ('am', 82, 1), ('m6', 83, 6),
+    ('ear', 89, 1), ('pfx', 90, 2),
 ]
 FPOS = {n: (l, w) for n, l, w in FIELDS}
-UW, EW = 72, 90
+UW, EW = 72, 92
 
 CODES = {
     'ra': dict(RX_D=0, RX_A=1, RY_EA=2, RY_D=3, RY_A=4, EW_R=5, EW_D12=6, EW_D0=7,
                IRD_R=8, SP=9, MOVEM=10, KREG=11, T0=12, T1=13, ZERO=14, T2=15),
     'asel': dict(RFA=0, SPC=1, MAR=2, DIN=3),
     'bsel': dict(RFB=0, RFB_S16=1, IMM=2, XBUS=3, DIN=4, XS=5, RFB_S8=6, ZERO=7),
-    'imm': dict(Q16S=0, Q32=1, IR8S=2, Q8S=3, QUICK=4, SIZE=5, K=6, ONEHOT=7, BRD=8, Q16Z=9, ZERO=10),
+    'imm': dict(Q16S=0, Q32=1, IR8S=2, Q8S=3, QUICK=4, SIZE=5, K=6, ONEHOT=7, BRD=8, Q16Z=9, ZERO=10,
+                CC=11, C80=12),
     'xbus': dict(PLO=0, PHI=1, SHRES=2, DQ=3, DREM=4, SR=5, IPC=6, VECA=7, FMTVEC=8,
-                 BCD=9, CTL=10, RPC=11, MMASK=12),
+                 BCD=9, CTL=10, RPC=11, MMASK=12, CCR=13),
     'cin': dict(ZERO=0, ONE=1, X=2, NX=3),
     'fn': dict(SUM=0, AND=4, OR=5, XOR=6, PASSB=7),
     'sz': dict(B=0, W=1, L=2, ISZ=3),
     'fl': dict(NONE=0, LOGIC=1, ADD=2, SUB=3, CMP=4, ADDX=5, SUBX=6, BITZ=7, LOGICD=8,
-               SHIFT=9, MUL=10, CCRW=11),
+               SHIFT=9, MUL=10, CCRW=11, BCD=12, DIVOV=13, ROX=14),
     'bus': dict(NONE=0, READ=1, WRITE=2, RMWRD=3),
     'mar': dict(HOLD=0, ALU=1, A=2),
     'dsel': dict(RES=0, RFB=1, DIN=2, RPC=3),
     'cons': dict(C0=0, C1=1, C2=2, BRD=3),
     'sp': dict(NONE=0, REDIR=1, REDIR_CC=2, EWLD=3, XSLD=4, MULU=5, MULS=6, SHIFT=7,
                DIVHI=8, DIVGO=9, MMLD=10, MMNEXT=11, SRW=12, SETS=13, VECK=14, VECTRAP=15,
-               FCPROG=16, FCCPU=17, STOP=18, RESET=19, SETI=20, CTLW=21, HALT=22, BCDADJ=23),
-    'disp': dict(NONE=0, EAS=1, EAD=2, IR53=3, IR20=4, EWF=5, XB=6, IR50=7),
+               FCPROG=16, FCCPU=17, STOP=18, RESET=19, SETI=20, CTLW=21, HALT=22, BCDADJ=23,
+               ROX=24, ROLK=25, LSLK=26, LSRK=27, XSEW=28),
+    'disp': dict(NONE=0, EAS=1, EA4=2, IR53=3, IR20=4, EWF=5, XB=6, IR50=7),
     'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
-                 ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15),
+                 ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
+                 HC=16, MMLAST=17, MC3=18, EAMEM=19),
     'eak': dict(NONE=0, RD=1, AD=2, RMW=3, WR=4),
     'vclass': dict(ANY=0, ALL=1, DATA=2, MEM=3, CTL=4, ALT=5, DALT=6, MALT=7, CALT=8,
-                   CTLPOST=9, CALTPRE=10, DN=11, DATANI=12, REG=13, ALLNI=14, CTLDN=15),
+                   CTLPOST=9, CALTPRE=10, DN=11, DATANI=12, REG=13, ALLNI=14, CTLDN=15,
+                   DALTI=16, MOVEMRM=17, CTLREG=18),
+    'pfx': dict(NONE=0, IMMT=1, MMLD=2),
 }
 CODES['rb'] = CODES['ra']; CODES['wa'] = CODES['ra']
 # mode classes: 0 Dn 1 An 2 (An) 3 (An)+ 4 -(An) 5 d16 6 idx 7 absW 8 absL 9 d16PC 10 idxPC 11 imm 12 none
 VMASK = dict(ANY=0x1FFF, ALL=0x0FFF, DATA=0x0FFD, MEM=0x0FFC, CTL=0x07E4, ALT=0x01FF,
              DALT=0x01FD, MALT=0x01FC, CALT=0x01E4, CTLPOST=0x07EC, CALTPRE=0x01F4,
-             DN=0x0001, DATANI=0x07FD, REG=0x0003, ALLNI=0x07FF, CTLDN=0x07E5)
+             DN=0x0001, DATANI=0x07FD, REG=0x0003, ALLNI=0x07FF, CTLDN=0x07E5,
+             DALTI=0x09FD, MOVEMRM=0x01F5, CTLREG=0x07E7)
 KREG = dict(USP=28, ISP=16, MSP=17, VBR=18, CAAR=19, T0=20, T1=21, T2=22, T3=23, ZERO=31)
 
 # fixed flow addresses
 RESET_ENTRY, EXC_ENTRY, INT_ENTRY = 2, 4, 6
-EAR_BASE, IR50_BASE, FREE_BASE = 16, 64, 128
+EAR_BASE, IR50_BASE, FREE_BASE = 16, 64, 128     # EAR: 32 words (no read, read)
 
 
 def enc(fields, width):
@@ -91,6 +98,11 @@ def enc(fields, width):
     return v
 
 
+class Tab:
+    def __init__(self, name):
+        self.name = name
+
+
 class Flow:
     """Flow ROM contents.  A word's 'next' is a label, or (false, true) for a
     two-way choice made by 'cond' (the two targets share a pair: addresses
@@ -100,6 +112,15 @@ class Flow:
         self.words = {}     # label -> fields
         self.addr = {}      # label -> address
         self.entry_pairs = []   # (false, true) pairs used by entry rows
+        self.tables = {}        # name -> labels; a table is 4 words at a multiple of 4
+        self.tabbase = {}
+
+    def tab(self, *labels):
+        """A four-way table for the EA4 dispatch: Dn, An, memory, indexed memory."""
+        assert len(labels) == 4
+        name = 'tab:' + ','.join(labels)
+        self.tables[name] = labels
+        return Tab(name)
 
     def w(self, label, at=None, **f):
         assert label not in self.words, label
@@ -111,6 +132,24 @@ class Flow:
     def place(self):
         used = set(self.addr.values())
         assert len(used) == len(self.addr)
+
+        def copy(lab, at):
+            if lab in self.addr:                     # already placed elsewhere: copy it
+                n = 1
+                while '%s~%d' % (lab, n) in self.words:
+                    n += 1
+                self.words['%s~%d' % (lab, n)] = self.words[lab]
+                lab = '%s~%d' % (lab, n)
+            self.addr[lab] = at
+            used.add(at)
+
+        for name, labels in self.tables.items():
+            base = FREE_BASE
+            while any(base + i in used for i in range(4)):
+                base += 4
+            for i, lab in enumerate(labels):
+                copy(lab, base + i)
+            self.tabbase[name] = base
         # Pairs first.  A pair sits at an even address and the one after it.
         # A word that is wanted in a second pair is copied.
         self.pairbase = {}
@@ -149,6 +188,8 @@ class Flow:
     def target(self, nx):
         if nx is None:
             return 0
+        if isinstance(nx, Tab):
+            return self.tabbase[nx.name]
         if isinstance(nx, tuple):
             return self.pairbase[nx]
         if isinstance(nx, int):
@@ -169,6 +210,29 @@ class Flow:
 def build():
     F = Flow()
     w = F.w
+    SZ = ['B', 'W', 'L']
+    mk = {}                      # memo of flow continuations
+
+    def cont(key, **f):
+        if key not in mk:
+            mk[key] = w(key, **f)
+        return mk[key]
+
+    def chain(prefix, *words):
+        """Words that follow each other; the last keeps its own next/last."""
+        labs = ['%s%d' % (prefix, i) for i in range(len(words))]
+        for i, f in enumerate(words):
+            if i + 1 < len(words) and 'next' not in f and not f.get('last'):
+                f = dict(f, next=labs[i + 1])
+            cont(labs[i], **f)
+        return labs[0]
+
+    # operand recipes
+    NEG_B = dict(binv=1, cin='ONE', fn='SUM')                 # A - B
+    DECR = lambda reg: dict(ra=reg, bsel='IMM', src='SIZE', binv=1, cin='ONE', fn='SUM', mar='ALU',
+                            wa=reg, we=1)                     # -(reg): MAR and reg := reg - size
+    INCR = lambda reg: dict(ra=reg, mar='A', bsel='IMM', src='SIZE', fn='SUM', wa=reg, we=1)   # (reg)+
+    NEGT = lambda t: dict(wa=t, we=1, ra='ZERO', rb=t, bsel='RFB', sz='L', **NEG_B)            # t := -t
 
     # ---- reset: SSP from vector 0, PC from vector 1
     w('rst0', at=RESET_ENTRY, ra='ZERO', mar='A', sz='L', bus='READ', next='rst1')
@@ -189,49 +253,203 @@ def build():
     w('exc6', ra='KREG', k=KREG['VBR'], bsel='XBUS', src='VECA', fn='SUM', mar='ALU', bus='READ',
       sz='L', next='exc7')
     w('exc7', bsel='DIN', fn='PASSB', sz='L', sp='REDIR', last=1)
-    # interrupts are S4; the entry exists so the sequencer has a target
-    w('int0', at=INT_ENTRY, sp='VECK', k=24, next='exc0')
+    w('int0', at=INT_ENTRY, sp='VECK', k=24, next='exc0')        # interrupts are S4b
 
-    # ---- full-format EA routines are S4: the table traps
-    for mc in range(16):
-        w('ear%d' % mc, at=EAR_BASE + mc, sp='VECK', k=4, next='exc0')
-
-    # ---- $4E40-$4E7F, dispatched on opcode bits 5-0
-    for i in range(64):
-        if i == 0x35:
-            w('rts2', at=IR50_BASE + i, bsel='DIN', fn='PASSB', sz='L', sp='REDIR', last=1)
-        elif i == 0x31:
-            w('nop', at=IR50_BASE + i, last=1)
-        else:
-            w('m4e_%02x' % i, at=IR50_BASE + i, sp='VECK', k=4, next='exc0')
-
-    # ---- shared continuations
+    # ---- shared words
     w('push_rpc', ra='SP', bsel='IMM', src='K', k=4, binv=1, cin='ONE', mar='ALU', wa='SP', we=1,
       sz='L', dsel='RPC', bus='WRITE', last=1)
     w('unimpl', sp='VECK', k=4, next='exc0')
+    w('done', last=1)
+    w('divz', sp='VECK', k=5, next='exc0')                       # the frame format is S4b
+    w('divov', fl='DIVOV', last=1)
+    w('to_pc', bsel='DIN', fn='PASSB', sz='L', sp='REDIR', last=1)
+
+    # ---- the effective-address routine.  It is entered after the first word
+    # of rows marked 'ear' (and, in S4c, for the full extension word format);
+    # it leaves the address in MAR, starts the read when the instruction reads
+    # its operand, and returns to the flow address saved in xbase.
+    for rdv, sfx in ((0, 'n'), (1, 'r')):
+        b = dict(bus='READ') if rdv else {}
+        base = EAR_BASE + 16 * rdv
+        w('earx2' + sfx, asel='MAR', bsel='XS', fn='SUM', mar='ALU', sz='ISZ', disp='XB', **b)
+        for mc in range(16):
+            lab, at = 'ear%s%d' % (sfx, mc), base + mc
+            if mc == 2:
+                w(lab, at=at, ra='RY_A', mar='A', sz='ISZ', disp='XB', **b)
+            elif mc == 3 and rdv:
+                w(lab, at=at, sz='ISZ', disp='XB', **INCR('RY_A'), **b)
+            elif mc == 3:                # MOVEM (An)+: the flow updates An at the end
+                w(lab, at=at, ra='RY_A', mar='A', sz='ISZ', disp='XB')
+            elif mc == 4 and rdv:
+                w(lab, at=at, sz='ISZ', disp='XB', **DECR('RY_A'), **b)
+            elif mc == 4:                # MOVEM registers to -(An) has a flow of its own
+                w(lab, at=at, ra='RY_A', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY',
+                  next=('mmp0', 'done'))
+            elif mc == 5:
+                w(lab, at=at, ra='RY_A', bsel='IMM', src='Q16S', fn='SUM', mar='ALU', cons='C1', sz='ISZ',
+                  disp='XB', **b)
+            elif mc in (6, 10):          # brief format; the full format is S4c
+                w(lab, at=at, ra='RY_A', asel='SPC' if mc == 10 else 'RFA', bsel='IMM', src='Q8S',
+                  fn='SUM', mar='ALU', cons='C1', sp='EWLD', sz='ISZ', next='earx1' + sfx)
+            elif mc == 7:
+                w(lab, at=at, bsel='IMM', src='Q16S', fn='PASSB', mar='ALU', cons='C1', sz='ISZ', disp='XB', **b)
+            elif mc == 8:
+                w(lab, at=at, bsel='IMM', src='Q32', fn='PASSB', mar='ALU', cons='C2', sz='ISZ', disp='XB', **b)
+            elif mc == 9:
+                w(lab, at=at, asel='SPC', bsel='IMM', src='Q16S', fn='SUM', mar='ALU', cons='C1', sz='ISZ',
+                  disp='XB', **b)
+            else:
+                w(lab, at=at, sp='VECK', k=4, next='exc0')
+        w('earx1' + sfx, rb='EW_R', sp='XSEW', sz='ISZ', next='earx2' + sfx)
+
+    # ---- MOVEM
+    w('mmr0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmr1', 'done'))
+    w('mmr1', asel='MAR', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
+    w('mmr2', wa='MOVEM', we=1, bsel='DIN', fn='PASSB', sz='L', sp='MMNEXT', cond='MMLAST', next=('mmr3', 'mmr4'))
+    w('mmr3', ra='T0', mar='A', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
+    w('mmr4', cond='MC3', next=('done', 'mmr5'))
+    w('mmr5', wa='RY_A', we=1, ra='T0', bsel='ZERO', fn='SUM', sz='L', last=1)
+    w('mmw0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmw1', 'done'))
+    w('mmw1', ra='T0', mar='A', rb='MOVEM', dsel='RFB', bus='WRITE', bsel='IMM', src='SIZE', fn='SUM',
+      wa='T0', we=1, sz='ISZ', sp='MMNEXT', cond='MMLAST', next=('mmw1', 'done'))
+    # -(An): An is first lowered by one operand, so that An in the list stores that value
+    w('mmp0', ra='RY_A', bsel='IMM', src='SIZE', binv=1, cin='ONE', fn='SUM', wa='RY_A', we=1, sz='ISZ', next='mmp1')
+    w('mmp1', ra='T0', bsel='IMM', src='SIZE', binv=1, cin='ONE', fn='SUM', mar='ALU', wa='T0', we=1,
+      rb='MOVEM', dsel='RFB', bus='WRITE', sz='ISZ', sp='MMNEXT', cond='MMLAST', next=('mmp1', 'mmp2'))
+    w('mmp2', wa='RY_A', we=1, ra='T0', bsel='ZERO', fn='SUM', sz='L', last=1)
+
+    # ---- LINK, UNLK, returns
+    # LINK: SP -= 4; push An; An := SP; SP += displacement
+    LINK1 = dict(ra='SP', mar='A', rb='RY_A', dsel='RFB', bus='WRITE', bsel='ZERO', fn='SUM', wa='RY_A', we=1, sz='L')
+    w('link1w', next='linkw', **LINK1)
+    w('link1l', next='linkl', **LINK1)
+    w('linkw', ra='SP', bsel='IMM', src='Q16S', fn='SUM', wa='SP', we=1, cons='C1', sz='L', last=1)
+    w('linkl', ra='SP', bsel='IMM', src='Q32', fn='SUM', wa='SP', we=1, cons='C2', sz='L', last=1)
+    LINK0 = dict(ra='SP', bsel='IMM', src='K', k=4, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L')
+    w('unlk1', wa='RY_A', we=1, bsel='DIN', fn='PASSB', sz='L', last=1)
+    w('rtd1', ra='SP', bsel='IMM', src='Q16S', fn='SUM', wa='SP', we=1, cons='C1', sz='L', next='to_pc')
+    w('rtr1', ra='SP', mar='A', bsel='DIN', fn='PASSB', fl='CCRW', sz='L', bus='READ', next='rtr2')
+    w('rtr2', ra='SP', bsel='IMM', src='K', k=4, fn='SUM', wa='SP', we=1, sz='L', next='to_pc')
+
+    # ---- $4E40-$4E7F, dispatched on opcode bits 5-0
+    for i in range(64):
+        at, lab = IR50_BASE + i, 'm4e_%02x' % i
+        if 0x10 <= i <= 0x17:                                   # LINK.W
+            w(lab, at=at, next='link1w', **LINK0)
+        elif 0x18 <= i <= 0x1F:                                 # UNLK: SP := An + 4, An := (An); so UNLK A7 ends
+                                                                # with A7 = the long read (SPEC D-16, as the oracle)
+            w(lab, at=at, ra='RY_A', mar='A', bsel='IMM', src='K', k=4, fn='SUM', wa='SP', we=1, sz='L',
+              bus='READ', next='unlk1')
+        elif i == 0x31:
+            w(lab, at=at, last=1)                               # NOP
+        elif i == 0x34:                                         # RTD
+            w(lab, at=at, ra='SP', mar='A', bsel='IMM', src='K', k=4, fn='SUM', wa='SP', we=1, sz='L',
+              bus='READ', next='rtd1')
+        elif i == 0x35:                                         # RTS (the row's first word did the read)
+            w(lab, at=at, bsel='DIN', fn='PASSB', sz='L', sp='REDIR', last=1)
+        elif i == 0x37:                                         # RTR
+            w(lab, at=at, ra='SP', mar='A', bsel='IMM', src='K', k=2, fn='SUM', wa='SP', we=1, sz='W',
+              bus='READ', next='rtr1')
+        else:                                                   # TRAP, MOVE USP, RESET, STOP, RTE, TRAPV, MOVEC: S4b
+            w(lab, at=at, sp='VECK', k=4, next='exc0')
+
+    # ---- bit operations: the mask 1 << n is in 'onehot' (loaded by the word before)
+    BITFN = [dict(fn='AND'), dict(fn='XOR'), dict(fn='AND', binv=1), dict(fn='OR')]
+    for k in range(4):
+        wr = dict(wa='RY_D', we=1) if k else {}
+        w('bit_reg%d' % k, ra='RY_D', bsel='IMM', src='ONEHOT', fl='BITZ', sz='L', last=1, **BITFN[k], **wr)
+        wm = dict(dsel='RES', bus='WRITE') if k else {}
+        w('bit_mem%d' % k, asel='DIN', bsel='IMM', src='ONEHOT', fl='BITZ', sz='B', last=1, **BITFN[k], **wm)
+        w('bs_ld%d' % k, rb='T0', bsel='RFB', sz='L', next='bit_mem%d' % k)       # static: n is in T0
+        if k:
+            w('bd_ld%d' % k, rb='RX_D', bsel='RFB', sz='L', next='bit_mem%d' % k)
+    w('bit_imm', ra='T0', bsel='IMM', src='ONEHOT', fn='AND', fl='BITZ', sz='L', last=1)  # BTST Dn,#imm
+    w('bd_ld0', rb='RX_D', bsel='RFB', sz='L', cond='EAIMM', next=('bit_mem0', 'bit_imm'))
+
+    # ---- MOVEP: bytes at d16(An), every second address, most significant first
+    MP0 = dict(ra='RY_A', bsel='IMM', src='Q16S', fn='SUM', mar='ALU', cons='C1', sz='B')
+    MPA = dict(asel='MAR', bsel='IMM', src='K', k=2, fn='SUM', mar='ALU')                  # MAR += 2
+    ROL = lambda reg, n: dict(ra=reg, sp='ROLK', k=n, sz='L')
+    PUT = dict(wa='T0', we=1, bsel='XBUS', src='SHRES', fn='PASSB', dsel='RES', bus='WRITE', sz='B')
+    GETB = dict(wa='RX_D', we=1, bsel='DIN', fn='PASSB', sz='B')
+    RDB = dict(bus='READ', sz='B')
+    NEWD = dict(wa='RX_D', we=1, bsel='XBUS', src='SHRES', fn='PASSB', sz='L')
+    chain('mpwl', MP0, ROL('RX_D', 8), PUT, MPA, ROL('T0', 8), PUT, MPA,
+          ROL('T0', 8), PUT, MPA, ROL('T0', 8), dict(PUT, last=1))
+    chain('mpww', MP0, dict(ROL('RX_D', 24), next='mpwl8'))
+    chain('mprl', dict(MP0, **RDB), GETB, dict(MPA, **RDB), ROL('RX_D', 8), NEWD,
+          GETB, dict(MPA, **RDB), ROL('RX_D', 8), NEWD, GETB, dict(MPA, **RDB), ROL('RX_D', 8), NEWD,
+          dict(GETB, last=1))
+    chain('mprw', dict(MP0, **RDB), dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'), dict(MPA, **RDB),
+          ROL('T0', 8), dict(NEWD, sz='W'), dict(GETB, last=1))
+    MOVEP = ['mprw0', 'mprl0', 'mpww0', 'mpwl0']
+
+    # ---- DIVU.W / DIVS.W.  The divisor is in T0 (sign-extended) with N and Z set from it.
+    chain('du',
+          dict(ra='T0', sp='LSLK', k=16, sz='L', cond='Z', next=('du1', 'divz')),
+          dict(wa='T1', we=1, bsel='XBUS', src='SHRES', fn='PASSB', sz='L'),        # divisor << 16
+          dict(ra='RX_D', rb='T1', bsel='RFB', sz='L', **NEG_B),                    # carry: quotient needs 17 bits
+          dict(ra='T1', sp='LSRK', k=16, sz='L', cond='HC', next=('du4', 'divov')),
+          dict(bsel='ZERO', fn='AND', sp='DIVHI', sz='L'),
+          dict(ra='RX_D', bsel='XBUS', src='SHRES', sp='DIVGO', sz='L'),
+          dict(wa='T0', we=1, bsel='XBUS', src='DREM', fn='PASSB', sz='L'),
+          dict(ra='T0', sp='LSLK', k=16, sz='L'),
+          dict(wa='RX_D', we=1, bsel='XBUS', src='SHRES', fn='PASSB', sz='L'),
+          dict(wa='RX_D', we=1, bsel='XBUS', src='DQ', fn='PASSB', sz='W', fl='LOGIC', last=1))
+    chain('ds',
+          dict(wa='KREG', k=KREG['T3'], we=1, ra='T0', rb='RX_D', bsel='RFB', fn='XOR', sz='L',
+               cond='Z', next=('ds1', 'divz')),                                     # T3: sign of the quotient
+          dict(wa='T1', we=1, rb='RX_D', bsel='RFB', fn='PASSB', sz='L', fl='LOGIC',
+               cond='N', next=('ds3', 'ds2')),                                      # T1: dividend
+          dict(NEGT('T0'), next='ds3'),
+          dict(bsel='ZERO', fn='AND', sp='DIVHI', sz='L', cond='N', next=('ds5', 'ds4')),
+          dict(NEGT('T1'), next='ds5'),
+          dict(ra='T1', rb='T0', bsel='RFB', sp='DIVGO', sz='L'),
+          dict(rb='KREG', k=KREG['T3'], bsel='RFB', fn='PASSB', sz='L', fl='LOGIC'),
+          dict(wa='T2', we=1, bsel='XBUS', src='DQ', fn='PASSB', sz='L', cond='N', next=('ds9', 'ds8')),
+          dict(NEGT('T2'), next='ds9'),
+          dict(ra='T2', rb='T2', bsel='RFB_S16', sz='L', fl='CMP', **NEG_B),        # Z: fits in 16 bits
+          dict(wa='T1', we=1, bsel='XBUS', src='DREM', fn='PASSB', sz='L', cond='Z', next=('divov', 'ds11')),
+          dict(rb='RX_D', bsel='RFB', fn='PASSB', sz='L', fl='LOGIC'),              # sign of the remainder
+          dict(cond='N', next=('ds14', 'ds13')),
+          dict(NEGT('T1'), next='ds14'),
+          dict(ra='T1', sp='LSLK', k=16, sz='L'),
+          dict(wa='RX_D', we=1, bsel='XBUS', src='SHRES', fn='PASSB', sz='L'),
+          dict(wa='RX_D', we=1, rb='T2', bsel='RFB', fn='PASSB', sz='W', fl='LOGIC', last=1))
+
+    # ---- EXG
+    T0X = lambda reg: dict(wa='T0', we=1, rb=reg, bsel='RFB', fn='PASSB', sz='L')
+    MOVR = lambda d, s_: dict(wa=d, we=1, rb=s_, bsel='RFB', fn='PASSB', sz='L')
+    chain('xdd', MOVR('RX_D', 'RY_D'), dict(MOVR('RY_D', 'T0'), last=1))
+    chain('xaa', T0X('RX_A'), MOVR('RX_A', 'RY_A'), dict(MOVR('RY_A', 'T0'), last=1))
+    chain('xda', T0X('RX_D'), MOVR('RX_D', 'RY_A'), dict(MOVR('RY_A', 'T0'), last=1))
+
+    # ---- DBcc (the first word, Scc Dn, was dropped)
+    w('db0', wa='T0', we=1, ra='RY_D', bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W',
+      cond='CC', next=('db1', 'db_skip'))
+    w('db_skip', cons='C1', last=1)
+    w('db1', wa='RY_D', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='W', cond='HC', next=('db_skip', 'db_br'))
+    w('db_br', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR', last=1)
+    w('sccm', bsel='IMM', src='CC', fn='PASSB', dsel='RES', bus='WRITE', sz='B', last=1)
+
+    # ---- immediate to CCR
+    for nm, fn in (('or', 'OR'), ('and', 'AND'), ('eor', 'XOR')):
+        chain('ccr_' + nm, dict(wa='T0', we=1, bsel='IMM', src='Q16S', fn='PASSB', cons='C1', sz='W'),
+              dict(ra='T0', bsel='XBUS', src='SR', fn=fn, fl='CCRW', sz='W', last=1))
 
     E = [None] * 1024           # entry rows
     P = [('NONE', 0)] * 1024    # predecode: (eak, isz)
     ILL = dict(sp='VECK', k=4, next='exc0', vclass='ANY')
 
-    def row_bits(r):
-        return r << 6
-
-    alu = {  # line -> (fn, binv, cin, fl, writes)
+    alu = {  # line -> operation
         0xD: dict(fn='SUM', fl='ADD'), 0x9: dict(fn='SUM', binv=1, cin='ONE', fl='SUB'),
         0xC: dict(fn='AND', fl='LOGIC'), 0x8: dict(fn='OR', fl='LOGIC'),
         0xB: dict(fn='SUM', binv=1, cin='ONE', fl='CMP'),
     }
-    SZ = ['B', 'W', 'L']
-    mk = {}                      # memo of flow continuations
-
-    def cont(key, **f):
-        if key not in mk:
-            mk[key] = w(key, **f)
-        return mk[key]
+    EORF = dict(fn='XOR', fl='LOGIC')
 
     for r in range(1024):
-        op = row_bits(r)
+        op = r << 6
         line, b8, ss = op >> 12, (op >> 8) & 1, (op >> 6) & 3
         rxm = (op >> 9) & 7          # opcode bits 11-9
         om = (op >> 6) & 7           # opcode bits 8-6
@@ -240,16 +458,45 @@ def build():
             e = dict(sp='VECK', k=10, next='exc0', vclass='ANY')
         elif line == 0xF:
             e = dict(sp='VECK', k=11, next='exc0', vclass='ANY')
+        elif line == 0 and b8:                                      # BTST/BCHG/BCLR/BSET Dn,<ea>; MOVEP
+            k = ss
+            P[r] = ('RMW' if k else 'RD', 0)
+            e = dict(wa='T0', we=1, rb='RX_D', bsel='RFB', fn='PASSB', sz='B', aan=1,
+                     vclass='ALT' if k else 'ALL', disp='EA4',
+                     next=F.tab('bit_reg%d' % k, MOVEP[k], 'bd_ld%d' % k, 'bd_ld%d' % k))
+        elif line == 0 and rxm == 4:                                # the same with a static bit number
+            k = ss
+            P[r] = ('RMW' if k else 'RD', 0)
+            e = dict(wa='T0', we=1, bsel='IMM', src='Q16S', fn='PASSB', cons='C1', sz='B', ear=1,
+                     vclass='DALT' if k else 'DATANI', cond='EAREG',
+                     next=('bs_ld%d' % k, 'bit_reg%d' % k))
+        elif line == 0 and ss != 3 and rxm in (0, 1, 2, 3, 5, 6):   # ORI ANDI SUBI ADDI EORI CMPI
+            a = {0: alu[8], 1: alu[0xC], 2: alu[9], 3: alu[0xD], 5: EORF, 6: alu[0xB]}[rxm]
+            sz = SZ[ss]
+            s, c = ('Q32', 'C2') if ss == 2 else ('Q16S', 'C1')
+            cmp_ = rxm == 6
+            P[r] = ('RD' if cmp_ else 'RMW', ss)
+            mem = cont('imm%d_%s' % (rxm, sz), asel='DIN', rb='T0', bsel='RFB', sz=sz, last=1, **a,
+                       **({} if cmp_ else dict(dsel='RES', bus='WRITE')))
+            ccr = 'unimpl'                                          # to SR: S4b
+            if ss == 0 and rxm in (0, 1, 5):
+                ccr = 'ccr_' + {0: 'or', 1: 'and', 5: 'eor'}[rxm] + '0'
+            e = dict(ra='RY_D', bsel='IMM', src=s, cons=c, sz=sz, last=1, aimm=1, ear=1, pfx='IMMT',
+                     vclass='DATANI' if cmp_ else 'DALTI' if (ss < 2 and rxm in (0, 1, 5)) else 'DALT',
+                     cond='EAIMM', next=(mem, ccr), **a, **({} if cmp_ else dict(wa='RY_D', we=1)))
         elif line == 7 and not b8:                                  # MOVEQ
             e = dict(wa='RX_D', we=1, bsel='IMM', src='IR8S', fn='PASSB', sz='L', fl='LOGIC',
                      last=1, vclass='ANY')
         elif line in (1, 2, 3):                                     # MOVE, MOVEA
             sz = {1: 'B', 3: 'W', 2: 'L'}[line]
+            vc = 'DATA' if sz == 'B' else 'ALL'
             P[r] = ('RD', CODES['sz'][sz])
             t = 'mv%s' % sz
+            s, c = ('Q32', 'C2') if sz == 'L' else ('Q16S', 'C1')
+            A = None
             if om == 0:
                 e = dict(ra='RX_D', rb='RY_EA', bsel='RFB', fn='PASSB', wa='RX_D', we=1, sz=sz,
-                         fl='LOGIC', last=1, vclass='ALL',
+                         fl='LOGIC', last=1, vclass=vc,
                          next=cont(t + '_dn', ra='RX_D', bsel='DIN', fn='PASSB', wa='RX_D', we=1,
                                    sz=sz, fl='LOGIC', last=1))
             elif om == 1 and sz != 'B':
@@ -259,44 +506,41 @@ def build():
                          next=cont('mva', bsel='DIN', fn='PASSB', wa='RX_A', we=1, sz='L', last=1))
             elif om == 2:
                 e = dict(ra='RX_A', mar='A', rb='RY_EA', bsel='RFB', fn='PASSB', dsel='RES',
-                         bus='WRITE', sz=sz, fl='LOGIC', last=1, vclass='ALL',
+                         bus='WRITE', sz=sz, fl='LOGIC', last=1, vclass=vc,
                          next=cont(t + '_ind', ra='RX_A', mar='A', dsel='DIN', bus='WRITE', sz=sz,
                                    fl='LOGICD', last=1))
             elif om == 3:
-                e = dict(ra='RX_A', mar='A', bsel='IMM', src='SIZE', fn='SUM', wa='RX_A', we=1,
-                         rb='RY_EA', dsel='RFB', bus='WRITE', sz=sz, fl='LOGICD', last=1,
-                         vclass='ALL', aimm=1, cond='EAIMM',
-                         next=(cont(t + '_pi', ra='RX_A', mar='A', bsel='IMM', src='SIZE', fn='SUM',
-                                    wa='RX_A', we=1, dsel='DIN', bus='WRITE', sz=sz, fl='LOGICD',
-                                    last=1), cont(t + '_pi_i', sp='VECK', k=4, next='exc0')))
+                A, nm = INCR('RX_A'), 'pi'
             elif om == 4:
-                e = dict(ra='RX_A', bsel='IMM', src='SIZE', binv=1, cin='ONE', fn='SUM', mar='ALU',
-                         wa='RX_A', we=1, rb='RY_EA', dsel='RFB', bus='WRITE', sz=sz, fl='LOGICD',
-                         last=1, vclass='ALL', aimm=1, cond='EAIMM',
-                         next=(cont(t + '_pd', ra='RX_A', bsel='IMM', src='SIZE', binv=1, cin='ONE',
-                                    fn='SUM', mar='ALU', wa='RX_A', we=1, dsel='DIN', bus='WRITE',
-                                    sz=sz, fl='LOGICD', last=1),
-                               cont(t + '_pd_i', sp='VECK', k=4, next='exc0')))
+                A, nm = DECR('RX_A'), 'pd'
             elif om == 5:
-                e = dict(ra='RX_A', bsel='IMM', src='Q16S', fn='SUM', mar='ALU', cons='C1',
-                         rb='RY_EA', dsel='RFB', bus='WRITE', sz=sz, fl='LOGICD', last=1,
-                         vclass='ALL', aimm=1, cond='EAIMM',
-                         next=(cont(t + '_d16', ra='RX_A', bsel='IMM', src='Q16S', fn='SUM',
-                                    mar='ALU', cons='C1', dsel='DIN', bus='WRITE', sz=sz,
-                                    fl='LOGICD', last=1),
-                               cont(t + '_d16_i', sp='VECK', k=4, next='exc0')))
-            elif om == 7 and rxm in (0, 1):
-                s, c = ('Q32', 'C2') if rxm else ('Q16S', 'C1')
-                e = dict(bsel='IMM', src=s, fn='PASSB', mar='ALU', cons=c, rb='RY_EA', dsel='RFB',
-                         bus='WRITE', sz=sz, fl='LOGICD', last=1, vclass='ALL', aimm=1,
-                         cond='EAIMM',
-                         next=(cont(t + '_abs%d' % rxm, bsel='IMM', src=s, fn='PASSB', mar='ALU',
-                                    cons=c, dsel='DIN', bus='WRITE', sz=sz, fl='LOGICD', last=1),
-                               cont(t + '_abs%d_i' % rxm, sp='VECK', k=4, next='exc0')))
+                A, nm = dict(ra='RX_A', bsel='IMM', src='Q16S', fn='SUM', mar='ALU', cons='C1'), 'd16'
+            elif om == 7 and rxm == 0:
+                A, nm = dict(bsel='IMM', src='Q16S', fn='PASSB', mar='ALU', cons='C1'), 'absw'
+            elif om == 7 and rxm == 1:
+                A, nm = dict(bsel='IMM', src='Q32', fn='PASSB', mar='ALU', cons='C2'), 'absl'
+            elif om == 6:                                           # d8(An,Xn), brief format
+                X1 = dict(ra='RX_A', bsel='IMM', src='Q8S', fn='SUM', mar='ALU', cons='C1', sp='EWLD', sz=sz)
+                X2 = dict(rb='EW_R', sp='XSEW', sz=sz)
+                X3 = dict(asel='MAR', bsel='XS', fn='SUM', mar='ALU', bus='WRITE', sz=sz, fl='LOGICD', last=1)
+                x3r = cont(t + '_x3r', rb='RY_EA', dsel='RFB', **X3)
+                x3m = cont(t + '_x3m', dsel='DIN', **X3)
+                x3t = cont(t + '_x3t', rb='T0', dsel='RFB', **X3)
+                imm = cont(t + '_xi', wa='T0', we=1, bsel='IMM', src=s, cons=c, fn='PASSB', sz=sz,
+                           next=cont(t + '_x1t', next=cont(t + '_x2t', next=x3t, **X2), **X1))
+                x2r = cont(t + '_x2r', cond='EAIMM', next=(x3r, imm), **X2)
+                x1m = cont(t + '_x1m', next=cont(t + '_x2m', next=x3m, **X2), **X1)
+                e = dict(vclass=vc, aimm=1, cond='EAMEM', next=(x2r, x1m), **X1)
+            if A is not None:
+                W = dict(bus='WRITE', sz=sz, fl='LOGICD', last=1)
+                imm = cont('%s_%s_i' % (t, nm), wa='T0', we=1, bsel='IMM', src=s, cons=c, fn='PASSB', sz=sz,
+                           next=cont('%s_%s_t' % (t, nm), rb='T0', dsel='RFB', **A, **W))
+                e = dict(rb='RY_EA', dsel='RFB', vclass=vc, aimm=1, cond='EAIMM',
+                         next=(cont('%s_%s' % (t, nm), dsel='DIN', **A, **W), imm), **A, **W)
         elif line in alu and om in (0, 1, 2):                       # op <ea>,Dn
             a = alu[line]; sz = SZ[om]
             wr = dict(wa='RX_D', we=1) if line != 0xB else {}
-            vc = 'ALL' if line in (0xD, 0x9, 0xB) else 'DATA'
+            vc = 'DATA' if (line in (0xC, 0x8) or sz == 'B') else 'ALL'
             P[r] = ('RD', om)
             e = dict(ra='RX_D', rb='RY_EA', bsel='RFB', sz=sz, last=1, vclass=vc, **a, **wr,
                      next=cont('alu%x_%s' % (line, sz), ra='RX_D', bsel='DIN', sz=sz, last=1,
@@ -309,12 +553,53 @@ def build():
             e = dict(ra='RX_A', rb='RY_EA', bsel='RFB_S16' if om == 3 else 'RFB', sz='L', last=1,
                      vclass='ALL', **a, **wr,
                      next=cont('alua%x' % line, ra='RX_A', bsel='DIN', sz='L', last=1, **a, **wr))
-        elif line in (0xD, 0x9, 0xC, 0x8) and om in (4, 5, 6):      # op Dn,<mem>
-            a = alu[line]; sz = SZ[om - 4]
+        elif line in (0xC, 0x8) and om in (3, 7):                   # MULU, MULS, DIVU, DIVS (word)
+            P[r] = ('RD', 1)
+            if line == 0xC:
+                m = dict(ra='RX_D', sp='MULS' if om == 7 else 'MULU', sz='W')
+                m2 = cont('mul2', wa='RX_D', we=1, bsel='XBUS', src='PLO', fn='PASSB', sz='L', fl='LOGIC', last=1)
+                e = dict(rb='RY_EA', bsel='RFB', vclass='DATA', cond='EAMEM',
+                         next=(m2, cont('mulm%d' % om, bsel='DIN', next=m2, **m)), **m)
+            else:
+                d = dict(wa='T0', we=1, fn='PASSB', sz='W', fl='LOGIC')
+                go = 'ds0' if om == 7 else 'du0'
+                e = dict(rb='RY_EA', bsel='RFB_S16', vclass='DATA', cond='EAMEM',
+                         next=(go, cont('divm%d' % om, bsel='DIN', next=go, **d)), **d)
+        elif line in (0xD, 0x9, 0xC, 0x8, 0xB) and om in (4, 5, 6): # op Dn,<mem>; register forms are others
+            sz = SZ[om - 4]
+            a = EORF if line == 0xB else alu[line]
             P[r] = ('RMW', om - 4)
-            e = dict(sp='VECK', k=4, vclass='ALT', aan=1, adn=1,     # register forms are S4
-                     next=cont('alum%x_%s' % (line, sz), asel='DIN', rb='RX_D', bsel='RFB', sz=sz,
-                               dsel='RES', bus='WRITE', last=1, **a))
+            mem = cont('alum%x_%s' % (line, sz), asel='DIN', rb='RX_D', bsel='RFB', sz=sz,
+                       dsel='RES', bus='WRITE', last=1, **a)
+            RD1 = lambda reg, s_: dict(sz=s_, bus='READ', **DECR(reg))
+            TDIN = dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L')
+            if line in (0xD, 0x9):                                  # ADDX, SUBX
+                x = dict(fn='SUM', cin='X', fl='ADDX') if line == 0xD else dict(fn='SUM', binv=1, cin='NX', fl='SUBX')
+                xm = chain('x%x%s_' % (line, sz), RD1('RY_A', sz), TDIN, RD1('RX_A', sz),
+                           dict(asel='DIN', rb='T0', bsel='RFB', sz=sz, dsel='RES', bus='WRITE', last=1, **x))
+                e = dict(ra='RX_D', rb='RY_D', bsel='RFB', wa='RX_D', we=1, sz=sz, last=1, aan=1,
+                         vclass='ALT', cond='EAREG', next=(mem, xm), **x)
+            elif line == 0xB:                                       # EOR Dn,<ea>; CMPM
+                RI = lambda reg: dict(sz=sz, bus='READ', **INCR(reg))
+                cm = chain('cmpm%s_' % sz, RI('RY_A'), TDIN, RI('RX_A'),
+                           dict(asel='DIN', rb='T0', bsel='RFB', sz=sz, last=1, **alu[0xB]))
+                e = dict(ra='RY_D', rb='RX_D', bsel='RFB', wa='RY_D', we=1, sz=sz, last=1, aan=1,
+                         vclass='ALT', cond='EAREG', next=(mem, cm), **a)
+            elif om == 4:                                           # ABCD, SBCD
+                x = dict(fn='SUM', cin='X') if line == 0xC else dict(fn='SUM', binv=1, cin='NX')
+                BCDW = dict(bsel='XBUS', src='BCD', fn='PASSB', sz='B', fl='BCD', last=1)
+                r2 = cont('bcd_r2', wa='RX_D', we=1, **BCDW)
+                bm = chain('bcd%x_' % line, RD1('RY_A', 'B'), TDIN, RD1('RX_A', 'B'),
+                           dict(asel='DIN', rb='T0', bsel='RFB', sz='B', **x),
+                           dict(dsel='RES', bus='WRITE', **BCDW))
+                e = dict(ra='RX_D', rb='RY_D', bsel='RFB', sz='B', aan=1, vclass='ALT', disp='EA4',
+                         next=F.tab(r2, bm, mem, mem), **x)
+            elif line == 0xC and om == 5:                           # EXG Dx,Dy / Ax,Ay
+                e = dict(aan=1, vclass='ALT', disp='EA4', next=F.tab('xdd0', 'xaa0', mem, mem), **T0X('RX_D'))
+            elif line == 0xC:                                       # EXG Dx,Ay
+                e = dict(sz='L', aan=1, adn=1, vclass='ALT', disp='EA4', next=F.tab('unimpl', 'xda0', mem, mem))
+            else:                                                   # PACK, UNPK: S4d
+                e = dict(sz=sz, aan=1, adn=1, vclass='ALT', disp='EA4', next=F.tab('unimpl', 'unimpl', mem, mem))
         elif line == 5 and ss != 3:                                 # ADDQ, SUBQ
             a = alu[0x9] if b8 else alu[0xD]; sz = SZ[ss]
             P[r] = ('RMW', ss)
@@ -324,6 +609,10 @@ def build():
                                 dsel='RES', bus='WRITE', last=1, **a),
                            cont('q%d_an' % b8, ra='RY_A', bsel='IMM', src='QUICK', wa='RY_A', we=1,
                                 sz='L', last=1, **dict(a, fl='NONE'))))
+        elif line == 5:                                             # Scc, DBcc (TRAPcc is S4b)
+            P[r] = ('WR', 0)
+            e = dict(wa='RY_D', we=1, bsel='IMM', src='CC', fn='PASSB', sz='B', last=1, aan=1,
+                     vclass='ALT', cond='EAREG', next=('sccm', 'db0'))
         elif line == 6:                                             # Bcc, BRA, BSR
             if ((op >> 8) & 15) == 1:
                 e = dict(asel='SPC', bsel='IMM', src='BRD', fn='SUM', sp='REDIR', cons='BRD',
@@ -332,6 +621,7 @@ def build():
                 e = dict(asel='SPC', bsel='IMM', src='BRD', fn='SUM', sp='REDIR_CC', cons='BRD',
                          last=1, vclass='ANY')
         elif line == 4:
+            hi = op >> 8
             if b8 and om == 7:                                      # LEA
                 P[r] = ('AD', 2)
                 leax = cont('lea_x', asel='MAR', bsel='ZERO', fn='SUM', wa='RX_A', we=1,
@@ -342,55 +632,103 @@ def build():
                              next=(leax, cont('extb', ra='RY_D', rb='RY_D', bsel='RFB_S8',
                                               fn='PASSB', wa='RY_D', we=1, sz='L', fl='LOGIC',
                                               last=1)))
+            elif hi in (0x40, 0x44, 0x46) and ss != 3:              # NEGX, NEG, NOT
+                a = {0x40: dict(fn='SUM', binv=1, cin='NX', fl='SUBX'), 0x44: alu[9],
+                     0x46: dict(fn='PASSB', binv=1, fl='LOGIC')}[hi]
+                sz = SZ[ss]
+                P[r] = ('RMW', ss)
+                e = dict(ra='ZERO', rb='RY_EA', bsel='RFB', wa='RY_EA', we=1, sz=sz, last=1, vclass='DALT', **a,
+                         next=cont('un%x_%s' % (hi, sz), ra='ZERO', bsel='DIN', sz=sz, dsel='RES', bus='WRITE',
+                                   last=1, **a))
+            elif r == 0x42C0 >> 6:                                  # MOVE CCR,<ea>
+                P[r] = ('WR', 1)
+                c = dict(bsel='XBUS', src='CCR', fn='PASSB', sz='W', last=1)
+                e = dict(wa='RY_EA', we=1, vclass='DALT', next=cont('frccr', dsel='RES', bus='WRITE', **c), **c)
+            elif r == 0x44C0 >> 6:                                  # MOVE <ea>,CCR
+                P[r] = ('RD', 1)
+                c = dict(fn='PASSB', fl='CCRW', sz='W', last=1)
+                e = dict(rb='RY_EA', bsel='RFB', vclass='DATA', next=cont('toccr', bsel='DIN', **c), **c)
+            elif r == 0x4800 >> 6:                                  # NBCD; LINK.L
+                P[r] = ('RMW', 0)
+                x = dict(ra='ZERO', fn='SUM', binv=1, cin='NX', sz='B')
+                BCDW = dict(bsel='XBUS', src='BCD', fn='PASSB', sz='B', fl='BCD', last=1)
+                nm = chain('nbcdm', dict(bsel='DIN', **x), dict(dsel='RES', bus='WRITE', **BCDW))
+                e = dict(rb='RY_EA', bsel='RFB', aan=1, vclass='ALT', disp='EA4',
+                         next=F.tab(cont('nbcd_r', wa='RY_D', we=1, **BCDW),
+                                    cont('linkl0', next='link1l', **LINK0), nm, nm), **x)
+            elif r == 0x4840 >> 6:                                  # SWAP, BKPT, PEA
+                P[r] = ('AD', 2)
+                pp = cont('pea_push', ra='SP', bsel='IMM', src='K', k=4, binv=1, cin='ONE',
+                          mar='ALU', wa='SP', we=1, sz='L', rb='T0', dsel='RFB', bus='WRITE', last=1)
+                px = cont('pea_x', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', next=pp)
+                sw = chain('swap', ROL('RY_D', 16),
+                           dict(wa='RY_D', we=1, bsel='XBUS', src='SHRES', fn='PASSB', sz='L', fl='LOGIC', last=1))
+                e = dict(wa='T0', we=1, sz='L', vclass='CTLREG', adn=1, aan=1, disp='EA4',
+                         next=F.tab(sw, 'unimpl', pp, px))
+            elif r in (0x4880 >> 6, 0x48C0 >> 6):                   # EXT.W, EXT.L; MOVEM registers to memory
+                lng = r == 0x48C0 >> 6
+                P[r] = ('AD', 2 if lng else 1)
+                e = dict(ra='RY_D', rb='RY_D', bsel='RFB_S16' if lng else 'RFB_S8', fn='PASSB', wa='RY_D', we=1,
+                         sz='L' if lng else 'W', fl='LOGIC', last=1, vclass='MOVEMRM', ear=1, pfx='MMLD',
+                         next='mmw0')
+            elif r in (0x4C80 >> 6, 0x4CC0 >> 6):                   # MOVEM memory to registers
+                lng = r == 0x4CC0 >> 6
+                P[r] = ('AD', 2 if lng else 1)
+                e = dict(sp='MMLD', cons='C1', sz='L' if lng else 'W', vclass='CTLPOST', ear=1, next='mmr0')
+            elif r == 0x4AC0 >> 6:                                  # TAS
+                P[r] = ('RMW', 0)
+                c = dict(fn='PASSB', sz='B', fl='LOGIC')
+                O = dict(bsel='IMM', src='C80', fn='OR', sz='B', last=1)
+                e = dict(rb='RY_EA', bsel='RFB', vclass='DALT', cond='EAMEM',
+                         next=(cont('tas_r', ra='RY_D', wa='RY_D', we=1, **O),
+                               cont('tas_m', bsel='DIN',
+                                    next=cont('tas_m2', asel='DIN', dsel='RES', bus='WRITE', **O), **c)), **c)
             elif r == 0x4E80 >> 6:                                  # JSR
                 P[r] = ('AD', 2)
                 e = dict(sp='REDIR', sz='L', vclass='CTL', cond='EACPLX',
                          next=('push_rpc', cont('jsr_x', asel='MAR', bsel='ZERO', fn='SUM',
                                                 sp='REDIR', sz='L', next='push_rpc')))
-                F.addr.setdefault('push_rpc', None)
             elif r == 0x4EC0 >> 6:                                  # JMP
                 P[r] = ('AD', 2)
                 e = dict(sp='REDIR', sz='L', last=1, vclass='CTL',
                          next=cont('jmp_x', asel='MAR', bsel='ZERO', fn='SUM', sp='REDIR', sz='L',
                                    last=1))
-            elif r == 0x4840 >> 6:                                  # PEA (SWAP is S4)
-                P[r] = ('AD', 2)
-                pp = cont('pea_push', ra='SP', bsel='IMM', src='K', k=4, binv=1, cin='ONE',
-                          mar='ALU', wa='SP', we=1, sz='L', rb='T0', dsel='RFB', bus='WRITE', last=1)
-                e = dict(wa='T0', we=1, sz='L', vclass='ALT', adn=1, cond='EACPLX',
-                         next=(pp, cont('pea_x', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1,
-                                        sz='L', next=pp)))
             elif r == 0x4E40 >> 6:                                  # RTS first; the rest by table
                 P[r] = ('NONE', 2)
                 e = dict(ra='SP', mar='A', bsel='IMM', src='SIZE', fn='SUM', wa='SP', we=1,
                          sz='L', bus='READ', disp='IR50', next=IR50_BASE, vclass='ANY', am=1,
                          m6=0x35)
-            elif (op >> 8) == 0x4A and ss != 3:                     # TST
+            elif hi == 0x4A and ss != 3:                            # TST
                 P[r] = ('RD', ss)
                 e = dict(rb='RY_EA', bsel='RFB', fn='PASSB', sz=SZ[ss], fl='LOGIC', last=1,
-                         vclass='ALL',
+                         vclass='ALL' if ss else 'DATA',
                          next=cont('tst_%s' % SZ[ss], bsel='DIN', fn='PASSB', sz=SZ[ss], fl='LOGIC',
                                    last=1))
-            elif (op >> 8) == 0x42 and ss != 3:                     # CLR
+            elif hi == 0x42 and ss != 3:                            # CLR
                 P[r] = ('WR', ss)
                 e = dict(ra='RY_EA', wa='RY_EA', we=1, bsel='ZERO', fn='PASSB', sz=SZ[ss],
                          fl='LOGIC', last=1, vclass='DALT',
                          next=cont('clr_%s' % SZ[ss], bsel='ZERO', fn='PASSB', dsel='RES',
                                    bus='WRITE', sz=SZ[ss], fl='LOGIC', last=1))
-            elif r in (0x4880 >> 6, 0x48C0 >> 6):      # EXT.W, EXT.L, EXTB.L (MOVEM is S4)
-                bs = 'RFB_S16' if r == 0x48C0 >> 6 else 'RFB_S8'
-                e = dict(ra='RY_D', rb='RY_D', bsel=bs, fn='PASSB', wa='RY_D', we=1,
-                         sz='W' if r == 0x4880 >> 6 else 'L', fl='LOGIC', last=1, vclass='DN')
-        elif line == 0xE and ss != 3:                               # register shifts (ROXx is S4)
+        elif line == 0xE and ss != 3:                               # register shifts and rotates
             e = dict(ra='RY_D', rb='RX_D', sp='SHIFT', sz=SZ[ss], vclass='ANY', cond='ROX',
-                     next=(cont('sh2', ra='RY_D', bsel='XBUS', src='SHRES', fn='PASSB', wa='RY_D',
+                     next=(cont('sh2', bsel='XBUS', src='SHRES', fn='PASSB', wa='RY_D',
                                 we=1, sz='ISZ', fl='SHIFT', last=1),
-                           cont('sh_rox', sp='VECK', k=4, next='exc0')))
+                           chain('rox', dict(ra='RY_D', rb='RX_D', bsel='RFB', sp='ROX', sz='ISZ'),
+                                 dict(bsel='XBUS', src='DQ', fn='PASSB', wa='RY_D', we=1, sz='ISZ',
+                                      fl='ROX', last=1))))
+        elif line == 0xE and rxm < 4:                               # memory shifts and rotates, by one
+            P[r] = ('RMW', 1)
+            if rxm == 2:
+                nx = chain('roxm', dict(asel='DIN', sp='ROX', sz='W'),
+                           dict(bsel='XBUS', src='DQ', fn='PASSB', dsel='RES', bus='WRITE', sz='W', fl='ROX', last=1))
+            else:
+                nx = chain('shm', dict(asel='DIN', sp='SHIFT', sz='W'),
+                           dict(bsel='XBUS', src='SHRES', fn='PASSB', dsel='RES', bus='WRITE', sz='W',
+                                fl='SHIFT', last=1))
+            e = dict(sz='W', vclass='MALT', next=nx)
         E[r] = e if e is not None else ILL
 
-    # the two JSR continuations share push_rpc; fix the pair by hand
-    if F.addr.get('push_rpc') is None:
-        del F.addr['push_rpc']
     for e in E:
         if isinstance(e.get('next'), tuple) and e['next'] not in F.entry_pairs:
             F.entry_pairs.append(e['next'])
@@ -450,7 +788,7 @@ def write(outdir):
         for n, l, wd in FIELDS:
             f.write('localparam F_%s = %d; localparam W_%s = %d;\n' % (n.upper(), l, n.upper(), wd))
         for tab in ('ra', 'asel', 'bsel', 'imm', 'xbus', 'cin', 'fn', 'sz', 'fl', 'bus', 'mar',
-                    'dsel', 'cons', 'sp', 'disp', 'cond', 'eak', 'vclass'):
+                    'dsel', 'cons', 'sp', 'disp', 'cond', 'eak', 'vclass', 'pfx'):
             for name, v in CODES[tab].items():
                 f.write('localparam %s_%s = %d;\n' % (tab.upper(), name, v))
         for name, v in KREG.items():
@@ -486,9 +824,11 @@ def write(outdir):
         def w1src(r):
             b, sr = (erom[r] >> bl) & 7, (erom[r] >> sl) & 15
             if b != CODES['bsel']['IMM']:
-                assert b not in (CODES['bsel']['XBUS'], CODES['bsel']['XS']), 'row %03x' % r
+                # a first word cannot wait for the multiplier or the divider, and XS is not loaded yet
+                assert b != CODES['bsel']['XS'], 'row %03x' % r
+                assert b != CODES['bsel']['XBUS'] or sr > CODES['xbus']['DREM'], 'row %03x' % r
                 return 0
-            assert sr not in (CODES['imm']['K'], CODES['imm']['ONEHOT']), 'row %03x' % r
+            assert sr != CODES['imm']['ONEHOT'], 'row %03x' % r
             if sr == CODES['imm']['SIZE']:
                 assert (erom[r] >> zl) & 3 == P[r][1], 'row %03x: SIZE needs the row size' % r
             return sr
@@ -496,17 +836,19 @@ def write(outdir):
         # what the first word waits for (the core registers these with the opcode)
         cl, ul, pl = FPOS['cons'][0], FPOS['bus'][0], FPOS['sp'][0]
         fn('pre_cons', 2, lambda r: (erom[r] >> cl) & 3, lambda v: "2'd%d" % v)
-        fn('pre_bus', 1, lambda r: int((erom[r] >> ul) & 3 != 0), lambda v: "1'd%d" % v)
+        ml = FPOS['mar'][0]
+        fn('pre_bus', 1, lambda r: int((erom[r] >> ul) & 3 != 0 or (erom[r] >> ml) & 3 != 0), lambda v: "1'd%d" % v)
         fn('pre_mul', 1, lambda r: int(((erom[r] >> pl) & 31) in (CODES['sp']['MULU'], CODES['sp']['MULS'],
                                                                  CODES['sp']['SHIFT'])), lambda v: "1'd%d" % v)
         fn('pre_bimm', 1, lambda r: int((erom[r] >> bl) & 7 == CODES['bsel']['IMM']), lambda v: "1'd%d" % v)
         # the validity class and the other entry-only bits: they are not stored in the ROM
-        for fld in ('vclass', 'aan', 'adn', 'amem', 'aimm', 'priv', 'am', 'm6'):
+        for fld in ('vclass', 'aan', 'adn', 'amem', 'aimm', 'priv', 'am', 'm6', 'ear', 'pfx'):
             lo, wd = FPOS[fld]
             fn('pre_' + fld, wd, lambda r: (erom[r] >> lo) & ((1 << wd) - 1), lambda v: "%d'd%d" % (wd, v))
-        f.write('function vmask(input [3:0] vc, input [3:0] mc);\n  reg [12:0] m;\n  begin\n    case (vc)\n')
+        f.write('function vmask(input [4:0] vc, input [3:0] mc);\n  reg [12:0] m;\n  begin\n    case (vc)\n')
         for name, v in CODES['vclass'].items():
-            f.write("      4'd%d: m = 13'h%04x;\n" % (v, VMASK[name]))
+            f.write("      5'd%d: m = 13'h%04x;\n" % (v, VMASK[name]))
+        f.write("      default: m = 13'h0000;\n")
         f.write('    endcase\n    vmask = (mc <= 4\'d12) ? m[mc] : 1\'b0;\n  end\nendfunction\n')
     n_e = sum(1 for r in range(1024) if erom[r] != erom[0x3FF] and (r >> 6) not in (0xA,))
     print('flow words used: %d, highest address %d; entry rows with microcode: %d of 1024'

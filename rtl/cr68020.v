@@ -232,6 +232,8 @@ module cr68020 (
             IMM_BRD:   immval = (irx[7:0] == 8'h00) ? {{16{w0[15]}}, w0}
                               : (irx[7:0] == 8'hFF) ? {w0, w1w} : {{24{irx[7]}}, irx[7:0]};
             IMM_Q16Z:  immval = {16'd0, w0};
+            IMM_CC:    immval = {32{cc_true}};
+            IMM_C80:   immval = 32'h00000080;
             default:   immval = 32'd0;
         endcase
     endfunction
@@ -253,6 +255,9 @@ module cr68020 (
     wire [31:0] sh_res;
     wire [31:0] dv_q, dv_rem;
     wire [7:0]  bcd_res;
+    wire        adj_hi;       // decimal carry or borrow of the BCD adjust
+    reg         hc;           // carry out of the last ALU word (hidden, not in the CCR)
+    wire        rox_x;        // X after a rotate through X
     reg  [2:0]  sfc, dfc;
     reg  [1:0]  cacr;
     reg  [15:0] mm_mask;
@@ -267,6 +272,7 @@ module cr68020 (
             XBUS_CTL:    xstat = (kk[1:0] == 2'd0) ? {29'd0, sfc} : (kk[1:0] == 2'd1) ? {29'd0, dfc}
                                  : {30'd0, cacr};
             XBUS_RPC:    xstat = {rpc, 1'b0};
+            XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
             default:     xstat = {16'd0, mm_mask};
         endcase
     endfunction
@@ -373,6 +379,9 @@ module cr68020 (
     // privileged, and does the row's first word apply to this opcode at all
     // (if not, its action is dropped and the flow continues at 'next').
     wire d_valid = vmask(pvc, pd[3:0]);
+    wire use_earm = pd[39];
+    wire use_immt = pd[40];
+    wire use_mmld = pd[41];
     wire d_priv  = pd[30] & ~sr_s;
     wire d_alt   = pd[31];
     wire w1_alt   = w1_alt_r;
@@ -421,11 +430,13 @@ module cr68020 (
             fneed[1] = (iu & (wd[F_SRC +: 4] == IMM_Q32)) | (bu & brd_l) | (wd[F_CONS +: 2] == CONS_C2);
             fneed[2] = (wd[F_BSEL +: 3] == BSEL_DIN) | (wd[F_ASEL +: 2] == ASEL_DIN)
                      | ((wd[F_BUS +: 2] == BUS_WRITE) & (wd[F_DSEL +: 2] == DSEL_DIN));
-            fneed[3] = (wd[F_BUS +: 2] != BUS_NONE);
+            // the data port must be free before MAR changes: it is the port's address
+            fneed[3] = (wd[F_BUS +: 2] != BUS_NONE) | (wd[F_MAR +: 2] != MAR_HOLD);
             fneed[4] = (xb & (wd[F_SRC +: 4] <= XBUS_SHRES)) | (wd[F_SP +: 5] == SP_MULU)
-                     | (wd[F_SP +: 5] == SP_MULS) | (wd[F_SP +: 5] == SP_SHIFT);
+                     | (wd[F_SP +: 5] == SP_MULS) | (wd[F_SP +: 5] == SP_SHIFT)
+                     | (wd[F_SP +: 5] == SP_ROLK) | (wd[F_SP +: 5] == SP_LSLK) | (wd[F_SP +: 5] == SP_LSRK);
             fneed[5] = (xb & (wd[F_SRC +: 4] == XBUS_DQ || wd[F_SRC +: 4] == XBUS_DREM))
-                     | (wd[F_SP +: 5] == SP_DIVGO);
+                     | (wd[F_SP +: 5] == SP_DIVGO) | (wd[F_SP +: 5] == SP_ROX);
         end
     endfunction
     wire stall    = av & ~ex & ~kill & ( (need[0] & ~ird_v) | (need[1] & ~qv0) | (need[2] & ~din_v)
@@ -469,18 +480,28 @@ module cr68020 (
     //   word, [28:25] its immediate source, [29] mode allowed, [30] privileged,
     //   [31] first word not applicable, [32] built-in step replaces the word
     //   [38:33] what the first word waits for (see 'need')
-    function [38:0] pdec(input [15:0] w);
+    //   [39] the effective address is worked out by the microcoded routine
+    //   after the first word, [40] built-in first word "T0 := immediate",
+    //   [41] built-in first word "load the MOVEM mask"
+    function [41:0] pdec(input [15:0] w);
         reg [4:0] pre;
         reg [3:0] m, asrc, fsrc, fra, frb, fwa;
         reg [9:0] row;
         reg       has, ad, simple, index, auto, adsub, immf, sub, alt, bimm, bw, bl, s0, s1, nw0, nw1, nbus;
+        reg       memm, earm, immt, mmld;
         reg [1:0] cn;
         begin
             row = w[15:6];
             pre = predecode(row);
             m = mclass(w[5:0]);
-            has = (pre[4:2] != EAK_NONE);
-            ad = (pre[4:2] == EAK_AD);
+            // rows whose effective address follows other extension words leave
+            // it to the routine: no built-in step for them
+            memm = (m >= 4'd2) & (m <= 4'd10);
+            earm = pre_ear(row) & memm;
+            immt = (pre_pfx(row) == PFX_IMMT) & memm;
+            mmld = (pre_pfx(row) == PFX_MMLD) & memm;
+            has = (pre[4:2] != EAK_NONE) & ~pre_ear(row);
+            ad = (pre[4:2] == EAK_AD) & ~pre_ear(row);
             simple = (m == 4'd2) | (m == 4'd3) | (m == 4'd4) | (m == 4'd5) | (m == 4'd7) | (m == 4'd8) | (m == 4'd9);
             index = (m == 4'd6) | (m == 4'd10);
             auto = has & ~ad & simple;
@@ -492,29 +513,32 @@ module cr68020 (
             alt = (pre_aan(row) & (m == 4'd1)) | (pre_adn(row) & (m == 4'd0))
                 | (pre_amem(row) & (m >= 4'd2)) | (pre_aimm(row) & (m == 4'd11))
                 | (pre_am(row) & (w[5:0] != pre_m6(row)));
-            fsrc = (sub | adsub) ? asrc : immf ? ((pre[1:0] == 2'd2) ? IMM_Q32 : IMM_Q16S) : pre_src(row);
-            fwa = sub ? RA_RY_A : pre_wa(row);
+            fsrc = (sub | adsub) ? asrc : (immf | immt) ? ((pre[1:0] == 2'd2) ? IMM_Q32 : IMM_Q16S)
+                 : mmld ? IMM_ZERO : pre_src(row);
+            fwa = sub ? RA_RY_A : immt ? RA_T0 : pre_wa(row);
             frb = sub ? RA_IRD_R : pre_rb(row);
             fra = (sub | adsub) ? RA_RY_A : pre_ra(row);
             // stream words and units the first word needs
             cn = (sub | adsub) ? ((m == 4'd8) ? 2'd2 : (m == 4'd2 || m == 4'd3 || m == 4'd4) ? 2'd0 : 2'd1)
-               : immf ? ((pre[1:0] == 2'd2) ? 2'd2 : 2'd1) : pre_cons(row);
-            bimm = sub | adsub | immf | pre_bimm(row);
+               : (immf | immt) ? ((pre[1:0] == 2'd2) ? 2'd2 : 2'd1) : mmld ? 2'd1 : pre_cons(row);
+            bimm = sub | adsub | immf | immt | (pre_bimm(row) & ~mmld);
             bw = (w[7:0] == 8'h00); bl = (w[7:0] == 8'hFF);
             s0 = (fsrc == IMM_Q16S) | (fsrc == IMM_Q8S) | (fsrc == IMM_Q16Z) | (fsrc == IMM_Q32)
                | ((fsrc == IMM_BRD) & (bw | bl));
             s1 = (fsrc == IMM_Q32) | ((fsrc == IMM_BRD) & bl);
             nw0 = (cn == 2'd1) | (cn == 2'd2) | ((cn == 2'd3) & (bw | bl)) | (bimm & s0) | (has & index);
             nw1 = (cn == 2'd2) | ((cn == 2'd3) & bl) | (bimm & s1);
-            nbus = auto ? ((pre[4:2] == EAK_RD) | (pre[4:2] == EAK_RMW)) : (has & index) ? 1'b0 : pre_bus(row);
-            pdec = { 1'b0, pre_mul(row), nbus, 1'b0, nw1, nw0,
+            // (a first word that loads MAR or starts an access waits for a free data port)
+            nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : pre_bus(row);
+            pdec = { mmld, immt, earm,
+                     1'b0, pre_mul(row) & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
                      sub, alt, pre_priv(row), 1'b0, fsrc, fwa, frb, fra,
                      has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
         end
     endfunction
-    reg  [38:0] pd;
+    reg  [41:0] pd;
     reg         pd_v;         // pd belongs to the word in IRD
-    reg  [3:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
+    reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
     wire [3:0] mc_d = pd[3:0];
     wire [2:0] pre_eak = pd[6:4];
     wire [1:0] pre_isz = pd[8:7];
@@ -558,12 +582,29 @@ module cr68020 (
             aw[F_SP +: 5]  = SP_XSLD;
             aw[F_RB +: 4]  = RA_IRD_R;
         end
+        // the other built-in first words, for rows that use the EA routine
+        if (use_immt) begin
+            aw = 72'd0;
+            aw[F_WA +: 4]   = RA_T0;
+            aw[F_WE]        = 1'b1;
+            aw[F_BSEL +: 3] = BSEL_IMM;
+            aw[F_SRC +: 4]  = (pre_isz == 2'd2) ? IMM_Q32 : IMM_Q16S;
+            aw[F_FN +: 3]   = FN_PASSB;
+            aw[F_SZ +: 2]   = pre_isz;
+            aw[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
+        end
+        if (use_mmld) begin
+            aw = 72'd0;
+            aw[F_SZ +: 2]   = pre_isz;
+            aw[F_CONS +: 2] = CONS_C1;
+            aw[F_SP +: 5]   = SP_MMLD;
+        end
     end
     // the first word that goes to execute
     reg [71:0] w1;
     always @* begin
         w1 = xe;
-        if (use_auto | use_idx) begin
+        if (use_auto | use_idx | use_immt | use_mmld) begin
             w1 = aw;
             w1[F_NEXT +: 10] = xe[F_NEXT +: 10];
             w1[F_DISP +: 3]  = xe[F_DISP +: 3];
@@ -618,6 +659,10 @@ module cr68020 (
             COND_EAKRD:   cond_t = (eakr == EAK_RD) | (eakr == EAK_RMW);
             COND_EAIMM:   cond_t = (mc == 4'd11);
             COND_EACPLX:  cond_t = (mc == 4'd6) | (mc == 4'd10);
+            COND_HC:      cond_t = hc;
+            COND_MMLAST:  cond_t = ((mm_mask & (mm_mask - 16'd1)) == 16'd0);
+            COND_MC3:     cond_t = (mc == 4'd3);
+            COND_EAMEM:   cond_t = (mc >= 4'd2) & (mc <= 4'd10);
             default:      cond_t = dv_busy;
         endcase
     end
@@ -628,7 +673,8 @@ module cr68020 (
     always @* begin
         case (u_disp)
             DISP_EAS:  ua_c = u_next | {6'd0, mc};
-            DISP_EAD:  ua_c = u_next | {6'd0, mclass({ir[8:6], ir[11:9]})};
+            DISP_EA4:  ua_c = u_next | {8'd0, (mc == 4'd0) ? 2'd0 : (mc == 4'd1) ? 2'd1
+                                             : (mc == 4'd6 || mc == 4'd10) ? 2'd3 : 2'd2};
             DISP_IR53: ua_c = u_next | {7'd0, ir[5:3]};
             DISP_IR20: ua_c = u_next | {7'd0, ir[2:0]};
             DISP_EWF:  ua_c = u_next | {6'd0, ew[8], ew[5:4], ew[6]};
@@ -637,11 +683,12 @@ module cr68020 (
             default:   ua_c = u_next;
         endcase
     end
+    wire       ear_rd = (eakr == EAK_RD) | (eakr == EAK_RMW);
     wire [9:0] ua_n = rst ? UA_RESET[9:0]
                     : (ph != 2'd0) ? ua_r
                     : w1_exc ? UA_EXC[9:0]
                     : irq_take ? UA_INT[9:0]
-                    : (first & earr) ? (UA_EAR[9:0] | {6'd0, mc})
+                    : (first & earr) ? {4'd0, ear_rd, ~ear_rd, mc}      // UA_EAR + mc, or + 16 + mc to read
                     : ua_c;
 
     // entry ROM (looked up for the word that will be in IRD) and flow ROM
@@ -714,7 +761,7 @@ module cr68020 (
                 end else if (first & auto2) begin
                     // indexed mode, step 1 done: step 2 runs while the flow word is fetched
                     uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ;
-                    need <= {2'b00, (eakr == EAK_RD) | (eakr == EAK_RMW), 3'b000};
+                    need <= 6'b001000;      // MAR changes: the data port must be free
                 end else if (auto2) begin
                     av <= 1'b0;             // step 2 done before the flow word is ready
                 end else if (w_last) begin
@@ -723,7 +770,7 @@ module cr68020 (
                         ir <= ird; mc <= mc_d; eakr <= pre_eak;
                         brd_w <= (ird[7:0] == 8'h00); brd_l <= (ird[7:0] == 8'hFF);
                         w1_exc_r <= ~d_valid | d_priv; w1_alt_r <= d_alt; w1_priv_r <= d_priv;
-                        earr <= use_ear; auto2 <= use_idx;
+                        earr <= use_ear | use_earm; auto2 <= use_idx;
                         dbg_insn <= 1'b1; dbg_pc <= {spc, 1'b0};
                     end else begin
                         uw <= UW_IDLE; first <= 1'b0; av <= 1'b1; idle <= 1'b1; need <= 6'd0;
@@ -763,7 +810,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             qv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 39'd0; pd_v <= 1'b0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 42'd0; pd_v <= 1'b0;
         end else if (redir) begin
             rpc <= spc;             // the stream words were taken in the operand clock
             spc <= r0[31:1]; fpc <= r0[31:2]; fskip <= r0[1];
@@ -798,7 +845,7 @@ module cr68020 (
 
     wire fl_nz = (u_fl == FL_LOGIC) | (u_fl == FL_ADD) | (u_fl == FL_SUB) | (u_fl == FL_CMP)
                | (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_LOGICD) | (u_fl == FL_SHIFT)
-               | (u_fl == FL_MUL) | (u_fl == FL_BITZ);
+               | (u_fl == FL_MUL) | (u_fl == FL_BCD) | (u_fl == FL_ROX);
     wire sh_c, sh_v, sh_cvalid;
     wire mul_v;
     always @(posedge clk) begin
@@ -816,8 +863,8 @@ module cr68020 (
                 r <= res;
                 if (fl_nz) begin
                     zn_pend <= 1'b1; zn_sz <= szr; zn_dout <= (u_fl == FL_LOGICD);
-                    zn_sticky <= (u_fl == FL_ADDX) | (u_fl == FL_SUBX);
-                    zn_zonly <= (u_fl == FL_BITZ);
+                    zn_sticky <= (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_BCD);
+                    zn_zonly <= 1'b0;
                 end
                 case (u_fl)
                     FL_LOGIC, FL_LOGICD: begin cc_v <= 1'b0; cc_c <= 1'b0; end
@@ -828,6 +875,10 @@ module cr68020 (
                     FL_MUL:              begin cc_v <= mul_v; cc_c <= 1'b0; end
                     FL_CCRW:             begin cc_x <= r0[4]; cc_n <= r0[3]; cc_z <= r0[2];
                                                cc_v <= r0[1]; cc_c <= r0[0]; end
+                    FL_BITZ:             cc_z <= ~|(opa & opb);
+                    FL_BCD:              begin cc_c <= adj_hi; cc_x <= adj_hi; end
+                    FL_DIVOV:            begin cc_v <= 1'b1; cc_c <= 1'b0; end
+                    FL_ROX:              begin cc_v <= 1'b0; cc_c <= rox_x; cc_x <= rox_x; end
                     default: ;
                 endcase
                 case (u_sp)
@@ -852,11 +903,10 @@ module cr68020 (
     // ------------------------------------------------------------------
     // extension word latch, scaled index, MOVEM mask, misc
     // ------------------------------------------------------------------
-    wire [31:0] xn = ird[11] ? rfb_q : {{16{rfb_q[15]}}, rfb_q[15:0]};
-    wire [31:0] xn_s = (ird[10:9] == 2'd0) ? xn : (ird[10:9] == 2'd1) ? {xn[30:0], 1'b0}
-                     : (ird[10:9] == 2'd2) ? {xn[29:0], 2'b00} : {xn[28:0], 3'b000};
-    wire [15:0] ird_rev = {ird[0], ird[1], ird[2], ird[3], ird[4], ird[5], ird[6], ird[7],
-                           ird[8], ird[9], ird[10], ird[11], ird[12], ird[13], ird[14], ird[15]};
+    wire [2:0]  xw = (u_sp == SP_XSEW) ? ew[11:9] : ird[11:9];
+    wire [31:0] xn = xw[2] ? rfb_q : {{16{rfb_q[15]}}, rfb_q[15:0]};
+    wire [31:0] xn_s = (xw[1:0] == 2'd0) ? xn : (xw[1:0] == 2'd1) ? {xn[30:0], 1'b0}
+                     : (xw[1:0] == 2'd2) ? {xn[29:0], 2'b00} : {xn[28:0], 3'b000};
     wire        mm_pre = (ir[5:3] == 3'd4);
     reg  [3:0]  mm_lo;
     integer mi;
@@ -864,7 +914,7 @@ module cr68020 (
         mm_lo = 4'd0;
         for (mi = 15; mi >= 0; mi = mi - 1) if (mm_mask[mi]) mm_lo = mi[3:0];
     end
-    assign mm_reg = mm_pre ? ~mm_lo : mm_lo;
+    assign mm_reg = mm_pre ? ~mm_lo : mm_lo;     // -(An): mask bit 0 is A7, and A7 goes first
     reg [7:0] rst_cnt;
     always @(posedge clk) begin
         if (rst) begin
@@ -877,7 +927,8 @@ module cr68020 (
                 case (u_sp)
                     SP_EWLD:   ew <= ird;
                     SP_XSLD:   begin xs <= xn_s; ew <= ird; end
-                    SP_MMLD:   mm_mask <= mm_pre ? ird_rev : ird;
+                    SP_XSEW:   xs <= xn_s;
+                    SP_MMLD:   mm_mask <= ird;
                     default: ;
                 endcase
             end
@@ -898,6 +949,7 @@ module cr68020 (
     reg d_arm;
     reg fc_prog, fc_cpu;
     wire bus_go = run & (u_bus != BUS_NONE);
+    wire is_tas = (ir[15:6] == 10'b0100_1010_11);
     wire dacc = d_req & d_arm & (d_ack | d_berr);
     assign d_addr = mar;
     assign d_wdata = dout;
@@ -925,8 +977,11 @@ module cr68020 (
                 d_req <= 1'b1; d_arm <= 1'b0;
                 d_we <= (u_bus == BUS_WRITE);
                 d_size <= szr;
-                d_fc <= (u_sp == SP_FCCPU) ? 3'd7 : {sr_s, (u_sp == SP_FCPROG) ? 2'b10 : 2'b01};
-                if (u_bus == BUS_RMWRD) d_rmw <= 1'b1;
+                // a read of an instruction with a PC-relative operand is that operand
+                d_fc <= (u_sp == SP_FCCPU) ? 3'd7
+                      : {sr_s, ((u_sp == SP_FCPROG) | ((u_bus == BUS_READ) & (mc == 4'd9 || mc == 4'd10)))
+                               ? 2'b10 : 2'b01};
+                if ((u_bus == BUS_RMWRD) | ((u_bus == BUS_READ) & is_tas)) d_rmw <= 1'b1;
                 if (u_bus != BUS_WRITE) din_v <= 1'b0;
                 if (u_bus == BUS_WRITE) begin
                     case (u_dsel)
@@ -943,24 +998,34 @@ module cr68020 (
     // ------------------------------------------------------------------
     // multiplier / shifter, divider, BCD adjust
     // ------------------------------------------------------------------
-    wire [5:0] sh_cnt = ir[5] ? opb[5:0] : {2'b00, ir[11:9] == 3'd0, ir[11:9]};
+    // Shift controls.  A register shift takes them from the opcode, a memory
+    // shift (opcode bits 7-6 = 11) shifts by one, and the microcode can ask
+    // for a rotate left, a shift left or a logical shift right by its k field.
+    wire       sh_k   = (u_sp == SP_ROLK) | (u_sp == SP_LSLK) | (u_sp == SP_LSRK);
+    wire       sh_mem = (ir[7:6] == 2'b11);
+    wire [5:0] sh_cnt = sh_k ? u_k : sh_mem ? 6'd1 : ir[5] ? opb[5:0] : {2'b00, ir[11:9] == 3'd0, ir[11:9]};
+    wire [1:0] sh_type = sh_k ? ((u_sp == SP_ROLK) ? 2'd3 : 2'd1) : sh_mem ? ir[10:9] : ir[4:3];
+    wire       sh_left = sh_k ? (u_sp != SP_LSRK) : ir[8];
     cr_mulsh u_mulsh (
         .clk(clk), .rst(rst),
         .start_mul(run & (u_sp == SP_MULU || u_sp == SP_MULS)), .mul_signed(u_sp == SP_MULS),
-        .start_sh(run & (u_sp == SP_SHIFT)), .sh_left(ir[8]), .sh_type(ir[4:3]), .sh_cnt(sh_cnt),
+        .start_sh(run & ((u_sp == SP_SHIFT) | sh_k)), .sh_left(sh_left), .sh_type(sh_type), .sh_cnt(sh_cnt),
         .size(szr), .a(opa), .b(opb),
         .busy(mul_busy), .p(mul_p), .sh_res(sh_res), .sh_c(sh_c), .sh_v(sh_v),
         .sh_cvalid(sh_cvalid), .mul_v(mul_v));
 
     cr_div u_div (
         .clk(clk), .rst(rst), .ld_hi(run & (u_sp == SP_DIVHI)), .go(run & (u_sp == SP_DIVGO)),
-        .hi(r0), .lo(opa), .dv(opb), .busy(dv_busy), .q(dv_q), .rem(dv_rem));
+        .rox(run & (u_sp == SP_ROX)), .rox_left(ir[8]), .rox_x(cc_x), .rox_cnt(sh_cnt), .size(szr),
+        .hi(r0), .lo(opa), .dv(opb), .busy(dv_busy), .q(dv_q), .rem(dv_rem), .xo(rox_x));
 
     // decimal adjust of the last byte result (ABCD, SBCD, NBCD)
+    // hc is the carry out of the last ALU word at its size; it is not part of
+    // the CCR (the BCD adjust and the microcode condition HC use it)
     reg bcd_h, bcd_sub;
-    always @(posedge clk) if (run) begin bcd_h <= opa[4] ^ opbx[4] ^ sum[4]; bcd_sub <= u_binv; end
+    always @(posedge clk) if (run) begin bcd_h <= opa[4] ^ opbx[4] ^ sum[4]; bcd_sub <= u_binv; hc <= c_out; end
     wire       adj_lo = bcd_sub ? ~bcd_h : (bcd_h | (r[3:0] > 4'd9));
-    wire       adj_hi = bcd_sub ? cc_c : (cc_c | (r[7:0] > 8'h99));
+    assign     adj_hi = bcd_sub ? ~hc : (hc | (r[7:0] > 8'h99));
     wire [7:0] adj = {1'b0, adj_hi, adj_hi, 1'b0, 1'b0, adj_lo, adj_lo, 1'b0};
     assign bcd_res = bcd_sub ? (r[7:0] - adj) : (r[7:0] + adj);
 
@@ -1009,7 +1074,7 @@ module cr_mulsh (
     reg [2:0] st;
     reg       busy_r;
     assign busy = busy_r;
-    reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_nz, r_c32, r_over;
+    reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_nz, r_c32, r_over, r_gt;
     reg [1:0]  r_size;
     always @(posedge clk) begin
         if (rst) begin st <= 3'd0; busy_r <= 1'b0; end
@@ -1020,6 +1085,7 @@ module cr_mulsh (
             r_zero <= (sh_cnt == 6'd0); r_arith <= (sh_type == 2'd0); r_a0 <= a[0];
             r_nz <= (ax[31:0] != 32'd0); r_c32 <= (sh_cnt == 6'd32);
             r_over <= (sh_cnt > 6'd32);
+            r_gt <= (sh_cnt > bits);              // every bit of the operand has left on the left
         end
     end
 
@@ -1046,7 +1112,9 @@ module cr_mulsh (
     wire        same_w = same_hi & ((pf[30:15] == 16'd0 & ~pf[31]) | (pf[30:15] == 16'hFFFF & pf[31]));
     wire        same_b = same_w & ((pf[14:7] == 8'd0 & ~pf[15]) | (pf[14:7] == 8'hFF & pf[15]));
     wire        fits = (r_size == 2'd0) ? same_b : (r_size == 2'd1) ? same_w : same_hi;
-    always @(posedge clk) begin
+    // The multipliers run every clock; the results are taken once, in the last
+    // clock of an operation, and then hold until the next one.
+    always @(posedge clk) if (st == 3'd1) begin
         p <= pf[63:0];
         mul_v <= ~((pf[63:31] == 33'd0) | (pf[63:31] == {33{1'b1}}));
         sh_cvalid <= ~r_zero & ~r_rot;
@@ -1055,7 +1123,7 @@ module cr_mulsh (
             sh_c <= ~r_zero & (r_left ? rotv[0] : msb_rot);
         end else if (r_left) begin
             sh_res <= r_big ? 32'd0 : lo;
-            sh_c <= ~r_zero & (r_big ? (r_c32 & (r_size == 2'd2) & r_a0) : c_left);
+            sh_c <= ~r_zero & (r_big ? (r_c32 & (r_size == 2'd2) & r_a0) : (~r_gt & c_left));
             sh_v <= r_arith & ~r_zero & (r_big ? r_nz : ~fits);
         end else begin
             sh_res <= r_zero ? lo : hi;       // count 0: multiply by 2^32 is not used; see below
@@ -1080,14 +1148,24 @@ endmodule
 module cr_div (
     input  wire        clk, rst,
     input  wire        ld_hi, go,
+    input  wire        rox, rox_left, rox_x,     // rotate lo through X by rox_cnt places
+    input  wire [5:0]  rox_cnt,
+    input  wire [1:0]  size,
     input  wire [31:0] hi, lo, dv,
     output wire        busy,
-    output wire [31:0] q, rem
+    output wire [31:0] q, rem,
+    output wire        xo
 );
     reg [32:0] rr;
     reg [31:0] qq, dd;
     reg [5:0]  cnt;
     reg        busy_r;
+    // The quotient register doubles as the rotate-through-X register: one
+    // place per clock, to the left or to the right, with X in rx.
+    reg        rm, rl, rx;
+    reg [1:0]  rsz;
+    assign xo = rx;
+    wire       msb = (rsz == 2'd0) ? qq[7] : (rsz == 2'd1) ? qq[15] : qq[31];
     assign busy = busy_r;
     assign q = qq;
     assign rem = rr[31:0];
@@ -1096,10 +1174,18 @@ module cr_div (
     always @(posedge clk) begin
         if (rst) begin cnt <= 6'd0; busy_r <= 1'b0; end
         else if (go) begin cnt <= 6'd32; busy_r <= 1'b1; end
+        else if (rox) begin cnt <= rox_cnt; busy_r <= (rox_cnt != 6'd0); end
         else if (busy) begin cnt <= cnt - 6'd1; busy_r <= (cnt != 6'd1); end
         if (ld_hi) rr <= {1'b0, hi};
-        if (go) begin qq <= lo; dd <= dv; end
-        else if (busy) begin
+        if (go) begin qq <= lo; dd <= dv; rm <= 1'b0; end
+        else if (rox) begin qq <= lo; rx <= rox_x; rm <= 1'b1; rl <= rox_left; rsz <= size; end
+        else if (busy & rm) begin
+            if (rl) begin qq <= {qq[30:0], rx}; rx <= msb; end
+            else begin
+                qq <= {rx, qq[31:17], (rsz == 2'd1) ? rx : qq[16], qq[15:9], (rsz == 2'd0) ? rx : qq[8], qq[7:1]};
+                rx <= qq[0];
+            end
+        end else if (busy) begin
             rr <= df[33] ? sh : df[32:0];
             qq <= {qq[30:0], ~df[33]};
         end
