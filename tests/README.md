@@ -1,0 +1,157 @@
+# Tests: the oracle, the generator and the reference results
+
+This directory and `tools/` are the product of session S2. They give
+later sessions a way to check a 68020 core one instruction at a time.
+
+## What is here
+
+| path | what it is |
+| --- | --- |
+| `tools/oracle/musashi_run.c` | Reference runner. It wraps the Musashi emulator (built from `~/Devel/m68k-ref/Musashi`, MIT licence, not copied into this repository) as a 68020 and runs test records one instruction at a time. |
+| `tools/testgen/gen.py` | Generator of randomised single-instruction test records. |
+| `tools/testgen/m68k_model.py` | An executable model of the 68020 integer instruction set, written for this project from the Motorola manuals. It is a second opinion on Musashi, and it says which condition-code bits the manual leaves undefined. |
+| `tools/testgen/compare.py`, `known.py` | Compare Musashi with the model, record by record, and write the reference file. |
+| `tools/testgen/opmap.py` | Classifies all 65,536 operation words (runs, illegal, privileged, A-line, F-line) and compares the classes with Musashi's. |
+| `tools/testgen/disasm_check.py` | Checks the generator's encodings against GNU objdump's mnemonics. |
+| `tests/FORMAT.md` | The record format, and what a test bench must do with a record. |
+| `tests/ref/random-1.t68.gz` | Reference results: 19,929 records (seed 1), 636 of them corrected from the manual (`K` lines). |
+| `tests/ref/opmap.txt` | The class of every operation word, as ranges. |
+| `tests/ref/opmap-vs-musashi.txt` | Where Musashi's classes differ from the model's. |
+| `tests/WINUAE_CPUTEST_PLAN.md` | The plan for using WinUAE's cputest as the final check. |
+
+## How to run it
+
+```sh
+export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
+make -C tools oracle                 # build/oracle/musashi_run
+make -C tools ref                    # rebuilds tests/ref/random-1.t68.gz
+make -C tools ref SEED=2 N=50000     # another reference file
+make -C tools soak SEED=9 N=200000   # compare only, writes nothing in tests/
+make -C tools opmap                  # rebuilds the two opmap files
+```
+
+`make ref` runs four steps: generate, run Musashi, check the encodings
+with objdump, then compare with the model and write the reference. The
+generator is deterministic for a given seed (Python 3.15 here).
+
+The pieces can be run by hand, from `tools/testgen/`:
+
+```sh
+python3 gen.py --seed 5 --count 2000 --only divs > ../../build/x.in
+../../build/oracle/musashi_run ../../build/x.in ../../build/x.out
+python3 compare.py ../../build/x.out --show 3
+```
+
+## What the generator covers
+
+Every instruction of the 68020 integer set, in user and supervisor
+state, with every addressing mode the instruction allows, including the
+brief and full extension words with base and outer displacements and
+memory indirection before and after indexing:
+
+- moves, arithmetic, logic, compares, shifts and rotates (register and
+  memory), bit operations, the eight bit-field instructions with
+  immediate and register offsets and widths;
+- MULU/MULS and DIVU/DIVS in all word and long forms, with operands
+  chosen to hit exact, overflowing and zero-divisor cases;
+- ABCD, SBCD, NBCD, PACK, UNPK; CAS and CAS2; CHK, CHK2, CMP2 with
+  bounds placed around the register value;
+- MOVEM, MOVEP, MOVES, MOVEC (valid and invalid register codes), MOVE to
+  and from SR, CCR and USP, the immediate-to-SR/CCR forms;
+- branches, DBcc, Scc, TRAPcc, TRAP, TRAPV, JMP, JSR, RTS, RTD, RTR,
+  LINK, UNLK, LEA, PEA;
+- RTE with frames of format $0, $1 (chains of throwaway frames) and $2,
+  and the invalid formats that give a format error;
+- STOP, RESET, NOP, BKPT, ILLEGAL, A-line and F-line words;
+- privilege violations, trace with T1 and with T0, and interrupts at
+  levels 1–7 asserted before the instruction (about 3% of records).
+
+Register values are a mix of edge values (0, 1, $7F, $80, $FFFF,
+$80000000 …), small numbers and random numbers. Addresses are random
+over the whole 32-bit space, sometimes odd, and stack pointers are
+sometimes not long-aligned.
+
+What a record cannot check: bus cycle order, function codes, the
+read-modify-write indication, and timing. Address errors and bus errors
+are not generated; see the WinUAE plan for those.
+
+## How Musashi was compared with the manuals
+
+`docs/SPEC.md` was not ready during S2, so the comparison was made
+against the manuals directly, through the model. The model was written
+first; then every difference between it and Musashi was settled by
+reading the manual's text for that instruction. Either the model was
+wrong and was fixed, or Musashi disagrees with the manual and the
+disagreement was given a name.
+
+After S1 committed `docs/SPEC.md`, its decisions on the same points
+(D-2, D-27, D-30, D-31, and the PACK/UNPK default U-I2-19) were read and
+agree with the model. One fix came from that reading: the PRM (3.3.5)
+names NOP as a change-of-flow instruction for T0 tracing.
+
+A difference only counts as explained when the model, with the named
+Musashi deviations switched on, reproduces Musashi's result exactly
+(`known.py`). On 260,000 random records (seeds 1, 9 and 11) and on all
+131,072 opcode-map records there is no unexplained difference.
+
+### Where Musashi disagrees with the manual
+
+In these cases the reference file holds the model's result and the
+record carries a `K` line with the tag.
+
+| tag | Musashi does | the manual says |
+| --- | --- | --- |
+| `div-overflow-keeps-c` | Leaves C unchanged when DIVU/DIVS overflows. | C is always cleared (PRM, DIVS and DIVU condition codes). |
+| `div-zero-keeps-c` | Leaves C unchanged when a divide traps on a zero divisor. | C is always cleared. |
+| `divs-min-by-minus-one` | DIVS.W and DIVS.L (32-bit dividend) of $80000000 by –1 give a result (0 for the word form; quotient $80000000 and remainder 0 for the long form) with V clear. | The quotient does not fit, so it is an overflow: V set, operands unchanged. |
+| `format-error-stacks-next-pc` | A format error in RTE stacks the address after the RTE. | The stacked PC is the address of the RTE instruction (UM table 6-5). |
+| `no-trace-after-trap` | Takes no trace exception after an instruction that traps (TRAP, TRAPV, TRAPcc, CHK, CHK2, zero divide). | The trap is processed first and the trace exception right after it (UM 6.1.7 and 6.1.11). UM 6.1.4 words it differently; see the open points. |
+| `pack-unpk-byte-order` | In the –(Ax),–(Ay) forms, treats the first byte fetched (the higher address) as the high byte, and writes the high byte of UNPK's result at the higher address. | The two bytes form a word in memory order, high byte at the lower address (PRM, PACK and UNPK figures). |
+| `cas2-word-extends-dc` | CAS2.W, on a failed compare, loads the compare register sign-extended to 32 bits when the memory pointer is an address register. | Only the low word of Dc is replaced. |
+| `chk2-signed-only` | CHK2/CMP2: compares as signed numbers only, so bounds meant as unsigned (lower below upper only when read unsigned) always give "out of bounds". With an address register and byte or word size it compares only the low part of the register. Byte bounds read through a PC-relative mode are not sign-extended. | Signed or unsigned bounds both work; an address register is compared in full against the sign-extended bounds (PRM, CHK2 and CMP2). |
+| `movem-predec-base-initial` | MOVEM to –(An) with An in the list writes An's initial value. | The 68020 writes the initial value minus the operand size (PRM, MOVEM). |
+| `cacr-keeps-clear-bits` | MOVEC to CACR stores bits 2 and 3. | The C and CE bits always read as zero (UM, cache control register). |
+| `t0-misses-move-dn-to-sr` | With T0 set, MOVE Dn,SR is not traced (MOVE from memory to SR is). | SR manipulations are traced in T0 mode (UM 6.1.7). |
+| `fline-no-coprocessor` | Emulates a floating-point coprocessor and some 68040 instructions behind the F line. | With no coprocessor answering, every F-line word takes vector 11; this is also the project's requirement. |
+
+Musashi also executes CALLM and RTM ($06C0–$06FB). This project treats
+them as illegal instructions (vector 4), so the generator does not emit
+them and the opcode map lists them as `illegal`.
+
+### Points the manual does not settle
+
+Records that depend on these are left out of the reference (the first
+one by a `drop` judgement, the others by the generator).
+
+| point | what was found |
+| --- | --- |
+| Which instructions count as a change of flow for T0 tracing | UM 6.1.7 lists branches, jumps, instruction traps, returns and SR manipulations, and PRM 3.3.5 adds NOP. The model traces those (taken branches only, and STOP as an SR manipulation); Musashi agrees on all of them. Musashi also traces CAS, CAS2, MOVEC, MOVES and MOVE An,USP (tag `t0-traces-more`), which the manuals do not name. Those records are dropped until WinUAE's test data can settle it. |
+| Trace after an instruction trap | UM 6.1.7 and 6.1.11 say the trace exception follows the trap at once. UM 6.1.4 says it is taken after the trap handler's RTE. The model follows 6.1.11; the records are kept and marked `K no-trace-after-trap`. To be confirmed by WinUAE. |
+| Trace after a format error in RTE | The model treats it like the instruction traps (UM table 6-4 puts RTE in the same group): with tracing on, a trace exception follows. Musashi takes none. Kept, marked `K`. To be confirmed by WinUAE. |
+| Format error stack frame | UM 6.1.8 says a short bus fault frame; UM table 6-5 says a four-word format $0 frame with the PC of the RTE. Model and Musashi both use format $0. |
+| F-line words with coprocessor id 0 in user state | UM 6.1.5 says privilege violation (a PMMU rule). The model takes vector 11 in both states, as the requirements say. |
+| MOVE An,–(An) and MOVE An,(An)+ with the same register | Not stated. Model and Musashi both store the value An had before the instruction. |
+| BFFFO on a data register with the offset in a register | Not stated whether the result uses the offset modulo 32. Model and Musashi both use the offset modulo 32. |
+
+### Undefined condition codes (the `U` line)
+
+| instruction | undefined bits |
+| --- | --- |
+| ABCD, SBCD, NBCD | N, V |
+| CHK | Z, V, C always; N too unless the register is negative or above the bound |
+| CHK2, CMP2 | N, V |
+| DIVU, DIVS on overflow | N, Z |
+| DIVU, DIVS with a zero divisor | N, Z, V |
+
+When such an instruction is followed by an exception in the same record,
+the stacked SR image holds the undefined bits too, and the `U` line
+lists the address of its CCR byte.
+
+## Using the reference with a core
+
+A Verilator test bench needs a memory model with the default contents
+function, a way to load and read the core's registers (hierarchical
+references), and a signal from the core that marks an instruction
+boundary. `tests/FORMAT.md` gives the procedure. Records with a `K` line
+hold the manual's answer where Musashi's differs, so a core that copies
+Musashi's behaviour would fail them.

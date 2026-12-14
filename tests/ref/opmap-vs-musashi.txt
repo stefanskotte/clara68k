@@ -1,0 +1,27 @@
+131072 words checked
+supervisor mode: 1612 words differ
+  $06C0-$06D7  musashi=ok model=illegal
+  $06E8-$06FB  musashi=ok model=illegal
+  $F048-$F04F  musashi=ok model=linef
+  $F078-$F07F  musashi=ok model=linef
+  $F248-$F24F  musashi=ok model=linef
+  $F278-$F27F  musashi=ok model=linef
+  $F400-$F4FF  musashi=ok model=linef
+  $F600-$F6FF  musashi=ok model=linef
+  $F800-$F8FF  musashi=ok model=linef
+  $FA00-$FAFF  musashi=ok model=linef
+  $FC00-$FCFF  musashi=ok model=linef
+  $FE00-$FEFF  musashi=ok model=linef
+user mode: 1612 words differ
+  $06C0-$06D7  musashi=ok model=illegal
+  $06E8-$06FB  musashi=ok model=illegal
+  $F048-$F04F  musashi=ok model=linef
+  $F078-$F07F  musashi=ok model=linef
+  $F248-$F24F  musashi=ok model=linef
+  $F278-$F27F  musashi=ok model=linef
+  $F400-$F4FF  musashi=ok model=linef
+  $F600-$F6FF  musashi=ok model=linef
+  $F800-$F8FF  musashi=ok model=linef
+  $FA00-$FAFF  musashi=ok model=linef
+  $FC00-$FCFF  musashi=ok model=linef
+  $FE00-$FEFF  musashi=ok model=linef
