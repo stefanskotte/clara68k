@@ -237,4 +237,4 @@ localparam KREG_T2 = 22;
 localparam KREG_T3 = 23;
 localparam KREG_ZERO = 31;
 localparam UA_RESET = 2; localparam UA_EXC = 4; localparam UA_INT = 6; localparam UA_TRACE = 8;
-localparam UA_EAR = 16;
+localparam UA_EAR = 16; localparam UA_FTN = 128; localparam UA_FTR = 136;

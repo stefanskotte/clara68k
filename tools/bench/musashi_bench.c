@@ -101,7 +101,9 @@ static uint32_t call_run(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) { fprintf(stderr, "usage: musashi_bench bench_c.bin trace.txt\n"); return 1; }
+    /* a third argument "1" traces the first pass instead (to compare with a core that cannot finish yet) */
+    if (argc != 3 && argc != 4) { fprintf(stderr, "usage: musashi_bench bench_c.bin trace.txt [1]\n"); return 1; }
+    int first = argc == 4 && argv[3][0] == '1';
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 1; }
     size_t n = fread(&mem[LOAD - BASE], 1, MSIZE - (LOAD - BASE), f);
@@ -114,8 +116,9 @@ int main(int argc, char **argv)
     m68k_set_cpu_type(M68K_CPU_TYPE_68020);
     m68k_set_instr_hook_callback(bench_instr_hook);
     m68k_pulse_reset();
+    tracing = first;
     uint32_t r1 = call_run();
-    tracing = 1; pass = 2;
+    tracing = !first; pass = 2;
     uint32_t r2 = call_run();
     fprintf(trace, "# result d0=%08x instructions=%lu first_pass_d0=%08x image_bytes=%zu\n",
             r2, n_instr, r1, n);

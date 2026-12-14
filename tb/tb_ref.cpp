@@ -172,6 +172,19 @@ int main(int argc, char **argv) {
         // an interrupt that is accepted is processed in place of the instruction
         bool irq_acc = r.irq == 7 || r.irq > (int)((r.regs[18] >> 8) & 7);
         int last_vec = -1, first_vec = -1, stop_clocks = 0; bool stopped = false, bad_iack = false;
+        // Address spaces and the read-modify-write output (docs/INTERFACE.md, SPEC D-21), which
+        // the records do not hold: from the record's name, the first operand's mode is PC-relative
+        // or not, and MOVE may have a memory indirect destination (its pointer is a data read).
+        std::string nm = r.name.substr(0, r.name.find('#'));
+        size_t np = nm.find('+'); if (np != std::string::npos) nm = nm.substr(np + 1);
+        size_t colon = nm.find(':');
+        std::string modes = colon == std::string::npos ? "" : nm.substr(colon + 1);
+        size_t comma = modes.find(',');
+        std::string m2 = comma == std::string::npos ? "" : modes.substr(comma + 1);
+        bool src_pc = modes.compare(0, 2, "pc") == 0, is_moves = nm.compare(0, 5, "moves") == 0;
+        bool is_tas = nm.compare(0, 3, "tas") == 0;
+        bool dst_ind = m2 == "ixpre" || m2 == "ixpost" || m2 == "ixind";
+        int n_prog = 0, n_data = 0; std::string fcwhy;
         top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
         for (int c = 0; c < 3; c++) { top->clk = 0; top->eval(); top->clk = 1; top->eval(); }
         top->rst = 0;
@@ -192,6 +205,15 @@ int main(int argc, char **argv) {
                 { last_vec = R(vec); if (first_vec < 0) first_vec = last_vec; }
             if (verbose && dack) printf("   dack a=%08x we=%d fc=%d size=%d vbr=%08x vec=%d s=%d first=%d\n", top->d_addr, top->d_we, top->d_fc, top->d_size, get_reg(top, 18), (int)R(vec), (int)R(sr_s), (int)R(first));
             int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
+            if (dack && loaded && !is_moves && top->d_fc != 7) {
+                bool prog = (top->d_fc & 3) == 2;
+                if (prog && top->d_we) fcwhy = " write-in-program-space";
+                if (prog && !src_pc) fcwhy = " program-space-read";
+                if (((top->d_fc >> 2) & 1) != (int)R(sr_s)) fcwhy = " supervisor-bit";
+                if (!top->d_we) { if (prog) n_prog++; else n_data++; }
+                if (top->d_rmw && !is_tas) fcwhy = " rmw-output";
+                if (is_tas && (bool)top->d_rmw != (top->d_size == 0)) fcwhy = " rmw-output";
+            }
             if (dack && !top->d_we) {
                 if (rst_reads < 2) { top->d_rdata = rst_reads == 0 ? r.regs[16] : r.pc; rst_reads++; }
                 else top->d_rdata = rd(top->d_addr, sz) | (sz == 4 ? 0 : sz == 2 ? 0xABCD0000u : 0xABCDEF00u);
@@ -255,6 +277,12 @@ int main(int argc, char **argv) {
             if (last_vec != r.exc) { snprintf(buf, sizeof buf, " exception=%d(exp %d)", last_vec, r.exc); why += buf; }
             if (stopped != r.stopped) why += stopped ? " stopped" : " not-stopped";
             if (bad_iack) why += " bad-interrupt-acknowledge";
+            // an instruction with a PC-relative operand that takes no exception: its reads are
+            // program space (operand and pointer), apart from the pointer of MOVE's destination
+            if (src_pc && r.exc == -1 && !irq_acc && n_data != (dst_ind ? 1 : 0)) fcwhy = " data-space-read";
+            if (src_pc && r.exc == -1 && !irq_acc && nm.compare(0, 3, "lea") && nm.compare(0, 3, "pea") && nm.compare(0, 3, "jmp")
+                && nm.compare(0, 3, "jsr") && n_prog == 0) fcwhy = " no-program-space-read";
+            why += fcwhy;
             for (int i = 0; i < 25; i++) {
                 uint32_t exp = r.regs[i]; auto it = r.fin.find(i); if (it != r.fin.end()) exp = it->second;
                 uint32_t got = get_state(top, i, next_pc);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generator of randomised single-instruction test records for a 68020.
 
-Usage: gen.py [--seed N] [--count N] [--only PREFIX] [--irq FRACTION] > tests.in
+Usage: gen.py [--seed N] [--count N] [--only PREFIX] [--modes LABELS] [--irq FRACTION] > tests.in
 
 Each record is one instruction with a random processor state.  The
 instruction encodings come from the Motorola manuals (the tables here
@@ -902,7 +902,10 @@ def main():
     ap.add_argument("--count", type=int, default=1000)
     ap.add_argument("--only", default="", help="keep only names starting with this")
     ap.add_argument("--irq", type=float, default=0.03)
+    ap.add_argument("--modes", default="", help="keep only records with one of these addressing-mode "
+                    "labels (comma-separated, for example ixf,ixpre,ixpost,ixind,pcixf,pcixpre,pcixpost,pcixind)")
     args = ap.parse_args()
+    modes = set(args.modes.split(",")) if args.modes else None
     rng = random.Random(args.seed)
     fns = [f for _, f in GENS]
     weights = [w for w, _ in GENS]
@@ -911,6 +914,8 @@ def main():
         fn = rng.choices(fns, weights)[0]
         rec = build(rng, fn, args.irq)
         if rec is None or not rec.name.split("+")[-1].startswith(args.only):
+            continue
+        if modes and not modes & set(rec.name.split("+")[-1].partition(":")[2].split(",")):
             continue
         rec.name += "#%d.%d" % (args.seed, n)
         rec.write(sys.stdout)

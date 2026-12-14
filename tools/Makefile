@@ -1,6 +1,7 @@
 # Test oracle and generator: see tests/README.md.
 #   make oracle            build the Musashi runner into build/oracle/
 #   make ref               regenerate tests/ref/random-$(SEED).t68.gz
+#   make ref SEED=2 N=8000 GENARGS="--modes $(FULLFMT)"   the full-format addressing modes only (S4c)
 #   make opmap             regenerate tests/ref/opmap.txt and check it against Musashi
 #   make soak SEED=9 N=200000   a bigger comparison, nothing written to tests/
 ROOT := $(abspath ..)
@@ -10,6 +11,8 @@ PY   ?= python3
 SEED ?= 1
 N    ?= 20000
 RUN  := $(B)/oracle/musashi_run
+GENARGS ?=
+FULLFMT := ixf,ixpre,ixpost,ixind,pcixf,pcixpre,pcixpost,pcixind
 
 .PHONY: oracle ref opmap soak
 
@@ -18,7 +21,7 @@ oracle:
 
 ref: oracle
 	mkdir -p $(REF)
-	cd testgen && $(PY) gen.py --seed $(SEED) --count $(N) > $(B)/random-$(SEED).in
+	cd testgen && $(PY) gen.py --seed $(SEED) --count $(N) $(GENARGS) > $(B)/random-$(SEED).in
 	$(RUN) $(B)/random-$(SEED).in $(B)/random-$(SEED).out
 	cd testgen && $(PY) disasm_check.py $(B)/random-$(SEED).out $(B)
 	cd testgen && $(PY) compare.py $(B)/random-$(SEED).out --out $(REF)/random-$(SEED).t68

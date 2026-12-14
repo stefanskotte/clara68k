@@ -598,9 +598,11 @@ module cr68020 (
     wire       use_auto  = pd[9];
     wire       use_adsub = pd[10];
     wire       use_imm   = pd[11];
-    // an indexed mode: the brief format is done by two built-in steps; the
-    // full format goes to a microcoded routine.  The extension word is the
-    // word behind the opcode, which is still in the queue at this point.
+    // an indexed mode: the brief format is done by two built-in steps.  For
+    // the full format the first of them still serves (MAR := base, as the word
+    // has no displacement of its own; XS := the scaled index; the word is
+    // latched), and a microcoded tree does the rest.  The extension word is
+    // the word behind the opcode, which is still in the queue at this point.
     wire       use_idx   = pd[12] & rv[1] & ~qw0[8];
     wire       use_ear   = pd[12] & rv[1] & qw0[8];
 
@@ -654,7 +656,7 @@ module cr68020 (
     reg [71:0] w1;
     always @* begin
         w1 = xe;
-        if (use_auto | use_idx | use_immt | use_mmld) begin
+        if (use_auto | use_idx | use_ear | use_immt | use_mmld) begin
             w1 = aw;
             w1[F_NEXT +: 10] = xe[F_NEXT +: 10];
             w1[F_DISP +: 3]  = xe[F_DISP +: 3];
@@ -672,9 +674,6 @@ module cr68020 (
             w1[F_BSEL +: 3] = BSEL_IMM;
             w1[F_SRC +: 4]  = (pre_isz == 2'd2) ? IMM_Q32 : IMM_Q16S;
             w1[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
-        end else if (use_ear) begin
-            w1[53:0] = 54'd0;               // no action; the routine does the work
-            w1[F_SZ +: 2] = pre_isz;
         end
         if (use_anq) begin
             w1[F_SZ +: 2] = SZ_L;
@@ -756,13 +755,13 @@ module cr68020 (
     reg  [9:0] dterm;         // the OR term of the word in uw
     reg        dabs;          // the term is the whole address (return from an EA routine)
     reg        eargo;         // a first word that is followed by the EA routine
-    reg  [5:0] eaddr;         // ... and the routine's entry
+    reg  [9:0] eaddr;         // ... and the routine's entry
     wire [9:0] ua_c = (u_next & ~{10{dabs}}) | dterm;
     wire [9:0] ua_n = rst ? UA_RESET[9:0]
                     : (ph != 2'd0) ? ua_r
                     : w1_exc ? UA_EXC[9:0]
                     : evt_take ? (tp ? UA_TRACE[9:0] : UA_INT[9:0])
-                    : eargo ? {4'd0, eaddr}
+                    : eargo ? eaddr
                     : ua_c;
 
     // Entry ROM and flow ROM.  The entry ROM is read with the opcode in IRD, so
@@ -822,13 +821,19 @@ module cr68020 (
                 ra_i <= rfpick(cand_d, w1_ra, 6'd0);
                 rb_i <= rfpick(cand_d, w1_rb, 6'd0);
                 wa_i <= rfpick(cand_d, w1_wa, 6'd0);
-                // (a full-format indexed mode: the first word does nothing, as in w1)
-                bm   <= (pd[12] & qw0[8]) ? BM_RFB : pd[48:46];
+                bm   <= pd[48:46];
                 need <= pd[38:33];
                 dterm <= dispt(pd[51:49], mc_d, ird); dabs <= 1'b0;
                 eargo <= use_ear | use_earm;
-                // UA_EAR + mc: address only; + 16: with the read; + 32: An updated, no access
-                eaddr <= {(pre_eak == EAK_RD) | (pre_eak == EAK_RMW) | (pre_eak == EAK_WR),
+                // A full-format extension word behind the opcode: the built-in step
+                // has put the base in MAR and the scaled index in XS, and the flow
+                // goes straight to the tree's first table (UA_FTR with the read,
+                // UA_FTN without), indexed by base suppress and the displacement size.
+                // Otherwise the routine's table: UA_EAR + mc: address only; + 16:
+                // with the read; + 32: An updated, no access.
+                eaddr <= use_ear ? ((((pre_eak == EAK_RD) | (pre_eak == EAK_RMW)) ? UA_FTR[9:0] : UA_FTN[9:0])
+                                    | {7'd0, qw0[7], qw0[5:4]})
+                       : {4'd0, (pre_eak == EAK_RD) | (pre_eak == EAK_RMW) | (pre_eak == EAK_WR),
                           ~((pre_eak == EAK_RD) | (pre_eak == EAK_RMW)), mc_d};
             end
             if (ld_flow) begin
@@ -866,7 +871,7 @@ module cr68020 (
                 end else if (w_last) begin
                     if (ld_disp) begin
                         uw <= w1; first <= 1'b1; av <= 1'b1; idle <= 1'b0;
-                        cons_r <= use_ear ? 2'd0 : pd[44:43];
+                        cons_r <= pd[44:43];
                         kill_r <= ~d_valid | d_priv | d_alt;
                         ir <= ird; mc <= mc_d; eakr <= pre_eak;
                         brd_w <= (ird[7:0] == 8'h00); brd_l <= (ird[7:0] == 8'hFF);
