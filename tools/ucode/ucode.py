@@ -986,6 +986,10 @@ def write(outdir):
         fn('pre_mul', 1, lambda r: int(((erom[r] >> pl) & 31) in (CODES['sp']['MULU'], CODES['sp']['MULS'],
                                                                  CODES['sp']['SHIFT'])), lambda v: "1'd%d" % v)
         fn('pre_bimm', 1, lambda r: int((erom[r] >> bl) & 7 == CODES['bsel']['IMM']), lambda v: "1'd%d" % v)
+        # the B operand mux select of the row's first word (the BM_ codes of the core)
+        bmsel = {CODES['bsel']['RFB']: 0, CODES['bsel']['RFB_S16']: 1, CODES['bsel']['RFB_S8']: 2,
+                 CODES['bsel']['DIN']: 3}
+        fn('pre_bm', 3, lambda r: bmsel.get((erom[r] >> bl) & 7, 4), lambda v: "3'd%d" % v)
         # the validity class and the other entry-only bits: they are not stored in the ROM
         for fld in ('vclass', 'aan', 'adn', 'amem', 'aimm', 'am', 'm6', 'ear', 'pfx'):
             lo, wd = FPOS[fld]

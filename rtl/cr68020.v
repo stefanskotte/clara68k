@@ -522,7 +522,7 @@ module cr68020 (
     //   [41] built-in first word "load the MOVEM mask", [42] ADDQ/SUBQ to An,
     //   [44:43] stream words the first word takes, [45] NOP or STOP: counts
     //   as a change of flow for tracing with T0
-    function [45:0] pdec(input [15:0] w);
+    function [48:0] pdec(input [15:0] w);
         reg [4:0] pre;
         reg [3:0] m, asrc, fsrc, fra, frb, fwa;
         reg [9:0] row;
@@ -574,7 +574,9 @@ module cr68020 (
             nw1 = (cn == 2'd2) | ((cn == 2'd3) & bl) | (bimm & s1);
             // (a first word that loads MAR or starts an access waits for a free data port)
             nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : pre_bus(row);
-            pdec = { (w == 16'h4E71) | (w == 16'h4E72),
+            // [48:46]: the B mux select of the first word, so that it does not wait for the entry ROM
+            pdec = { (sub | adsub | immf | immt | mmld) ? BM_CQ : pre_bm(row),
+                     (w == 16'h4E71) | (w == 16'h4E72),
                  (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
                      anq, mmld, immt, earm,
                      1'b0, pre_mul(row) & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
@@ -582,8 +584,8 @@ module cr68020 (
                      has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
         end
     endfunction
-    reg  [45:0] pd;
-    wire [45:0] pd_n = pdec(ird);
+    reg  [48:0] pd;
+    wire [48:0] pd_n = pdec(ird);
     reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
     wire [3:0] mc_d = pd[3:0];
     wire [2:0] pre_eak = pd[6:4];
@@ -812,7 +814,8 @@ module cr68020 (
                 ra_i <= rfpick(cand_d, w1_ra, 6'd0);
                 rb_i <= rfpick(cand_d, w1_rb, 6'd0);
                 wa_i <= rfpick(cand_d, w1_wa, 6'd0);
-                bm   <= bmx(w1[F_BSEL +: 3], 4'd15);
+                // (a full-format indexed mode: the first word does nothing, as in w1)
+                bm   <= (pd[12] & qw0[8]) ? BM_RFB : pd[48:46];
                 need <= pd[38:33];
             end
             if (ld_flow) begin
