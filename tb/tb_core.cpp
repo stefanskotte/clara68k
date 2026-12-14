@@ -1,6 +1,11 @@
 // Verilator test bench for cr68020: a memory model with 2-clock hits on
 // both ports, a start-up stub, and clock counting per instruction.
 //   tb_core image.bin [passes] [-t]    (image loaded at $08010000, entry there)
+//   tb_core image.bin -x [waits]       directed test program: run() once, with the
+//                                      test devices, then print the program's log
+// The test devices are those of tools/oracle/musashi_prog.c (described there):
+// $08000300 interrupt level, $08000301 acknowledge mode, $08000302 vector
+// number, $08000303 level to raise once the processor has stopped.
 // run() is called `passes` times (default 1); the last pass is timed.
 #include "Vcr68020.h"
 #include "verilated.h"
@@ -12,6 +17,7 @@
 
 static const uint32_t BASE = 0x08000000u, SIZE = 0x40000u;
 static const uint32_t LOAD = 0x08010000u, STACK = 0x08030000u, STOP = 0x08000100u, MAGIC = 0x08000200u;
+static const uint32_t DEV = 0x08000300u, LOGA = 0x08020000u;
 static uint8_t mem[SIZE];
 static uint8_t low[8];
 static bool bad_access = false;
@@ -31,8 +37,12 @@ static void wr(uint32_t a, int n, uint32_t v) { for (int i = 0; i < n; i++) wr8(
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     if (argc < 2) { fprintf(stderr, "usage: tb_core image.bin [passes] [-t]\n"); return 2; }
-    int passes = argc > 2 ? atoi(argv[2]) : 1;
+    bool prog = argc > 2 && !strcmp(argv[2], "-x");
+    int waits = prog && argc > 3 ? atoi(argv[3]) : 0;
+    int passes = prog ? 0 : argc > 2 ? atoi(argv[2]) : 1;
     bool trace = argc > 3 && !strcmp(argv[3], "-t");
+    uint32_t rng = 12345; int idle_clocks = 0, resets = 0, reset_len = 0, d_wait = 0, i_wait = 0;
+    bool reset_prev = false, bad_iack = false;
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
     size_t n = fread(mem + (LOAD - BASE), 1, SIZE - (LOAD - BASE), f);
@@ -57,12 +67,25 @@ int main(int argc, char **argv) {
     top->rst = 1; top->ipl = 0;
     for (; cyc < 20000000 && !bad_access; cyc++) {
         if (cyc == 4) top->rst = 0;
-        top->i_ack = p_ireq; top->i_rdata = p_ireq ? rd(p_iaddr, 4) : 0xDEADBEEF; top->i_berr = 0;
-        bool dack = p_dpend && top->d_req;
-        top->d_ack = dack; top->d_berr = 0; top->d_avec = 0;
+        bool iack_now = p_ireq && i_wait == 0;
+        if (p_ireq && i_wait) i_wait--;
+        top->i_ack = iack_now; top->i_rdata = iack_now ? rd(p_iaddr, 4) : 0xDEADBEEF; top->i_berr = 0;
+        bool dack = p_dpend && top->d_req && d_wait == 0;
+        if (p_dpend && top->d_req && d_wait) d_wait--;
         int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
-        top->d_rdata = (dack && !top->d_we) ? rd(top->d_addr, sz) : 0xDEADBEEF;
-        if (dack && top->d_we) {
+        bool cpu_space = dack && top->d_fc == 7;
+        top->d_ack = dack; top->d_berr = 0; top->d_avec = 0;
+        top->d_rdata = (dack && !top->d_we && !cpu_space) ? rd(top->d_addr, sz) : 0xDEADBEEF;
+        if (cpu_space) {
+            // interrupt acknowledge: a byte read at $FFFFFFF1 + 2 * level
+            uint8_t lvl = mem[DEV - BASE], mode = mem[DEV + 1 - BASE];
+            if (top->d_we || top->d_size != 0 || top->d_addr != 0xFFFFFFF1u + 2u * (lvl & 7)) bad_iack = true;
+            if (mode == 0) top->d_avec = 1;
+            else if (mode == 1) top->d_rdata = 0xFFFFFF00u | mem[DEV + 2 - BASE];
+            else { top->d_ack = 0; top->d_berr = 1; }
+        }
+        top->ipl = prog ? (mem[DEV - BASE] & 7) : 0;
+        if (dack && top->d_we && !cpu_space) {
             wr(top->d_addr, sz, top->d_wdata);
             if (top->d_addr == MAGIC) {
                 result = top->d_wdata; reports++;
@@ -71,6 +94,22 @@ int main(int argc, char **argv) {
             }
         }
         top->clk = 0; top->eval();
+        bool ireq_new = top->i_req && !(p_ireq && !iack_now);
+        bool dreq_new = top->d_req && (!p_dpend || dack);
+        if (waits) {
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            if (ireq_new) i_wait = rng % (waits + 1);
+            if (dreq_new) d_wait = (rng >> 8) % (waits + 1);
+        }
+        // the processor has stopped when both ports stay quiet: raise the level asked for
+        if (top->i_req || top->d_req) idle_clocks = 0;
+        else if (++idle_clocks == 200 && prog) {
+            if (!mem[DEV + 3 - BASE]) { printf("FAIL: stopped and nothing will wake it\n"); return 1; }
+            mem[DEV - BASE] = mem[DEV + 3 - BASE]; mem[DEV + 3 - BASE] = 0;
+        }
+        if (top->reset_out && !reset_prev) resets++;
+        if (top->reset_out) reset_len++;
+        reset_prev = top->reset_out;
         p_ireq = top->i_req;
         p_iaddr = (uint32_t)top->i_addr << 2;
         p_dpend = top->d_req && !dack;
@@ -89,6 +128,14 @@ int main(int argc, char **argv) {
         }
     }
     if (reports != passes + 1) { printf("FAIL: did not finish (reports=%d, cycles=%llu)\n", reports, (unsigned long long)cyc); return 1; }
+    if (prog) {
+        printf("d0=%08x\nresets=%d\n", result, resets);
+        for (uint32_t a = 0; a + 4 <= result && a < 0x8000; a += 4) printf("%03x: %08x\n", a, rd(LOGA + a, 4));
+        printf("# reset output high for %d clocks in all; clocks %llu; waits 0-%d%s\n", reset_len,
+               (unsigned long long)cyc, waits, bad_iack ? "; BAD INTERRUPT ACKNOWLEDGE CYCLE" : "");
+        delete top;
+        return bad_iack ? 1 : 0;
+    }
     // the timed span runs from the first instruction of run() to the instruction at STOP
     uint64_t clocks = last_insn_cyc - t_start;
     printf("result d0=%08x instructions=%llu clocks=%llu cpi=%.3f\n", result,

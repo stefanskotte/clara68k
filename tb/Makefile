@@ -8,7 +8,7 @@ B    := $(ROOT)/build/tb
 S    := $(ROOT)/build/smoke
 export PATH := $(ROOT)/.venv/bin:/opt/homebrew/bin:$(PATH)
 
-.PHONY: all smoke ref gen
+.PHONY: all smoke ref gen opmap directed
 SCOPE ?= s4b
 WAITS ?= 0
 REFS  ?= $(wildcard $(ROOT)/tests/ref/random-*.t68.gz)
@@ -46,3 +46,28 @@ smoke: $(B)/tb_core $(S)/smoke.bin
 	$(MAKE) -C $(ROOT)/tools/bench $(ROOT)/build/bench/musashi_bench
 	$(ROOT)/build/bench/musashi_bench $(S)/smoke.bin $(S)/trace.txt
 	cd $(ROOT) && $(B)/tb_core $(S)/smoke.bin 2
+
+# directed test of the operation-word decode against tests/ref/opmap.txt
+opmap: $(B)/tb_ref
+	mkdir -p $(ROOT)/build/ref
+	python3 opmap_check.py gen > $(ROOT)/build/ref/opmap.t68
+	cd $(ROOT) && $(B)/tb_ref build/ref/opmap.t68 -c > build/ref/opmap.out
+	python3 opmap_check.py check $(ROOT)/build/ref/opmap.out
+
+# directed program tests (tests/directed): the log of the core must equal Musashi's
+D := $(ROOT)/build/directed
+$(D)/%.bin: $(ROOT)/tests/directed/%.s
+	mkdir -p $(D)
+	m68k-elf-as -m68020 $< -o $(D)/$*.o
+	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
+	m68k-elf-objcopy -O binary $(D)/$*.elf $@
+
+directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin
+	$(MAKE) -C $(ROOT)/tools/oracle ../../build/oracle/musashi_prog
+	$(ROOT)/build/oracle/musashi_prog $(D)/exc.bin > $(D)/exc.musashi
+	cd $(ROOT) && $(B)/tb_core $(D)/exc.bin -x 0 | grep -v '^#' > $(D)/exc.core
+	cd $(ROOT) && $(B)/tb_core $(D)/exc.bin -x 3 | grep -v '^#' > $(D)/exc.core3
+	diff $(D)/exc.musashi $(D)/exc.core && diff $(D)/exc.musashi $(D)/exc.core3 && echo "directed exc: equal to Musashi ($$(wc -l < $(D)/exc.core) lines), with and without wait states"
+	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 0 | grep -v '^#' > $(D)/exc2.core
+	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 3 | grep -v '^#' > $(D)/exc2.core3
+	diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core && diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core3 && echo "directed exc2: equal to the manual-derived log ($$(wc -l < $(D)/exc2.core) lines), with and without wait states"

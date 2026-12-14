@@ -136,14 +136,15 @@ static uint32_t get_state(Vcr68020 *top, int i, uint32_t next_pc) {
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
-    if (argc < 2) { fprintf(stderr, "usage: tb_ref records.t68 [-w N] [-k] [-v] [-o NAME] [-f N]\n"); return 2; }
-    int waits = 0, show = 12; bool skip_k = false, verbose = false; const char *only = 0;
+    if (argc < 2) { fprintf(stderr, "usage: tb_ref records.t68 [-w N] [-k] [-v] [-o NAME] [-f N] [-c]\n"); return 2; }
+    int waits = 0, show = 12; bool skip_k = false, verbose = false, classify = false; const char *only = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "-w") && i + 1 < argc) waits = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-k")) skip_k = true;
         else if (!strcmp(argv[i], "-v")) verbose = true;
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) only = argv[++i];
         else if (!strcmp(argv[i], "-f") && i + 1 < argc) show = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-c")) classify = true;     // print what each record did, compare nothing
     }
     FILE *f = fopen(argv[1], "r");
     if (!f) { perror(argv[1]); return 2; }
@@ -170,7 +171,7 @@ int main(int argc, char **argv) {
         uint32_t next_pc = 0, first_pc = 0; bool reset_seen = false;
         // an interrupt that is accepted is processed in place of the instruction
         bool irq_acc = r.irq == 7 || r.irq > (int)((r.regs[18] >> 8) & 7);
-        int last_vec = -1, stop_clocks = 0; bool stopped = false, bad_iack = false;
+        int last_vec = -1, first_vec = -1, stop_clocks = 0; bool stopped = false, bad_iack = false;
         top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
         for (int c = 0; c < 3; c++) { top->clk = 0; top->eval(); top->clk = 1; top->eval(); }
         top->rst = 0;
@@ -188,7 +189,7 @@ int main(int argc, char **argv) {
             // the vector read of an exception: the long word at VBR + 4 * vector
             if (dack && loaded && !top->d_we && top->d_fc == 5 && top->d_size == 2 &&
                 top->d_addr == get_reg(top, 18) + 4 * (uint32_t)R(vec) && R(sr_s) && !R(first))
-                last_vec = R(vec);
+                { last_vec = R(vec); if (first_vec < 0) first_vec = last_vec; }
             if (verbose && dack) printf("   dack a=%08x we=%d fc=%d size=%d vbr=%08x vec=%d s=%d first=%d\n", top->d_addr, top->d_we, top->d_fc, top->d_size, get_reg(top, 18), (int)R(vec), (int)R(sr_s), (int)R(first));
             int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
             if (dack && !top->d_we) {
@@ -238,6 +239,12 @@ int main(int argc, char **argv) {
         }
         clocks += cyc;
         if (!done) timeout = true;
+        if (classify) {
+            printf("%s %d %d%s%s%s\n", r.name.c_str(), first_vec, last_vec, stopped ? " stopped" : "",
+                   reset_seen ? " reset" : "", timeout ? " timeout" : "");
+            n_run++;
+            continue;
+        }
 
         // compare
         std::string why;

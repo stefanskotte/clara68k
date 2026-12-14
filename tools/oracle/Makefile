@@ -27,3 +27,8 @@ $(B)/musashi_run: musashi_run.c $(B)/m68kops.c
 
 clean:
 	rm -rf $(B)
+
+# the directed-program runner (tests/directed), built with trace emulation
+$(B)/musashi_prog: musashi_prog.c $(B)/m68kops.c
+	$(CC) $(CFLAGS) -o $@ musashi_prog.c $(MUSASHI)/m68kcpu.c $(B)/m68kops.c \
+	  $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c -lm

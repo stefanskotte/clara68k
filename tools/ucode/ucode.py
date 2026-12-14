@@ -728,7 +728,7 @@ def build():
             a = alu[0x9] if b8 else alu[0xD]; sz = SZ[ss]
             P[r] = ('RMW', ss)
             e = dict(ra='RY_EA', bsel='IMM', src='QUICK', wa='RY_EA', we=1, sz=sz, last=1,
-                     vclass='ALT', aan=1, cond='EAREG', **a,
+                     vclass='ALT' if ss else 'DALT', aan=1, cond='EAREG', **a,     # no byte size to An
                      next=(cont('q%d_%s' % (b8, sz), asel='DIN', bsel='IMM', src='QUICK', sz=sz,
                                 dsel='RES', bus='WRITE', last=1, **a),
                            cont('q%d_an' % b8, ra='RY_A', bsel='IMM', src='QUICK', wa='RY_A', we=1,
@@ -868,6 +868,8 @@ def build():
                            dict(bsel='XBUS', src='SHRES', fn='PASSB', dsel='RES', bus='WRITE', sz='W',
                                 fl='SHIFT', last=1))
             e = dict(sz='W', vclass='MALT', next=nx)
+        if e is None:
+            P[r] = ('NONE', 0)      # no operand is fetched for an illegal word
         E[r] = e if e is not None else ILL
 
     for e in E:
