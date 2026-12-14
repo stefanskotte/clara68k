@@ -11,6 +11,16 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After S4e** (bus error, address error, frames `$A` and `$B`, RTE of
+them, the halted state; details in section 15): 4,874 LUT4 (3,819 LUT4
+cells when synthesized without wide LUTs), 1,717 flip-flops, 8 block
+RAMs, 4 DSPs; worst path 10.84 ns on the worst of 4 seeds (the others
+10.69, 10.78, 10.73 ns). Bench c: 4.058 clocks per instruction,
+unchanged. The whole reference passes (33,800 records). The flow ROM
+holds 968 of its 1,024 words. Fault recovery restarts the instruction;
+it does not continue it in mid-flight, and a write fault is reported
+late (section 15 lists what follows from that).
+
 **After S4d** (the rest of the instruction set: long multiply and divide,
 PACK/UNPK, CHK2/CMP2, CAS/CAS2 and the bit fields; three registering
 changes first; details in section 14): 4,680 LUT4 (3,686 LUT4 cells when
@@ -1065,6 +1075,7 @@ the 7,381).
 
 - S4e: bus error and address error. 63 reference records (33 JMP and 30
   JSR, traced, with an odd indexed or indirect target) wait for it.
+  (Done: section 15.)
 - The flow ROM has 91 free words. S4e needs some; if it needs more, the
   two 16-word mode tables of MULx.L and DIVx.L can become 4-word tables
   with one more micro-word for the immediate form, and the CHK2/CMP2
@@ -1074,3 +1085,192 @@ the 7,381).
   flag rules and all 16 special sources are in use. A new one has to
   share a code the way SHIFT, MULS and OPX now do (by row), or the
   micro-word has to grow (it is 72 bits: two block RAMs of 36).
+
+## 15. State after S4e
+
+Bus error, address error, the bus fault frames, RTE of them and the
+halted state. The whole reference passes (33,800 of 33,800 records);
+size and clock are at the end of this section.
+
+### How a fault is recognised
+
+Three kinds, each kept in a flip-flop until the fault is taken:
+
+- **Data access** (`df_p`, with `df_w` for a write): `d_berr` ended an
+  access that was not an interrupt acknowledge. The data port then stays
+  closed (`pbusy`, which the stall logic reads in place of `d_req`), so
+  the port's registers (`mar`, `dout`, `d_size`, `d_we`, `d_fc`) keep
+  the faulted access until the frame is written.
+- **Instruction fetch** (`fbad`): `i_berr` came with `i_ack`. The pair
+  never becomes valid and nothing more is fetched. No exception follows
+  unless execution arrives there: a word that waits for a stream word
+  that will not come, or the dispatch of the next opcode (`istarve`). A
+  redirect clears `fbad`, which is how an unused prefetch is forgotten.
+- **Odd address** (`pc0`): a redirect keeps bit 0 of its target, and with
+  it set nothing is fetched. The PC that exception frames hold is
+  `{spc, pc0}`, so a trace or interrupt due at that boundary stacks the
+  odd address (this is what the 63 reference records wanted) and the
+  address error follows only if an instruction would be fetched there.
+
+A fault is taken where nothing else can happen, so that no micro-word is
+cut off half way:
+
+- inside an instruction (`mid_dead`): a word in its operand clock that
+  waits for the closed port, for the data of a faulted read, or for a
+  stream word behind `fbad`. Frame `$B`.
+- at a boundary (`bnd_dead`): the idle word, with no trace or interrupt
+  pending. A pending data fault stops the dispatch (`dok`), so the idle
+  word is reached. Frame `$A`.
+
+The condition is registered (`flt_r`); in the clock after, the sequencer
+goes to the flow address `UA_BERR` (10), the vector becomes 2 or 3, and
+`bfm` (below) is set.
+
+### What this means for the instruction that faulted
+
+The core does not continue an instruction in mid-flight. It has two
+simpler rules, and software sees the manual's contract through them.
+
+1. **A read fault, or a fetch fault on an extension word: the
+   instruction is abandoned and run again after RTE.** The stacked PC is
+   the instruction's address. Address registers it had already changed
+   by a small constant ((An)+, -(An), pops and pushes) are put back
+   first, from an undo log of the last two such updates (`ul0`, `ul1`:
+   register, direction, amount; cleared at every dispatch). Flags are
+   not a problem: every instruction reads all its operands before it
+   changes a flag.
+2. **A write fault is a late fault.** The core does not wait for a write
+   to end before it goes on, so when `d_berr` arrives the instruction
+   may be over and register-only instructions behind it may have run.
+   The frame holds the address, the data (data output buffer), the size
+   and the function code of the write, and **RTE runs that write again**
+   (or does not, when the handler cleared DF). The stacked PC is where
+   execution stood: the next instruction at a boundary, or the
+   instruction that was waiting for the port. That instruction is run
+   again as in rule 1; if it is the one that made the write (MOVEM,
+   MOVEP, CAS2, a five-byte bit field, exception processing), it repeats
+   its earlier writes.
+
+Exception processing that is abandoned this way leaves the SR as it
+found it (`sr_sh`: T1, T0, S, M and the mask, saved by the first SETS or
+SETI). For a trace or interrupt (`evx`) the stacked PC is the next
+instruction; the interrupt is still pending and is taken again, the
+trace is lost. For a TRAP or another instruction-caused exception the
+instruction runs again.
+
+### The frames
+
+Only the defined fields are written; the internal fields keep what the
+stack held.
+
+| offset | written | value |
+|---|---|---|
+| `+$00` | yes | SR before the exception |
+| `+$02` | yes | PC as above (an odd address for an address error) |
+| `+$06` | yes | `$A008`/`$B008` (bus error), `$A00C`/`$B00C` (address error) |
+| `+$0A` | yes | special status word, below |
+| `+$0C`, `+$0E` | no | stage images: not kept; RC and RB are always set, which says so |
+| `+$10` | yes | fault address (the port's address register; meaningful with DF = 1) |
+| `+$18` | yes | data output buffer (the port's write register; meaningful for a write) |
+| `+$2C` | no | data input buffer (long frame): for the handler to fill |
+| `+$36` | yes, long frame | `$1008` or `$100C`: version number 1 |
+
+Special status word: a data fault gives `$3100` + RM (`$80`) + RW
+(`$40`, read) + size (`$10` byte, `$20` word, `$30` three bytes, `$00`
+long) + the function code; a fetch fault gives `$B000` (FC, RC, RB); an
+address error `$3000` (RC, RB).
+
+### RTE of the frames
+
+Format `$A` or `$B`: read the special status word; long frame: read the
+version word (not 1: format error, frame intact) and the data input
+buffer; then, with `bfm` set, the fault address, the PC and the data
+output buffer; SP over the frame, the SR, and:
+
+- DF = 1 and RW = 0: the write is run again from the frame (address,
+  data, size and function code as recorded), also when RM = 1; a fault
+  on it is an ordinary new bus error.
+- DF = 0, RW = 1, RM = 0, long frame: the first instruction after the
+  RTE takes the data input buffer for its read at the fault address
+  (`sub_a`, `sub_d`; a read waits one clock for the compare while this
+  is armed). An interrupt or a trace before that instruction drops the
+  substitution, and the read then faults again.
+- Otherwise nothing: the instruction at the stacked PC runs (again).
+  RC and RB are not looked at: the stream is always fetched again.
+
+### Double fault
+
+`bfm` is set by reset, by taking a bus or address error, and by RTE from
+its first read of the frame proper; it is cleared when the next
+instruction is dispatched (the handler's first, or the one RTE returns
+to) and by RTE's rerun write. A fault taken while it is set sets
+`halted`. Halted holds the sequencer, the queue and the data port in
+their reset state (`hrst`); only `rst` ends it.
+
+### Microcode and codes
+
+34 new flow words: the entry (15) and RTE's part (19); with one word
+copied into a second pair, 968 of 1,024 words are used and 56 are free. The codes came from ones no row used:
+
+| code | was | is now |
+|---|---|---|
+| special action 22 | HALT | BF: with a read, `bfm` is set; with a write, the write uses the frame's size and function code and clears `bfm`; alone, `k` = 1 takes the status word, 2 the data input buffer, 4 the fault address, 0 halts |
+| conditions 8, 11, 12, 15 | ISZL, S, EAKRD, DIVBUSY | RFAB (format `$A`/`$B`), RRW (write to rerun), FB12 (bit 12 of the format word), FMID (the fault was inside an instruction) |
+| special source 11 | RPC | SSW |
+| immediate sources 14, 15 | free | UNDO0, UNDO1: what puts the logged register back |
+| KREG `k` = 36, 37 | free | the registers of the undo log |
+
+Rules added to section 4's list:
+
+19. (S4e) In bus fault processing (`bfm` set) a write with `dsel` = RPC
+    leaves the write register as it is: that is how the data output
+    buffer reaches the frame. It must be the first write of the entry.
+20. (S4e) The entry reads the special status word (source SSW) before
+    its first bus access: the word is made from the port's registers.
+21. (S4e) FMTVEC with `k` = 10 gives format `$A` or `$B` by itself.
+22. (S4e) A word that adds a constant of 16 or more to an address
+    register is not logged for undo; one that adds less (SIZE or K, same
+    register read and written) is. RTE's steps over a frame use 32 and
+    60 for that reason.
+23. (S4e) Every read of an instruction must be consumed by a word that
+    waits for it (`need[2]`), or the fault of that read is only seen at
+    the boundary, as a short frame.
+
+### Size and clock
+
+| | LUT4 | LUT4 cells, no wide LUTs | FF | block RAM | DSP | worst path, 4 seeds |
+|---|---|---|---|---|---|---|
+| S4d final | 4,680 | 3,686 | 1,601 | 8 | 4 | 10.64 ns |
+| fault machinery, frames, RTE | 4,857 | 3,764 | 1,641 | 8 | 4 | 10.79 ns |
+| S4e final (with SR shadow and data input buffer) | 4,874 | 3,819 | 1,717 | 8 | 4 | 10.84 ns |
+
+Seeds 1 to 4 of the final design: 10.69, 10.78, 10.84, 10.73 ns (limit
+11.75 ns; margin 0.91 ns). Limit 5,700 LUT4. Nothing was restructured:
+the fault logic starts and ends at flip-flops, the stall signal has the
+same inputs as before (`pbusy` for `d_req`), and the flow address mux
+has one more leg, driven by a flip-flop.
+
+bench c: 4.058 clocks per instruction, D0 = `$61FEF797`, unchanged.
+
+### Limits of the recovery, to be known by whoever writes a handler
+
+- Not mid-instruction continuation: an instruction that is run again
+  repeats the reads and writes it had done. That matters for devices
+  with side effects.
+- MOVEM from memory with the base register in the list, faulting after
+  that register was loaded, runs again with the wrong base.
+- CAS2 and a five-byte BFCHG whose first write succeeded and whose
+  second faulted run again on changed memory.
+- DF = 0 with RM = 1 (TAS, CAS, CAS2 completed by software): the
+  instruction is run again, not skipped. The handler must set the
+  stacked PC behind it.
+- A write fault under trace, or one taken at a boundary, loses the trace
+  exception of the instruction that wrote.
+- UNLK and other instructions that load A7 from elsewhere before a read
+  faults are not undone (running them again gives the same A7).
+- The undo log holds two updates. No instruction is known to make more
+  before its last read (the two-operand -(An) and (An)+ forms make two).
+- STOP reached with a write fault pending is run again after RTE.
+- A fault in the reset vectors' reads, or an odd reset PC, halts. This
+  follows from `bfm` but no test reaches it (the bench cannot make the
+  reset vectors fault).

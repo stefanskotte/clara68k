@@ -91,9 +91,10 @@ words.
 - `i_req` can stay high for back-to-back fetches; each fetch still takes
   at least 2 clocks.
 - The core fetches ahead by up to two long words. A fetch may touch an
-  address the program never executes. `i_berr` for such a fetch is
-  remembered with the word and only takes effect if the word is used
-  (S5).
+  address the program never executes. `i_berr` (given together with
+  `i_ack`) for such a fetch only takes effect if execution arrives at
+  one of the two words: the core then stops fetching, and a change of
+  flow before that point forgets the error.
 
 ## Timing of the data port
 
@@ -177,6 +178,42 @@ words.
 - In the stopped state (STOP) both ports are quiet. An interrupt that
   is taken, or a reset, ends it. There is no "stopped" output.
 
+## Bus error, address error and `halted` (since S4e)
+
+`docs/ARCH.md` section 15 has the design; this is what the adapter and a
+handler need to know.
+
+- `d_berr` in place of `d_ack` ends the access. A read gives no data.
+  The adapter must not have changed memory for a write it answers with
+  `d_berr`, or must accept that the write comes again: RTE repeats it.
+- After a `d_berr` the core starts no other access until it has begun
+  the bus error exception. The first accesses after it are the writes
+  of the frame on the supervisor stack.
+- **A write fault is reported late.** The core goes on while a write is
+  pending, so instructions that use only registers may have run by the
+  time the exception is taken. The frame's PC is where execution stood,
+  not the instruction that wrote; the frame's fault address, data output
+  buffer, size and function code describe the write, and RTE runs it
+  again unless the handler cleared DF.
+- A read fault is taken inside the instruction; the instruction is run
+  again from its start after RTE (address registers are put back first).
+- `i_berr` with `i_ack`: see the instruction port. The frame's special
+  status word is `$B000`.
+- An odd instruction address makes no bus cycle. The address error
+  (vector 3, frame `$A`, the odd address as the PC, status word `$3000`)
+  is taken when the first instruction would be fetched from it; a trace
+  or interrupt due at that boundary comes first and stacks the odd
+  address.
+- Frames: `$A` (32 bytes) at an instruction boundary, `$B` (92 bytes)
+  inside an instruction. Version number 1. Internal fields and the stage
+  images are not written; RC and RB are always set.
+- `d_rmw` falls when a bus error is taken.
+- `halted` rises on a double bus fault (a bus or address error during
+  the processing of a bus error, address error or reset, up to the
+  dispatch of the handler's first instruction; or while RTE loads a bus
+  fault frame). Both ports are then quiet; only `rst` ends it.
+- `d_berr` on an interrupt acknowledge is still the spurious interrupt.
+
 ## What the speed target assumes
 
 "Instruction and data reads hit in 2 clocks" (CLAUDE.md) is exactly the
@@ -187,9 +224,10 @@ access.
 ## Open points
 
 - `ipl`, `d_avec` and `d_berr` on an interrupt acknowledge work since
-  S4b. `i_berr`, `d_berr` on any other access and `halted` are in the
-  port list but the core does not act on them yet: a `d_berr` ends the
-  access like a `d_ack`, with whatever is on `d_rdata` (plan row S4e).
+  S4b; `i_berr`, `d_berr` on every other access and `halted` since S4e
+  (section "Bus error" above).
+- The reset vectors cannot be made to fault in the test bench, so that
+  path to `halted` is untested.
 - `reset_out` lasts 124 clocks (1.46 microseconds at 85.13 MHz). The
   real chip holds RESET for 512 of its clocks; the adapter can stretch
   the pulse if the Amiga side needs longer. To be settled with the

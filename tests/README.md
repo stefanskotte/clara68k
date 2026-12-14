@@ -172,12 +172,55 @@ stopped) are described at the top of `tools/oracle/musashi_prog.c`; the
 programs raise a level only while the mask blocks it, so the instruction
 boundary of every interrupt is the same on Musashi and on the core.
 
-The scope selector `tb/select.py` leaves out a few records (9 of
-`random-1` in scope `s4b`; 23 of `random-1` and 40 of `random-2` in
-scope `s4c`): a traced JMP or JSR whose index or memory indirection
-makes the target odd. The reference stacks the odd address in the trace frame; a real
-68020 takes an address error. `tests/FORMAT.md` says records never jump
-to an odd address, so these are generator leftovers, not test cases.
+The scope selector `tb/select.py` leaves a few records out of the
+scopes `s4b` to `s4d` (9 of `random-1` in scope `s4b`; 23 of `random-1`
+and 40 of `random-2` in scope `s4c`): a traced JMP or JSR whose index or
+memory indirection makes the target odd. The reference stacks the odd
+address in the trace frame. Since S4e the core does the same (the
+address error comes after the trace exception, when an instruction would
+be fetched from the odd address), the 63 records pass, and the default
+scope of `make -C tb ref` is `all`: 33,800 records.
+
+### Bus error and address error (S4e)
+
+`make -C tb directed` also runs `tests/directed/berr.s` on the core, with
+no wait states and with 0 to 3, and compares its log with
+`tests/directed/berr.exp` (165 lines). The expected log was checked
+value by value against `docs/spec/exceptions.md` 3.2, 3.3, 5.5, 6.3 and
+7.6 and the choices in `docs/ARCH.md` section 15; it is not an oracle's
+output. The program's header describes the handler's log record.
+
+| Test | Case |
+|---|---|
+| 1, 2 | Read of a long word with (An)+, and of a byte in user state: long frame, status word, fault address, An put back, the instruction runs again |
+| 3, 4 | Write of a word: run again by RTE; completed by the handler with DF cleared (RTE must not write) |
+| 5, 21 | Read-modify-write: TAS faulting on its read, CAS on its write (RM in the status word) |
+| 6, 7 | MOVEM: from memory faulting on the second long word, to memory with -(An) on the first |
+| 8, 18 | Exception-frame writes: a TRAP in user state and an interrupt, each faulting on the first write of its frame (the SR in the bus fault frame is the one before the exception) |
+| 9, 10, 11 | Instruction fetch: the opcode (short frame), an extension word (long frame), and a faulting prefetch that is never used (no exception) |
+| 12 | Address error: JMP and RTS to an odd address; a branch to an odd address that is not taken (nothing) |
+| 13 | RTE with a wrong version number: format error, frame intact, then repaired and returned through |
+| 14, 17 | A region that always faults: the handler gives the access up; the handler supplies the data input buffer and the instruction completes without a read |
+| 19 | A traced instruction with a read fault: bus error first, trace after the rerun |
+| 20 | A write fault with only register instructions behind it: the frame and PC depend on timing, the result must not |
+| 15, 16, 22 | Halted: the supervisor stack always faults; the bus error vector is odd; a bus error while RTE loads a bus fault frame |
+
+The bench's devices (`tb/tb_core.cpp`): accesses to `$08038000`-`$0803FFFF`
+end with a bus error while `$08000304` (data) or `$08000305` (fetches)
+is not zero; when the core halts and `$08000306` is set, the bench
+checks that both ports stay quiet for 100 clocks, counts the halt in
+`$08000307`, resets the core, and the program continues at its next
+phase.
+
+**Musashi and these cases.** `tools/oracle/musashi_prog.c` has the data
+device too and the same binary was run on it. As a black box Musashi
+models this much of a 68020 bus error: vector 2 is taken, and the SR and
+the PC (the faulted instruction) that it stacks; the directed target
+compares exactly those four log values of the first fault with the core.
+Its frame is not a 68020 frame (format word `$8008`, no status word) and
+its own RTE rejects it with a format error, so everything else in
+`berr.s` (frames, status word, RTE of them, the undo of An, fetch
+faults, address error, halted) is compared with the spec only.
 
 ## How Musashi was compared with the manuals
 

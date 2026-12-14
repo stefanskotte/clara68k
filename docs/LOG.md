@@ -1,5 +1,77 @@
 # Log (newest first)
 
+## 15 December 2026: S4e, bus error and address error
+
+**Goal:** last step of S4. Act on `i_berr` and `d_berr`, take the address error for an odd instruction address, write the bus fault frames `$A` and `$B` and return through them, halt on a double fault; make the 63 reference records that waited for the address error pass so that the whole reference has 0 differences; directed tests; size and timing on 4 seeds, both LUT4 figures at every measurement.
+
+**What was read**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md` (all entries), `docs/ARCH.md` (all, section 14 first), `docs/INTERFACE.md`, `tests/README.md`, `tests/FORMAT.md`, `docs/SPEC.md` decisions D-27 to D-30, `docs/spec/exceptions.md` sections 3.2, 3.3, 5.5, 5.5.1, 6.3 and 7.6, `rtl/cr68020.v`, `tools/ucode/ucode.py`, `tb/*`, `syn/run.sh`, `tools/oracle/musashi_prog.c` and its Makefile, `tests/directed/exc.s`.
+- **The manuals were not opened in this session.** Everything about the frames, the special status word, RTE and the double fault came from `docs/spec/exceptions.md`, written in S1.
+- Musashi as a black box only: the reference files, the smoke test, bench c, `exc.s`, and one new run, `berr.s` on `musashi_prog` with a data bus error device added to that runner (it calls `m68k_pulse_bus_error()`, a function named in Musashi's public header `m68k.h`, of which three comment lines around that declaration were read with `grep`). **No other Musashi source was opened**, also not to explain what it does with a bus error: that is described below from its output alone.
+- WinUAE: not used. No web search. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in the session other than the rule in `CLAUDE.md`. No other 68k HDL was looked at.
+
+**What was produced** (four commits)
+
+1. `rtl/cr68020.v`, `tools/ucode/ucode.py`: the fault machinery, the entry at flow address 10, RTE of formats `$A` and `$B` (`docs/ARCH.md` section 15 describes it). `tb/tb_core.cpp`: bus error devices and the halt-and-reset device. `tests/directed/berr.s`, `berr.exp`. Default scope of `make -C tb ref` is now `all`.
+2. The SR shadow for abandoned exception processing, the data input buffer substitution, more cases in `berr.s`.
+3. `tools/oracle/musashi_prog.c`: the data bus error device; `tb/Makefile` compares what Musashi models.
+4. Documents: `docs/ARCH.md` (section 15, summary), `docs/INTERFACE.md` (new section, open points), `docs/SPEC.md` (D-28 and D-29 as built), `tests/README.md`, `docs/PLAN.md`, this entry.
+
+**Design decisions, in short** (the reasons are in ARCH section 15)
+
+- The core does not wait for a write before it goes on, and bench c's 4.058 had to stay. So a write fault is a late fault: the frame describes the write, RTE runs it again, and the stacked PC is where execution stood. Read faults abandon the instruction, put its address registers back (a two-entry undo log) and run it again after RTE. This is restart, not the real chip's mid-instruction continuation; SPEC D-29 allowed the choice and asked for it to be documented. ARCH section 15 ends with the list of cases where restart differs from continuation.
+- The address error is taken lazily: an odd target keeps its bit 0, nothing is fetched, and the exception comes when an instruction would be fetched there. A trace or interrupt at that boundary comes first with the odd PC in its frame. That is what the 63 records expect, so they pass unchanged.
+- Faults are taken only where the sequencer is at rest (a word waiting in its operand clock, or the idle word), from a registered flag. No new term went into the stall, run or dispatch signals.
+- No microcode table had to shrink: 34 new words fit in the 91 free ones. The codes came from four conditions, one special action and one special source that no row used any more, and from the two free immediate codes.
+
+**Results**
+
+| Check | Result |
+|---|---|
+| `make -C tb ref` (scope `all`), no wait states | 33,800 of 33,800 records pass; 0 of 414 groups fail |
+| the same with 0 to 3 wait states | 33,800 of 33,800 |
+| scopes `s4a`, `s4b`, `s4c`, `s4d` | 8,909; 13,242; 22,483; 33,737: all pass |
+| `make -C tb opmap` | 131,072 runs, 0 differences |
+| `exc.s` | 292 lines equal to Musashi, both wait settings |
+| `exc2.s` | 44 lines equal to the manual-derived log, both wait settings |
+| `berr.s` | 165 lines equal to the spec-derived log, both wait settings |
+| `berr.s`, first fault, against Musashi | tag, handler SR, stacked SR, stacked PC equal |
+| smoke | D0 = `$AEE0267A`, 4.264 clocks per instruction |
+| bench c | D0 = `$61FEF797`, 29,958 clocks for 7,383 instructions: 4.058, unchanged |
+
+**Which directed cases were compared with what.** Musashi, run as a black box on `berr.s`: it takes vector 2 on the data fault and stacks the same SR and PC as the core, but its frame has format word `$8008` and no status word, and its own RTE answers that frame with a format error (the run then loops in format errors and leaves the test memory). So Musashi serves for the vector, SR and PC of a data bus error; the directed target checks those. Everything else in `berr.s` is compared with `berr.exp`, whose values were worked out from `docs/spec/exceptions.md` and ARCH section 15 and checked one by one against the core's first output: the frames and status words of read, write, read-modify-write and fetch faults, RTE with rerun and with software completion, the wrong version number, MOVEM, TRAP and interrupt frame writes, the address error, trace with a fault, and the three halts.
+
+**Size and timing** (LFE5U-25F-6, 85.13 MHz, `syn/run.sh`, seeds 1 to 4)
+
+| Measurement | LUT4 | LUT4 cells without wide LUTs | FF | worst path |
+|---|---|---|---|---|
+| S4d final (start of this session) | 4,680 | 3,686 | 1,601 | 10.64 ns |
+| after commit 1's logic | 4,857 | 3,764 | 1,641 | 10.79 ns (10.48, 10.65, 10.66, 10.79) |
+| final | 4,874 | 3,819 | 1,717 | 10.84 ns (10.69, 10.78, 10.84, 10.73) |
+
+Limits: 5,700 LUT4 and 11.75 ns. 8 block RAMs, 4 DSPs. Nothing was restructured and no seed was chosen: all four seeds meet the clock.
+
+**Things found on the way**
+
+1. Loading `ipc` with the next PC at every trace or interrupt broke the instruction-address field of the format `$2` frame (records with a trace frame failed in the first run). The next PC is now taken only when a fault is actually taken (`evx`).
+2. In the long frame the version word was pushed before the data output buffer and overwrote the port's write register: RTE then wrote `$1008` to memory. The buffer is written first now (ARCH rule 19).
+3. The frame choice flip-flop was cleared one clock after the fault was taken, so every frame was short. Seen in the first run of `berr.s`.
+4. A TRAP from user state whose frame write faulted came back in supervisor state: exception processing had already set S. Hence the SR shadow.
+5. Two mistakes in the test itself (a fault count used up by the frame the test built; an interrupt taken before the fault was armed because the mask was 0) showed up as log values that the spec did not predict, and were corrected in the test, not in the expected log.
+
+**Interface changes:** `i_berr`, `d_berr` and `halted` now act; a write fault is reported late and RTE repeats the write; `d_rmw` falls when a bus error is taken (`docs/INTERFACE.md`, new section).
+
+**Risks and what is left**
+
+- Recovery is restart. The limits are listed at the end of ARCH section 15 (MOVEM with its base in the list, CAS2 and five-byte BFCHG after a first write, DF = 0 with RM = 1, the lost trace of a late write fault). They matter only to software that repairs bus errors and continues; the Amiga's system software does not.
+- The stage images of the frame are not written and RTE ignores RC and RB (it always fetches again). A handler that completes an instruction-stream fault by writing the images has no effect; one that repairs the cause and returns works.
+- Late write faults: the adapter must either not change memory on a write it answers with `d_berr`, or tolerate the same write again.
+- Untested: a bus error or odd PC from the reset vectors (halts by construction; the bench cannot produce it); `d_berr` on the second part of an access the adapter splits (the core sees one access); faults with more than 3 wait states.
+- `berr.exp` is my reading of the spec, checked by hand, not an independent oracle's output. A second opinion on the frame contents (WinUAE's cputest, in S-final) would be worth having.
+- Timing margin is 0.91 ns (was 1.11 ns); the normal LUT4 figure remains noisy by several hundred between runs of the same logic, the no-wide figure rose by 133 cells in this session.
+- Flow ROM: 56 words free.
+
 ## 14 December 2026: S4d, the remaining 68020 instructions, and bench c on the core
 
 **Goal:** fourth step of S4. First do what `docs/ARCH.md` section 13 named (register the shift controls and the first word's source) and re-measure on 4 seeds; then implement the S4d row in increments, MULx.L first so that bench c can run on the core early, each committed when the regression passes; generate more records where the S4d instructions are covered thinly; measure bench c on the core itself; report both size figures at every measurement; end with size and timing on 4 seeds.
