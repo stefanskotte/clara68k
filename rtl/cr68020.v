@@ -143,11 +143,30 @@ module cr68020 (
     // straight from the flip-flops.
     reg  [3:0]  rv;
     reg  [31:1] spc;          // address of the stream head word (IRD)
+    reg         pc0;          // bit 0 of the PC: set by a transfer to an odd address (nothing is fetched then)
     reg  [15:0] ird;
     reg         ird_v;
     reg  [31:2] fpc;          // next long word to fetch
     reg         freq, farm, fskip, fen;   // fen: fetching is enabled (after the first redirect)
-    reg  [31:1] ipc;          // address of the opcode in execute
+    reg  [31:1] ipc;          // address of the opcode in execute (or, at a boundary, of the next one)
+    reg         ipc0;         // ... and its bit 0 (an odd address is only ever a next one)
+    reg         evx;          // trace or interrupt processing: no instruction is in execute
+    // ---- bus error and address error (docs/ARCH.md section 15)
+    reg         df_p, df_w;   // a data access ended with a bus error (df_w: a write); the port stays closed
+    reg         pbusy;        // the data port is busy or closed
+    reg         fbad;         // the fetch of the next pair ended with a bus error: nothing more is fetched
+    reg         istarve;      // at a boundary: the next opcode, or the extension word its dispatch needs, is in that pair
+    reg         flt_r;        // the fault is taken in this clock
+    reg         bfm;          // reset, bus fault processing or RTE of a bus fault frame: another fault halts
+    reg         f_data, f_ae, fmid, f_rm;   // the fault taken: data access, odd address, mid-instruction, read-modify-write
+    reg  [9:0]  ul0, ul1;     // undo log: {register, subtracted, amount} of the last two address register updates
+    reg  [6:0]  sr_sh;        // T1, T0, S, M and the mask as they were before exception processing changed them
+    reg         srsh_v;
+    reg  [5:0]  rsw;          // RTE: {write to rerun, size code, function code} of the frame's special status word
+    wire        hrst = rst | halted;
+    function [31:0] undov(input [9:0] e);        // what puts the register back
+        undov = e[4] ? {28'd0, e[3:0]} : {{28{|e[3:0]}}, 4'd0 - e[3:0]};
+    endfunction
     reg  [31:1] rpc;          // return address latched by a redirect
 
     // (written as gates: an adder here becomes a carry chain on the stall path)
@@ -218,6 +237,7 @@ module cr68020 (
         // 34, 35: the register that holds a bit field's offset / width, or the zero register when the
         // extension word holds the number itself
         rfpick = (code != RA_KREG) ? c[code * 5 +: 5] : ~kk[5] ? kk[4:0]
+               : kk[2] ? (kk[0] ? ul1[9:5] : ul0[9:5])
                : (kk[1:0] == 2'd0) ? creg : (kk[1:0] == 2'd1) ? {2'b00, ew[8:6]}
                : (kk[1:0] == 2'd2) ? (ew[11] ? {2'b00, ew[8:6]} : 5'd31) : (ew[5] ? {2'b00, ew[2:0]} : 5'd31);
     endfunction
@@ -312,6 +332,8 @@ module cr68020 (
             IMM_CC:    immval = 32'hFFFFFFFF;
             IMM_C80:   immval = 32'h00000080;
             IMM_C2000: immval = 32'h00002000;
+            IMM_UNDO0: immval = undov(ul0);
+            IMM_UNDO1: immval = undov(ul1);
             default:   immval = 32'd0;
         endcase
     endfunction
@@ -345,14 +367,18 @@ module cr68020 (
     function [31:0] xstat(input [3:0] src, input [5:0] kk);
         case (src)
             XBUS_SR:     xstat = {16'd0, sr_now};
-            XBUS_IPC:    xstat = {ipc, 1'b0};
+            XBUS_IPC:    xstat = {ipc, ipc0};
             XBUS_VECA:   xstat = {22'd0, vec, 2'b00};
-            XBUS_FMTVEC: xstat = {16'd0, kk[3:0], 2'b00, vec, 2'b00};
+            // (k = 10: a bus fault frame, $A at a boundary and $B inside an instruction)
+            XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, fmid} : kk[3:0], 2'b00, vec, 2'b00};
             XBUS_BCD:    xstat = {24'd0, bcd_res};
             XBUS_CTL:    xstat = (ew[1:0] == 2'd0) ? {29'd0, sfc} : (ew[1:0] == 2'd1) ? {29'd0, dfc}
                                  : {30'd0, cacr};
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
-            XBUS_RPC:    xstat = {rpc, 1'b0};
+            // special status word: a data fault with the port's own registers, which nothing has
+            // changed since; else a fetch fault (FC) or an odd address; RC and RB are always set
+            XBUS_SSW:    xstat = f_data ? {16'd0, 4'b0011, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
+                                        : {16'd0, ~f_ae, 1'b0, 2'b11, 12'd0};
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
             // rearrangements of the last result (PACK, UNPK), and the bit-field values: offset or
             // width when the extension word holds it (else 0), the field mask, the BFFFO count
@@ -419,7 +445,7 @@ module cr68020 (
     always @* begin
         case (u_asel)
             ASEL_RFA: opa_s = rfa_q;
-            ASEL_SPC: opa_s = amisc_r ? sh_res : {spc, 1'b0};    // (with a MISC B operand: the shift result)
+            ASEL_SPC: opa_s = amisc_r ? sh_res : {spc, pc0};    // (with a MISC B operand: the shift result)
             ASEL_MAR: opa_s = mar;
             default:  opa_s = din;
         endcase
@@ -541,7 +567,7 @@ module cr68020 (
     reg         dok;              // the opcode in IRD can be dispatched: its early decode is there,
                                   // and so is the extension word an indexed mode needs
     wire stall    = av & ~ex & ~kill & ( (need[0] & ~ird_v) | (need[1] & ~rv[1]) | (need[2] & ~din_v)
-                         | (need[3] & d_req) | (need[4] & mul_busy) | (need[5] & dv_busy) );
+                         | (need[3] & pbusy) | (need[4] & mul_busy) | (need[5] & dv_busy) );
     wire opgo = av & ~ex & ~idle & ~stall;   // the operand clock completes
     wire sgo  = opgo & ~kill;                // ... and the word is not dropped
     wire act  = av & (ex | idle);            // the ALU clock (it always completes)
@@ -577,6 +603,10 @@ module cr68020 (
     wire       w_last = u_last & ~w1_alt;
     wire       end_i  = act & fin_q;                 // the instruction ends in this clock
     wire       evt_take = end_i & (tp | irq_p);
+    wire       st_op   = av & ~ex & ~idle & ~kill;        // a word in its operand clock
+    wire       s_miss  = fbad & ~d_req & (((need[0] | need[1]) & ~ird_v & ~rv[0]) | (need[1] & ird_v & ~rv[1]));
+    wire       mid_dead = st_op & ((need[3] & df_p) | (need[2] & df_p & ~df_w) | s_miss);
+    wire       bnd_dead = av & idle & ~tp & ~irq_p & (df_p | (~stopped & ~d_req & (istarve | pc0)));
 
     // mode class of an EA field
     function [3:0] mclass(input [5:0] ea);
@@ -785,11 +815,11 @@ module cr68020 (
             COND_V:       cond_t = cc_v;
             COND_MMEMPTY: cond_t = (mm_mask == 16'd0);
             COND_EAREG:   cond_t = (mc <= 4'd1);
-            COND_ISZL:    cond_t = (isz == 2'd2);
+            COND_RFAB:    cond_t = (din[15:13] == 3'b101);   // RTE: format $A or $B
             COND_EW8:     cond_t = ew[8];
             COND_ROX:     cond_t = (ir[4:3] == 2'd2);
-            COND_S:       cond_t = sr_s;
-            COND_EAKRD:   cond_t = (eakr == EAK_RD) | (eakr == EAK_RMW);
+            COND_RRW:     cond_t = rsw[5];                   // RTE: the frame's write is to be rerun
+            COND_FB12:    cond_t = din[12];
             COND_EAIMM:   cond_t = (mc == 4'd11);
             COND_EACPLX:  cond_t = (mc == 4'd6) | (mc == 4'd10);
             COND_HC:      cond_t = hc;
@@ -811,7 +841,7 @@ module cr68020 (
             COND_EW15:    cond_t = ew[15];
             // CAS2: the two compare registers are the same one (ew: second extension word, iw: first)
             COND_DCSAME:  cond_t = (ew[2:0] == iw[2:0]);
-            default:      cond_t = dv_busy;
+            default:      cond_t = fmid;                     // (COND_FMID)
         endcase
     end
     // (a forced flow address, exception or trace or interrupt, is taken as it is)
@@ -841,7 +871,8 @@ module cr68020 (
     reg        eargo;         // a first word that is followed by the EA routine
     reg  [9:0] eaddr;         // ... and the routine's entry
     wire [9:0] ua_c = (u_next & ~{10{dabs}}) | dterm;
-    wire [9:0] ua_n = rst ? UA_RESET[9:0]
+    wire [9:0] ua_n = hrst ? UA_RESET[9:0]
+                    : flt_r ? UA_BERR[9:0]
                     : (ph != 2'd0) ? ua_r
                     : w1_exc ? UA_EXC[9:0]
                     : evt_take ? (tp ? UA_TRACE[9:0] : UA_INT[9:0])
@@ -882,15 +913,16 @@ module cr68020 (
 
     always @(posedge clk) begin
         dbg_insn <= 1'b0;
-        if (rst) begin
+        if (hrst) begin
             uw <= 72'd0; ph <= 2'd2; av <= 1'b0; ex <= 1'b0; idle <= 1'b0; first <= 1'b0; auto2 <= 1'b0;
             ua_r <= UA_RESET[9:0]; earr <= 1'b0; ir <= 16'd0;
             w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
             kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0;
             tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; ilv <= 3'd0; exf <= 1'b0;
             eakr <= 3'd0; isz <= 2'd2; xbase <= 10'd0; dterm <= 10'd0; dabs <= 1'b0; eargo <= 1'b0;
+            flt_r <= 1'b0; fmid <= 1'b0; f_data <= 1'b0; f_ae <= 1'b0;
         end else begin
-            if (ph == 2'd0) ua_r <= ua_n;
+            if (ph == 2'd0 || flt_r) ua_r <= ua_n;
             if (ph == 2'd2) begin xq <= sel ? x1 : x0; ph <= 2'd1; end
             if (opgo) begin
                 ex <= 1'b1;
@@ -990,6 +1022,18 @@ module cr68020 (
                     default: ;
                 endcase
             end
+            // A fault is taken where nothing else can happen: a word that waits for
+            // the closed port, for the data of a faulted read or for a stream word
+            // that could not be fetched (inside an instruction: frame $B), or the
+            // idle word (at a boundary: frame $A).
+            flt_r <= ~flt_r & (mid_dead | bnd_dead);
+            if (~flt_r & (mid_dead | bnd_dead)) fmid <= mid_dead;
+            if (flt_r) begin
+                av <= 1'b0; ph <= 2'd2; frc <= 1'b1; first <= 1'b0; earr <= 1'b0; auto2 <= 1'b0; idle <= 1'b0;
+                ex <= 1'b0; exf <= 1'b1; tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; eargo <= 1'b0;
+                w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; kill_r <= 1'b0; fin_q <= 1'b0; rdq <= 1'b0;
+                f_data <= df_p; f_ae <= ~df_p & pc0;
+            end
         end
     end
     always @(posedge clk) begin
@@ -1019,6 +1063,7 @@ module cr68020 (
     wire [15:0] lw = (take == 2'd2) ? qw1 : qw0;     // candidates first; 'take' is late
     wire        lv = (take == 2'd2) ? qv1 : qv0;
     wire        facc = freq & farm & i_ack;
+    wire        fok  = facc & ~i_berr;         // (a pair with a bus error never becomes valid)
     wire [1:0]  fslot = {fpc[2], 1'b0};
     // The next valid bits are prepared for each possible 'take' (which is
     // late) and chosen by it: the slot that goes into IRD and a skipped slot
@@ -1031,7 +1076,7 @@ module cr68020 (
         reg [3:0] x;
         begin
             x = rotr(v, t);
-            if (facc) begin x[e] = ~fskip; x[e + 2'd1] = 1'b1; end
+            if (fok) begin x[e] = ~fskip; x[e + 2'd1] = 1'b1; end
             rvnext = x;
         end
     endfunction
@@ -1039,34 +1084,39 @@ module cr68020 (
     wire [3:0] rv_t0 = rvnext(rv & {3'b111, ird_v}, 2'd0, frel);
     wire [3:0] rv_t1 = rvnext(rv & 4'b1101, 2'd1, frel - 2'd1);
     wire [3:0] rv_t2 = rvnext(rv & 4'b1001, 2'd2, frel - 2'd2);
-    wire [1:0] nrel = {fpc[2] ^ facc, 1'b0} - spc[2:1];   // pair the next fetch would fill
+    wire [1:0] nrel = {fpc[2] ^ fok, 1'b0} - spc[2:1];   // pair the next fetch would fill
     always @(posedge clk) begin
-        if (rst) begin
+        if (hrst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 52'd0;
-            dok <= 1'b0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 52'd0; pc0 <= 1'b0;
+            dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; ipc0 <= 1'b0; evx <= 1'b0;
         end else if (redir) begin
             rpc <= spc;             // the stream words were taken in the operand clock
-            spc <= r0[31:1]; fpc <= r0[31:2]; fskip <= r0[1];
-            rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b1; farm <= 1'b0; fen <= 1'b1;
-            dok <= 1'b0;
+            spc <= r0[31:1]; fpc <= r0[31:2]; fskip <= r0[1]; pc0 <= r0[0];
+            rv <= 4'd0; ird_v <= 1'b0; freq <= ~r0[0]; farm <= 1'b0; fen <= ~r0[0];
+            dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0;
         end else begin
-            if (facc) begin
+            if (facc & i_berr) fbad <= 1'b1;
+            if (fok) begin
                 if (!fpc[2]) begin q0 <= i_rdata[31:16]; q1 <= i_rdata[15:0]; end
                 else         begin q2 <= i_rdata[31:16]; q3 <= i_rdata[15:0]; end
                 fpc <= fpc + 30'd1; fskip <= 1'b0;
             end
             // (the valid bits of that pair can only be cleared in this clock, so the
             // registered bits are a safe, slightly late, view)
-            freq <= fen & ~rv[nrel] & ~rv[nrel + 2'd1];
+            freq <= fen & ~fbad & ~(facc & i_berr) & ~rv[nrel] & ~rv[nrel + 2'd1];
             farm <= freq & ~facc;
             rv <= (take == 2'd2) ? rv_t2 : (take == 2'd1) ? rv_t1 : rv_t0;
             if (ird_load) begin ird <= lw; ird_v <= lv; end
             // the early decode of the word in IRD is ready one clock after the word
             pd <= pd_n; pvc <= pre_vclass(ird[15:6]);
-            dok <= ird_v & ~ird_load & ~(pd_n[12] & ~rv[1]);
+            dok <= ird_v & ~ird_load & ~(pd_n[12] & ~rv[1]) & ~df_p & ~(dacc & dfault);
+            istarve <= fbad & ((~ird_v & ~rv[0]) | (ird_v & ~ird_load & pd_n[12] & ~rv[1]));
             spc <= (take == 2'd2) ? spc_p2 : (take == 2'd1) ? spc_p1 : spc;
-            if (disp_now) ipc <= spc;
+            // (an exception between instructions, and a fault at a boundary, belong to the next one;
+            // a stopped processor stays with its STOP)
+            if (disp_now | (flt_r & ((~fmid & ~stopped) | evx))) begin ipc <= spc; ipc0 <= pc0; end
+            if (disp_now) evx <= 1'b0; else if (evt_take) evx <= 1'b1;
         end
     end
 
@@ -1079,6 +1129,14 @@ module cr68020 (
         if (run & u_we)        begin rfa_l[wa_i] <= r0[7:0];   rfb_l[wa_i] <= r0[7:0];   end
     end
 
+    // Undo log: an address register changed by a small constant (the (An)+ and -(An) steps, pops)
+    // is put back when the instruction is abandoned for a fault and run again after RTE.
+    wire ulog = run & u_we & (u_bsel == BSEL_IMM) & ((u_src == IMM_SIZE) | (u_src == IMM_K)) & (u_asel == ASEL_RFA)
+              & ~u_fn[2] & (ra_i == wa_i) & (wa_i[4:3] != 2'b00) & (wa_i[4:2] != 3'b101) & (opb[5:4] == 2'b00);
+    always @(posedge clk) begin
+        if (hrst | ld_disp | evt_take | (flt_r & ~fmid)) begin ul0 <= 10'd0; ul1 <= 10'd0; end
+        else if (ulog) begin ul1 <= ul0; ul0 <= {wa_i, u_binv, opb[3:0]}; end
+    end
     wire fl_nz = (u_fl == FL_LOGIC) | (u_fl == FL_ADD) | (u_fl == FL_SUB) | (u_fl == FL_CMP)
                | (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_LOGICD) | (u_fl == FL_SHIFT)
                | (u_fl == FL_MUL) | (u_fl == FL_BCD) | (u_fl == FL_ROX) | (u_fl == FL_ZS);
@@ -1089,11 +1147,18 @@ module cr68020 (
             sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_s <= 1'b1; sr_m <= 1'b0; sr_i <= 3'd7;
             cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
             zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_zonly <= 1'b0; zn_sz <= 2'd2;
-            vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0;
+            vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0; srsh_v <= 1'b0;
         end else begin
+            // exception processing that is abandoned for a bus error leaves the SR as it found it
+            if (ld_disp | flt_r) srsh_v <= 1'b0;
+            else if (run & ((u_sp == SP_SETS) | (u_sp == SP_SETI)) & ~srsh_v) begin
+                srsh_v <= 1'b1; sr_sh <= {sr_t1, sr_t0, sr_s, sr_m, sr_i};
+            end
+            if (flt_r & srsh_v & (fmid | evx)) {sr_t1, sr_t0, sr_s, sr_m, sr_i} <= sr_sh;
             if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
             zn_pend <= 1'b0;
             if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
+            if (flt_r) vec <= (~df_p & pc0) ? 8'd3 : 8'd2;
             if (run) begin
                 r <= res;
                 if (fl_nz) begin
@@ -1163,8 +1228,10 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             ew <= 16'd0; iw <= 16'd0; xs <= 32'd0; mm_mask <= 16'd0; reset_out <= 1'b0; halted <= 1'b0;
-            rst_cnt <= 8'd0;
+            rst_cnt <= 8'd0; bfm <= 1'b1; rsw <= 6'd0;
         end else begin
+            if (ld_disp) bfm <= 1'b0;                 // the handler's first instruction has begun
+            if (flt_r) begin bfm <= 1'b1; if (bfm) halted <= 1'b1; end     // a double bus fault
             if (rst_cnt != 8'd0) rst_cnt <= rst_cnt - 8'd1;
             reset_out <= (rst_cnt != 8'd0);
             if (sgo) begin                  // these use the stream head, which moves on at this edge
@@ -1185,7 +1252,12 @@ module cr68020 (
             if (run) begin
                 case (u_sp)
                     SP_RESET:  rst_cnt <= 8'd124;
-                    SP_HALT:   halted <= 1'b1;
+                    // BF: with a read, the loading of a bus fault frame begins; with a write, it is the
+                    // frame's write, run again; alone: k = 1 takes the frame's special status word
+                    SP_BF:     if (u_bus == BUS_READ) bfm <= 1'b1;
+                               else if (u_bus == BUS_WRITE) bfm <= 1'b0;
+                               else if (u_k[0]) rsw <= {din[8] & ~din[6], din[5:4], din[2:0]};
+                               else halted <= 1'b1;
                     default: ;
                 endcase
             end
@@ -1203,10 +1275,13 @@ module cr68020 (
     wire bus_go = run & (u_bus != BUS_NONE);
     wire is_tas = (ir[15:6] == 10'b0100_1010_11);
     wire dacc = d_req & d_arm & (d_ack | d_berr);
+    wire dfault = d_berr & (d_fc != 3'd7);      // (on an interrupt acknowledge it means: spurious)
+    wire bf_wr = (u_sp == SP_BF) & (u_bus == BUS_WRITE);
     assign d_addr = mar;
     assign d_wdata = dout;
     always @(posedge clk) begin
-        if (rst) begin
+        if (hrst) begin
+            df_p <= 1'b0; df_w <= 1'b0; pbusy <= 1'b0; f_rm <= 1'b0;
             d_req <= 1'b0; d_arm <= 1'b0; d_we <= 1'b0; d_size <= 2'd2; d_fc <= 3'd5; d_rmw <= 1'b0;
             din_v <= 1'b0; mar <= 32'd0; dout <= 32'd0; din <= 32'd0; rmw_fin <= 1'b0;
         end else begin
@@ -1220,7 +1295,9 @@ module cr68020 (
             if (dacc) begin
                 d_req <= 1'b0;
                 avec_r <= d_avec; iberr_r <= d_berr;
-                if (!d_we) begin
+                if (dfault) begin df_p <= 1'b1; df_w <= d_we; f_rm <= d_rmw; end
+                else pbusy <= 1'b0;
+                if (!d_we & !dfault) begin
                     din <= d_size[1] ? d_rdata                  // (three bytes: the top byte is not used)
                          : (d_size == 2'd1) ? {{16{d_rdata[15]}}, d_rdata[15:0]}
                          : {{24{d_rdata[7]}}, d_rdata[7:0]};
@@ -1231,12 +1308,14 @@ module cr68020 (
                 if (u_mar == MAR_ALU) mar <= r0;
                 if (u_mar == MAR_A)   mar <= opa;
             end
+            if (flt_r) begin df_p <= 1'b0; pbusy <= 1'b0; d_rmw <= 1'b0; rmw_fin <= 1'b0; end
             if (bus_go) begin
-                d_req <= 1'b1; d_arm <= 1'b0;
+                d_req <= 1'b1; d_arm <= 1'b0; pbusy <= 1'b1;
                 d_we <= (u_bus == BUS_WRITE);
-                d_size <= szr;
+                d_size <= bf_wr ? {~(rsw[4] ^ rsw[3]), rsw[4]} : szr;
                 // a read of an instruction with a PC-relative operand is that operand
                 d_fc <= (u_sp == SP_FCCPU) ? 3'd7
+                      : bf_wr ? rsw[2:0]
                       : (u_sp == SP_FCALT) ? ((u_bus == BUS_WRITE) ? dfc : sfc)     // MOVES
                       : (u_sp == SP_FCDATA) ? {sr_s, 2'b01}
                       : {sr_s, ((u_sp == SP_FCPROG) | ((u_bus == BUS_READ) & ~exf & (mc == 4'd9 || mc == 4'd10)))
@@ -1249,7 +1328,7 @@ module cr68020 (
                         DSEL_RES: dout <= r0;
                         DSEL_RFB: dout <= rfb_q;
                         DSEL_DIN: dout <= din;
-                        default:  dout <= {rpc, 1'b0};
+                        default:  if (!bfm) dout <= {rpc, 1'b0};   // (in bus fault processing: the data output buffer as it is)
                     endcase
                 end
             end
@@ -1297,7 +1376,7 @@ module cr68020 (
     assign bitn = (mc == 4'd0) ? opb[4:0] : {2'b00, opb[2:0]};
     always @(posedge clk) if (run & ~(imm_use & (u_src == IMM_ONEHOT))) onehot <= 32'd1 << bitn;
 
-    wire _unused = &{1'b0, i_berr, u_last, mul_p, 1'b0};
+    wire _unused = &{1'b0, u_last, mul_p, 1'b0};
 endmodule
 
 // ----------------------------------------------------------------------

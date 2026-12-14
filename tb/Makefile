@@ -1,7 +1,7 @@
 # Verilator test bench for the core.
 #   make            build ../build/tb/tb_core
 #   make smoke      assemble tests/smoke/smoke.s, run it on the core and on Musashi, compare D0
-#   make ref        run the reference records of the current step (SCOPE=s4d; s4a, s4b and s4c are subsets) against the core
+#   make ref        run the reference records of the current step (SCOPE=all: the whole reference; s4a to s4d are subsets) against the core
 #   make ref WAITS=3   the same with random wait states on both ports
 ROOT := $(abspath ..)
 B    := $(ROOT)/build/tb
@@ -9,7 +9,7 @@ S    := $(ROOT)/build/smoke
 export PATH := $(ROOT)/.venv/bin:/opt/homebrew/bin:$(PATH)
 
 .PHONY: all smoke ref gen opmap directed
-SCOPE ?= s4d
+SCOPE ?= all
 WAITS ?= 0
 REFS  ?= $(wildcard $(ROOT)/tests/ref/random-*.t68.gz)
 VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020
@@ -62,7 +62,10 @@ $(D)/%.bin: $(ROOT)/tests/directed/%.s
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
 	m68k-elf-objcopy -O binary $(D)/$*.elf $@
 
-directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin
+directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin
+	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 0 | grep -v '^#' > $(D)/berr.core
+	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 3 | grep -v '^#' > $(D)/berr.core3
+	diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core && diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core3 && echo "directed berr: equal to the spec-derived log ($$(wc -l < $(D)/berr.core) lines), with and without wait states"
 	$(MAKE) -C $(ROOT)/tools/oracle ../../build/oracle/musashi_prog
 	$(ROOT)/build/oracle/musashi_prog $(D)/exc.bin > $(D)/exc.musashi
 	cd $(ROOT) && $(B)/tb_core $(D)/exc.bin -x 0 | grep -v '^#' > $(D)/exc.core

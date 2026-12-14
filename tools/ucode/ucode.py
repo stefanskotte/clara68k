@@ -38,9 +38,9 @@ CODES = {
     'asel': dict(RFA=0, SPC=1, MAR=2, DIN=3),
     'bsel': dict(RFB=0, RFB_S16=1, IMM=2, XBUS=3, DIN=4, XS=5, RFB_S8=6, ZERO=7),
     'imm': dict(Q16S=0, Q32=1, IR8S=2, Q8S=3, QUICK=4, SIZE=5, K=6, ONEHOT=7, BRD=8, Q16Z=9, ZERO=10,
-                CC=11, C80=12, C2000=13),
+                CC=11, C80=12, C2000=13, UNDO0=14, UNDO1=15),
     'xbus': dict(PLO=0, PHI=1, SHRES=2, DQ=3, DREM=4, SR=5, IPC=6, VECA=7, FMTVEC=8,
-                 BCD=9, CTL=10, RPC=11, MMASK=12, CCR=13, IACK=14, MISC=15),
+                 BCD=9, CTL=10, SSW=11, MMASK=12, CCR=13, IACK=14, MISC=15),
     'cin': dict(ZERO=0, ONE=1, X=2, NX=3),
     'fn': dict(SUM=0, AND=4, OR=5, XOR=6, PASSB=7),
     'sz': dict(B=0, W=1, L=2, ISZ=3),
@@ -52,14 +52,14 @@ CODES = {
     'cons': dict(C0=0, C1=1, C2=2, BRD=3),
     'sp': dict(NONE=0, REDIR=1, REDIR_CC=2, EWLD=3, XSLD=4, MULU=5, MULS=6, SHIFT=7,
                DIVHI=8, DIVGO=9, MMLD=10, MMNEXT=11, SRW=12, SETS=13, VECK=14, VECTRAP=15,
-               FCPROG=16, FCCPU=17, STOP=18, RESET=19, SETI=20, CTLW=21, HALT=22, FCALT=23,
+               FCPROG=16, FCCPU=17, STOP=18, RESET=19, SETI=20, CTLW=21, BF=22, FCALT=23,
                ROX=24, ROLK=25, LSLK=26, LSRK=27, XSEW=28, CLRM=29, EWRST=30, FCDATA=31),
     # EWB: base suppress and base displacement size of the latched full-format extension word (8 ways);
     # EWI: its index suppress and index/indirect selection (16 ways)
     # OPX: opcode bits 10-8 (8 ways); in the DIVx.L row: bits 11-10 of the extension word, times 2 (4 pairs)
     'disp': dict(NONE=0, EAS=1, EA4=2, EWB=3, EWI=4, OPX=5, XB=6, IR50=7),
-    'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
-                 ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
+    'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, RFAB=8, EW8=9,
+                 ROX=10, RRW=11, FB12=12, EAIMM=13, EACPLX=14, FMID=15,
                  HC=16, BF5=17, MC3=18, EAMEM=19,
                  GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28, EW10=29, EW15=30, DCSAME=31),
     'eak': dict(NONE=0, RD=1, AD=2, RMW=3, WR=4),
@@ -78,6 +78,7 @@ KREG = dict(USP=28, ISP=16, MSP=17, VBR=18, CAAR=19, T0=20, T1=21, T2=22, T3=23,
 KREG_CREG = 32      # k value: the control register named by the latched extension word (MOVEC)
 KREG_BFO, KREG_BFW = 34, 35   # k values: the offset / width register of a bit field, or the zero register when
                               # the extension word holds the number itself (as a MISC source the same k gives that number)
+KREG_UNDO = 36      # k values 36, 37: the registers of the undo log (bus fault processing)
 KREG_DU = 33        # k value: the data register in bits 8-6 of the latched extension word (CAS, CAS2: Du)
 NOTRACE = 32        # added to the k of a VECK: the instruction did not execute, so no trace exception follows
 
@@ -88,7 +89,7 @@ PRIV_WORDS = sorted(set([0x007C, 0x027C, 0x0A7C, 0x4E70, 0x4E72, 0x4E73, 0x4E7A,
                         + list(range(0x0E00, 0x0EC0)) + list(range(0x4E60, 0x4E70))))
 
 # fixed flow addresses
-RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY = 2, 4, 6, 8
+RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY = 2, 4, 6, 8, 10
 EAR_BASE, IR50_BASE = 16, 64                     # EAR: 48 words (no read, read, update only)
 # the full-format trees' first tables (8 words each), entered straight from a first word
 FTN_BASE, FTR_BASE, FREE_BASE = 128, 136, 144
@@ -294,6 +295,30 @@ def build():
     w('e_vr', ra='KREG', k=KREG['VBR'], bsel='XBUS', src='VECA', fn='SUM', mar='ALU', bus='READ',
       sz='L', next='e_go')
     w('e_go', bsel='DIN', fn='PASSB', sz='L', sp='REDIR', last=1)
+    # ---- bus error and address error (docs/ARCH.md section 15).  The hardware has set the vector
+    # and what the special status word shows.  The address registers the abandoned instruction
+    # changed are put back; then the frame, $A or $B, of which only the defined fields are written:
+    # version word (+$36, long frame), data output buffer (+$18), fault address (+$10), special
+    # status word (+$0A), then format word, PC and SR as in a format $0 frame.
+    UNDO = lambda i: dict(ra='KREG', wa='KREG', k=KREG_UNDO + i, we=1, bsel='IMM', src='UNDO%d' % i, fn='SUM', sz='L')
+    PUSHK = lambda k, sz, **f: dict(ra='SP', bsel='IMM', src='K', k=k, binv=1, cin='ONE', mar='ALU', wa='SP', we=1,
+                                    bus='WRITE', sz=sz, **f)
+    w('bf0', at=BERR_ENTRY, next='bf1', **UNDO(0))
+    w('bf1', next='bf2', **UNDO(1))
+    w('bf2', asel='MAR', bsel='ZERO', fn='SUM', wa='T2', we=1, sz='L', next='bf3')
+    w('bf3', bsel='XBUS', src='SSW', fn='PASSB', wa='T1', we=1, sz='L', next='bf4')
+    w('bf4', bsel='XBUS', src='SR', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', sp='SETS', next='bf5')
+    w('bf5', bsel='XBUS', src='FMTVEC', k=1, fn='PASSB', wa='T0', we=1, sz='L', cond='FMID', next=('bf_a', 'bf_b'))
+    # (the data output buffer is written first: it is still in the port's register)
+    w('bf_b', ra='SP', bsel='IMM', src='K', k=38, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L', next='bf_b1')
+    w('bf_b1', next='bf_b2', **PUSHK(30, 'L', dsel='RPC'))
+    w('bf_b2', ra='SP', bsel='IMM', src='K', k=30, fn='SUM', mar='ALU', rb='T0', dsel='RFB', bus='WRITE', sz='W', next='bf_c')
+    w('bf_a', next='bf_c', **PUSHK(8, 'L', dsel='RPC'))
+    w('bf_c', next='bf_d', **PUSHK(8, 'L', rb='T2', dsel='RFB'))
+    w('bf_d', next='bf_e', **PUSHK(6, 'W', rb='T1', dsel='RFB'))
+    w('bf_e', ra='SP', bsel='IMM', src='K', k=2, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L', next='bf_f')
+    w('bf_f', next='bf_g', **T1X('FMTVEC', 10))
+    w('bf_g', rb='KREG', k=KREG['T3'], bsel='RFB', fn='PASSB', wa='T0', we=1, sz='L', next='e0b')
     # trace: vector 9, format $2
     w('trc0', at=TRACE_ENTRY, sp='VECK', k=9 + NOTRACE, next='exc2')
     # interrupt: acknowledge cycle (CPU space, the level in the address), then
@@ -495,7 +520,29 @@ def build():
     w('rte_f0', ra='SP', bsel='IMM', src='K', k=8, fn='SUM', wa='SP', we=1, sz='L', next='rte_sr')
     w('rte_f2', ra='SP', bsel='IMM', src='K', k=12, fn='SUM', wa='SP', we=1, sz='L', next='rte_sr')
     w('rte_sr', rb='T0', bsel='RFB', fn='PASSB', sz='W', sp='SRW', next='to_pc')
-    w('rte_x', cond='RF1', next=('rte_bad', 'rte_t'))
+    w('rte_x', cond='RF1', next=('rte_y', 'rte_t'))
+    # formats $A and $B (docs/ARCH.md section 15): T2 := the frame's address; the special status
+    # word; long frame: the version word, then SP over the 60 bytes more.  From the first read
+    # with BF a bus error halts.  Fault address to T1, PC to T3, the data output buffer stays in DIN;
+    # SP over the 32 bytes, the SR, the frame's write again if the handler left it to be rerun.
+    RDK = lambda r, k, sz, **f: dict(ra=r, bsel='IMM', src='K', k=k, fn='SUM', mar='ALU', bus='READ', sz=sz, **f)
+    w('rte_y', ra='SP', bsel='ZERO', fn='SUM', wa='T2', we=1, sz='L', cond='RFAB', next=('rte_bad', 'rab0'))
+    w('rab0', cond='FB12', next=('rab_a', 'rab_b'), **RDK('SP', 10, 'W'))
+    w('rab_a', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_c')
+    w('rab_b', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_b2')
+    w('rab_b2', next='rab_b3', **RDK('SP', 54, 'W'))
+    w('rab_b3', bsel='DIN', fn='PASSB', sz='W', cond='RF1', next=('rte_bad', 'rab_b4'))
+    w('rab_b4', ra='SP', bsel='IMM', src='K', k=60, fn='SUM', wa='SP', we=1, sz='L', next='rab_c')
+    w('rab_c', next='rab_c1', **RDK('T2', 16, 'L', sp='BF'))
+    w('rab_c1', bsel='DIN', fn='PASSB', wa='T1', we=1, sz='L', next='rab_c2')
+    w('rab_c2', next='rab_c3', **RDK('T2', 2, 'L'))
+    w('rab_c3', bsel='DIN', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', next='rab_c4')
+    w('rab_c4', next='rab_c5', **RDK('T2', 24, 'L'))
+    w('rab_c5', ra='SP', bsel='IMM', src='K', k=32, fn='SUM', wa='SP', we=1, sz='L', next='rab_c6')
+    w('rab_c6', rb='T0', bsel='RFB', fn='PASSB', sz='W', sp='SRW', next='rab_c7')
+    w('rab_c7', bsel='DIN', fn='PASSB', sz='L', cond='RRW', next=('rab_c9', 'rab_c8'))
+    w('rab_c8', ra='T1', mar='A', dsel='DIN', bus='WRITE', sz='L', sp='BF', next='rab_c9')
+    w('rab_c9', rb='KREG', k=KREG['T3'], bsel='RFB', fn='PASSB', sz='L', sp='REDIR', last=1)
     w('rte_t', ra='SP', bsel='IMM', src='K', k=8, fn='SUM', wa='SP', we=1, sz='L', next='rte_t2')   # throwaway frame
     w('rte_t2', rb='T0', bsel='RFB', fn='PASSB', sz='W', sp='SRW', next='rte_t3')
     w('rte_t3', next='rte0')
@@ -1216,8 +1263,8 @@ def write(outdir):
                 f.write('localparam %s_%s = %d;\n' % (tab.upper(), name, v))
         for name, v in KREG.items():
             f.write('localparam KREG_%s = %d;\n' % (name, v))
-        f.write('localparam UA_RESET = %d; localparam UA_EXC = %d; localparam UA_INT = %d; localparam UA_TRACE = %d;\n'
-                % (RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY))
+        f.write('localparam UA_RESET = %d; localparam UA_EXC = %d; localparam UA_INT = %d; localparam UA_TRACE = %d; localparam UA_BERR = %d;\n'
+                % (RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY))
         f.write('localparam UA_EAR = %d; localparam UA_FTN = %d; localparam UA_FTR = %d;\n'
                 % (EAR_BASE, FTN_BASE, FTR_BASE))
     with open(os.path.join(outdir, 'predecode.vh'), 'w') as f:

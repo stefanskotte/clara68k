@@ -6,6 +6,11 @@
 // The test devices are those of tools/oracle/musashi_prog.c (described there):
 // $08000300 interrupt level, $08000301 acknowledge mode, $08000302 vector
 // number, $08000303 level to raise once the processor has stopped.
+// Bus error devices (S4e): accesses to the region $08038000-$0803FFFF end with a bus error
+// while $08000304 (data accesses) or $08000305 (instruction fetches) is not zero; 255 means
+// always, any other number counts down with each fault.  When the core halts and $08000306
+// is not zero, the bench checks that both ports stay quiet, counts the halt in $08000307,
+// clears $08000304-6 and resets the core, which runs the program again from the start.
 // run() is called `passes` times (default 1); the last pass is timed.
 #include "Vcr68020.h"
 #include "verilated.h"
@@ -21,6 +26,14 @@ static const uint32_t DEV = 0x08000300u, LOGA = 0x08020000u;
 static uint8_t mem[SIZE];
 static uint8_t low[8];
 static bool bad_access = false;
+static const uint32_t FR_LO = 0x08038000u, FR_HI = 0x08040000u;
+static bool fault_hit(int dev, uint32_t a, int n) {
+    if (a + n <= FR_LO || a >= FR_HI) return false;
+    uint8_t &c = mem[0x300 + dev];
+    if (!c) return false;
+    if (c != 255) c--;
+    return true;
+}
 
 static uint8_t rd8(uint32_t a) {
     if (a < 8) return low[a];
@@ -62,20 +75,32 @@ int main(int argc, char **argv) {
     bool p_ireq = false; uint32_t p_iaddr = 0; bool p_dpend = false;
     uint64_t cyc = 0, t_start = 0, n_insn = 0, last_insn_cyc = 0;
     uint32_t last_pc = 0, result = 0;
+    int halt_clocks = 0; uint64_t rst_end = 0;
     int reports = 0; bool timing = false;
     std::map<uint16_t, std::pair<uint64_t, uint64_t>> hist;   // opcode -> (count, clocks)
     top->rst = 1; top->ipl = 0;
     for (; cyc < 20000000 && !bad_access; cyc++) {
         if (cyc == 4) top->rst = 0;
+        if (top->halted && !top->rst) {
+            if (top->i_req || top->d_req) { printf("FAIL: bus activity while halted\n"); return 1; }
+            if (++halt_clocks == 100) {
+                if (!prog || !mem[0x306]) { printf("FAIL: halted (cycle %llu)\n", (unsigned long long)cyc); return 1; }
+                mem[0x307]++; mem[0x304] = mem[0x305] = mem[0x306] = 0;
+                top->rst = 1; rst_end = cyc + 4; halt_clocks = 0;
+            }
+        }
+        if (rst_end && cyc == rst_end) { top->rst = 0; rst_end = 0; }
         bool iack_now = p_ireq && i_wait == 0;
         if (p_ireq && i_wait) i_wait--;
-        top->i_ack = iack_now; top->i_rdata = iack_now ? rd(p_iaddr, 4) : 0xDEADBEEF; top->i_berr = 0;
+        bool ifault = iack_now && prog && fault_hit(5, p_iaddr, 4);
+        top->i_ack = iack_now; top->i_rdata = (iack_now && !ifault) ? rd(p_iaddr, 4) : 0xDEADBEEF; top->i_berr = ifault;
         bool dack = p_dpend && top->d_req && d_wait == 0;
         if (p_dpend && top->d_req && d_wait) d_wait--;
         int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
         bool cpu_space = dack && top->d_fc == 7;
-        top->d_ack = dack; top->d_berr = 0; top->d_avec = 0;
-        top->d_rdata = (dack && !top->d_we && !cpu_space) ? rd(top->d_addr, sz) : 0xDEADBEEF;
+        bool dfault = dack && !cpu_space && prog && fault_hit(4, top->d_addr, sz);
+        top->d_ack = dack && !dfault; top->d_berr = dfault; top->d_avec = 0;
+        top->d_rdata = (dack && !top->d_we && !cpu_space && !dfault) ? rd(top->d_addr, sz) : 0xDEADBEEF;
         if (cpu_space) {
             // interrupt acknowledge: a byte read at $FFFFFFF1 + 2 * level
             uint8_t lvl = mem[DEV - BASE], mode = mem[DEV + 1 - BASE];
@@ -85,7 +110,7 @@ int main(int argc, char **argv) {
             else { top->d_ack = 0; top->d_berr = 1; }
         }
         top->ipl = prog ? (mem[DEV - BASE] & 7) : 0;
-        if (dack && top->d_we && !cpu_space) {
+        if (dack && top->d_we && !cpu_space && !dfault) {
             wr(top->d_addr, sz, top->d_wdata);
             if (top->d_addr == MAGIC) {
                 result = top->d_wdata; reports++;
