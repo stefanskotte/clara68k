@@ -58,6 +58,19 @@ static void dump_log(unsigned bytes)
     }
 }
 
+/* Bus error devices (S4e), as in tb/tb_core.cpp: accesses to $08038000-$0803FFFF end with a
+ * bus error while $08000304 is not zero (255: always; $81: the next write only; other numbers
+ * count down).  Musashi is told with m68k_pulse_bus_error().  It has no separate instruction
+ * fetch fault and no halted state that this runner resets, so $08000305-7 do nothing here. */
+static int fault_hit(unsigned a, int write)
+{
+    if (a < 0x08038000u || a >= 0x08040000u) return 0;
+    uint8_t *c = &mem[DEV + 4 - BASE];
+    if (!*c) return 0;
+    if (*c == 0x81) { if (!write) return 0; *c = 0; return 1; }
+    if (*c != 255) (*c)--;
+    return 1;
+}
 static uint8_t *at(unsigned a)
 {
     if (a < 8) return &low[a];
@@ -80,12 +93,12 @@ static void w8(unsigned a, unsigned v)
 static void w16(unsigned a, unsigned v) { w8(a, v >> 8); w8(a + 1, v); }
 static void w32(unsigned a, unsigned v) { w16(a, v >> 16); w16(a + 2, v); }
 
-unsigned int m68k_read_memory_8(unsigned int a)  { return r8(a); }
-unsigned int m68k_read_memory_16(unsigned int a) { return r16(a); }
-unsigned int m68k_read_memory_32(unsigned int a) { return r32(a); }
-void m68k_write_memory_8(unsigned int a, unsigned int v)  { w8(a, v); }
-void m68k_write_memory_16(unsigned int a, unsigned int v) { w16(a, v); }
-void m68k_write_memory_32(unsigned int a, unsigned int v) { w32(a, v); }
+unsigned int m68k_read_memory_8(unsigned int a)  { if (fault_hit(a, 0)) { m68k_pulse_bus_error(); return 0; } return r8(a); }
+unsigned int m68k_read_memory_16(unsigned int a) { if (fault_hit(a, 0)) { m68k_pulse_bus_error(); return 0; } return r16(a); }
+unsigned int m68k_read_memory_32(unsigned int a) { if (fault_hit(a, 0)) { m68k_pulse_bus_error(); return 0; } return r32(a); }
+void m68k_write_memory_8(unsigned int a, unsigned int v)  { if (fault_hit(a, 1)) { m68k_pulse_bus_error(); return; } w8(a, v); }
+void m68k_write_memory_16(unsigned int a, unsigned int v) { if (fault_hit(a, 1)) { m68k_pulse_bus_error(); return; } w16(a, v); }
+void m68k_write_memory_32(unsigned int a, unsigned int v) { if (fault_hit(a, 1)) { m68k_pulse_bus_error(); return; } w32(a, v); }
 unsigned int m68k_read_disassembler_8(unsigned int a)  { return r8(a); }
 unsigned int m68k_read_disassembler_16(unsigned int a) { return r16(a); }
 unsigned int m68k_read_disassembler_32(unsigned int a) { return r32(a); }

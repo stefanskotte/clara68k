@@ -65,6 +65,10 @@ $(D)/%.bin: $(ROOT)/tests/directed/%.s
 directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 0 | grep -v '^#' > $(D)/berr.core
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 3 | grep -v '^#' > $(D)/berr.core3
+	# Musashi models only this much of a 68020 bus error: vector 2 is taken, and the SR and PC it stacks
+	# (its frame is not the 68020's and its RTE does not accept it): the first fault's tag, SR pair and PC
+	($(ROOT)/build/oracle/musashi_prog $(D)/berr.bin 2>/dev/null || true) | grep -E '^00[048c]:' > $(D)/berr.musashi
+	grep -E '^00[048c]:' $(D)/berr.core | diff $(D)/berr.musashi - && echo "directed berr: first data fault (vector, SR, stacked SR and PC) equal to Musashi"
 	diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core && diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core3 && echo "directed berr: equal to the spec-derived log ($$(wc -l < $(D)/berr.core) lines), with and without wait states"
 	$(MAKE) -C $(ROOT)/tools/oracle ../../build/oracle/musashi_prog
 	$(ROOT)/build/oracle/musashi_prog $(D)/exc.bin > $(D)/exc.musashi
