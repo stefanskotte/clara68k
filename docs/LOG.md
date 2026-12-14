@@ -1,5 +1,94 @@
 # Log (newest first)
 
+## 14 December 2026: S4d, the remaining 68020 instructions, and bench c on the core
+
+**Goal:** fourth step of S4. First do what `docs/ARCH.md` section 13 named (register the shift controls and the first word's source) and re-measure on 4 seeds; then implement the S4d row in increments, MULx.L first so that bench c can run on the core early, each committed when the regression passes; generate more records where the S4d instructions are covered thinly; measure bench c on the core itself; report both size figures at every measurement; end with size and timing on 4 seeds.
+
+**What was read**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md` (S4a to S4c), `docs/ARCH.md` (section 13 first), `docs/INTERFACE.md`, `tests/README.md`, `tests/FORMAT.md`, the parts of `docs/SPEC.md` and `docs/spec/` on the S4d instructions (decisions D-18 and D-23 to D-26 among them), `rtl/cr68020.v`, `tools/ucode/ucode.py`, `tb/*`, `syn/*`, `tools/testgen/*`, `tools/bench/*`.
+- The manuals, as text made with `pdftotext` into `/tmp/s4d` (outside the repository) and searched there; nothing was copied. Two passages only: in the Programmer's Reference Manual, the note in the bit-field instruction pages (section 4, about printed page 4-33) on which bytes a bit-field instruction accesses; in the MC68020 User's Manual, the lines of the instruction timing tables that give the number of reads and writes of the memory bit-field forms (fewer than five bytes, and five bytes). Everything else came from `docs/spec/`, written in S1.
+- Musashi as a black box only: the reference files `tests/ref/random-1` and `random-2`, the bench c tracer (final D0 and the instruction addresses of the timed pass), the smoke and directed tests, and runs of the generator and its runner for the new file `tests/ref/random-3` (`make -C tools ref SEED=3 …` with `--extra`). **No Musashi source file was opened**, also not for the one disagreement of this session (item 4 below): that was settled from the runner's results alone.
+- WinUAE: not used. No web search. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in the session other than the rule in `CLAUDE.md`.
+
+**What was produced** (nine commits)
+
+1. *Section 13's step:* the shift controls registered with the micro-word, the first word's source field taken from the early decode, and (found when those two were cut) the Scc value formed in the ALU clock by inverting an all-ones operand. `syn/run.sh` prints both size figures.
+2. *MULU.L and MULS.L*, 32- and 64-bit results; flag rule ZS. bench c runs on the core from here.
+3. *DIVU.L and DIVS.L*, 32- and 64-bit dividends and the remainder forms; dispatch code OPX.
+4. *PACK and UNPK*, register and memory forms; special source MISC.
+5. *CHK2 and CMP2.*
+6. *CAS and CAS2*; `d_rmw` held from the first read to the end of the last write, or to the end of the instruction when nothing is written; the runner checks that shape.
+7. *Bit fields* (BFTST, BFEXTU, BFEXTS, BFFFO, BFCHG, BFCLR, BFSET, BFINS; register and memory; 1 to 5 bytes; three-byte accesses as `d_size` = 3). `tb/opmap_check.py`'s list of not-yet-built words is empty.
+8. *`tests/ref/random-3`* (5,892 records of the S4d instructions) from the generator's new option `--extra` (CAS2 with Dc1 = Dc2 or Rn2 = Dc1; wide bit fields); the default output of the generator is unchanged (checked byte for byte on 300 records). The runner checks which bytes a bit-field instruction touches.
+9. Documents: `docs/ARCH.md` (rules 12 to 18, section 14), `docs/INTERFACE.md`, `docs/SPEC.md` (decisions as built), `tests/README.md`, `docs/PLAN.md`, and this entry (in a commit of its own).
+
+**Results**
+
+- **S4d scope: 33,737 of 33,737 records pass**, in all 414 instruction groups, with no wait states and with 0 to 3 random wait states on both ports (1,167 `K` records). The scope is every record of the three reference files except the 63 below.
+- **Whole reference: 33,800 records, 63 differences, all waiting for S4e:** 33 JMP and 30 JSR, traced, whose target address is odd (23 in `random-1`, 40 in `random-2`). They need the address error exception. No other record differs.
+- EXTB.L (60 records) and RTD (143 records) are in the scope and pass; nothing had to be changed for them.
+- Records of the S4d instructions: in `random-1` and `random-2`, 1,905 long multiply and divide (932 with a 64-bit operand), 2,094 bit field, 549 CAS/CAS2 (166 CAS2), 524 CHK2/CMP2, 290 PACK/UNPK; in `random-3`, 2,551 bit field, 854 CAS/CAS2 (322 CAS2), 544 CHK2/CMP2, 1,943 long multiply and divide.
+- Operation-word decode: 131,072 runs, **0 differences** from `tests/ref/opmap.txt`, and no exception list any more.
+- Directed programs: `exc.s` equal to Musashi (292 lines), `exc2.s` equal to the manual-derived log (44 lines), with and without wait states: unchanged. Smoke test: D0 = $AEE0267A, 4.264 clocks per instruction.
+- **bench c on the core, measured: 4.058 clocks per instruction** on the timed (second) pass: 29,958 clocks for 7,383 instructions (the 7,381 of `run()` and 2 of the start-up stub), with instruction fetches and data reads answered in 2 clocks. D0 = $61FEF797 as Musashi, and the address of every one of the 7,381 instructions equals Musashi's trace. The estimate was 4.06 (29,946 clocks): 12 clocks apart. The requirement is under 7.0.
+- Size and clock (`syn/run.sh`, seeds 1 to 4), final state: **4,680 LUT4** (limit 5,700); **3,686 LUT4 cells in the flow without wide LUTs**; 1,601 flip-flops, 8 block RAMs, 4 DSPs. Worst path **10.64 ns** on seed 2 (limit 11.75); 10.35, 10.36 and 10.42 ns on seeds 1, 3 and 4. All four seeds close. The worst paths differ per seed (adder carry into the overflow flag on seeds 1 and 4; fetch valid bits; the early decode) and none is in the logic this session added.
+
+**Size and timing, in order**
+
+| state | LUT4 | without wide LUTs | seeds 1 to 4 (ns) |
+|---|---|---|---|
+| S4c as committed | 4,809 | 3,444 | 10.76, 10.07, 10.29, 10.87 |
+| shift controls and first word's source registered (not committed) | 4,445 | not measured | **11.77**, 10.33, 10.99, 11.58 |
+| and the Scc value moved (commit 1) | 4,120 | 3,412 | 9.79, 10.36, 10.08, 10.31 |
+| MULx.L (commit 2) | 4,238 | 3,474 | 9.94, 10.15, 10.04, 10.75 |
+| through CAS/CAS2 (commit 6) | 4,477 | 3,496 | 10.44, 10.19, 10.61, 10.52 |
+| bit fields, final (commit 7) | 4,680 | 3,686 | 10.35, 10.64, 10.36, 10.42 |
+
+The second row failed the limit on seed 1. It was not re-run with other seeds: the path (the Scc result through the operand mux) was cut by structure, and the next row is the same four seeds. The table holds every measurement recorded in the session; commits 3, 4 and 5 have no row of their own.
+
+The steadier figure grew by 242 cells over the session (3,444 to 3,686), 190 of them for bit fields. The normal figure fell by 129 over the same work, which again shows that it cannot be read to better than a few hundred.
+
+**Clock costs measured** (2-clock memory; `build/s4d/cost.s`, not in the repository)
+
+| instruction | clocks |
+|---|---|
+| MULS.L Dn / #imm / (An); MULU.L 64-bit | 10 / 10 / 14; 13 |
+| DIVU.L 32-bit / 64-bit | 51 / 54 |
+| DIVS.L 32-bit / (An) 64-bit | 87 / 91 |
+| PACK / UNPK, register; memory | 8 / 12; 33 / 29 |
+| CMP2.L / CHK2.W (d16,An) / CMP2.B with An | 41 / 37 / 40 |
+| CAS; CAS2 (first compare fails) | 21; 28 |
+| BFTST / BFEXTU / BFEXTS / BFFFO / BFCHG / BFINS, register | 19 / 24 / 24 / 28 / 27 / 35 |
+| BFTST / BFEXTU / BFFFO / BFSET / BFINS, memory | 31 / 36 / 34 / 39 / 47 |
+| BFEXTS / BFCLR / BFINS, five bytes | 51 / 66 / 74 |
+
+**Things found on the way, worth knowing**
+
+1. **The Scc value was the next worst path** once section 13's two were cut: seed 1 went to 11.77 ns. It is now an all-ones operand inverted in the ALU clock when the condition is false.
+2. **The runner filled the unused byte of a three-byte read with junk in the wrong place**, which made 320 bit-field records fail on the first run. The core was right; the fill was fixed.
+3. **The runner's `d_rmw` check failed for 14 records** where an interrupt is taken instead of a CAS. The check now allows no locked read when the instruction was replaced by an interrupt or took vector 4 or 8.
+4. **The model's emulation of one Musashi quirk was applied in the wrong order** (the known `cas2-word-extends-dc` quirk, with Dc1 = Dc2): 2 unexplained differences in the first `random-3`. The model's own result, which is what the core is compared with, did not change; only the explanation of the oracle's. Inferred from results, no source read.
+5. **The condition MMLAST was the same function as MMEMPTY**; its code was reused for the bit-field condition.
+6. **My cost program overwrote its own `rts`** (a PACK destination below its data label). A mistake of the test program only; the costs above were taken before the overwrite took effect.
+7. **The flow-word column of ARCH section 14 was first written from estimates**; it was counted from the generated ROM and corrected before the commit.
+
+**Interface changes the adapter must know** (`docs/INTERFACE.md`)
+
+- `d_size` = 3: a three-byte access, used by bit fields only, at any address.
+- `d_rmw` is a level over CAS (a read, then perhaps a write) and CAS2 (two reads, then no write or two); it can end with no write at all.
+
+**Risks and open points**
+
+- **The microcode has no room to spare.** The flow ROM holds 933 of 1,024 words (91 free), and every code of the special-action (32), condition (32), dispatch (8), flag-rule (16) and special-source (16) fields is used. S4e (bus error and address error) has to fit in 91 words and needs codes; ARCH section 14 says which tables could shrink (about 35 words) and how a code can be shared by row; otherwise the micro-word has to grow past 72 bits. This is the main risk for the next session.
+- **Clock margin 1.11 ns**, on unrelated paths. Not worse than S4c (0.88), but no path was made structurally shorter than about 10 ns either.
+- **The normal LUT4 figure is noisy**: 4,680 now, 1,020 under the limit, while the logic content is the largest it has been. The requirement is judged on the normal figure; the other one says whether a change added logic.
+- **Bit fields, CHK2/CMP2 and the signed long divide are correct but slow** (up to 74, 41 and 91 clocks). bench c uses none of them; a program that does will see it. They could be shortened with flow words that S4e may need.
+- **63 records wait for S4e**, as listed above.
+- **The reference for these instructions is this project's model checked against Musashi only.** Where the manual leaves a result undefined (flags after an overflowing divide, CHK2 flags, registers of CAS2 with equal Dc) the choices are in `docs/SPEC.md`, and a real 68020 may differ. WinUAE's independent data is not available (see the S2 entry).
+- Reserved full-format encodings stay untested, as after S4c.
+- `tools/bench/estimate.py` still carries planned costs for MULx.L (14 and 17) where the core takes 10 to 14; the estimate is superseded by the measurement and was not updated.
+
 ## 14 December 2026: S4c, the 68020 addressing modes
 
 **Goal:** third step of S4. First restructure the dispatch-address path that `docs/ARCH.md` section 12 named as the limit and re-measure it on 4 seeds; then implement the S4c row (the full extension word format: base and outer displacement, base and index suppression, memory indirection before and after indexing, also PC-relative) in increments, each committed when the regression passes; check that the reference records cover the variants and generate more where they are thin; say how far bench c gets; end with size and timing on 4 seeds.
