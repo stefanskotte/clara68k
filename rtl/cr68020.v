@@ -102,7 +102,7 @@ module cr68020 (
     reg        sr_t1, sr_t0, sr_s, sr_m;
     reg  [2:0] sr_i;
     reg        cc_x, cc_n, cc_z, cc_v, cc_c;
-    reg        zn_pend, zn_dout, zn_sticky, zn_zonly;   // N and Z are resolved one clock late
+    reg        zn_pend, zn_dout, zn_sticky;   // N and Z are resolved one clock late
     reg  [1:0] zn_sz;
     reg [31:0] r;             // last result (flag source)
     reg [31:0] dout;          // data port write register (also a flag source)
@@ -110,7 +110,7 @@ module cr68020 (
     wire       z_raw = (zn_sz == 2'd0) ? (zsrc[7:0] == 8'd0)
                      : (zn_sz == 2'd1) ? (zsrc[15:0] == 16'd0) : (zsrc == 32'd0);
     wire       n_raw = (zn_sz == 2'd0) ? zsrc[7] : (zn_sz == 2'd1) ? zsrc[15] : zsrc[31];
-    wire       n_now = (zn_pend & ~zn_zonly) ? n_raw : cc_n;
+    wire       n_now = zn_pend ? n_raw : cc_n;
     wire       z_now = zn_pend ? (zn_sticky ? (cc_z & z_raw) : z_raw) : cc_z;
     wire [15:0] sr_now = {sr_t1, sr_t0, sr_s, sr_m, 1'b0, sr_i, 3'b000, cc_x, n_now, z_now, cc_v, cc_c};
 
@@ -363,6 +363,7 @@ module cr68020 (
     wire [31:0] dv_q, dv_rem;
     wire [7:0]  bcd_res;
     wire        adj_hi;       // decimal carry or borrow of the BCD adjust
+    wire        bcd_c;        // C and X of a BCD instruction
     reg         hc;           // carry out of the last ALU word (hidden, not in the CCR)
     wire        rox_x;        // X after a rotate through X
     reg  [2:0]  sfc, dfc;
@@ -630,7 +631,7 @@ module cr68020 (
     //   [39] the effective address is worked out by the microcoded routine
     //   after the first word, [40] built-in first word "T0 := immediate",
     //   [41] built-in first word "load the MOVEM mask", [42] ADDQ/SUBQ to An,
-    //   [44:43] stream words the first word takes, [45] NOP or STOP: counts
+    //   [44:43] stream words the first word takes, [45] STOP, or ORI, ANDI or EORI to CCR: counts
     //   as a change of flow for tracing with T0
     function [51:0] pdec(input [15:0] w);
         reg [4:0] pre;
@@ -688,7 +689,7 @@ module cr68020 (
             // [51:49]: the dispatch code of the row's first word
             pdec = { pre_disp(row),
                      (sub | adsub | immf | immt | mmld) ? BM_CQ : pre_bm(row),
-                     (w == 16'h4E71) | (w == 16'h4E72),
+                     (w == 16'h4E72) | (({w[15:12], w[10], w[8:0]} == 14'h03C) & (w[9] | ~w[11])),   // STOP; ORI, ANDI, EORI to CCR
                  (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
                      anq, mmld, immt, earm,
                      1'b0, pre_mul(row) & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
@@ -1151,7 +1152,7 @@ module cr68020 (
         if (rst) begin
             sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_s <= 1'b1; sr_m <= 1'b0; sr_i <= 3'd7;
             cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
-            zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_zonly <= 1'b0; zn_sz <= 2'd2;
+            zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_sz <= 2'd2;
             vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0; srsh_v <= 1'b0;
         end else begin
             // exception processing that is abandoned for a bus error leaves the SR as it found it
@@ -1169,7 +1170,6 @@ module cr68020 (
                 if (fl_nz) begin
                     zn_pend <= 1'b1; zn_sz <= szr; zn_dout <= (u_fl == FL_LOGICD);
                     zn_sticky <= (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_BCD) | (u_fl == FL_ZS);
-                    zn_zonly <= (u_fl == FL_ZS);     // Z of a second half: Z stays set only if this is zero too
                 end
                 case (u_fl)
                     FL_LOGIC, FL_LOGICD: begin cc_v <= 1'b0; cc_c <= 1'b0; end
@@ -1181,7 +1181,7 @@ module cr68020 (
                     FL_CCRW:             begin cc_x <= r0[4]; cc_n <= r0[3]; cc_z <= r0[2];
                                                cc_v <= r0[1]; cc_c <= r0[0]; end
                     FL_BITZ:             cc_z <= ~|(opa & opb);
-                    FL_BCD:              begin cc_c <= adj_hi; cc_x <= adj_hi; end
+                    FL_BCD:              begin cc_v <= 1'b0; cc_c <= bcd_c; cc_x <= bcd_c; end
                     FL_DIVOV:            begin cc_v <= 1'b1; cc_c <= 1'b0; end
                     FL_ROX:              begin cc_v <= 1'b0; cc_c <= rox_x; cc_x <= rox_x; end
                     default: ;
@@ -1392,6 +1392,8 @@ module cr68020 (
     wire       adj_lo = bcd_sub ? ~bcd_h : (bcd_h | (r[3:0] > 4'd9));
     assign     adj_hi = bcd_sub ? ~hc : (hc | (r[7:0] > 8'h99));
     wire [7:0] adj = {1'b0, adj_hi, adj_hi, 1'b0, 1'b0, adj_lo, adj_lo, 1'b0};
+    // a subtraction's low adjust can borrow out of the byte (operands that are not decimal)
+    assign     bcd_c = adj_hi | (bcd_sub & adj_lo & (r[7:0] < 8'd6));
     assign bcd_res = bcd_sub ? (r[7:0] - adj) : (r[7:0] + adj);
 
     assign bitn = (mc == 4'd0) ? opb[4:0] : {2'b00, opb[2:0]};

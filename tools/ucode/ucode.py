@@ -87,6 +87,19 @@ NOTRACE = 32        # added to the k of a VECK: the instruction did not execute,
 PRIV_WORDS = sorted(set([0x007C, 0x027C, 0x0A7C, 0x4E70, 0x4E72, 0x4E73, 0x4E7A, 0x4E7B]
                         + list(range(0x40C0, 0x4100)) + list(range(0x46C0, 0x4700))
                         + list(range(0x0E00, 0x0EC0)) + list(range(0x4E60, 0x4E70))))
+# cpSAVE and cpRESTORE with an addressing mode they allow are privileged too (the check comes
+# before any coprocessor communication, so user state takes vector 8; supervisor state takes
+# the line F trap like every other line F word): cpSAVE takes the control alterable modes and
+# -(An), cpRESTORE the control modes and (An)+
+def _cp_priv():
+    r = []
+    for cp in range(8):
+        for ea in range(64):
+            m, n = ea >> 3, ea & 7
+            if m in (2, 4, 5, 6) or (m == 7 and n < 2): r.append(0xF100 | cp << 9 | ea)
+            if m in (2, 3, 5, 6) or (m == 7 and n < 4): r.append(0xF140 | cp << 9 | ea)
+    return r
+PRIV_WORDS = sorted(set(PRIV_WORDS + _cp_priv()))
 
 # fixed flow addresses
 RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY = 2, 4, 6, 8, 10
@@ -447,13 +460,15 @@ def build():
     w('mmp2', wa='RY_A', we=1, ra='T0', bsel='ZERO', fn='SUM', sz='L', last=1)
 
     # ---- LINK, UNLK, returns
-    # LINK: SP -= 4; push An; An := SP; SP += displacement
-    LINK1 = dict(ra='SP', mar='A', rb='RY_A', dsel='RFB', bus='WRITE', bsel='ZERO', fn='SUM', wa='RY_A', we=1, sz='L')
+    # LINK: SP -= 4 and push An (as it was: LINK A7 stores the A7 from before the instruction, as
+    # the 68020 does per WinUAE's cputest); An := SP; SP += displacement
+    LINK1 = dict(ra='SP', bsel='ZERO', fn='SUM', wa='RY_A', we=1, sz='L')
     w('link1w', next='linkw', **LINK1)
     w('link1l', next='linkl', **LINK1)
     w('linkw', ra='SP', bsel='IMM', src='Q16S', fn='SUM', wa='SP', we=1, cons='C1', sz='L', last=1)
     w('linkl', ra='SP', bsel='IMM', src='Q32', fn='SUM', wa='SP', we=1, cons='C2', sz='L', last=1)
-    LINK0 = dict(ra='SP', bsel='IMM', src='K', k=4, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L')
+    LINK0 = dict(ra='SP', bsel='IMM', src='K', k=4, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L',
+                 mar='ALU', rb='RY_A', dsel='RFB', bus='WRITE')
     w('unlk1', wa='RY_A', we=1, bsel='DIN', fn='PASSB', sz='L', last=1)
     w('rtd1', ra='SP', bsel='IMM', src='Q16S', fn='SUM', wa='SP', we=1, cons='C1', sz='L', next='to_pc')
     w('rtr1', ra='SP', mar='A', bsel='DIN', fn='PASSB', fl='CCRW', sz='L', bus='READ', next='rtr2')
@@ -548,7 +563,7 @@ def build():
     w('rte_t', ra='SP', bsel='IMM', src='K', k=8, fn='SUM', wa='SP', we=1, sz='L', next='rte_t2')   # throwaway frame
     w('rte_t2', rb='T0', bsel='RFB', fn='PASSB', sz='W', sp='SRW', next='rte_t3')
     w('rte_t3', next='rte0')
-    w('rte_bad', sp='VECK', k=14, next='exc0')                  # format error: the frame stays where it is
+    w('rte_bad', sp='VECK', k=14 + NOTRACE, next='exc0')                  # format error: the frame stays where it is
     # MOVES: the address is in MAR (EA routine, variant 'w'); bit 11 of the
     # extension word is the direction, SFC or DFC the address space
     # (an indexed address replaced the extension word: EWRST brings it back)
@@ -645,15 +660,20 @@ def build():
     RDB_Y = dict(sz='B', bus='READ', **DECR('RY_A'))
     WRB_X = dict(sz='B', bus='WRITE', rb='T0', dsel='RFB', **DECR('RX_A'))
     RDIN = dict(bsel='DIN', fn='PASSB', sz='L')                  # the last result := the byte read
+    # the two bytes of the unpacked side move the register by one each, A7 too (a word in all;
+    # the packed side's single byte follows the usual rule for a byte at A7): as the 68020 does,
+    # per WinUAE's cputest
+    RDB_Y1 = dict(RDB_Y, src='K', k=1)
+    WRB_X1 = dict(WRB_X, src='K', k=1)
     chain('pk_r', dict(ra='RY_D', sz='W', **ADJ), dict(wa='RX_D', we=1, last=1, **dict(MISC(0), sz='B')))
     chain('uk_r', dict(rb='RY_D', bsel='RFB', fn='PASSB', sz='L'), dict(MISC(1), **TOT0),
           dict(wa='RX_D', we=1, ra='T0', sz='W', last=1, **ADJ))
-    chain('pk_m', RDB_Y, RDIN, dict(MISC(2), **TOT0), RDB_Y, dict(asel='DIN', sp='LSLK', k=8, sz='L'),
+    chain('pk_m', RDB_Y1, RDIN, dict(MISC(2), **TOT0), RDB_Y1, dict(asel='DIN', sp='LSLK', k=8, sz='L'),
           dict(ra='T0', bsel='XBUS', src='SHRES', fn='OR', sz='L', **TOT0), dict(ra='T0', sz='W', **ADJ),
           dict(MISC(0), **TOT0), dict(WRB_X, last=1))
-    chain('uk_m', RDB_Y, RDIN, dict(MISC(1), **TOT0), dict(ra='T0', sz='L', **ADJ, **TOT0), WRB_X,
+    chain('uk_m', RDB_Y, RDIN, dict(MISC(1), **TOT0), dict(ra='T0', sz='L', **ADJ, **TOT0), WRB_X1,
           dict(ra='T0', sp='LSRK', k=8, sz='L'), dict(bsel='XBUS', src='SHRES', fn='PASSB', sz='L', **TOT0),
-          dict(WRB_X, last=1))
+          dict(WRB_X1, last=1))
 
     # ---- EXG
     T0X = lambda reg: dict(wa='T0', we=1, rb=reg, bsel='RFB', fn='PASSB', sz='L')
@@ -688,9 +708,11 @@ def build():
     w('ml_i', bsel='IMM', src='Q32', cons='C2', **ML)
     w('ml_x', sp='EWRST', next='ml_m')          # an indexed address replaced the extension word
     w('ml32', wa='EW_D12', we=1, bsel='XBUS', src='PLO', fn='PASSB', sz='L', fl='MUL', last=1)
-    # 64 bits: the high half first (N; Z of the high half), then the low half (Z of both)
-    w('ml64', wa='EW_D0', we=1, bsel='XBUS', src='PHI', fn='PASSB', sz='L', fl='LOGIC', next='ml64b')
-    w('ml64b', wa='EW_D12', we=1, bsel='XBUS', src='PLO', fn='PASSB', sz='L', fl='ZS', last=1)
+    # 64 bits: the low half (Z of the low half), then the high half (N; Z of both)
+    # (the low half is written first: with Dh = Dl the register ends up with the high half, as on
+    # the 68020 per WinUAE's cputest; the manual leaves that case undefined)
+    w('ml64', wa='EW_D12', we=1, bsel='XBUS', src='PLO', fn='PASSB', sz='L', fl='LOGIC', next='ml64b')
+    w('ml64b', wa='EW_D0', we=1, bsel='XBUS', src='PHI', fn='PASSB', sz='L', fl='ZS', last=1)
 
     # ---- DIVU.L / DIVS.L.  Extension word: Dq in bits 14-12, signed in bit 11, 64-bit dividend (Dr:Dq)
     # in bit 10, Dr in bits 2-0.  The divisor goes to T0 with N and Z set from it; then eight ways on
@@ -833,10 +855,9 @@ def build():
     w('bf_xu', next='bf_x2', **VSH(1, 1, ra='T1'))
     w('bf_xs', next='bf_x2', **VSH(1, 0, ra='T1'))
     w('bf_x2', wa='EW_D12', we=1, fn='PASSB', last=1, **SHR)
-    w('bf_ffo', rb='T1', bsel='RFB', fn='PASSB', sz='L', cond='EAREG', next=('bf_ffm', 'bf_ffr'))
+    # (the whole offset is added, for a data register too: as the 68020 does, per WinUAE's cputest)
+    w('bf_ffo', rb='T1', bsel='RFB', fn='PASSB', sz='L', next='bf_ffm')
     w('bf_ffm', wa='EW_D12', we=1, ra='T0', bsel='XBUS', src='MISC', k=BFFFO, fn='SUM', sz='L', last=1)
-    w('bf_ffr', wa='T0', we=1, ra='T0', bsel='IMM', src='K', k=31, fn='AND', sz='L', next='bf_ffr2')
-    w('bf_ffr2', rb='T1', bsel='RFB', fn='PASSB', sz='L', next='bf_ffm')
     w('bf_chg', wa='T1', we=1, bsel='XBUS', src='MISC', k=BFMASK, fn='PASSB', sz='L', cond='EAREG', next=WB)
     w('bf_set', wa='T1', we=1, ra='T1', bsel='XBUS', src='MISC', k=BFMASK, fn='XOR', sz='L', cond='EAREG', next=WB)
     w('bf_clr', cond='EAREG', next=WB)

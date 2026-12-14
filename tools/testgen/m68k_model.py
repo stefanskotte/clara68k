@@ -421,7 +421,8 @@ class Cpu:
                 self.restore(self.snapshot0)    # nothing may have changed
             self.exception(t.vector, t.fmt,
                            self.pc if t.pc_next else self.ipc, self.ipc)
-            trace = t.group2 and (t1 or t0)
+            # (a format error is not followed by a trace exception: WinUAE's cputest)
+            trace = t.group2 and (t1 or t0) and t.vector != 14
             if trace and self.q("no-trace-after-trap"):
                 trace = False
         if trace:
@@ -452,6 +453,13 @@ class Cpu:
         raise Trap(10)
 
     def lineF(self, op):
+        # cpSAVE and cpRESTORE with an addressing mode they allow are privileged
+        # (UM 6.1.6, 7.5.2.3): the check comes before any coprocessor communication
+        m, n, t = (op >> 3) & 7, op & 7, (op >> 6) & 7
+        if not self.supervisor and (
+                (t == 4 and (m in (2, 4, 5, 6) or (m == 7 and n < 2))) or
+                (t == 5 and (m in (2, 3, 5, 6) or (m == 7 and n < 4)))):
+            raise privilege()
         raise Trap(11)
 
     # ..................................................................
@@ -493,6 +501,10 @@ class Cpu:
                     self.flow = True
                 else:
                     self.set_ccr(r)
+                    # ORI, ANDI and EORI to CCR are traced under T0 like their to-SR
+                    # forms (WinUAE's cputest; UM 6.1.7 "SR manipulations")
+                    if not self.q("t0-misses-ccr-immediates"):
+                        self.flow = True
                 return
             raise illegal()
         self.check_ea(mode, reg, DATA_NOIMM if kind == 6 else DALT)
@@ -856,8 +868,10 @@ class Cpu:
             self.set_a(reg, addr)
 
     def link(self, reg, disp):
+        # LINK A7 stores A7 as it was before the instruction (WinUAE's cputest;
+        # the manual does not say)
         v = self.get_a(reg)
-        if reg == 7:
+        if reg == 7 and self.q("link-a7-pushes-decremented"):
             v = (v - 4) & M32
         self.push(2, v)
         self.set_a(reg, self.get_a(7))
@@ -915,7 +929,10 @@ class Cpu:
                 raise privilege()
             self.resets += 1
         elif reg == 1:                                  # NOP
-            self.flow = True        # PRM 3.3.5: NOP counts as a change of flow
+            # UM 6.1.7 does not list NOP as a change of flow, and the 68020 does not
+            # trace it under T0 (WinUAE's cputest); PRM 3.3.5 describes the 68040
+            if self.q("t0-traces-nop"):
+                self.flow = True
         elif reg == 2:                                  # STOP
             if not self.supervisor:
                 raise privilege()
@@ -1001,8 +1018,8 @@ class Cpu:
         if quad:
             if dh == dl:
                 self.notes.append("MULL 64-bit with Dh = Dl: undefined")
-            self.d[dh] = (p >> 32) & M32
             self.d[dl] = p & M32
+            self.d[dh] = (p >> 32) & M32        # Dh = Dl: the high half stays (WinUAE's cputest)
             self.setf(n=p & (1 << 63), z=(p & (2 ** 64 - 1)) == 0, v=0, c=0)
         else:
             self.d[dl] = p & M32
@@ -1231,13 +1248,22 @@ class Cpu:
             return self.pack(op, sz == 1)
         self.logic_line(op, lambda a, b: a | b)
 
+    def predec1(self, reg):
+        # the unpacked side's two bytes move the register by one each, A7 too
+        # (WinUAE's cputest; the manual does not say).  Musashi moves A7 by two.
+        if reg == 7 and self.q("pack-unpk-a7-steps-two"):
+            return self.ea(4, reg, 0)
+        a = (self.get_a(reg) - 1) & M32
+        self.set_a(reg, a)
+        return ('m', a)
+
     def pack(self, op, is_pack):
         rx, ry = (op >> 9) & 7, op & 7
         adj = self.fetch16()
         if is_pack:
             if op & 8:
-                lo = self.rd(self.ea(4, ry, 0), 0)
-                hi = self.rd(self.ea(4, ry, 0), 0)
+                lo = self.rd(self.predec1(ry), 0)
+                hi = self.rd(self.predec1(ry), 0)
                 if self.q("pack-unpk-byte-order"):
                     lo, hi = hi, lo
                 v = (hi << 8) | lo
@@ -1258,8 +1284,8 @@ class Cpu:
             if op & 8:
                 if self.q("pack-unpk-byte-order"):
                     r = ((r << 8) | (r >> 8)) & 0xFFFF
-                self.wr(self.ea(4, rx, 0), 0, r & 0xFF)
-                self.wr(self.ea(4, rx, 0), 0, r >> 8)
+                self.wr(self.predec1(rx), 0, r & 0xFF)
+                self.wr(self.predec1(rx), 0, r >> 8)
             else:
                 self.set_d(rx, 1, r)
 
@@ -1437,8 +1463,11 @@ class Cpu:
         else:
             width = ext & 31
         width = width or 32
+        ffo_base = offset       # BFFFO adds the whole offset, for a data register too (WinUAE's cputest)
         if mode == 0:
             offset &= 31
+            if self.q("bfffo-register-offset-mod-32"):
+                ffo_base = offset
             v = self.d[reg]
             # the field wraps around inside the register
             rot = ((v << offset) | (v >> (32 - offset))) & M32 if offset else v
@@ -1464,7 +1493,7 @@ class Cpu:
             n = 0
             while n < width and not (field >> (width - 1 - n)) & 1:
                 n += 1
-            self.d[dn] = (offset + n) & M32
+            self.d[dn] = (ffo_base + n) & M32
         elif kind == 2:
             new = field ^ fmask
         elif kind == 4:

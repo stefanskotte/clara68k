@@ -12,16 +12,48 @@ supervisor mode: 1612 words differ
   $FA00-$FAFF  musashi=ok model=linef
   $FC00-$FCFF  musashi=ok model=linef
   $FE00-$FEFF  musashi=ok model=linef
-user mode: 1612 words differ
+user mode: 2172 words differ
   $06C0-$06D7  musashi=ok model=illegal
   $06E8-$06FB  musashi=ok model=illegal
   $F048-$F04F  musashi=ok model=linef
   $F078-$F07F  musashi=ok model=linef
+  $F110-$F117  musashi=linef model=priv
+  $F120-$F139  musashi=linef model=priv
+  $F150-$F15F  musashi=linef model=priv
+  $F168-$F17B  musashi=linef model=priv
   $F248-$F24F  musashi=ok model=linef
   $F278-$F27F  musashi=ok model=linef
+  $F310-$F317  musashi=linef model=priv
+  $F320-$F339  musashi=linef model=priv
+  $F350-$F35F  musashi=linef model=priv
+  $F368-$F37B  musashi=linef model=priv
   $F400-$F4FF  musashi=ok model=linef
+  $F510-$F517  musashi=linef model=priv
+  $F520-$F539  musashi=linef model=priv
+  $F550-$F55F  musashi=linef model=priv
+  $F568-$F57B  musashi=linef model=priv
   $F600-$F6FF  musashi=ok model=linef
+  $F710-$F717  musashi=linef model=priv
+  $F720-$F739  musashi=linef model=priv
+  $F750-$F75F  musashi=linef model=priv
+  $F768-$F77B  musashi=linef model=priv
   $F800-$F8FF  musashi=ok model=linef
+  $F910-$F917  musashi=linef model=priv
+  $F920-$F939  musashi=linef model=priv
+  $F950-$F95F  musashi=linef model=priv
+  $F968-$F97B  musashi=linef model=priv
   $FA00-$FAFF  musashi=ok model=linef
+  $FB10-$FB17  musashi=linef model=priv
+  $FB20-$FB39  musashi=linef model=priv
+  $FB50-$FB5F  musashi=linef model=priv
+  $FB68-$FB7B  musashi=linef model=priv
   $FC00-$FCFF  musashi=ok model=linef
+  $FD10-$FD17  musashi=linef model=priv
+  $FD20-$FD39  musashi=linef model=priv
+  $FD50-$FD5F  musashi=linef model=priv
+  $FD68-$FD7B  musashi=linef model=priv
   $FE00-$FEFF  musashi=ok model=linef
+  $FF10-$FF17  musashi=linef model=priv
+  $FF20-$FF39  musashi=linef model=priv
+  $FF50-$FF5F  musashi=linef model=priv
+  $FF68-$FF7B  musashi=linef model=priv

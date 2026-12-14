@@ -78,3 +78,15 @@ directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin
 	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 0 | grep -v '^#' > $(D)/exc2.core
 	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 3 | grep -v '^#' > $(D)/exc2.core3
 	diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core && diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core3 && echo "directed exc2: equal to the manual-derived log ($$(wc -l < $(D)/exc2.core) lines), with and without wait states"
+
+# WinUAE cputest data (tests/WINUAE.md): make wuae SET=BASIC [WAITS=3]; the data is outside the repository
+SET ?= BASIC
+$(B)/tb_wuae: tb_wuae.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/tools/ucode/ucode.py
+	mkdir -p $(B)/wuae
+	cd $(ROOT) && python3 tools/ucode/ucode.py
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VFLAGS) --public-flat-rw -CFLAGS "-O2 -std=c++17" \
+	  rtl/cr68020.v tb/tb_wuae.cpp --Mdir build/tb/wuae -o ../tb_wuae >/dev/null
+
+.PHONY: wuae
+wuae: $(B)/tb_wuae
+	python3 $(ROOT)/tools/wuae/wuae_run.py $(SET) -w $(WAITS)

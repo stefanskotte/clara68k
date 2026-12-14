@@ -9,7 +9,8 @@
 |   C  trace and an interrupt at the same boundary: trace is processed
 |      first, then the interrupt, so the interrupt handler runs first and
 |      returns into the trace handler (Musashi: the other order)
-|   D  NOP is traced in change-of-flow mode (T0)
+|   D  NOP is not traced in change-of-flow mode (T0); ORI to CCR is (WinUAE's
+|      cputest settled both; Musashi traces the NOP and not the ORI)
 |   E  STOP under T1 loads SR and takes the trace at once, without stopping
 |
 | Addresses are logged as differences from the expected address (held in
@@ -96,9 +97,10 @@ tc_n:   move.w  #0x2700,%sr
 | ---- D
         MARK    7
         lea     td_n,%a4
-        lea     td_i,%a3
+        lea     td_j,%a3
         GOSR    0x6700, td_i
 td_i:   nop
+td_j:   ori     #0,%ccr
 td_n:   MARK    8
 
 | ---- E

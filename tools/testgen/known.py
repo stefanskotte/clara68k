@@ -27,7 +27,12 @@ QUIRKS = {
     "div-zero-keeps-c": "model",
     "divs-min-by-minus-one": "model",
     "format-error-stacks-next-pc": "model",
-    "t0-traces-more": "drop",
+    "t0-traces-more": "model",
+    "t0-traces-nop": "model",
+    "t0-misses-ccr-immediates": "model",
+    "link-a7-pushes-decremented": "model",
+    "bfffo-register-offset-mod-32": "model",
+    "pack-unpk-a7-steps-two": "model",
     "t0-misses-move-dn-to-sr": "model",
 }
 

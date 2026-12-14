@@ -221,7 +221,7 @@ t12a:   move.w  #0x2700,%sr     | privileged
         moves.b %d0,(%a0)       | privileged
         .word   0x4AFC          | ILLEGAL
         .word   0xA123
-        .word   0xF123
+        .word   0xF023          | (not a cpSAVE or cpRESTORE word: those are privileged, see docs/SPEC.md D-2)
         bkpt    #3
         moveq   #5,%d0
         moveq   #-1,%d1

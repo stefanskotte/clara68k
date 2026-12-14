@@ -1,0 +1,251 @@
+# WinUAE cputest data against the core
+
+Session S-final ran the test data of WinUAE's cputest against the core as
+the independent final check. This file says where the data is, how it is
+read, how a test is run on the core, and what is compared. The results
+are in `docs/REPORT.md` and in the log.
+
+## The data
+
+The data is **not in this repository** (it is WinUAE's output and it is
+large). It was generated on this Mac by the owner, outside the
+repository:
+
+- data: `~/Devel/m68k-ref/cputest-data/68020/`, sets `2_BASIC`, `2_IRQ`,
+  `2_EXTSRC`, `2_EXTDST`, `2_AE`, `2_ODDSTK`, `2_ODDEXC`, `2_ODDIRQ`
+  (347 MB, data format version 24);
+- how it was built: `~/Devel/m68k-ref/WinUAE-full/macbuild/PORT_NOTES.md`
+  and `cputestgen.full.ini` there; `macbuild/run_set.sh` regenerates a
+  set.
+
+A set is a directory with the two starting memory images (`tmem.dat`,
+2 MB of test memory at `$00500000`; `lmem.dat`, 32 KB of low memory at
+0) and one directory per instruction and size (`ADD.B`, `MVSR2.W`, ...).
+
+## The reader and the runner
+
+| File | What it is |
+|---|---|
+| `tb/tb_wuae.cpp` | The reader and the Verilator test bench in one program: it decodes one instruction's data and runs every round on the core. Written from scratch for this project. |
+| `tools/wuae/wuae_run.py` | Runs a whole set, one `tb_wuae` process per instruction, and adds the results up. |
+
+```sh
+export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
+make -C tb wuae SET=BASIC            # also IRQ, EXTSRC, EXTDST, AE, ODDSTK, ODDEXC, ODDIRQ
+make -C tb wuae SET=BASIC WAITS=3    # with 0 to 3 random wait states on both ports
+build/tb/tb_wuae ~/Devel/m68k-ref/cputest-data/68020/2_BASIC NOP -d 1    # decode and print, run nothing
+build/tb/tb_wuae ~/Devel/m68k-ref/cputest-data/68020/2_BASIC ADD.B -o 17 -v   # one round, every instruction boundary
+```
+
+Results go to `build/wuae/SET-wN.txt` (one line per instruction and a
+total) and `build/wuae/SET-wN/NAME.txt` (the first 40 failures of an
+instruction in full).
+
+**No WinUAE code is in the repository.** The format below was learned by
+reading WinUAE's runner and generator sources as documentation (the log
+entry of S-final lists the files and functions), then described here in
+this project's words, and the reader was written from this description.
+
+## The data format (version 24), as this reader understands it
+
+All numbers are big-endian.
+
+### Files and chunks
+
+An instruction's directory holds `0000.dat`, `0001.dat`, ... Each file is
+a row of chunks. A chunk is the bytes `$AF 'M' 'R' 'G'`, a 32-bit length,
+and that many bytes; a length of 0 ends the file. The first chunk of
+`0000.dat` is the header; every other chunk is a piece of the test
+stream with a 16-byte prefix (version, time stamp of the run, the
+operand size code, zero). A stream chunk ends with `$FF` and one more
+byte. Every stream chunk starts again from the memory images and from
+registers of zero.
+
+### Header
+
+24 long words, then the instruction's name (16 bytes):
+
+| Long word | Content |
+|---|---|
+| 0 | data version (24) |
+| 1 | time stamp, repeated in every stream chunk |
+| 2 | high word: high memory absent (`$8000`) or ROM flag; low word: the same for low memory |
+| 3, 4 | test memory address and size |
+| 5 | opcode memory address: where the instruction under test is put (inside the test memory) |
+| 6 | flags: bit 31 a 32-bit address space, bits 29 and 28 loop modes, 27-26 interrupt mode, 25-23 "safe memory" mode, 22-20 the lowest interrupt mask, 19-16 CPU level (2 = 68020), 15-0 a mask of SR bits |
+| 7 | bits 2-0 the interrupt mask every round starts with, bits 5-3 an interrupt level asserted from the start |
+| 8, 9 | zero |
+| 10 | FPU model |
+| 11, 12 | low memory start and end |
+| 13, 14 | high memory start and end (`$FFFFFFFF`: none) |
+| 15, 16 | safe memory start and end (`$FFFFFFFF`: none) |
+| 17, 18 | user stack and supervisor stack addresses |
+| 19 | "exception vectors": if not zero, every vector from 4 up holds this address (the ODDEXC and ODDIRQ sets use an odd one) |
+| 20 | loop mode count |
+| 21, 22 | zero |
+
+The reader refuses data that uses high memory, safe memory, a loop mode
+or the timed interrupt modes; the eight 68020 sets use none of them.
+
+### Items
+
+The stream is made of items. The first byte of an item holds a code in
+bits 4-0 and a size in bits 6-5; bit 7 marks the control bytes.
+
+| Code | Item |
+|---|---|
+| 0-7, 8-15 | D0-D7, A0-A7 |
+| 18 | SR |
+| 19 | PC |
+| 25 | cycle count (68000 data only) |
+| 26 | the address where the instruction under test ends |
+| 27 | branch target, followed by a mode byte |
+| 28, 29 | source and destination operand addresses (for the original runner's messages) |
+| 30 | one memory write |
+| 31 | opcode bytes |
+
+A **register value** (codes 0-18, 25-29) replaces part of the value the
+register had before: size 0 the low byte, 1 the low word, 2 the whole
+long word. So the stream can only be decoded in order from the start of
+a chunk.
+
+An **address value** (the PC in a result, and the addresses inside an
+exception record) has: size 3 a signed byte and size 0 a signed word,
+added to the value before; size 1 an absolute word, sign-extended;
+size 2 an absolute long word.
+
+A **memory write** is an address (size 1: absolute word, 2: absolute
+long, 0: signed word offset from the opcode memory), then two register
+values of code 30, the old and the new contents; their size is the size
+of the write.
+
+**Opcode bytes** (code 31 with size 3) are a byte "offset × 32 + count"
+(count 0 means 32), or `$FF`, offset, count (0 means 256), then the
+bytes, to be put at the opcode memory plus the offset.
+
+Control bytes: `$C0` end of a test's set-up, also "same as the base" in
+place of an address value inside an exception record; `$C1` a round the
+generator skipped; `$D0` a register override before a round (a size
+byte, then the value); `$80` + n the end of a round's result with
+exception number n (bit 6: the instruction branched); `$80` alone also
+ends a test; `$FF` ends the chunk.
+
+### A test
+
+A test is one instruction with one set of operands. It has:
+
+1. **Set-up items** up to `$C0`: opcode bytes, memory writes (to be
+   undone when the test is over), register values (they stay for the
+   following tests), the start address, the end address, the branch
+   target.
+2. **Groups of rounds.** A group starts with a byte whose low 6 bits say
+   how many rounds it has (2: CCR all zeros, then all ones; 32: every
+   CCR value). The first group runs with T1, T0, S and M clear. After a
+   group comes either `$80` (the test is over) or a byte that selects
+   the next group's SR bits: bit 0 S, bit 1 T0, bit 2 T1, bit 3 M.
+3. **A round**: in the interrupt sets a byte that selects the interrupt
+   level (a 16-entry table: 0, 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6,
+   6); register overrides; then either `$C1` or the result.
+4. **A result**: register values that differ from the previous result of
+   the test (the first result of a test differs from the starting
+   registers), the SR (a long word item carries, in its upper half, a
+   mask of condition codes the generator calls undefined), the PC as an
+   address value relative to the previous result's PC, the memory writes
+   latest first, and the end byte. After an end byte with an exception
+   number comes an exception record.
+5. **An exception record**: a length byte (`$FF`: the same record as the
+   previous one), a byte "extra", and then for exception numbers of 2
+   and above the stacked PC (address value relative to the opcode
+   memory), the format and vector word, and for format `$2` the address
+   field. Extra is 9 when a trace exception is stacked on top of the
+   exception, `$89` when a separate trace exception came first (then its
+   SR and PC follow the extra byte), with bit 6 set when the exception
+   replaced another one whose number follows (an odd vector). Exception
+   number 1 means "no exception, but a trace exception on the way".
+   For formats `$A` and `$B` nothing after the format word is recorded.
+
+Before every round the two words after the instruction are rewritten:
+ILLEGAL then NOP in the first round, NOP then ILLEGAL in the second, and
+so on in turn ("NOP" is `MOVEA.L A0,A0`). So every round ends in the
+illegal instruction exception unless something else ends it first, and
+the generator records that exception: a normal result has exception
+number 4 and a stacked PC at the ILLEGAL. A branch target gets the same
+treatment (mode 1: the two words at the target change places; mode 2:
+one word toggles).
+
+Every round starts with ISP = supervisor stack − `$80`, MSP = supervisor
+stack, A7 of the data = USP, and the first 32 bytes at the user stack
+copied to the ISP (so that RTE and the like find the same data in
+supervisor state). The registers a result gives are those at the final
+exception; A7 is always the user stack pointer; the SR is the one the
+final exception stacks.
+
+## How a round is run on the core
+
+- The bench resets the core, answers the two reset reads with the
+  round's ISP and start address, and loads the registers and the SR
+  through the Verilator hierarchy when the core starts fetching (as
+  `tb_ref` does). VBR points to a table in a bench region at
+  `$00F00000`; SFC = DFC = 5, CACR = 1, as the original runner sets them.
+- Every vector points to its own stub of two NOPs. The round ends when
+  the core dispatches the second NOP: the stub gives the vector that was
+  taken, the supervisor stack gives the frame, the hierarchy gives the
+  registers.
+- The trace vector points to `NOP; RTE`. The bench counts the trace
+  exceptions, keeps the first one's frame, and the core returns, as the
+  original runner's trace handler does.
+- Interrupt rounds: the level is on `ipl` from the start of the round;
+  the acknowledge cycle is answered with an autovector request.
+- Memory outside the low memory, the test memory (plus 1 KB) and the
+  bench region does not exist: an access there fails the round.
+- With `WAITS=3` both ports answer after 0 to 3 extra clocks, chosen at
+  random per access.
+
+## What is compared
+
+Everything the original runner compares, and more:
+
+| Item | Compared with |
+|---|---|
+| D0-D7, A0-A6, USP | the result's registers, all sixteen in every round |
+| Which exception ended the round | the end byte (a trace alone must be followed by the ILLEGAL's exception) |
+| Stacked SR, all 16 bits | the result's SR. A difference only in condition codes the data marks as undefined is counted separately ("undefined-ccr") and is not a failure unless `-u` is given. The original runner compares the condition codes only. |
+| Stacked PC | the result's PC (normal end) or the exception record |
+| Format and vector word; the address field of format `$2` | the exception record |
+| Trace exceptions | expected or not; a separate one's SR and PC; a stacked one's SR (S set, otherwise the exception's) and PC (the handler's address) |
+| Memory | every recorded write holds its new value; no other byte the core wrote differs from what it was, apart from the exception frames in the supervisor stack area. The original runner does not look for unexpected writes. |
+| The handler runs in supervisor state | always |
+
+Not compared, because the data does not hold it: the bus fault frames
+after the format word, function codes, the order of bus cycles, timing.
+
+A difference between frame formats `$A` and `$B` alone is counted in its
+own class ("frame-a/b").
+
+## Checking the reader by hand
+
+Before the first run the 682 bytes of `2_BASIC/NOP/0000.dat` were decoded
+by hand from a hex dump and compared with `tb_wuae ... NOP -d 1`:
+
+- header: version 24, test memory `$00500000` + `$200000`, opcode memory
+  `$00600000`, CPU level 2 with a 32-bit address space, low memory 0 to
+  `$8000`, no high memory, user stack `$00500400`, supervisor stack
+  `$00500880`, name "NOP";
+- set-up: `00 10` D0 = `$10` (low byte), `42 FFFFFFFF` D2, ... `4F
+  00500400` A7; `7F 02 4E 4E` two opcode bytes at offset 0; `1E 0000 3E
+  1697 3E 4E71` a word write at the opcode memory, old `$1697`, new
+  `$4E71` (the NOP itself); `1A 02` the end address `$00600002`; `C0`;
+- first group `02`: round 1 gives all sixteen registers as long words,
+  `32 0000` SR, `73 02` PC + 2, `84` exception 4 with the record `05 00
+  60 02 00 10` (no extra, stacked PC = opcode memory + 2, format word
+  `$0010`); round 2 gives `12 1F` (SR low byte) and `84 05 00 60 04 00
+  10`: the stacked PC is 2 further because NOP and ILLEGAL have changed
+  places;
+- the group selector `04` (T1): round 1 `32 8000`, `89 06 00 60 02 20 24
+  C0`: a trace exception, stacked PC + 2, format word `$2024`, address
+  field = the opcode memory; round 2 `84 09 89 80 1F 60 02 60 04 00 10`:
+  a separate trace exception with SR `$801F` and PC + 2, then the
+  ILLEGAL's exception at + 4.
+
+The printed decode agrees item by item (32 rounds: the 16 combinations
+of T1, T0, S and M, two CCR values each).
