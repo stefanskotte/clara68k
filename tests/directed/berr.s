@@ -6,7 +6,8 @@
 |
 | Test devices (tb/tb_core.cpp): data accesses to the region R end with a
 | bus error while FAULTD is not zero, instruction fetches there while
-| FAULTI is not zero (255: always; other numbers count down per fault).
+| FAULTI is not zero (255: always; $81: the next write only; other numbers
+| count down per fault).
 | When the core halts and ONHALT is set, the bench counts the halt in
 | HALTS, clears the three devices and resets the core; the program then
 | starts again and continues at the phase stored in PHASE.
@@ -19,7 +20,12 @@
 |   1  clear DF, set the stacked PC to 'hcont', return
 |   2  do the write itself (the data plus one, as a word), clear DF, return
 |   3  spoil the version number of the long frame, return (format error)
+|   4  put $CAFE0001 in the data input buffer, clear DF, return
+|   5  log the tag only, return (where the frame and its PC depend on timing)
+|   6  make the region fault always, return (RTE cannot load the frame: halt)
 
+        .equ    IRQ,    0x08000300
+        .equ    IMODE,  0x08000301
         .equ    FAULTD, 0x08000304
         .equ    FAULTI, 0x08000305
         .equ    ONHALT, 0x08000306
@@ -55,6 +61,9 @@ run:    movem.l %d2-%d7/%a2-%a6,-(%sp)
         move.l  #h_adr,3*4(%a0)
         move.l  #h_fmt,14*4(%a0)
         move.l  #h_trap0,32*4(%a0)
+        move.l  #h_trace,9*4(%a0)
+        move.l  #h_irq,25*4(%a0)
+        clr.b   IMODE
         movec   %a0,%vbr
         lea     USTACK,%a0
         move.l  %a0,%usp
@@ -68,6 +77,8 @@ run:    movem.l %d2-%d7/%a2-%a6,-(%sp)
         move.l  %d0,(%a6)+
         cmpi.l  #1,PHASE
         beq     phase2
+        cmpi.l  #2,PHASE
+        beq     phase3
         bra     finish
 first:  lea     LOGA,%a6
 
@@ -245,6 +256,79 @@ t14:    tst.l   (%a0)
 t14n:   clr.b   FAULTD
         clr.w   hmode
 
+| ---- 17: a read the handler does itself: the data input buffer is taken, nothing is read
+        MARK    17
+        move.w  #4,hmode
+        lea     R+0x100,%a0
+        moveq   #0,%d0
+        move.l  #t17,hbase
+        move.b  #255,FAULTD
+t17:    move.l  (%a0)+,%d0
+        clr.b   FAULTD
+        clr.w   hmode
+        move.l  %a0,(%a6)+
+        move.l  %d0,(%a6)+
+
+| ---- 18: interrupt, fault on the first write of its frame: the frame is of the next
+| instruction with the SR as it was; the interrupt is still pending and is taken when
+| the bus fault handler is entered
+        MARK    18
+        move.w  #0xEFFF,fmask
+        move.l  %sp,savesp2
+        lea     R+0x1000,%sp
+        move.w  #0x2700,%sr
+        move.b  #1,IRQ
+        move.l  #t18n,hbase
+        move.b  #1,FAULTD
+        move.w  #0x2000,%sr
+t18n:   move.w  #0x2700,%sr
+        movea.l savesp2,%sp
+        move.w  #0xFFFF,fmask
+
+| ---- 19: a traced instruction with a read fault: the fault first, the trace after the rerun
+        MARK    19
+        lea     R+0x100,%a0
+        moveq   #0,%d0
+        move.l  #t19,hbase
+        move.b  #1,FAULTD
+        GOSR    0xA700, t19
+t19:    move.l  (%a0)+,%d0
+        move.l  %a0,(%a6)+
+        move.l  %d0,(%a6)+
+
+| ---- 20: a write fault with only register instructions behind it (where it is taken
+| depends on timing; the result must not)
+        MARK    20
+        move.w  #5,hmode
+        lea     R+0x200,%a0
+        clr.w   (%a0)
+        moveq   #0,%d2
+        move.b  #1,FAULTD
+        move.w  %d1,(%a0)
+        addq.l  #1,%d2
+        addq.l  #1,%d2
+        addq.l  #1,%d2
+        nop
+        clr.w   hmode
+        moveq   #0,%d0
+        move.w  (%a0),%d0
+        move.l  %d0,(%a6)+
+        move.l  %d2,(%a6)+
+
+| ---- 21: CAS, fault on its write
+        MARK    21
+        move.w  #0xEFFF,fmask
+        lea     R+0x300,%a0
+        move.l  #5,(%a0)
+        moveq   #5,%d0
+        moveq   #9,%d1
+        move.l  #t21n,hbase
+        move.b  #0x81,FAULTD
+        cas.l   %d0,%d1,(%a0)
+t21n:   tst.w   (%a1)
+        move.l  (%a0),(%a6)+
+        move.w  #0xFFFF,fmask
+
 | ---- 15: double bus fault: the supervisor stack always faults
         MARK    15
         move.l  #1,PHASE
@@ -265,6 +349,19 @@ phase2: MARK    16
         tst.l   R
         MARK    0xBAD
 
+| ---- 22: a bus error while RTE loads a bus fault frame: halt.  The short frame of an
+| address error lies across the start of the region, which then begins to fault.
+phase3: MARK    22
+        move.l  #3,PHASE
+        move.l  %a6,LOGP
+        move.b  #1,ONHALT
+        move.w  #6,hmode
+        lea     R+0x14,%sp
+        move.l  #t22+1,hbase
+        lea     t22,%a0
+        jmp     1(%a0)
+t22:    MARK    0xBAD
+
 finish: MARK    0x999
         move.l  %a6,%d0
         sub.l   #LOGA,%d0
@@ -276,7 +373,9 @@ finish: MARK    0x999
 h_adr:  move.l  #0xF0000003,(%a6)+
         bra.s   hb1
 h_bus:  move.l  #0xF0000002,(%a6)+
-hb1:    move.w  %sr,(%a6)+
+hb1:    cmpi.w  #5,hmode
+        beq     h_rte
+        move.w  %sr,(%a6)+
         move.w  (%sp),(%a6)+
         move.l  2(%sp),%d7
         sub.l   hbase,%d7
@@ -298,6 +397,10 @@ hb2:    move.w  hmode,%d7
         beq.s   hb_w
         cmpi.w  #3,%d7
         beq.s   hb_v
+        cmpi.w  #4,%d7
+        beq.s   hb_i
+        cmpi.w  #6,%d7
+        beq.s   hb_h
         bclr    #0,0xA(%sp)
         move.l  hcont,2(%sp)
         bra.s   hb9
@@ -307,10 +410,33 @@ hb_w:   movea.l 0x10(%sp),%a5
         move.w  %d7,(%a5)
         bclr    #0,0xA(%sp)
         bra.s   hb9
+hb_h:   move.l  %a6,LOGP
+        move.b  #255,FAULTD
+        bra.s   hb9
+hb_i:   move.l  #0xCAFE0001,0x2C(%sp)
+        bclr    #0,0xA(%sp)
+        bra.s   hb9
 hb_v:   eori.w  #0xF000,0x36(%sp)
         clr.w   hmode
 hb9:
 h_rte:  rte
+
+h_trace:
+        move.l  #0xF0000009,(%a6)+
+        move.l  2(%sp),%d7
+        sub.l   hbase,%d7
+        move.l  %d7,(%a6)+
+        move.l  8(%sp),%d7
+        sub.l   hbase,%d7
+        move.l  %d7,(%a6)+
+        andi.w  #0x3FFF,(%sp)
+        rte
+
+h_irq:  move.l  #0xF0000019,(%a6)+
+        move.w  (%sp),(%a6)+
+        move.w  6(%sp),(%a6)+
+        clr.b   IRQ
+        rte
 
 h_fmt:  move.l  #0xF000000E,(%a6)+
         move.w  (%sp),(%a6)+

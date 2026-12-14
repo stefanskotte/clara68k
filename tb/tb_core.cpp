@@ -8,7 +8,7 @@
 // number, $08000303 level to raise once the processor has stopped.
 // Bus error devices (S4e): accesses to the region $08038000-$0803FFFF end with a bus error
 // while $08000304 (data accesses) or $08000305 (instruction fetches) is not zero; 255 means
-// always, any other number counts down with each fault.  When the core halts and $08000306
+// always, $81 the next write only, any other number counts down with each fault.  When the core halts and $08000306
 // is not zero, the bench checks that both ports stay quiet, counts the halt in $08000307,
 // clears $08000304-6 and resets the core, which runs the program again from the start.
 // run() is called `passes` times (default 1); the last pass is timed.
@@ -27,10 +27,11 @@ static uint8_t mem[SIZE];
 static uint8_t low[8];
 static bool bad_access = false;
 static const uint32_t FR_LO = 0x08038000u, FR_HI = 0x08040000u;
-static bool fault_hit(int dev, uint32_t a, int n) {
+static bool fault_hit(int dev, uint32_t a, int n, bool write = false) {
     if (a + n <= FR_LO || a >= FR_HI) return false;
     uint8_t &c = mem[0x300 + dev];
     if (!c) return false;
+    if (c == 0x81) { if (!write) return false; c = 0; return true; }     // the next write only
     if (c != 255) c--;
     return true;
 }
@@ -98,7 +99,7 @@ int main(int argc, char **argv) {
         if (p_dpend && top->d_req && d_wait) d_wait--;
         int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
         bool cpu_space = dack && top->d_fc == 7;
-        bool dfault = dack && !cpu_space && prog && fault_hit(4, top->d_addr, sz);
+        bool dfault = dack && !cpu_space && prog && fault_hit(4, top->d_addr, sz, top->d_we);
         top->d_ack = dack && !dfault; top->d_berr = dfault; top->d_avec = 0;
         top->d_rdata = (dack && !top->d_we && !cpu_space && !dfault) ? rd(top->d_addr, sz) : 0xDEADBEEF;
         if (cpu_space) {

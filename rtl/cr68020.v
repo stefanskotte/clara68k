@@ -163,6 +163,11 @@ module cr68020 (
     reg  [6:0]  sr_sh;        // T1, T0, S, M and the mask as they were before exception processing changed them
     reg         srsh_v;
     reg  [5:0]  rsw;          // RTE: {write to rerun, size code, function code} of the frame's special status word
+    // a read the handler has done itself (DF cleared in a long frame): the instruction that runs
+    // again takes the frame's data input buffer for its read at the fault address
+    reg  [31:0] sub_a, sub_d;
+    reg         rsub, sub_arm, sub_v, d_hold;
+    wire        sub_hit = d_hold & (mar == sub_a);
     wire        hrst = rst | halted;
     function [31:0] undov(input [9:0] e);        // what puts the register back
         undov = e[4] ? {28'd0, e[3:0]} : {{28{|e[3:0]}}, 4'd0 - e[3:0]};
@@ -1228,9 +1233,13 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             ew <= 16'd0; iw <= 16'd0; xs <= 32'd0; mm_mask <= 16'd0; reset_out <= 1'b0; halted <= 1'b0;
-            rst_cnt <= 8'd0; bfm <= 1'b1; rsw <= 6'd0;
+            rst_cnt <= 8'd0; bfm <= 1'b1; rsw <= 6'd0; rsub <= 1'b0; sub_arm <= 1'b0; sub_v <= 1'b0;
         end else begin
             if (ld_disp) bfm <= 1'b0;                 // the handler's first instruction has begun
+            // the substitution serves the first instruction after the RTE, and only that
+            if (ld_disp) begin sub_v <= sub_arm; sub_arm <= 1'b0; end
+            if (evt_take | flt_r) begin sub_arm <= 1'b0; sub_v <= 1'b0; end
+            if (sub_hit) sub_v <= 1'b0;
             if (flt_r) begin bfm <= 1'b1; if (bfm) halted <= 1'b1; end     // a double bus fault
             if (rst_cnt != 8'd0) rst_cnt <= rst_cnt - 8'd1;
             reset_out <= (rst_cnt != 8'd0);
@@ -1256,7 +1265,12 @@ module cr68020 (
                     // frame's write, run again; alone: k = 1 takes the frame's special status word
                     SP_BF:     if (u_bus == BUS_READ) bfm <= 1'b1;
                                else if (u_bus == BUS_WRITE) bfm <= 1'b0;
-                               else if (u_k[0]) rsw <= {din[8] & ~din[6], din[5:4], din[2:0]};
+                               else if (u_k[0]) begin
+                                   rsw <= {din[8] & ~din[6], din[5:4], din[2:0]};
+                                   rsub <= ~din[8] & din[6] & ~din[7]; sub_arm <= 1'b0;
+                               end
+                               else if (u_k[1]) begin sub_d <= din; sub_arm <= rsub; end     // (long frame)
+                               else if (u_k[2]) sub_a <= din;
                                else halted <= 1'b1;
                     default: ;
                 endcase
@@ -1277,11 +1291,12 @@ module cr68020 (
     wire dacc = d_req & d_arm & (d_ack | d_berr);
     wire dfault = d_berr & (d_fc != 3'd7);      // (on an interrupt acknowledge it means: spurious)
     wire bf_wr = (u_sp == SP_BF) & (u_bus == BUS_WRITE);
+    wire [31:0] rdat = d_hold ? sub_d : d_rdata;
     assign d_addr = mar;
     assign d_wdata = dout;
     always @(posedge clk) begin
         if (hrst) begin
-            df_p <= 1'b0; df_w <= 1'b0; pbusy <= 1'b0; f_rm <= 1'b0;
+            df_p <= 1'b0; df_w <= 1'b0; pbusy <= 1'b0; f_rm <= 1'b0; d_hold <= 1'b0;
             d_req <= 1'b0; d_arm <= 1'b0; d_we <= 1'b0; d_size <= 2'd2; d_fc <= 3'd5; d_rmw <= 1'b0;
             din_v <= 1'b0; mar <= 32'd0; dout <= 32'd0; din <= 32'd0; rmw_fin <= 1'b0;
         end else begin
@@ -1297,12 +1312,17 @@ module cr68020 (
                 avec_r <= d_avec; iberr_r <= d_berr;
                 if (dfault) begin df_p <= 1'b1; df_w <= d_we; f_rm <= d_rmw; end
                 else pbusy <= 1'b0;
-                if (!d_we & !dfault) begin
-                    din <= d_size[1] ? d_rdata                  // (three bytes: the top byte is not used)
-                         : (d_size == 2'd1) ? {{16{d_rdata[15]}}, d_rdata[15:0]}
-                         : {{24{d_rdata[7]}}, d_rdata[7:0]};
-                    din_v <= 1'b1;
-                end
+            end
+            if ((dacc & ~d_we & ~dfault) | sub_hit) begin
+                din <= d_size[1] ? rdat                         // (three bytes: the top byte is not used)
+                     : (d_size == 2'd1) ? {{16{rdat[15]}}, rdat[15:0]}
+                     : {{24{rdat[7]}}, rdat[7:0]};
+                din_v <= 1'b1;
+            end
+            // a read while a substitution is armed waits one clock for the address compare
+            if (d_hold) begin
+                d_hold <= 1'b0;
+                if (sub_hit) pbusy <= 1'b0; else begin d_req <= 1'b1; d_arm <= 1'b0; end
             end
             if (run) begin
                 if (u_mar == MAR_ALU) mar <= r0;
@@ -1310,7 +1330,8 @@ module cr68020 (
             end
             if (flt_r) begin df_p <= 1'b0; pbusy <= 1'b0; d_rmw <= 1'b0; rmw_fin <= 1'b0; end
             if (bus_go) begin
-                d_req <= 1'b1; d_arm <= 1'b0; pbusy <= 1'b1;
+                if (sub_v & (u_bus == BUS_READ)) d_hold <= 1'b1; else d_req <= 1'b1;
+                d_arm <= 1'b0; pbusy <= 1'b1;
                 d_we <= (u_bus == BUS_WRITE);
                 d_size <= bf_wr ? {~(rsw[4] ^ rsw[3]), rsw[4]} : szr;
                 // a read of an instruction with a PC-relative operand is that operand
