@@ -237,7 +237,8 @@ module cr68020 (
             IMM_Q16S:  immval = {{16{w0[15]}}, w0};
             IMM_Q32:   immval = {w0, w1w};
             IMM_IR8S:  immval = {{24{irx[7]}}, irx[7:0]};
-            IMM_Q8S:   immval = {{24{w0[7]}}, w0[7:0]};
+            // (the displacement of a brief extension word; a full-format word has none here)
+            IMM_Q8S:   immval = w0[8] ? 32'd0 : {{24{w0[7]}}, w0[7:0]};
             IMM_QUICK: immval = {28'd0, irx[11:9] == 3'd0, irx[11:9]};
             IMM_SIZE:  immval = {29'd0, (sz2 == 2'd0) ? (wasp ? 3'd2 : 3'd1) : (sz2 == 2'd1) ? 3'd2 : 3'd4};
             IMM_K:     immval = {26'd0, kk};
@@ -673,6 +674,7 @@ module cr68020 (
             w1[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
         end else if (use_ear) begin
             w1[53:0] = 54'd0;               // no action; the routine does the work
+            w1[F_SZ +: 2] = pre_isz;
         end
         if (use_anq) begin
             w1[F_SZ +: 2] = SZ_L;
@@ -744,9 +746,8 @@ module cr68020 (
             DISP_EAS:  dispt = {6'd0, m};
             DISP_EA4:  dispt = {8'd0, (m == 4'd0) ? 2'd0 : (m == 4'd1) ? 2'd1
                                       : (m == 4'd6 || m == 4'd10) ? 2'd3 : 2'd2};
-            DISP_IR53: dispt = {7'd0, irx[5:3]};
-            DISP_IR20: dispt = {7'd0, irx[2:0]};
-            DISP_EWF:  dispt = {6'd0, ew[8], ew[5:4], ew[6]};
+            DISP_EWB:  dispt = {7'd0, ew[7], ew[5:4]};          // full format: base suppress, bd size
+            DISP_EWI:  dispt = {6'd0, ew[6], ew[2:0]};          // index suppress, index/indirect
             DISP_XB:   dispt = xbase;
             DISP_IR50: dispt = {4'd0, irx[5:0]};
             default:   dispt = 10'd0;
@@ -815,7 +816,7 @@ module cr68020 (
                 // a word that does not end the instruction: its successor is read
                 // from the flow ROM while it is in its ALU clock
                 if ((~w_last | w1_exc) & ~(auto2 & ~first)) ph <= 2'd2;
-                if (w1_exc) frc <= 1'b1;
+                if (w1_exc | eargo) frc <= 1'b1;     // (the routine's entry is not a pair)
             end
             if (ld_disp) begin
                 ra_i <= rfpick(cand_d, w1_ra, 6'd0);
@@ -1129,9 +1130,11 @@ module cr68020 (
                 // a read of an instruction with a PC-relative operand is that operand
                 d_fc <= (u_sp == SP_FCCPU) ? 3'd7
                       : (u_sp == SP_FCALT) ? ((u_bus == BUS_WRITE) ? dfc : sfc)     // MOVES
+                      : (u_sp == SP_FCDATA) ? {sr_s, 2'b01}
                       : {sr_s, ((u_sp == SP_FCPROG) | ((u_bus == BUS_READ) & ~exf & (mc == 4'd9 || mc == 4'd10)))
                                ? 2'b10 : 2'b01};
-                if ((u_bus == BUS_RMWRD) | ((u_bus == BUS_READ) & is_tas)) d_rmw <= 1'b1;
+                // (TAS: its byte read, not the pointer fetch of a memory indirect mode)
+                if ((u_bus == BUS_RMWRD) | ((u_bus == BUS_READ) & is_tas & (szr == 2'd0))) d_rmw <= 1'b1;
                 if (u_bus != BUS_WRITE) din_v <= 1'b0;
                 if (u_bus == BUS_WRITE) begin
                     case (u_dsel)

@@ -96,6 +96,7 @@ function [2:0] pre_bm(input [9:0] row);
 endfunction
 function [2:0] pre_disp(input [9:0] row);
   (* parallel_case *) casez (row)
+    10'b001????110, 10'b00?1???110: pre_disp = 3'd1;
     10'b0000???1??, 10'b010010000?, 10'b1?00???10?, 10'b1?00???1?0: pre_disp = 3'd2;
     10'b0100111001: pre_disp = 3'd7;
     default: pre_disp = 3'd0;

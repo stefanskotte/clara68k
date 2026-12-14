@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pick the reference records that belong to an implementation step.
 
-Usage: select.py SCOPE in.t68[.gz] > out.t68        (SCOPE: s4a | s4b | all)
+Usage: select.py SCOPE in.t68[.gz] > out.t68        (SCOPE: s4a | s4b | s4c | all)
        select.py SCOPE in.t68[.gz] --count          (records per instruction)
 
 Scope s4a (docs/PLAN.md): the instructions a 68000 has in user mode, with
@@ -20,6 +20,10 @@ exception.  Everything else belongs to S4b, S4c or S4d:
 Scope s4b is s4a without the two restrictions (trace bits clear, no
 exception) plus the instructions of the S4b line above, still with the
 68000 addressing modes only.  It contains every s4a record.
+
+Scope s4c is s4b without the restriction to the 68000 addressing modes:
+the same instructions with the full-format extension words as well.  It
+contains every s4b record.
 
 A few 68010/68020 additions that are plain variations of a 68000
 instruction are counted in s4a because they cost nothing extra: RTD,
@@ -60,9 +64,9 @@ def base_name(name):
     return b, mn, modes.split(",") if modes else []
 
 
-def in_s4b(rec):
+def in_s4b(rec, all_modes=False):
     b, mn, modes = base_name(rec["name"])
-    if not ((b in S4A or b in S4B) and all(m in MODES_68000 for m in modes)):
+    if not ((b in S4A or b in S4B) and (all_modes or all(m in MODES_68000 for m in modes))):
         return False
     # A traced jump whose target is odd (a scaled index can make one) is an
     # address error on the real processor; the reference stacks the odd
@@ -109,7 +113,7 @@ def main():
     tally = {}
     n = 0
     for rec, lines in records(path):
-        if scope == "all" or (scope == "s4b" and in_s4b(rec)) or (scope == "s4a" and in_s4a(rec)):
+        if scope == "all" or (scope == "s4b" and in_s4b(rec)) or (scope == "s4c" and in_s4b(rec, True)) or (scope == "s4a" and in_s4a(rec)):
             n += 1
             if count:
                 b = base_name(rec["name"])[0]

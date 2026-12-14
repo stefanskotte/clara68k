@@ -53,8 +53,10 @@ CODES = {
     'sp': dict(NONE=0, REDIR=1, REDIR_CC=2, EWLD=3, XSLD=4, MULU=5, MULS=6, SHIFT=7,
                DIVHI=8, DIVGO=9, MMLD=10, MMNEXT=11, SRW=12, SETS=13, VECK=14, VECTRAP=15,
                FCPROG=16, FCCPU=17, STOP=18, RESET=19, SETI=20, CTLW=21, HALT=22, FCALT=23,
-               ROX=24, ROLK=25, LSLK=26, LSRK=27, XSEW=28, CLRM=29, EWRST=30),
-    'disp': dict(NONE=0, EAS=1, EA4=2, IR53=3, IR20=4, EWF=5, XB=6, IR50=7),
+               ROX=24, ROLK=25, LSLK=26, LSRK=27, XSEW=28, CLRM=29, EWRST=30, FCDATA=31),
+    # EWB: base suppress and base displacement size of the latched full-format extension word (8 ways);
+    # EWI: its index suppress and index/indirect selection (16 ways)
+    'disp': dict(NONE=0, EAS=1, EA4=2, EWB=3, EWI=4, XB=6, IR50=7),
     'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
                  ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
                  HC=16, MMLAST=17, MC3=18, EAMEM=19,
@@ -121,12 +123,12 @@ class Flow:
         self.words = {}     # label -> fields
         self.addr = {}      # label -> address
         self.entry_pairs = []   # (false, true) pairs used by entry rows
-        self.tables = {}        # name -> labels; a table is 4 words at a multiple of 4
+        self.tables = {}        # name -> labels; a table of n words (4, 8 or 16) sits at a multiple of n
         self.tabbase = {}
 
     def tab(self, *labels):
         """A four-way table for the EA4 dispatch: Dn, An, memory, indexed memory."""
-        assert len(labels) == 4
+        assert len(labels) in (4, 8, 16)      # 8: the EWB dispatch; 16: EAS and EWI
         name = 'tab:' + ','.join(labels)
         self.tables[name] = labels
         return Tab(name)
@@ -153,9 +155,10 @@ class Flow:
             used.add(at)
 
         for name, labels in self.tables.items():
+            n = len(labels)
             base = FREE_BASE
-            while any(base + i in used for i in range(4)):
-                base += 4
+            while any(base + i in used for i in range(n)):
+                base += n
             for i, lab in enumerate(labels):
                 copy(lab, base + i)
             self.tabbase[name] = base
@@ -318,6 +321,42 @@ def build():
     # Three variants: 'n' forms the address only (and leaves (An)+ and -(An)
     # to the MOVEM flows), 'r' also starts the read, 'w' updates An for (An)+
     # and -(An) and starts nothing (MOVES).
+    #
+    # The full extension word format (docs/spec/addressing.md A2.9) is a tree
+    # of words behind the routine's entries for the indexed modes.  On entry
+    # MAR holds the base (An, or the address of the extension word for a PC
+    # mode), the extension word is latched and the scaled index is in XS:
+    #   1. eight ways on base suppress and the base displacement size (EWB):
+    #      MAR := (base or 0) + bd;
+    #   2. sixteen ways on index suppress and the index/indirect field (EWI):
+    #      no indirection: MAR := MAR (+ XS), the final word;
+    #      pre-indexed:    read the pointer at MAR + XS, then MAR := pointer + od, final;
+    #      post-indexed:   read the pointer at MAR, MAR := pointer + od, then MAR := MAR + XS, final;
+    #      index suppressed: read the pointer at MAR, then MAR := pointer + od, final.
+    # 'fin' is what the final word does besides forming the address: start
+    # the read and return, only return, or (MOVE's destination) write T0.
+    # Reserved encodings are decoded leniently (SPEC D-6): base displacement
+    # size 00 as none, I/IS 100 as no indirection, index suppress with 1xx as 0xx.
+    def fulltree(v, fin, ptr={}):
+        OD = [dict(bsel='ZERO'), dict(bsel='IMM', src='Q16S', cons='C1'), dict(bsel='IMM', src='Q32', cons='C2')]
+        fx = w('ef%s_x' % v, asel='MAR', bsel='XS', fn='SUM', mar='ALU', sz='ISZ', **fin)
+        fz = w('ef%s_n' % v, asel='MAR', bsel='ZERO', fn='SUM', mar='ALU', sz='ISZ', **fin)
+        odf = [w('ef%s_of%d' % (v, i), asel='DIN', fn='SUM', mar='ALU', sz='ISZ', **OD[i], **fin) for i in range(3)]
+        odx = [w('ef%s_ox%d' % (v, i), asel='DIN', fn='SUM', mar='ALU', sz='L', next=fx, **OD[i]) for i in range(3)]
+        PTR = dict(asel='MAR', fn='SUM', mar='ALU', bus='READ', sz='L', **ptr)
+        pre = [w('ef%s_pr%d' % (v, i), bsel='XS', next=odf[i], **PTR) for i in range(3)]
+        post = [w('ef%s_po%d' % (v, i), bsel='ZERO', next=odx[i], **PTR) for i in range(3)]
+        ind = [w('ef%s_in%d' % (v, i), bsel='ZERO', next=odf[i], **PTR) for i in range(3)]
+        t16 = F.tab(fx, *pre, fx, *post, fz, *ind, fz, *ind)
+        BD = [OD[0], OD[0], OD[1], OD[2]]
+        f1 = [w('ef%s_b%d' % (v, i), mar='ALU', sz='L', disp='EWI', next=t16,
+                **(dict(fn='PASSB') if i & 4 else dict(asel='MAR', fn='SUM')), **BD[i & 3]) for i in range(8)]
+        return F.tab(*f1)
+    FT = {'n': fulltree('n', dict(disp='XB')), 'r': fulltree('r', dict(bus='READ', disp='XB'))}
+    FT['w'] = FT['n']
+    # MOVE to a full-format destination: the data is in T0; the pointer is read from data space
+    FT['d'] = fulltree('d', dict(rb='T0', dsel='RFB', bus='WRITE', fl='LOGICD', last=1), dict(sp='FCDATA'))
+
     for rdv, sfx in ((0, 'n'), (1, 'r'), (2, 'w')):
         b = dict(bus='READ') if rdv == 1 else {}
         base = EAR_BASE + 16 * rdv
@@ -338,9 +377,10 @@ def build():
             elif mc == 5:
                 w(lab, at=at, ra='RY_A', bsel='IMM', src='Q16S', fn='SUM', mar='ALU', cons='C1', sz='ISZ',
                   disp='XB', **b)
-            elif mc in (6, 10):          # brief format; the full format is S4c
+            elif mc in (6, 10):          # MAR := base + d8 (brief format) or base (full format)
                 w(lab, at=at, ra='RY_A', asel='SPC' if mc == 10 else 'RFA', bsel='IMM', src='Q8S',
-                  fn='SUM', mar='ALU', cons='C1', sp='EWLD', sz='ISZ', next='earx1' + sfx)
+                  fn='SUM', mar='ALU', cons='C1', sp='EWLD', sz='ISZ', cond='EW8',
+                  next=('earx1' + sfx, 'earf' + sfx))
             elif mc == 7:
                 w(lab, at=at, bsel='IMM', src='Q16S', fn='PASSB', mar='ALU', cons='C1', sz='ISZ', disp='XB', **b)
             elif mc == 8:
@@ -351,6 +391,7 @@ def build():
             else:
                 w(lab, at=at, sp='VECK', k=4 + NOTRACE, next='exc0')
         w('earx1' + sfx, rb='EW_R', sp='XSEW', sz='ISZ', next='earx2' + sfx)
+        w('earf' + sfx, rb='EW_R', sp='XSEW', sz='ISZ', disp='EWB', next=FT[sfx])
 
     # ---- MOVEM
     w('mmr0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmr1', 'done'))
@@ -645,16 +686,22 @@ def build():
                 A, nm = dict(bsel='IMM', src='Q32', fn='PASSB', mar='ALU', cons='C2'), 'absl'
             elif om == 6:                                           # d8(An,Xn), brief format
                 X1 = dict(ra='RX_A', bsel='IMM', src='Q8S', fn='SUM', mar='ALU', cons='C1', sp='EWLD', sz=sz)
-                X2 = dict(rb='EW_R', sp='XSEW', sz=sz)
+                X2 = dict(rb='EW_R', sp='XSEW', sz=sz, cond='EW8')        # brief or full format
                 X3 = dict(asel='MAR', bsel='XS', fn='SUM', mar='ALU', bus='WRITE', sz=sz, fl='LOGICD', last=1)
                 x3r = cont(t + '_x3r', rb='RY_EA', dsel='RFB', **X3)
                 x3m = cont(t + '_x3m', dsel='DIN', **X3)
                 x3t = cont(t + '_x3t', rb='T0', dsel='RFB', **X3)
+                # full format: the data goes to T0 first, then the tree
+                xfr = cont('mv_xfr', wa='T0', we=1, rb='RY_EA', bsel='RFB', fn='PASSB', sz='L', disp='EWB', next=FT['d'])
+                xfm = cont('mv_xfm', wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L', disp='EWB', next=FT['d'])
+                xft = cont('mv_xft', disp='EWB', next=FT['d'])
                 imm = cont(t + '_xi', wa='T0', we=1, bsel='IMM', src=s, cons=c, fn='PASSB', sz=sz,
-                           next=cont(t + '_x1t', next=cont(t + '_x2t', next=x3t, **X2), **X1))
-                x2r = cont(t + '_x2r', cond='EAIMM', next=(x3r, imm), **X2)
-                x1m = cont(t + '_x1m', next=cont(t + '_x2m', next=x3m, **X2), **X1)
-                e = dict(vclass=vc, aimm=1, cond='EAMEM', next=(x2r, x1m), **X1)
+                           next=cont(t + '_x1t', next=cont(t + '_x2t', next=(x3t, xft), **X2), **X1))
+                x2r = cont(t + '_x2r', next=(x3r, xfr), **X2)
+                x1m = cont(t + '_x1m', next=cont(t + '_x2m', next=(x3m, xfm), **X2), **X1)
+                # by the source's mode class: a register (the first word ran), memory, immediate
+                e = dict(vclass=vc, aimm=1, disp='EAS',
+                         next=F.tab(x2r, x2r, *([x1m] * 9), imm, *(['unimpl'] * 4)), **X1)
             if A is not None:
                 W = dict(bus='WRITE', sz=sz, fl='LOGICD', last=1)
                 imm = cont('%s_%s_i' % (t, nm), wa='T0', we=1, bsel='IMM', src=s, cons=c, fn='PASSB', sz=sz,
@@ -995,7 +1042,7 @@ def write(outdir):
         def w1disp(r):
             d = (erom[r] >> dl) & 7
             # a first word's dispatch term is formed at dispatch: no extension word, no return address
-            assert d not in (CODES['disp']['EWF'], CODES['disp']['XB']), 'row %03x' % r
+            assert d not in (CODES['disp']['EWB'], CODES['disp']['EWI'], CODES['disp']['XB']), 'row %03x' % r
             return d
         fn('pre_disp', 3, w1disp, lambda v: "3'd%d" % v)
         # the validity class and the other entry-only bits: they are not stored in the ROM
