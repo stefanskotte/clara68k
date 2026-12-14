@@ -990,6 +990,14 @@ def write(outdir):
         bmsel = {CODES['bsel']['RFB']: 0, CODES['bsel']['RFB_S16']: 1, CODES['bsel']['RFB_S8']: 2,
                  CODES['bsel']['DIN']: 3}
         fn('pre_bm', 3, lambda r: bmsel.get((erom[r] >> bl) & 7, 4), lambda v: "3'd%d" % v)
+        dl = FPOS['disp'][0]
+
+        def w1disp(r):
+            d = (erom[r] >> dl) & 7
+            # a first word's dispatch term is formed at dispatch: no extension word, no return address
+            assert d not in (CODES['disp']['EWF'], CODES['disp']['XB']), 'row %03x' % r
+            return d
+        fn('pre_disp', 3, w1disp, lambda v: "3'd%d" % v)
         # the validity class and the other entry-only bits: they are not stored in the ROM
         for fld in ('vclass', 'aan', 'adn', 'amem', 'aimm', 'am', 'm6', 'ear', 'pfx'):
             lo, wd = FPOS[fld]

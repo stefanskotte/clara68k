@@ -522,7 +522,7 @@ module cr68020 (
     //   [41] built-in first word "load the MOVEM mask", [42] ADDQ/SUBQ to An,
     //   [44:43] stream words the first word takes, [45] NOP or STOP: counts
     //   as a change of flow for tracing with T0
-    function [48:0] pdec(input [15:0] w);
+    function [51:0] pdec(input [15:0] w);
         reg [4:0] pre;
         reg [3:0] m, asrc, fsrc, fra, frb, fwa;
         reg [9:0] row;
@@ -575,7 +575,9 @@ module cr68020 (
             // (a first word that loads MAR or starts an access waits for a free data port)
             nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : pre_bus(row);
             // [48:46]: the B mux select of the first word, so that it does not wait for the entry ROM
-            pdec = { (sub | adsub | immf | immt | mmld) ? BM_CQ : pre_bm(row),
+            // [51:49]: the dispatch code of the row's first word
+            pdec = { pre_disp(row),
+                     (sub | adsub | immf | immt | mmld) ? BM_CQ : pre_bm(row),
                      (w == 16'h4E71) | (w == 16'h4E72),
                  (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
                      anq, mmld, immt, earm,
@@ -584,8 +586,8 @@ module cr68020 (
                      has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
         end
     endfunction
-    reg  [48:0] pd;
-    wire [48:0] pd_n = pdec(ird);
+    reg  [51:0] pd;
+    wire [51:0] pd_n = pdec(ird);
     reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
     wire [3:0] mc_d = pd[3:0];
     wire [2:0] pre_eak = pd[6:4];
@@ -732,29 +734,34 @@ module cr68020 (
     reg  frc;
     wire sel = ua_r[0] ^ (cond_t & ~frc);
 
-    // flow address for the word after this one
-    reg [9:0] ua_c;
-    always @* begin
-        case (u_disp)
-            DISP_EAS:  ua_c = u_next | {6'd0, mc};
-            DISP_EA4:  ua_c = u_next | {8'd0, (mc == 4'd0) ? 2'd0 : (mc == 4'd1) ? 2'd1
-                                             : (mc == 4'd6 || mc == 4'd10) ? 2'd3 : 2'd2};
-            DISP_IR53: ua_c = u_next | {7'd0, ir[5:3]};
-            DISP_IR20: ua_c = u_next | {7'd0, ir[2:0]};
-            DISP_EWF:  ua_c = u_next | {6'd0, ew[8], ew[5:4], ew[6]};
-            DISP_XB:   ua_c = xbase;
-            DISP_IR50: ua_c = u_next | {4'd0, ir[5:0]};
-            default:   ua_c = u_next;
+    // Flow address for the word after this one: "next OR a term".  The term
+    // is formed when the word is loaded (dterm), from state that is stable by
+    // then: the mode class, opcode fields, the latched extension word, the
+    // saved return address.  For a first word the dispatch code comes from
+    // the early decode, not from the entry ROM.
+    function [9:0] dispt(input [2:0] d, input [3:0] m, input [15:0] irx);
+        case (d)
+            DISP_EAS:  dispt = {6'd0, m};
+            DISP_EA4:  dispt = {8'd0, (m == 4'd0) ? 2'd0 : (m == 4'd1) ? 2'd1
+                                      : (m == 4'd6 || m == 4'd10) ? 2'd3 : 2'd2};
+            DISP_IR53: dispt = {7'd0, irx[5:3]};
+            DISP_IR20: dispt = {7'd0, irx[2:0]};
+            DISP_EWF:  dispt = {6'd0, ew[8], ew[5:4], ew[6]};
+            DISP_XB:   dispt = xbase;
+            DISP_IR50: dispt = {4'd0, irx[5:0]};
+            default:   dispt = 10'd0;
         endcase
-    end
-    wire       ear_rd = (eakr == EAK_RD) | (eakr == EAK_RMW);
-    wire       ear_wr = (eakr == EAK_WR);
+    endfunction
+    reg  [9:0] dterm;         // the OR term of the word in uw
+    reg        dabs;          // the term is the whole address (return from an EA routine)
+    reg        eargo;         // a first word that is followed by the EA routine
+    reg  [5:0] eaddr;         // ... and the routine's entry
+    wire [9:0] ua_c = (u_next & ~{10{dabs}}) | dterm;
     wire [9:0] ua_n = rst ? UA_RESET[9:0]
                     : (ph != 2'd0) ? ua_r
                     : w1_exc ? UA_EXC[9:0]
                     : evt_take ? (tp ? UA_TRACE[9:0] : UA_INT[9:0])
-                    // UA_EAR + mc: address only; + 16: with the read; + 32: An updated, no access
-                    : (first & earr) ? {4'd0, ear_rd | ear_wr, ~ear_rd, mc}
+                    : eargo ? {4'd0, eaddr}
                     : ua_c;
 
     // Entry ROM and flow ROM.  The entry ROM is read with the opcode in IRD, so
@@ -797,7 +804,7 @@ module cr68020 (
             w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
             kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0;
             tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; ilv <= 3'd0; exf <= 1'b0;
-            eakr <= 3'd0; isz <= 2'd2; xbase <= 10'd0;
+            eakr <= 3'd0; isz <= 2'd2; xbase <= 10'd0; dterm <= 10'd0; dabs <= 1'b0; eargo <= 1'b0;
         end else begin
             if (ph == 2'd0) ua_r <= ua_n;
             if (ph == 2'd2) begin xq <= sel ? x1 : x0; ph <= 2'd1; end
@@ -817,6 +824,11 @@ module cr68020 (
                 // (a full-format indexed mode: the first word does nothing, as in w1)
                 bm   <= (pd[12] & qw0[8]) ? BM_RFB : pd[48:46];
                 need <= pd[38:33];
+                dterm <= dispt(pd[51:49], mc_d, ird); dabs <= 1'b0;
+                eargo <= use_ear | use_earm;
+                // UA_EAR + mc: address only; + 16: with the read; + 32: An updated, no access
+                eaddr <= {(pre_eak == EAK_RD) | (pre_eak == EAK_RMW) | (pre_eak == EAK_WR),
+                          ~((pre_eak == EAK_RD) | (pre_eak == EAK_RMW)), mc_d};
             end
             if (ld_flow) begin
                 // decode clock: prepare the register addresses and the B mux select
@@ -827,11 +839,14 @@ module cr68020 (
                 wa_i <= rfpick(cand_f, xq[F_WA +: 4], xq[F_K +: 6]);
                 bm   <= bmx(xq[F_BSEL +: 3], xq[F_SRC +: 4]);
                 need <= fneed(xq);
+                dterm <= dispt(xq[F_DISP +: 3], mc, ir); dabs <= (xq[F_DISP +: 3] == DISP_XB); eargo <= 1'b0;
                 cons_r <= fcons(xq); kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
             end else if (act) begin
                 ex <= 1'b0;
                 if (first) isz <= u_sz;
-                if (first & earr) xbase <= u_next;
+                // the routine returns to the row's continuation, chosen as the row's
+                // first word would have chosen it
+                if (first & earr) xbase <= {ua_c[9:1], ua_c[0] ^ cond_t};
                 if (w1_exc) begin
                     av <= 1'b0; first <= 1'b0; earr <= 1'b0;
                     tp <= 1'b0; t0q <= 1'b0;     // the instruction did not execute: no trace
@@ -931,7 +946,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 46'd0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 52'd0;
             dok <= 1'b0;
         end else if (redir) begin
             rpc <= spc;             // the stream words were taken in the operand clock
