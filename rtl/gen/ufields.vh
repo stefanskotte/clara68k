@@ -88,6 +88,7 @@ localparam XBUS_RPC = 11;
 localparam XBUS_MMASK = 12;
 localparam XBUS_CCR = 13;
 localparam XBUS_IACK = 14;
+localparam XBUS_MISC = 15;
 localparam CIN_ZERO = 0;
 localparam CIN_ONE = 1;
 localparam CIN_X = 2;

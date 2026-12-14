@@ -308,6 +308,9 @@ module cr68020 (
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
             XBUS_RPC:    xstat = {rpc, 1'b0};
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
+            // rearrangements of the last result (PACK, UNPK)
+            XBUS_MISC:   xstat = (kk[1:0] == 2'd0) ? {24'd0, r[11:8], r[3:0]}
+                                 : (kk[1:0] == 2'd1) ? {20'd0, r[7:4], 4'd0, r[3:0]} : {24'd0, r[7:0]};
             default:     xstat = {16'd0, mm_mask};
         endcase
     endfunction

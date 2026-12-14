@@ -25,8 +25,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOT_YET = [
     (0xF9C0, 0x00C0, "CHK2/CMP2"),              # $00C0, $02C0, $04C0
     (0xF9C0, 0x08C0, "CAS/CAS2"),               # $0AC0, $0CC0, $0EC0
-    (0xF1F0, 0x8140, "PACK"),
-    (0xF1F0, 0x8180, "UNPK"),
     (0xF8C0, 0xE8C0, "bit fields"),
 ]
 

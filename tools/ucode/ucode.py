@@ -40,7 +40,7 @@ CODES = {
     'imm': dict(Q16S=0, Q32=1, IR8S=2, Q8S=3, QUICK=4, SIZE=5, K=6, ONEHOT=7, BRD=8, Q16Z=9, ZERO=10,
                 CC=11, C80=12, C2000=13),
     'xbus': dict(PLO=0, PHI=1, SHRES=2, DQ=3, DREM=4, SR=5, IPC=6, VECA=7, FMTVEC=8,
-                 BCD=9, CTL=10, RPC=11, MMASK=12, CCR=13, IACK=14),
+                 BCD=9, CTL=10, RPC=11, MMASK=12, CCR=13, IACK=14, MISC=15),
     'cin': dict(ZERO=0, ONE=1, X=2, NX=3),
     'fn': dict(SUM=0, AND=4, OR=5, XOR=6, PASSB=7),
     'sz': dict(B=0, W=1, L=2, ISZ=3),
@@ -583,6 +583,26 @@ def build():
           dict(wa='RX_D', we=1, bsel='XBUS', src='SHRES', fn='PASSB', sz='L'),
           dict(wa='RX_D', we=1, rb='T2', bsel='RFB', fn='PASSB', sz='W', fl='LOGIC', last=1))
 
+    # ---- PACK, UNPK.  The special source MISC gives, by k, a rearrangement of the last result:
+    # 0 the packed byte (bits 11-8 and 3-0), 1 the unpacked word (bits 7-4 and 3-0, each in the
+    # low half of a byte), 2 its low byte.  Memory forms: bytes by -(Ay), the first one read or
+    # written is the less significant (docs/SPEC.md D-26).
+    MISC = lambda k: dict(bsel='XBUS', src='MISC', k=k, fn='PASSB', sz='L')
+    ADJ = dict(bsel='IMM', src='Q16S', cons='C1', fn='SUM')
+    TOT0 = dict(wa='T0', we=1)
+    RDB_Y = dict(sz='B', bus='READ', **DECR('RY_A'))
+    WRB_X = dict(sz='B', bus='WRITE', rb='T0', dsel='RFB', **DECR('RX_A'))
+    RDIN = dict(bsel='DIN', fn='PASSB', sz='L')                  # the last result := the byte read
+    chain('pk_r', dict(ra='RY_D', sz='W', **ADJ), dict(wa='RX_D', we=1, last=1, **dict(MISC(0), sz='B')))
+    chain('uk_r', dict(rb='RY_D', bsel='RFB', fn='PASSB', sz='L'), dict(MISC(1), **TOT0),
+          dict(wa='RX_D', we=1, ra='T0', sz='W', last=1, **ADJ))
+    chain('pk_m', RDB_Y, RDIN, dict(MISC(2), **TOT0), RDB_Y, dict(asel='DIN', sp='LSLK', k=8, sz='L'),
+          dict(ra='T0', bsel='XBUS', src='SHRES', fn='OR', sz='L', **TOT0), dict(ra='T0', sz='W', **ADJ),
+          dict(MISC(0), **TOT0), dict(WRB_X, last=1))
+    chain('uk_m', RDB_Y, RDIN, dict(MISC(1), **TOT0), dict(ra='T0', sz='L', **ADJ, **TOT0), WRB_X,
+          dict(ra='T0', sp='LSRK', k=8, sz='L'), dict(bsel='XBUS', src='SHRES', fn='PASSB', sz='L', **TOT0),
+          dict(WRB_X, last=1))
+
     # ---- EXG
     T0X = lambda reg: dict(wa='T0', we=1, rb=reg, bsel='RFB', fn='PASSB', sz='L')
     MOVR = lambda d, s_: dict(wa=d, we=1, rb=s_, bsel='RFB', fn='PASSB', sz='L')
@@ -847,8 +867,9 @@ def build():
                 e = dict(aan=1, vclass='ALT', disp='EA4', next=F.tab('xdd0', 'xaa0', mem, mem), **T0X('RX_D'))
             elif line == 0xC:                                       # EXG Dx,Ay
                 e = dict(sz='L', aan=1, adn=1, vclass='ALT', disp='EA4', next=F.tab('unimpl', 'xda0', mem, mem))
-            else:                                                   # PACK, UNPK: S4d
-                e = dict(sz=sz, aan=1, adn=1, vclass='ALT', disp='EA4', next=F.tab('unimpl', 'unimpl', mem, mem))
+            else:                                                   # PACK, UNPK
+                nm = 'pk' if om == 5 else 'uk'
+                e = dict(sz=sz, aan=1, adn=1, vclass='ALT', disp='EA4', next=F.tab(nm + '_r0', nm + '_m0', mem, mem))
         elif line == 5 and ss != 3:                                 # ADDQ, SUBQ
             a = alu[0x9] if b8 else alu[0xD]; sz = SZ[ss]
             P[r] = ('RMW', ss)
