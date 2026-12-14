@@ -61,11 +61,11 @@ CODES = {
     'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
                  ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
                  HC=16, MMLAST=17, MC3=18, EAMEM=19,
-                 GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28, EW10=29, EW15=30),
+                 GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28, EW10=29, EW15=30, DCSAME=31),
     'eak': dict(NONE=0, RD=1, AD=2, RMW=3, WR=4),
     'vclass': dict(ANY=0, ALL=1, DATA=2, MEM=3, CTL=4, ALT=5, DALT=6, MALT=7, CALT=8,
                    CTLPOST=9, CALTPRE=10, DN=11, DATANI=12, REG=13, ALLNI=14, CTLDN=15,
-                   DALTI=16, MOVEMRM=17, CTLREG=18),
+                   DALTI=16, MOVEMRM=17, CTLREG=18, MALTI=19),
     'pfx': dict(NONE=0, IMMT=1, MMLD=2),
 }
 CODES['rb'] = CODES['ra']; CODES['wa'] = CODES['ra']
@@ -73,9 +73,10 @@ CODES['rb'] = CODES['ra']; CODES['wa'] = CODES['ra']
 VMASK = dict(ANY=0x1FFF, ALL=0x0FFF, DATA=0x0FFD, MEM=0x0FFC, CTL=0x07E4, ALT=0x01FF,
              DALT=0x01FD, MALT=0x01FC, CALT=0x01E4, CTLPOST=0x07EC, CALTPRE=0x01F4,
              DN=0x0001, DATANI=0x07FD, REG=0x0003, ALLNI=0x07FF, CTLDN=0x07E5,
-             DALTI=0x09FD, MOVEMRM=0x01F5, CTLREG=0x07E7)
+             DALTI=0x09FD, MOVEMRM=0x01F5, CTLREG=0x07E7, MALTI=0x09FC)
 KREG = dict(USP=28, ISP=16, MSP=17, VBR=18, CAAR=19, T0=20, T1=21, T2=22, T3=23, ZERO=31)
 KREG_CREG = 32      # k value: the control register named by the latched extension word (MOVEC)
+KREG_DU = 33        # k value: the data register in bits 8-6 of the latched extension word (CAS, CAS2: Du)
 NOTRACE = 32        # added to the k of a VECK: the instruction did not execute, so no trace exception follows
 
 # The privileged operation words (docs/spec/exceptions.md 3.7).  An addressing
@@ -714,6 +715,35 @@ def build():
               dict(wa='T2', we=1, rb='EW_R', bsel=['RFB_S8', 'RFB_S16', 'RFB'][i], fn='PASSB', sz='L', next='k2_5'))
         w('k2%s_x' % sz, sp='EWRST', next='k2%s_0' % sz)
 
+    # ---- CAS, CAS2 (one flow for the three sizes: the size is the row's).  Extension word: Du in
+    # bits 8-6, Dc in bits 2-0.  The operand is read with the read-modify-write output raised; it
+    # falls after the write, or at the end of the instruction when the compare fails and nothing is
+    # written.  "Dc := operand" is done before the outcome is known: it changes nothing when they are equal.
+    DU = dict(rb='KREG', k=KREG_DU, dsel='RFB', bus='WRITE', sz='ISZ')
+    CMPDC = dict(rb='EW_D0', bsel='RFB', sz='ISZ', fl='CMP', **NEG_B)
+    DCDIN = dict(wa='EW_D0', we=1, bsel='DIN', fn='PASSB', sz='ISZ')
+    w('cas_m', cond='EAIMM', next=('cas_0', 'c2_0'))            # the "immediate" mode is CAS2
+    w('cas_x', sp='EWRST', next='cas_0')
+    chain('cas_', dict(bus='RMWRD', sz='ISZ'), dict(asel='DIN', **CMPDC),
+          dict(DCDIN, cond='Z', next=('done', 'cas_3')), dict(DU, last=1))
+    # CAS2: both operands are read, (Rn1) first.  The first extension word is in ew until the second
+    # is latched over it; EWRST brings the first back.  When both compares hold, (Rn1) := Du1 and
+    # then (Rn2) := Du2.  When one fails, Dc1 := operand 1 and then Dc2 := operand 2 (so operand 2
+    # when they are the same register: the first one is then not written at all).
+    chain('c2_', dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ'),
+          dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
+          dict(ra='T0', sp='EWLD', cons='C1', **CMPDC),
+          dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ', cond='Z', next=('c2_f1', 'c2_4')),
+          dict(asel='DIN', **CMPDC),
+          dict(DCDIN, cond='Z', next=('done', 'c2_6')),
+          MOVR('T1', 'EW_R'),
+          dict(wa='T2', we=1, rb='KREG', k=KREG_DU, bsel='RFB', fn='PASSB', sz='L', sp='EWRST'),
+          dict(ra='EW_R', mar='A', **DU),
+          dict(ra='T1', mar='A', rb='T2', dsel='RFB', bus='WRITE', sz='ISZ', last=1))
+    w('c2_f1', cond='DCSAME', next=('c2_f2', 'done'), **DCDIN)
+    w('c2_f2', sp='EWRST', next='c2_f3')
+    w('c2_f3', wa='EW_D0', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='ISZ', last=1)
+
     def eas(dn, mem, idx, imm):
         """A table by mode class for rows that latch an extension word first."""
         return F.tab(dn, 'unimpl', mem, mem, mem, mem, idx, mem, mem, mem, idx, imm, *(['unimpl'] * 4))
@@ -769,6 +799,10 @@ def build():
             P[r] = ('AD', rxm)
             e = dict(sp='EWLD', cons='C1', sz=SZ[rxm], vclass='CTL', ear=1, disp='EA4',
                      next=F.tab('unimpl', 'unimpl', 'k2%s_0' % SZ[rxm], 'k2%s_x' % SZ[rxm]))
+        elif line == 0 and ss == 3 and rxm >= 5:                    # CAS, CAS2
+            P[r] = ('WR', rxm - 5)
+            e = dict(sp='EWLD', cons='C1', sz=SZ[rxm - 5], vclass='MALTI' if rxm > 5 else 'MALT', ear=1,
+                     disp='EA4', next=F.tab('unimpl', 'unimpl', 'cas_m', 'cas_x'))
         elif line == 0 and rxm == 7 and ss != 3:                    # MOVES (privileged)
             P[r] = ('WR', ss)
             e = dict(sp='EWLD', cons='C1', sz=SZ[ss], vclass='MALT', ear=1, next='moves0')

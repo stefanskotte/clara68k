@@ -65,7 +65,7 @@ def base_name(name):
 
 
 # S4d, by the start of the record's mnemonic; grows as session S4d implements them
-S4D = ("muls.l", "mulu.l", "divs", "divu", "pack", "unpk", "chk2", "cmp2")
+S4D = ("muls.l", "mulu.l", "divs", "divu", "pack", "unpk", "chk2", "cmp2", "cas")
 
 
 def in_s4b(rec, all_modes=False, s4d=False):

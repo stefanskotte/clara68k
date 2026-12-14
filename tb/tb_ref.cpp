@@ -183,6 +183,9 @@ int main(int argc, char **argv) {
         std::string m2 = comma == std::string::npos ? "" : modes.substr(comma + 1);
         bool src_pc = modes.compare(0, 2, "pc") == 0, is_moves = nm.compare(0, 5, "moves") == 0;
         bool is_tas = nm.compare(0, 3, "tas") == 0;
+        // CAS, CAS2: every access is noted as (write, read-modify-write output) and checked at the end
+        bool is_cas2 = nm.compare(0, 4, "cas2") == 0, is_cas = nm.compare(0, 3, "cas") == 0;
+        std::vector<int> acc;
         bool dst_ind = m2 == "ixpre" || m2 == "ixpost" || m2 == "ixind";
         int n_prog = 0, n_data = 0; std::string fcwhy;
         top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
@@ -211,7 +214,8 @@ int main(int argc, char **argv) {
                 if (prog && !src_pc) fcwhy = " program-space-read";
                 if (((top->d_fc >> 2) & 1) != (int)R(sr_s)) fcwhy = " supervisor-bit";
                 if (!top->d_we) { if (prog) n_prog++; else n_data++; }
-                if (top->d_rmw && !is_tas) fcwhy = " rmw-output";
+                if (is_cas) acc.push_back((top->d_we ? 1 : 0) | (top->d_rmw ? 2 : 0));
+                else if (top->d_rmw && !is_tas) fcwhy = " rmw-output";
                 if (is_tas && (bool)top->d_rmw != (top->d_size == 0)) fcwhy = " rmw-output";
             }
             if (dack && !top->d_we) {
@@ -251,7 +255,8 @@ int main(int argc, char **argv) {
                     if (top->d_req && top->d_we) {
                         int s2 = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
                         wr(top->d_addr, s2, top->d_wdata);
-                    }
+                        if (is_cas) acc.push_back(1 | (top->d_rmw ? 2 : 0));
+                    } else if (top->d_rmw) fcwhy = " rmw-output-left-high";
                 }
             }
             // STOP: the record ends in the stopped state when nothing follows for a while
@@ -282,6 +287,18 @@ int main(int argc, char **argv) {
             if (src_pc && r.exc == -1 && !irq_acc && n_data != (dst_ind ? 1 : 0)) fcwhy = " data-space-read";
             if (src_pc && r.exc == -1 && !irq_acc && nm.compare(0, 3, "lea") && nm.compare(0, 3, "pea") && nm.compare(0, 3, "jmp")
                 && nm.compare(0, 3, "jsr") && n_prog == 0) fcwhy = " no-program-space-read";
+            if (is_cas) {
+                // pointer reads without the output; then the operand read (two for CAS2) with it,
+                // followed by no write or as many writes with it; nothing with it after that
+                size_t i = 0, nr = 0, nw = 0;
+                while (i < acc.size() && acc[i] == 0) i++;
+                while (i < acc.size() && acc[i] == 2) i++, nr++;
+                while (i < acc.size() && acc[i] == 3) i++, nw++;
+                while (i < acc.size() && !(acc[i] & 2)) i++;
+                bool before = first_vec == 4 || first_vec == 8 || irq_acc;      // the instruction did not execute
+                if (i != acc.size() || (nw != 0 && nw != nr) || nr != (before ? 0u : is_cas2 ? 2u : 1u))
+                    fcwhy = " rmw-output";
+            }
             why += fcwhy;
             for (int i = 0; i < 25; i++) {
                 uint32_t exp = r.regs[i]; auto it = r.fin.find(i); if (it != r.fin.end()) exp = it->second;

@@ -214,7 +214,8 @@ module cr68020 (
     wire [4:0] creg = ~ew[11] ? 5'd23 : (ew[2:0] == 3'd0) ? 5'd28 : (ew[2:0] == 3'd1) ? 5'd18
                     : (ew[2:0] == 3'd2) ? 5'd19 : (ew[2:0] == 3'd3) ? 5'd17 : 5'd16;
     function [4:0] rfpick(input [79:0] c, input [3:0] code, input [5:0] kk);
-        rfpick = (code == RA_KREG) ? (kk[5] ? creg : kk[4:0]) : c[code * 5 +: 5];
+        // (k = 32: the control register of MOVEC; 33: the data register in bits 8-6 of the extension word)
+        rfpick = (code == RA_KREG) ? (kk[5] ? (kk[0] ? {2'b00, ew[8:6]} : creg) : kk[4:0]) : c[code * 5 +: 5];
     endfunction
     reg  [4:0]  ra_i, rb_i, wa_i;
     // shift controls of the word in uw: {count from the B operand, left, type, count}
@@ -758,6 +759,8 @@ module cr68020 (
             COND_RSTBUSY: cond_t = (rst_cnt != 8'd0);
             COND_EW10:    cond_t = ew[10];
             COND_EW15:    cond_t = ew[15];
+            // CAS2: the two compare registers are the same one (ew: second extension word, iw: first)
+            COND_DCSAME:  cond_t = (ew[2:0] == iw[2:0]);
             default:      cond_t = dv_busy;
         endcase
     end
@@ -1135,6 +1138,8 @@ module cr68020 (
     // data port
     // ------------------------------------------------------------------
     reg d_arm;
+    reg rmw_fin;              // the instruction has ended: the read-modify-write output falls after its last write
+    wire wr_busy = (d_req & d_we & ~dacc) | (bus_go & (u_bus == BUS_WRITE));
     initial begin avec_r = 1'b0; iberr_r = 1'b0; end
     reg fc_prog, fc_cpu;
     wire bus_go = run & (u_bus != BUS_NONE);
@@ -1145,8 +1150,14 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             d_req <= 1'b0; d_arm <= 1'b0; d_we <= 1'b0; d_size <= 2'd2; d_fc <= 3'd5; d_rmw <= 1'b0;
-            din_v <= 1'b0; mar <= 32'd0; dout <= 32'd0; din <= 32'd0;
+            din_v <= 1'b0; mar <= 32'd0; dout <= 32'd0; din <= 32'd0; rmw_fin <= 1'b0;
         end else begin
+            // d_rmw stays up to the end of the instruction's last write (CAS2 has two), or to the
+            // end of the instruction when it writes nothing (CAS, CAS2 with a compare that fails)
+            if (end_i | rmw_fin) begin
+                rmw_fin <= wr_busy;
+                if (!wr_busy) d_rmw <= 1'b0;
+            end
             d_arm <= d_req & ~dacc;
             if (dacc) begin
                 d_req <= 1'b0;
@@ -1157,7 +1168,6 @@ module cr68020 (
                          : {{24{d_rdata[7]}}, d_rdata[7:0]};
                     din_v <= 1'b1;
                 end
-                if (d_we) d_rmw <= 1'b0;
             end
             if (run) begin
                 if (u_mar == MAR_ALU) mar <= r0;
