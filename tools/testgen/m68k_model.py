@@ -631,13 +631,15 @@ class Cpu:
                 self.mem.write(a1, size, self.d[du1])
                 self.mem.write(a2, size, self.d[du2])
                 return
+        # (the Musashi deviation, when switched on, acts register by register in this order;
+        # that matters when Dc1 and Dc2 are the same register)
+        quirk = size == 1 and self.q("cas2-word-extends-dc")
         self.set_d(dc1, size, v1)
+        if quirk and e1 & 0x8000:
+            self.d[dc1] = sx(v1, 16) & M32
         self.set_d(dc2, size, v2)
-        if size == 1 and self.q("cas2-word-extends-dc"):
-            if e1 & 0x8000:
-                self.d[dc1] = sx(v1, 16) & M32
-            if e2 & 0x8000:
-                self.d[dc2] = sx(v2, 16) & M32
+        if quirk and e2 & 0x8000:
+            self.d[dc2] = sx(v2, 16) & M32
 
     def moves(self, size, mode, reg):
         self.check_ea(mode, reg, MALT)

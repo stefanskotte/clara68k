@@ -186,6 +186,9 @@ int main(int argc, char **argv) {
         // CAS, CAS2: every access is noted as (write, read-modify-write output) and checked at the end
         bool is_cas2 = nm.compare(0, 4, "cas2") == 0, is_cas = nm.compare(0, 3, "cas") == 0;
         std::vector<int> acc;
+        // bit fields: the accesses are noted as (write, address, bytes) and checked at the end
+        bool is_bf = nm.compare(0, 2, "bf") == 0;
+        std::vector<std::pair<bool, std::pair<uint32_t, int>>> bfacc;
         bool dst_ind = m2 == "ixpre" || m2 == "ixpost" || m2 == "ixind";
         int n_prog = 0, n_data = 0; std::string fcwhy;
         top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
@@ -214,6 +217,7 @@ int main(int argc, char **argv) {
                 if (prog && !src_pc) fcwhy = " program-space-read";
                 if (((top->d_fc >> 2) & 1) != (int)R(sr_s)) fcwhy = " supervisor-bit";
                 if (!top->d_we) { if (prog) n_prog++; else n_data++; }
+                if (is_bf) bfacc.push_back({(bool)top->d_we, {top->d_addr, sz}});
                 if (is_cas) acc.push_back((top->d_we ? 1 : 0) | (top->d_rmw ? 2 : 0));
                 else if (top->d_rmw && !is_tas) fcwhy = " rmw-output";
                 if (is_tas && (bool)top->d_rmw != (top->d_size == 0)) fcwhy = " rmw-output";
@@ -256,6 +260,7 @@ int main(int argc, char **argv) {
                         int s2 = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
                         wr(top->d_addr, s2, top->d_wdata);
                         if (is_cas) acc.push_back(1 | (top->d_rmw ? 2 : 0));
+                        if (is_bf) bfacc.push_back({true, {top->d_addr, s2}});
                     } else if (top->d_rmw) fcwhy = " rmw-output-left-high";
                 }
             }
@@ -298,6 +303,30 @@ int main(int argc, char **argv) {
                 bool before = first_vec == 4 || first_vec == 8 || irq_acc;      // the instruction did not execute
                 if (i != acc.size() || (nw != 0 && nw != nr) || nr != (before ? 0u : is_cas2 ? 2u : 1u))
                     fcwhy = " rmw-output";
+            }
+            if (is_bf && r.exc == -1 && !irq_acc) {
+                // A bit-field instruction touches the bytes that hold a part of the field and no
+                // others: one access of 1 to 4 bytes, and one more of a single byte for a fifth.
+                // A memory indirect mode reads its pointer before that.
+                uint32_t ext = (init8(r.pc + 2) << 8) | init8(r.pc + 3);
+                uint32_t off = (ext & 0x800) ? r.regs[(ext >> 6) & 7] : (ext >> 6) & 31;
+                uint32_t wid = (ext & 0x20) ? (r.regs[ext & 7] & 31) : (ext & 31);
+                if (!wid) wid = 32;
+                int nb = ((off & 7) + wid + 7) >> 3, first = nb > 4 ? 4 : nb;
+                bool reg = modes == "dn", ind = modes.find("ixpre") != std::string::npos ||
+                     modes.find("ixpost") != std::string::npos || modes.find("ixind") != std::string::npos;
+                bool modifies = !nm.compare(0, 5, "bfchg") || !nm.compare(0, 5, "bfclr") || !nm.compare(0, 5, "bfset") || !nm.compare(0, 5, "bfins");
+                std::vector<std::pair<uint32_t, int>> rds, wrs;
+                for (auto &a : bfacc) (a.first ? wrs : rds).push_back(a.second);
+                size_t ptr = ind ? 1 : 0, nr = reg ? 0 : (nb > 4 ? 2 : 1);
+                bool ok = rds.size() == ptr + nr && wrs.size() == (modifies ? nr : 0);
+                if (ok && nr) {
+                    uint32_t a0 = rds[ptr].first;
+                    ok = rds[ptr].second == first && (nr == 1 || (rds[ptr + 1].first == a0 + 4 && rds[ptr + 1].second == 1));
+                    for (auto &w : wrs) ok = ok && ((w.first == a0 && w.second == first) || (nr == 2 && w.first == a0 + 4 && w.second == 1));
+                    if (wrs.size() == 2 && wrs[0].first == wrs[1].first) ok = false;
+                }
+                if (!ok) fcwhy = " bit-field-accesses";
             }
             why += fcwhy;
             for (int i = 0; i < 25; i++) {

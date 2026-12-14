@@ -335,6 +335,14 @@ def g_cas2(t):
     dc1, dc2 = rng.sample(range(8), 2)
     du1, du2 = rng.randrange(8), rng.randrange(8)
     rn1, rn2 = rng.sample(range(16), 2)
+    if EXTRA:
+        # the corners the plain mix never makes: the same compare register twice,
+        # and a compare register that is also the second address
+        x = rng.random()
+        if x < 0.25:
+            dc2 = dc1
+        elif x < 0.40 and rn1 != dc1:
+            rn2 = dc1
     val = lambda rn: t.rec.regs[rn] if rn < 8 else t.a(rn - 8)
     if abs(sx(val(rn1) - val(rn2), 32)) < 8:
         raise Retry
@@ -830,6 +838,9 @@ def g_shift(t):
             [0xE000 | (cnt << 9) | (left << 8) | (sz << 6) | (ir << 5) | (kind << 3) | rng.randrange(8)])
 
 
+EXTRA = False       # --extra
+
+
 BF = ["bftst", "bfextu", "bfchg", "bfexts", "bfclr", "bfffo", "bfset", "bfins"]
 
 
@@ -840,6 +851,8 @@ def g_bitfield(t):
     ro = kind in (0, 1, 3, 5)
     do, dw = rng.random() < 0.4, rng.random() < 0.4
     off, wid = rng.randrange(32), rng.randrange(32)
+    if EXTRA and rng.random() < 0.5:
+        wid = rng.choice([0, 1, 25, 26, 27, 28, 29, 30, 31])       # wide fields: up to five bytes in memory
     if do:
         off &= 7
         if rng.random() < 0.8:
@@ -900,12 +913,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--count", type=int, default=1000)
-    ap.add_argument("--only", default="", help="keep only names starting with this")
+    ap.add_argument("--only", default="", help="keep only names starting with this (or with one of these, comma-separated)")
+    ap.add_argument("--extra", action="store_true", help="add the corner cases of session S4d (CAS2 with "
+                    "shared registers, wide bit fields); without it the output is what it always was")
     ap.add_argument("--irq", type=float, default=0.03)
     ap.add_argument("--modes", default="", help="keep only records with one of these addressing-mode "
                     "labels (comma-separated, for example ixf,ixpre,ixpost,ixind,pcixf,pcixpre,pcixpost,pcixind)")
     args = ap.parse_args()
     modes = set(args.modes.split(",")) if args.modes else None
+    global EXTRA
+    EXTRA = args.extra
+    only = tuple(args.only.split(","))
     rng = random.Random(args.seed)
     fns = [f for _, f in GENS]
     weights = [w for w, _ in GENS]
@@ -913,7 +931,7 @@ def main():
     while n < args.count:
         fn = rng.choices(fns, weights)[0]
         rec = build(rng, fn, args.irq)
-        if rec is None or not rec.name.split("+")[-1].startswith(args.only):
+        if rec is None or not rec.name.split("+")[-1].startswith(only):
             continue
         if modes and not modes & set(rec.name.split("+")[-1].partition(":")[2].split(",")):
             continue
