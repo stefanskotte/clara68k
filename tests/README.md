@@ -15,6 +15,7 @@ later sessions a way to check a 68020 core one instruction at a time.
 | `tools/testgen/disasm_check.py` | Checks the generator's encodings against GNU objdump's mnemonics. |
 | `tests/FORMAT.md` | The record format, and what a test bench must do with a record. |
 | `tests/ref/random-1.t68.gz` | Reference results: 19,929 records (seed 1), 636 of them corrected from the manual (`K` lines). |
+| `tests/ref/random-2.t68.gz` | Reference results, added in S4c: 7,979 records (seed 2), every one with a full-format extension word (`gen.py --modes`), all instructions. |
 | `tests/ref/opmap.txt` | The class of every operation word, as ranges. |
 | `tests/ref/opmap-vs-musashi.txt` | Where Musashi's classes differ from the model's. |
 | `tests/WINUAE_CPUTEST_PLAN.md` | The plan for using WinUAE's cputest as the final check. |
@@ -25,7 +26,9 @@ later sessions a way to check a 68020 core one instruction at a time.
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 make -C tools oracle                 # build/oracle/musashi_run
 make -C tools ref                    # rebuilds tests/ref/random-1.t68.gz
-make -C tools ref SEED=2 N=50000     # another reference file
+make -C tools ref SEED=3 N=50000     # another reference file
+make -C tools ref SEED=2 N=8000 GENARGS="--modes ixf,ixpre,ixpost,ixind,pcixf,pcixpre,pcixpost,pcixind"
+                                     # tests/ref/random-2.t68.gz: full-format addressing modes only
 make -C tools soak SEED=9 N=200000   # compare only, writes nothing in tests/
 make -C tools opmap                  # rebuilds the two opmap files
 ```
@@ -75,6 +78,39 @@ What a record cannot check: bus cycle order, function codes, the
 read-modify-write indication, and timing. Address errors and bus errors
 are not generated; see the WinUAE plan for those.
 
+## Scopes of the regression, and the full-format modes (S4c)
+
+`make -C tb ref` runs every `tests/ref/random-*.t68.gz` through
+`tb/select.py`. The scopes are nested: `s4a` (68000 user-mode
+instructions, 68000 modes), `s4b` (plus exceptions, privilege, trace,
+interrupts), `s4c` (the same instructions with every addressing mode;
+the default since S4c). What is still left out is the S4d instruction
+list in `tb/select.py`.
+
+The full-format extension word has 132 defined combinations of PC or An
+base, base suppress, index suppress, base displacement size (none, word,
+long) and index/indirect selection (no indirection; pre-indexed,
+post-indexed or unindexed indirection, each with no, a word or a long
+outer displacement). `random-1` holds 2,449 full-format records in the
+S4c scope and reaches all 132, but eleven of them with fewer than five
+records (counted on the records whose first operand is the full-format
+one). `random-2` was generated for that reason: 6,061 of its records
+are in the S4c scope, all full-format, 613 of them MOVEs with a
+full-format destination.
+
+Besides the comparison of `tests/FORMAT.md`, the runner checks on every
+record what the record itself cannot hold (`docs/INTERFACE.md`): no
+write and no read in program space unless the first operand's mode is
+PC-relative; for a PC-relative operand without an exception, every read
+is a program-space read except the pointer of MOVE's memory indirect
+destination; the supervisor bit of the function code; and `d_rmw` on
+the byte read of TAS and nowhere else. MOVES records are exempt (their
+function code is whatever SFC or DFC holds).
+
+Reserved full-format encodings are in no record (the oracle's behaviour
+on them is not a reference). The core decodes them leniently, as SPEC
+D-6 says; that is untested.
+
 ## Directed tests (since S4b)
 
 What one-instruction records cannot show is tested by three directed
@@ -93,9 +129,10 @@ stopped) are described at the top of `tools/oracle/musashi_prog.c`; the
 programs raise a level only while the mask blocks it, so the instruction
 boundary of every interrupt is the same on Musashi and on the core.
 
-The scope selector `tb/select.py s4b` leaves out a few records (9 in
-`random-1`): a traced JMP or JSR whose scaled index makes the target
-odd. The reference stacks the odd address in the trace frame; a real
+The scope selector `tb/select.py` leaves out a few records (9 of
+`random-1` in scope `s4b`; 23 of `random-1` and 40 of `random-2` in
+scope `s4c`): a traced JMP or JSR whose index or memory indirection
+makes the target odd. The reference stacks the odd address in the trace frame; a real
 68020 takes an address error. `tests/FORMAT.md` says records never jump
 to an odd address, so these are generator leftovers, not test cases.
 

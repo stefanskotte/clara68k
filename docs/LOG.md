@@ -1,5 +1,64 @@
 # Log (newest first)
 
+## 14 December 2026: S4c, the 68020 addressing modes
+
+**Goal:** third step of S4. First restructure the dispatch-address path that `docs/ARCH.md` section 12 named as the limit and re-measure it on 4 seeds; then implement the S4c row (the full extension word format: base and outer displacement, base and index suppression, memory indirection before and after indexing, also PC-relative) in increments, each committed when the regression passes; check that the reference records cover the variants and generate more where they are thin; say how far bench c gets; end with size and timing on 4 seeds.
+
+**What was read**
+
+- This repository only: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md`, `docs/ARCH.md`, `docs/INTERFACE.md`, `docs/SPEC.md` (the decision table), `docs/spec/addressing.md` in full, `tests/README.md`, `tests/FORMAT.md`, `rtl/cr68020.v`, `tools/ucode/ucode.py`, `tb/*`, `syn/*`, the operand part of `tools/testgen/gen.py`, `tools/Makefile`, `tools/bench/*`.
+- No manual pages were opened in this session: the behaviour came from `docs/spec/addressing.md` (A2.7 to A2.12, A7) and SPEC decisions D-6, D-14, D-15, D-20 and D-21.
+- Musashi was used as a black box only: through the reference file `tests/ref/random-1.t68.gz`, the second-seed file `build/random-7.t68` from S4a, one new run of the generator and runner (`make -C tools ref SEED=2 N=8000` with the new mode filter, which wrote `tests/ref/random-2.t68.gz`), the bench c tracer (extended to trace the first pass) and the smoke and directed tests. No Musashi source file was opened.
+- WinUAE: not used. No web search. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in the session other than the rule in `CLAUDE.md`.
+
+**What was produced** (four commits)
+
+1. *The dispatch address term formed when the micro-word is loaded* (`dterm`; for a first word from the early decode, `pre_disp`), the EA routine's entry registered, and the routine's return address made the continuation the row's first word would have chosen. No new function; S4b scope unchanged.
+2. *The full extension word format*: a tree of flow words per final action (read and return, return, write T0 for MOVE's destination), two new dispatches on the extension word (`EWB`, `EWI`) in place of three unused ones, tables of 8 and 16 words in `ucode.py`, MOVE's indexed destination dispatched on the source's mode class, the action FCDATA, the 8-bit displacement source reading zero for a full-format word, `d_rmw` limited to the byte read of TAS; scope `s4c` in `tb/select.py`, the default of `make -C tb ref`.
+3. *The tree entered from the built-in first step* instead of through the routine's table (6 clocks less per full-format operand); `tb/tb_ref.cpp` checks address spaces and `d_rmw`; `tools/testgen/gen.py --modes`, `GENARGS` in `tools/Makefile`, and `tests/ref/random-2.t68.gz`; `tools/bench/musashi_bench.c` can trace the first pass.
+4. Documents: `docs/PLAN.md` (S4c done), `docs/ARCH.md` (summary line, microcode rules 6, 10 and 11, new section 13), `docs/INTERFACE.md` (address spaces of the indirect modes, `d_rmw`), `docs/SPEC.md` (D-6 as built), `tests/README.md` (scopes, coverage, the runner's extra checks), `tools/bench/estimate.py` (measured full-format cost), this entry.
+
+**Results**
+
+- **S4c scope: 22,483 of 22,483 records pass**, in all 353 instruction groups, with no wait states and with 0 to 3 random wait states on both ports. That is 16,422 records of `random-1` (the 13,242 of S4b and the 8,909 of S4a among them; both earlier scopes were also run on their own) and 6,061 of `random-2`. 432 are `K` records. 8,510 of the 22,483 have a full-format extension word; 867 of those are MOVEs with a full-format destination.
+- Second seed (`build/random-7.t68`): **98,323 of 98,323** S4c-scope records pass, with and without wait states (1,883 `K` records; 14,528 with a full-format word).
+- No record had to be judged against the oracle in this step: the reference and the core agree on every S4c record, so there is no new "spec over oracle" case.
+- Operation-word decode: 131,072 runs, **0 differences** from `tests/ref/opmap.txt` apart from the 1,708 words of S4d, as before.
+- Directed programs: `exc.s` equal to Musashi (292 lines), `exc2.s` equal to the manual-derived log (44 lines), with and without wait states. Smoke test: D0 = $AEE0267A, 4.26 clocks per instruction, unchanged.
+- The runner's new checks (address space of every data access, supervisor bit, `d_rmw`) pass on all of the above.
+- Size and clock (`syn/run.sh`, seeds 1 to 4), final state: **4,809 LUT4** (limit 5,700), 1,564 flip-flops, 8 block RAMs, 4 DSPs. Worst path **10.87 ns** on seed 4 (limit 11.75); 10.76, 10.07 and 10.29 ns on seeds 1 to 3. All four seeds close.
+- bench c estimate: **4.06 clocks per instruction** (29,946 clocks; 29,994 before), unchanged at two decimals. **bench c cannot finish on the core yet.** It now runs its first 695 instructions, at the same addresses as Musashi's first pass, in 2,846 clocks (4.09 per instruction), and stops at the 696th, the first MULS.L (`$080100B0`), which takes the illegal-instruction trap. The timed pass uses 60 scaled brief indexes, 24 full-format words and 19 MULx.L; only the last are missing, and they are S4d.
+
+**Size and timing, in order**
+
+| state | LUT4 | seeds 1 to 4 (ns) |
+|---|---|---|
+| S4b as committed | 4,450 | 10.83, 10.61, 11.12, 10.21 |
+| dispatch term registered (commit 1) | 4,406 | 10.57, 10.67, 10.29, 10.82 |
+| full format through the routine's table (commit 2) | 4,282 | 9.72, 9.94, 10.38, 10.35 |
+| full format entered from the built-in step (commit 3, final) | 4,809 | 10.76, 10.07, 10.29, 10.87 |
+
+**The LUT4 jump of the last step is mapping noise, and it is bigger than earlier sessions assumed.** Commit 3 removed logic (a mux term and two special cases at dispatch) and added one 10-bit register input, yet the figure rose by 527. The yosys cell counts show why: 318 L6MUX21 and 973 PFUMX against 87 and 671, so abc9 chose many more five- and six-input functions, each built from two or four LUT4s. Synthesized with `-nowidelut` for comparison (not the flow the requirements name; timing not measured) the two versions are 3,438 and 3,444 LUT4 cells: the same logic content. S4a put this noise at about 300; here it is over 500 between two adjacent commits. Nothing was reordered or re-run to move the number; the final figure is the one measurement of the committed state.
+
+**Things found on the way, worth knowing**
+
+1. **A forced flow address was still passed through the condition select.** The first word of a row whose condition is true for memory operands (multiply, divide, CHK, TAS, JSR, MOVE to SR) went to the EA routine's entry plus one. No S4a or S4b record could show it: those rows never used the routine. 369 records of the first run failed for it.
+2. **The return address of the EA routine was the row's bare `next` field.** That was right only for the rows that used the routine before S4c. It is now the continuation the first word would have chosen (rule 10 in ARCH section 4).
+3. **MOVE with an immediate source and an indexed destination ran a wasted micro-word** that scaled an index from a stale extension word and threw the result away. Harmless, and gone with the 16-way dispatch.
+4. **A record count I wrote into `tests/README.md` from memory was wrong** (245 MOVEs with a full-format destination in `random-2`; the count is 613). It was caught by counting before the commit, and so were two figures in the first draft of this entry (the same count over both files, 867, and the number of bench c instructions the core completes, 695 not 696). The counts in this entry were then each checked against a run.
+5. **Coverage of `random-1` alone was thin in places:** all 132 defined combinations of the full-format word occur, but eleven with two to four records. `random-2` (full-format records only) was generated for that; the second seed in `build/` has at least 26 of each.
+6. The first version cost 18 clocks for a plain full-format read (brief: 8). bench c uses the full format inside loops, so the path was shortened to 12 within the session rather than left for later.
+
+**Risks and open points**
+
+- **LUT4 budget:** 4,809 measured, 891 under the limit, with S4d (bit fields, CAS, CHK2, long multiply and divide, PACK/UNPK) and S4e (bus error) still to come; ARCH section 9 allowed about 600 for those. The measurement noise is as large as the remaining allowance, so a single figure near the limit will not say whether the design fits. Worth agreeing with the owner how the limit is to be judged (for example the `-nowidelut` cell count as a second, steadier figure).
+- **Clock margin 0.88 ns**, on four unrelated paths. S4d adds logic next to one of them (the shift controls into the multiplier); ARCH section 13 says what to register first.
+- **Reserved full-format encodings are untested.** They are decoded leniently, as SPEC D-6 says; no oracle result exists for them.
+- **63 records are left out of the scope** (23 of `random-1`, 40 of `random-2`): a traced jump whose indexed or indirect target is odd. They need the address error of S4e, as the 9 of S4b did.
+- The pointer of a memory indirect mode is one long-word request at any address; a misaligned one is split by the adapter like any other access (INTERFACE.md). A bus error on it is S4e.
+- The address-space checks of the runner rest on the record names (which operand is PC-relative). They do not check the order of bus cycles.
+- The reference is still a model checked against Musashi; WinUAE's independent data is not available (see the S2 entry).
+
 ## 14 December 2026: S4b, exceptions, privilege and interrupts
 
 **Goal:** second step of S4. First shorten the end-of-instruction and dispatch path that S4a left with 0.58 ns of margin and re-measure it; then implement the S4b row (exception entries and frames, RTE, the trapping instructions, privilege, the exact illegal-word decode, the SR and control-register instructions, STOP, RESET, trace, interrupts) in increments, each committed when the regression passes; extend the test runner and write directed tests for what the one-instruction records cannot show; end with size and timing on 4 seeds.

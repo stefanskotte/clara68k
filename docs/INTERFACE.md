@@ -122,6 +122,17 @@ words.
   adapter, told from an acknowledge by `d_we` and the address.
 - The reads of exception processing (the vector) are supervisor data
   accesses (`d_fc` = 5); the stack frame writes too.
+- Address space of the memory indirect modes (since S4c; SPEC D-21): the
+  pointer of an An-based mode is an ordinary data read (long word). For
+  a PC-based mode the pointer and the operand are both program-space
+  reads, also when the base register is suppressed. MOVE with a
+  PC-relative source and a memory indirect destination reads the
+  destination's pointer from data space. MOVES reads a pointer from
+  ordinary supervisor data space; only the operand uses SFC or DFC.
+- The pointer is a long word at any address, aligned or not: like every
+  other access it is one request, and the adapter splits it if it must.
+- `d_rmw` is raised for the operand read of TAS only, not for the
+  pointer read that a memory indirect TAS makes before it.
 
 ## Interrupts (since S4b)
 

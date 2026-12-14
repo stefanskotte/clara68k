@@ -18,7 +18,8 @@ C = dict(
     reg=2,            # one micro-word: operand clock + ALU clock
     rd=6,             # operand read, simple mode: (An) (An)+ -(An) d16 abs d16(PC)
     rd_idx=8,         # operand read, brief indexed mode
-    full=6,           # extra for a full-format extension word (microcoded routine, 2 words; not built yet)
+    full=4,           # extra for a full-format extension word without memory indirection: measured (S4c),
+                      # 12 clocks for the read against 8 (one flow word more, and its dispatch)
     flow=3,           # one further micro-word of a register-only flow (decode, operand, ALU)
     taken=7,          # taken branch, BSR, JSR, JMP (ALU clock, refill of the prefetch queue, early decode)
     rts=11,

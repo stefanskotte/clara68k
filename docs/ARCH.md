@@ -11,6 +11,13 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After S4c** (the full-format addressing modes added, the dispatch
+address path restructured first; details in section 13): 4,809 LUT4,
+1,564 flip-flops, 8 block RAMs, 4 DSPs; worst path 10.87 ns on the worst
+of 4 seeds (the others 10.76, 10.29, 10.07 ns); bench c estimate 4.06
+clocks per instruction. The LUT4 figure is the noisy one: the same logic
+content measured 4,282 one step earlier (section 13).
+
 **After S4b** (exceptions, privileged instructions, trace and interrupts
 added; details in section 12): 4,450 LUT4, 1,545 flip-flops, 8 block
 RAMs, 4 DSPs; worst path 11.12 ns on the worst of 4 seeds (the others
@@ -243,9 +250,13 @@ are not stored in the ROM, they go into the early decode.
 5. Actions that read the stream head (load extension word, load MOVEM
    mask, scale index, step the MOVEM mask) happen in the operand clock,
    all others in the ALU clock.
-6. (S4b) A dispatch address (`disp`) is formed in the operand clock, so
-   it sees the state before the word's own actions, including its own
-   extension word load.
+6. (S4b, changed in S4c) The dispatch term of a word (`disp`) is formed
+   when the word is loaded, a clock before its operand clock. It sees
+   the state the words before it left (their extension word loads
+   included), never the word's own actions. A first word may only use
+   the dispatches that need no extension word and no return address
+   (`ucode.py` asserts it); its dispatch code comes from the early
+   decode.
 7. (S4b) An instruction with its own extension word and an effective
    address loads the word in its first micro-word (EWLD). An indexed
    address then overwrites the extension word register; the first flow
@@ -258,6 +269,16 @@ are not stored in the ROM, they go into the early decode.
    after it are data-space reads whatever the opcode's addressing mode.
    With 32 added to its number it also cancels the trace of the
    instruction (it did not execute).
+10. (S4c) A first word that is followed by the EA routine or the
+   full-format tree does not choose its successor itself: the entry is
+   forced, and the continuation the row would have chosen (`next`, its
+   dispatch term and its condition) is saved as the return address. So
+   a row's continuation for an indexed mode must be right for both
+   formats; the condition of such a first word must depend on the mode
+   only.
+11. (S4c) The immediate source "8-bit displacement of the stream head"
+   reads as zero when the head is a full-format extension word. It is
+   for index extension words only.
 
 ## 5. Clock costs
 
@@ -667,3 +688,193 @@ directed programs for what single-instruction records cannot show.
   `docs/INTERFACE.md`.
 - CACR holds two bits (enable and freeze), CAAR 32; there is no cache in
   the core, so they do nothing.
+
+
+## 13. State after S4c
+
+S4c did what section 12 asked for first, then added the full extension
+word format.
+
+### The dispatch address, restructured first
+
+The address of the next flow word used to be formed in the operand clock
+of the word that names it: `disp` field, an 8-way mux of mode class,
+opcode fields, extension word and return address, an OR with `next`,
+then the forced addresses, then the flow ROM's address pins (8 levels,
+11.12 ns, the worst path after S4b).
+
+Now the OR term is a register (`dterm`), loaded with the word:
+
+- for a flow word in its decode clock, from the mode class, the opcode,
+  the latched extension word or the saved return address, all of which
+  are stable by then;
+- for a first word at dispatch, from the row's dispatch code, which the
+  early decode supplies (`pre_disp`, three more bits of `pd`), so it
+  does not wait for the entry ROM.
+
+The address is "next OR term" (one level), or the term alone for a
+return. The entry of the EA routine after a first word is a register
+too (`eaddr`, with the flag `eargo`).
+
+Measured before anything else was added: 4,406 LUT4, worst paths 10.57,
+10.67, 10.29 and 10.82 ns on seeds 1 to 4 (11.12 ns before). The
+dispatch address is on none of the four worst paths any more.
+
+One behaviour changed with it and is now relied on: the return address
+of the EA routine is the continuation the row's first word would have
+chosen, with the row's dispatch term and condition applied (rule 10).
+Before, it was the bare `next` field, which was only right for the rows
+that used the routine in S4a and S4b.
+
+### The full extension word format
+
+`docs/spec/addressing.md` A2.9 is the specification. What the core does:
+
+1. **The built-in first step is the same as for the brief format.**
+   For a row with a built-in effective address, "MAR := base + d8, XS :=
+   the scaled index, latch the extension word" also serves a full-format
+   word: its displacement field reads as zero (rule 11), so MAR holds
+   the base (An, or the address of the extension word for a PC mode).
+   The dispatch then forces the flow to the tree instead of running the
+   second built-in step. The entry is `UA_FTR` (the instruction reads
+   its operand) or `UA_FTN` (address only), plus three bits taken
+   straight from the extension word in the queue: base suppress and the
+   base displacement size. So the first flow word is already the right
+   one of eight.
+2. **Eight words: MAR := (MAR or 0) + bd** (none, word or long from the
+   stream). Each dispatches sixteen ways on index suppress and the
+   index/indirect field (`EWI`).
+3. **Sixteen ways:**
+   - no indirection: MAR := MAR + XS (or + 0), the final word;
+   - pre-indexed: read the long word at MAR + XS, then MAR := that
+     pointer + od, final;
+   - post-indexed: read the long word at MAR, MAR := pointer + od, then
+     MAR := MAR + XS, final;
+   - index suppressed: read at MAR, MAR := pointer + od, final.
+4. **The final word** starts the operand read and returns (tree `r`),
+   only returns (tree `n`), or, in the third tree (`d`), writes T0: that
+   is MOVE's destination.
+
+Rows that reach their effective address through the microcoded routine
+(immediate operations, static bit numbers, MOVEM, MOVES: an extension
+word of their own comes first) enter at the routine's table as before.
+Its indexed entry latches the extension word and then chooses brief or
+full by bit 8; the full side scales the index and dispatches into the
+same eight-word table.
+
+**MOVE to an indexed destination** dispatches on the source's mode class
+now (16 ways: register, memory, immediate), where it had a two-way
+choice and a wasted word for an immediate. Its second word chooses
+brief or full. For the full format the data goes to T0 first (the
+pointer read would overwrite the read register), then tree `d`.
+
+**Reserved encodings** do not trap (SPEC D-6): base displacement size 00
+is no displacement, I/IS 100 is no indirection, index suppress with
+I/IS 1xx behaves as 0xx, bit 3 is ignored. They are table entries, not
+logic. No record tests them.
+
+**Address spaces** (SPEC D-21): a pointer read through an An-based mode
+is a data read; with a PC-based mode pointer and operand are program
+reads, which the data port already did for any read of an instruction
+whose mode is PC-relative. Tree `d` forces data space for its pointer
+(new action FCDATA), because the opcode's mode field there is the
+source's. `d_rmw` is raised for the byte read of TAS only, not for a
+pointer read.
+
+New or changed micro-word codes: dispatches `EWB` and `EWI` (in place of
+three that were never used), action `FCDATA`, tables of 8 and 16 words
+and tables at a fixed address in `ucode.py`. The flow ROM holds 740
+words of 1,024 (highest address 751); the three trees take 90 words, table copies included.
+
+### Measured clock costs (2-clock memory)
+
+| MOVE.L of the operand to a data register | clocks |
+|---|---|
+| (d8,An,Xn), brief, any scale | 8 |
+| (bd,An,Xn), (bd,Xn), full format without indirection | 12 |
+| ([bd,An,Xn],od), pre-indexed | 16 |
+| ([bd,An],Xn,od), post-indexed | 19 |
+| ADDQ.B #1,(bd,Xn) (to the start of the next instruction) | 12 |
+| LEA (bd,An,Xn),An | 11 |
+| MOVE.L Dn,(bd,Xn) | 14 |
+| MOVE.L Dn,([bd,An],Xn,od) | 21 |
+
+The first version went through the routine's table for every full-format
+word and took 18 clocks for the plain read and 25 with post-indexing;
+entering the tree from the built-in step (point 1 above) saved 6.
+What is left over the brief format is one flow word for the base
+displacement, which could be folded into the built-in step for the
+common "no displacement" and "base suppressed" cases if it ever matters.
+
+### Size and clock
+
+| | after S4b | dispatch restructured | full format, first version | final | limit |
+|---|---|---|---|---|---|
+| LUT4 (TRELLIS_COMB) | 4,450 | 4,406 | 4,282 | 4,809 | 5,700 |
+| flip-flops | 1,545 | 1,561 | 1,563 | 1,564 | |
+| worst path, worst of 4 seeds | 11.12 ns | 10.82 ns | 10.38 ns | 10.87 ns | 11.75 ns |
+| the other seeds | 10.83, 10.61, 10.21 | 10.67, 10.57, 10.29 | 10.35, 9.94, 9.72 | 10.76, 10.29, 10.07 | |
+
+**The LUT4 column needs reading with care.** The last step (entering the
+tree from the built-in step) removed logic: a mux term and two special
+cases at dispatch went away, one 10-bit register input was added. Yet
+the figure rose by 527. The cause is the mapping, not the design:
+`synth_ecp5 -abc9` built 318 six-input and 973 five-input functions
+where it had built 87 and 671 a step earlier, each from two or four
+LUT4s. With the wide functions switched off (`-nowidelut`, not the flow
+the requirements name, timing not measured) the two versions come to
+3,438 and 3,444 LUT4 cells: the same logic. Section 11 described this
+noise for S4a; it is larger than was assumed there (about 300). No
+source ordering was tried to move the number. For planning: the logic
+content after S4c is about what it was after S4b, and a single LUT4
+measurement can be 500 off in either direction.
+
+**Clock.** 0.88 ns of margin on the worst seed, 1.37 ns in the version
+before. The four seeds of the final run have four different worst
+paths, none through the dispatch address:
+
+1. seed 4, 10.87 ns: divider or multiplier busy, the stall, the stream
+   take, the fetch control (the queue's stall chain of section 12);
+2. seed 1, 10.76 ns: micro-word action field, shift count, 32 minus the
+   count, power of two, multiplier input register;
+3. seed 3, 10.29 ns: stream take, the queue's word mux, the register
+   address of "the register the extension word names";
+4. seed 2, 10.07 ns: the early decode, opcode register to `pd`.
+
+In the version before, all four seeds had the same worst path: entry
+ROM output, the choice of the first micro-word, its immediate-source
+field (5.61 ns of block RAM, then four levels: 9.72 to 10.38 ns).
+
+What S4d should look at first, since it adds shift and bit-field logic
+next to path 2: register the shift controls (count, direction, type)
+with the micro-word, as the register addresses and the B select already
+are. The entry ROM path breaks the rule of section 2 (one mux level
+after a block RAM output) and can be cut the way the B select was: the immediate
+source of a first word is already in the early decode (`pd[28:25]`) for
+every case except the status-register sources.
+
+### Bench c
+
+The estimate is 4.06 clocks per instruction, unchanged (29,946 clocks;
+the full-format cost in `tools/bench/estimate.py` is now the measured 4
+extra clocks instead of the planned 6). The timed pass has 60
+instructions with a scaled brief index, 24 with a full-format word
+(ADDQ to `(bd,An,Xn*4)` and `(bd,Xn)`, both without indirection) and 19
+MULx.L.
+
+On the core itself bench c now runs until the first MULS.L (at
+`$080100B0`, the 696th instruction of the first pass): 695 instructions
+at the same addresses as Musashi's first pass, in 2,846 clocks, 4.09
+clocks per instruction. It cannot finish before S4d: MULS.L and MULU.L
+still take the illegal-instruction trap.
+
+### Left for the later steps
+
+- S4d: the instructions in `NOT_YET` of `tb/opmap_check.py`. Their
+  effective addresses come after an extension word of their own, so
+  they use the routine's table (rule 7 in section 4 applies: bring the
+  instruction's word back with EWRST after an indexed address).
+- Reserved full-format encodings are untested.
+- A traced jump through a memory indirect or indexed address to an odd
+  target is left out of the scope (63 records of the two reference
+  files), as in S4b: it needs the address error of S4e.
