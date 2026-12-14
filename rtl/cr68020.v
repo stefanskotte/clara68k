@@ -1,0 +1,1109 @@
+// cr68020: clean-room 68020 core, session S3 skeleton.
+//
+// Original work for this project, written from docs/SPEC.md (which was
+// written from the Motorola manuals) and docs/ARCH.md.  No other 68k
+// implementation was consulted.
+//
+// Organisation (docs/ARCH.md has the full description):
+//   - a prefetch queue fed by the instruction port, with the head word
+//     (IRD) already looked up in the entry ROM;
+//   - an entry ROM indexed by opcode bits 15-6 that gives the first
+//     micro-word of every instruction, and a flow ROM read as pairs for
+//     the following micro-words;
+//   - one execute stage: register file (LUT RAM) -> operand muxes ->
+//     adder / logic -> register file, MAR, DOUT;
+//   - a data port with one access at a time;
+//   - multiplier (4 DSP blocks, also the shifter), bit-serial divider.
+//
+// This is the S3 skeleton: the datapath and the sequencer are complete in
+// structure; microcode exists for a starter set of instructions only.
+
+`default_nettype none
+
+module cr68020 (
+    input  wire        clk,
+    input  wire        rst,        // synchronous, active high
+    // instruction port (program space, long words)
+    output wire        i_req,
+    output wire [31:2] i_addr,
+    output wire        i_super,
+    input  wire        i_ack,
+    input  wire [31:0] i_rdata,
+    input  wire        i_berr,
+    // data port
+    output reg         d_req,
+    output reg         d_we,
+    output wire [31:0] d_addr,
+    output reg  [1:0]  d_size,     // 0 byte, 1 word, 2 long
+    output wire [31:0] d_wdata,    // right-justified
+    output reg  [2:0]  d_fc,
+    output reg         d_rmw,
+    input  wire        d_ack,
+    input  wire [31:0] d_rdata,    // right-justified
+    input  wire        d_berr,
+    input  wire        d_avec,
+    // interrupts, reset, status
+    input  wire [2:0]  ipl,
+    output reg         reset_out,
+    output reg         halted,
+    // debug / test bench
+    output reg         dbg_insn,   // one clock per instruction started
+    output reg  [31:0] dbg_pc
+);
+
+`include "gen/ufields.vh"
+`include "gen/predecode.vh"
+
+    // ------------------------------------------------------------------
+    // micro-word in the execute stage
+    // ------------------------------------------------------------------
+    reg  [71:0] uw;
+    reg         w1_exc_r, w1_alt_r, w1_priv_r;   // first-word checks, made at dispatch
+    reg         first;        // uw is the first micro-word of an instruction
+    reg  [1:0]  ph;           // flow word fetch: 2 = ROM output being registered, 1 = decode, 0 = none
+    reg         av;           // the word in uw acts in this clock
+    reg         auto2;        // second step of an indexed effective address is pending
+    reg  [15:0] ir;           // opcode of the instruction in execute
+    reg  [3:0]  mc;           // mode class of ir[5:0]
+    reg  [2:0]  eakr;         // EA kind from the predecode
+    reg         earr;         // this instruction uses a microcoded EA routine
+    reg  [1:0]  isz;          // instruction size
+    reg  [9:0]  xbase;        // return address for EA routines
+    reg  [9:0]  ua_r;         // flow address last presented
+    reg  [15:0] ew;           // latched extension word
+
+    wire [3:0] u_ra   = uw[F_RA +: 4];
+    wire [3:0] u_rb   = uw[F_RB +: 4];
+    wire [3:0] u_wa   = uw[F_WA +: 4];
+    wire       u_we   = uw[F_WE];
+    wire [1:0] u_asel = uw[F_ASEL +: 2];
+    wire [2:0] u_bsel = uw[F_BSEL +: 3];
+    wire [3:0] u_src  = uw[F_SRC +: 4];
+    wire [5:0] u_k    = uw[F_K +: 6];
+    wire       u_binv = uw[F_BINV];
+    wire [1:0] u_cin  = uw[F_CIN +: 2];
+    wire [2:0] u_fn   = uw[F_FN +: 3];
+    wire [1:0] u_sz   = uw[F_SZ +: 2];
+    wire [3:0] u_fl   = uw[F_FL +: 4];
+    wire [1:0] u_bus  = uw[F_BUS +: 2];
+    wire [1:0] u_mar  = uw[F_MAR +: 2];
+    wire [1:0] u_dsel = uw[F_DSEL +: 2];
+    wire [1:0] u_cons = uw[F_CONS +: 2];
+    wire [4:0] u_sp   = uw[F_SP +: 5];
+    wire       u_last = uw[F_LAST];
+    wire [9:0] u_next = uw[F_NEXT +: 10];
+    wire [2:0] u_disp = uw[F_DISP +: 3];
+    wire [4:0] u_cond = uw[F_COND +: 5];
+
+    // ------------------------------------------------------------------
+    // status register
+    // ------------------------------------------------------------------
+    reg        sr_t1, sr_t0, sr_s, sr_m;
+    reg  [2:0] sr_i;
+    reg        cc_x, cc_n, cc_z, cc_v, cc_c;
+    reg        zn_pend, zn_dout, zn_sticky, zn_zonly;   // N and Z are resolved one clock late
+    reg  [1:0] zn_sz;
+    reg [31:0] r;             // last result (flag source)
+    reg [31:0] dout;          // data port write register (also a flag source)
+    wire [31:0] zsrc = zn_dout ? dout : r;
+    wire       z_raw = (zn_sz == 2'd0) ? (zsrc[7:0] == 8'd0)
+                     : (zn_sz == 2'd1) ? (zsrc[15:0] == 16'd0) : (zsrc == 32'd0);
+    wire       n_raw = (zn_sz == 2'd0) ? zsrc[7] : (zn_sz == 2'd1) ? zsrc[15] : zsrc[31];
+    wire       n_now = (zn_pend & ~zn_zonly) ? n_raw : cc_n;
+    wire       z_now = zn_pend ? (zn_sticky ? (cc_z & z_raw) : z_raw) : cc_z;
+    wire [15:0] sr_now = {sr_t1, sr_t0, sr_s, sr_m, 1'b0, sr_i, 3'b000, cc_x, n_now, z_now, cc_v, cc_c};
+
+    function cctest(input [3:0] c, input n, input z, input v, input cy);
+        reg t;
+        begin
+            case (c[3:1])
+                3'd0: t = 1'b1;            // T / F
+                3'd1: t = ~cy & ~z;        // HI / LS
+                3'd2: t = ~cy;             // CC / CS
+                3'd3: t = ~z;              // NE / EQ
+                3'd4: t = ~v;              // VC / VS
+                3'd5: t = ~n;              // PL / MI
+                3'd6: t = ~(n ^ v);        // GE / LT
+                default: t = ~z & ~(n ^ v);// GT / LE
+            endcase
+            cctest = t ^ c[0];
+        end
+    endfunction
+    wire cc_true = cctest(ir[11:8], n_now, z_now, cc_v, cc_c);   // for the redirect in a first word
+    wire cc_flow = cctest(ir[11:8], cc_n, cc_z, cc_v, cc_c);     // for flow words: flags of earlier words
+
+    // ------------------------------------------------------------------
+    // prefetch queue and stream head
+    // ------------------------------------------------------------------
+    reg  [15:0] q0, q1, q2, q3;
+    reg  [3:0]  qv;
+    reg  [31:1] spc;          // address of the stream head word (IRD)
+    reg  [15:0] ird;
+    reg         ird_v;
+    reg  [31:2] fpc;          // next long word to fetch
+    reg         freq, farm, fskip, fen;   // fen: fetching is enabled (after the first redirect)
+    reg  [31:1] ipc;          // address of the opcode in execute
+    reg  [31:1] rpc;          // return address latched by a redirect
+
+    wire [1:0]  qptr = spc[2:1] + {1'b0, ird_v};
+    wire [15:0] qw0 = (qptr == 2'd0) ? q0 : (qptr == 2'd1) ? q1 : (qptr == 2'd2) ? q2 : q3;
+    wire        qv0 = qv[qptr];
+    wire [1:0]  qptr1 = qptr + 2'd1;
+    wire [15:0] qw1 = (qptr1 == 2'd0) ? q0 : (qptr1 == 2'd1) ? q1 : (qptr1 == 2'd2) ? q2 : q3;
+    wire        qv1 = qv[qptr1];
+
+    assign i_req = freq;
+    assign i_addr = fpc;
+    assign i_super = sr_s;
+
+    // ------------------------------------------------------------------
+    // register file: 32 x 32 LUT RAM, two read ports
+    // ------------------------------------------------------------------
+    // Each read port is three RAMs (bits 31-16, 15-8, 7-0) with their own
+    // write enables: a byte or word write to a data register leaves the
+    // upper part alone without a merge mux after the adder.
+    reg [15:0] rfa_h [0:31];
+    reg [7:0]  rfa_m [0:31];
+    reg [7:0]  rfa_l [0:31];
+    reg [15:0] rfb_h [0:31];
+    reg [7:0]  rfb_m [0:31];
+    reg [7:0]  rfb_l [0:31];
+    integer ii;
+    initial for (ii = 0; ii < 32; ii = ii + 1) begin
+        rfa_h[ii] = 16'd0; rfa_m[ii] = 8'd0; rfa_l[ii] = 8'd0;
+        rfb_h[ii] = 16'd0; rfb_m[ii] = 8'd0; rfb_l[ii] = 8'd0;
+    end
+
+    wire [3:0] mm_reg;        // MOVEM: number of the next register
+    function [4:0] a7map(input [4:0] x);
+        a7map = (x == 5'd15) ? (sr_s ? (sr_m ? 5'd17 : 5'd16) : 5'd28) : x;
+    endfunction
+    // The three register-file addresses are worked out while the micro-word
+    // is being loaded and are registered with it, so that the execute clock
+    // starts at the RAM address pins.  All sixteen possible addresses are
+    // prepared from registers (irx is the opcode the word belongs to, xr the
+    // register field of its extension word); the code from the ROM only
+    // steers the last mux.
+    function [79:0] rfcand(input [15:0] irx, input [3:0] xr);
+        rfcand = { 5'd22,                                    // T2
+                   5'd31,                                    // ZERO
+                   5'd21, 5'd20,                             // T1, T0
+                   5'd0,                                     // KREG (taken from the k field)
+                   a7map({1'b0, mm_reg}),                    // MOVEM
+                   a7map(5'd15),                             // SP
+                   a7map({1'b0, xr}),                        // IRD_R
+                   {2'b00, ew[2:0]}, {2'b00, ew[14:12]},     // EW_D0, EW_D12
+                   a7map({1'b0, ew[15:12]}),                 // EW_R
+                   a7map({2'b01, irx[2:0]}),                 // RY_A
+                   {2'b00, irx[2:0]},                        // RY_D
+                   a7map({1'b0, irx[5:3] != 3'd0, irx[2:0]}),// RY_EA
+                   a7map({2'b01, irx[11:9]}),                // RX_A
+                   {2'b00, irx[11:9]} };                     // RX_D
+    endfunction
+    function [4:0] rfpick(input [79:0] c, input [3:0] code, input [5:0] kk);
+        rfpick = (code == RA_KREG) ? kk[4:0] : c[code * 5 +: 5];
+    endfunction
+    reg  [4:0]  ra_i, rb_i, wa_i;
+    wire [31:0] rfa_q = {rfa_h[ra_i], rfa_m[ra_i], rfa_l[ra_i]};
+    wire [31:0] rfb_q = {rfb_h[rb_i], rfb_m[rb_i], rfb_l[rb_i]};
+
+    // ------------------------------------------------------------------
+    // immediate and special-source buses
+    // ------------------------------------------------------------------
+    wire [1:0] szr = (u_sz == SZ_ISZ) ? isz : u_sz;
+    reg        brd_w, brd_l;  // the opcode's 8-bit displacement field is $00 / $FF (set at dispatch)
+    wire       wa_is_sp = (wa_i == 5'd16) | (wa_i == 5'd17) | (wa_i == 5'd28);
+    wire [4:0] bitn;          // bit number for the one-hot source
+    reg  [31:0] onehot;       // 1 << bit number, from the B operand of the word before
+    // The immediate and special-source operand is chosen while the word is
+    // loaded and held in CQ, so that the execute clock starts from a register.
+    //   irx: opcode, w0/w1w: the next two words of the stream
+    function [31:0] immval(input [3:0] src, input [15:0] irx, input [15:0] w0, input [15:0] w1w,
+                           input [5:0] kk, input [1:0] sz2, input wasp);
+        case (src)
+            IMM_Q16S:  immval = {{16{w0[15]}}, w0};
+            IMM_Q32:   immval = {w0, w1w};
+            IMM_IR8S:  immval = {{24{irx[7]}}, irx[7:0]};
+            IMM_Q8S:   immval = {{24{w0[7]}}, w0[7:0]};
+            IMM_QUICK: immval = {28'd0, irx[11:9] == 3'd0, irx[11:9]};
+            IMM_SIZE:  immval = {29'd0, (sz2 == 2'd0) ? (wasp ? 3'd2 : 3'd1) : (sz2 == 2'd1) ? 3'd2 : 3'd4};
+            IMM_K:     immval = {26'd0, kk};
+            IMM_ONEHOT:immval = onehot;
+            IMM_BRD:   immval = (irx[7:0] == 8'h00) ? {{16{w0[15]}}, w0}
+                              : (irx[7:0] == 8'hFF) ? {w0, w1w} : {{24{irx[7]}}, irx[7:0]};
+            IMM_Q16Z:  immval = {16'd0, w0};
+            default:   immval = 32'd0;
+        endcase
+    endfunction
+    // are the stream words that the immediate needs there?
+    function immok(input [3:0] src, input [15:0] irx, input v0, input v1);
+        case (src)
+            IMM_Q16S, IMM_Q8S, IMM_Q16Z: immok = v0;
+            IMM_Q32:   immok = v0 & v1;
+            IMM_BRD:   immok = (irx[7:0] == 8'h00) ? v0 : (irx[7:0] == 8'hFF) ? (v0 & v1) : 1'b1;
+            default:   immok = 1'b1;
+        endcase
+    endfunction
+
+    reg  [7:0]  vec;          // exception vector number
+    reg  [31:0] din;          // data port read register
+    reg  [31:0] mar;          // data port address register
+    reg  [31:0] xs;           // scaled index
+    wire [63:0] mul_p;
+    wire [31:0] sh_res;
+    wire [31:0] dv_q, dv_rem;
+    wire [7:0]  bcd_res;
+    reg  [2:0]  sfc, dfc;
+    reg  [1:0]  cacr;
+    reg  [15:0] mm_mask;
+    // special sources that are stable when a flow word is decoded
+    function [31:0] xstat(input [3:0] src, input [5:0] kk);
+        case (src)
+            XBUS_SR:     xstat = {16'd0, sr_now};
+            XBUS_IPC:    xstat = {ipc, 1'b0};
+            XBUS_VECA:   xstat = {22'd0, vec, 2'b00};
+            XBUS_FMTVEC: xstat = {16'd0, kk[3:0], 2'b00, vec, 2'b00};
+            XBUS_BCD:    xstat = {24'd0, bcd_res};
+            XBUS_CTL:    xstat = (kk[1:0] == 2'd0) ? {29'd0, sfc} : (kk[1:0] == 2'd1) ? {29'd0, dfc}
+                                 : {30'd0, cacr};
+            XBUS_RPC:    xstat = {rpc, 1'b0};
+            default:     xstat = {16'd0, mm_mask};
+        endcase
+    endfunction
+    // results of the multiplier and the divider: read directly, they arrive late
+    reg  [31:0] resq;
+    always @* begin
+        case (u_src[2:0])
+            3'd0:    resq = mul_p[31:0];
+            3'd1:    resq = mul_p[63:32];
+            3'd2:    resq = sh_res;
+            3'd3:    resq = dv_q;
+            default: resq = dv_rem;
+        endcase
+    end
+    // B mux select, decoded when the word is loaded
+    localparam [2:0] BM_RFB = 3'd0, BM_S16 = 3'd1, BM_S8 = 3'd2, BM_DIN = 3'd3, BM_CQ = 3'd4, BM_RES = 3'd5;
+    reg  [2:0]  bm;
+    function [2:0] bmx(input [2:0] bsel, input [3:0] src);
+        case (bsel)
+            BSEL_RFB:     bmx = BM_RFB;
+            BSEL_RFB_S16: bmx = BM_S16;
+            BSEL_RFB_S8:  bmx = BM_S8;
+            BSEL_DIN:     bmx = BM_DIN;
+            BSEL_XBUS:    bmx = (src <= XBUS_DREM) ? BM_RES : BM_CQ;
+            default:      bmx = BM_CQ;
+        endcase
+    endfunction
+    wire        is_res  = (bm == BM_RES);
+    wire        uses_cq = (bm == BM_CQ);
+    // the value CQ takes for a word of the current instruction (flow words, refresh)
+    function [31:0] cval(input [71:0] wd, input wasp);
+        reg [1:0] z;
+        begin
+            z = (wd[F_SZ +: 2] == SZ_ISZ) ? isz : wd[F_SZ +: 2];
+            cval = (wd[F_BSEL +: 3] == BSEL_XBUS) ? xstat(wd[F_SRC +: 4], wd[F_K +: 6])
+                 : (wd[F_BSEL +: 3] == BSEL_XS) ? xs
+                 : immval(wd[F_SRC +: 4], ir, ird, qw0, wd[F_K +: 6], z, wasp);
+        end
+    endfunction
+    function cvok(input [71:0] wd);
+        cvok = (wd[F_BSEL +: 3] != BSEL_IMM) | immok(wd[F_SRC +: 4], ir, ird_v, qv0);
+    endfunction
+    // does the word adjust A7 (a byte on the stack is a word)?
+    function wasp_f(input [3:0] code, input [15:0] irx);
+        wasp_f = (code == RA_SP) | ((code == RA_RY_A || code == RA_RY_EA) & (irx[2:0] == 3'd7))
+               | ((code == RA_RX_A) & (irx[11:9] == 3'd7));
+    endfunction
+
+    // ------------------------------------------------------------------
+    // operand muxes, adder, logic unit
+    // ------------------------------------------------------------------
+    // Operand clock: the A and B operands are chosen and registered.
+    // ALU clock: adder / logic, write-back, flags, bus start, redirect.
+    reg [31:0] opa_s, opb_s;      // chosen in the operand clock
+    reg [31:0] opa, opb;          // registered for the ALU clock
+    always @* begin
+        case (u_asel)
+            ASEL_RFA: opa_s = rfa_q;
+            ASEL_SPC: opa_s = {spc, 1'b0};
+            ASEL_MAR: opa_s = mar;
+            default:  opa_s = din;
+        endcase
+        case (bm)
+            BM_RFB:  opb_s = rfb_q;
+            BM_S16:  opb_s = {{16{rfb_q[15]}}, rfb_q[15:0]};
+            BM_S8:   opb_s = {{24{rfb_q[7]}}, rfb_q[7:0]};
+            BM_DIN:  opb_s = din;
+            BM_RES:  opb_s = resq;
+            default: opb_s = cq_f;
+        endcase
+    end
+    wire [31:0] opbx = opb ^ {32{u_binv}};
+    wire        cin  = (u_cin == CIN_ZERO) ? 1'b0 : (u_cin == CIN_ONE) ? 1'b1
+                     : (u_cin == CIN_X) ? cc_x : ~cc_x;
+    wire [32:0] sum  = {1'b0, opa} + {1'b0, opbx} + {32'd0, cin};
+    reg  [31:0] lg;
+    always @* begin
+        case (u_fn[1:0])
+            2'd0: lg = opa & opbx;
+            2'd1: lg = opa | opbx;
+            2'd2: lg = opa ^ opbx;
+            default: lg = opbx;
+        endcase
+    end
+    wire [31:0] r0 = u_fn[2] ? lg : sum[31:0];
+    wire        mrg = (wa_i[4:3] == 2'b00);         // writes to D0-D7 keep the upper part
+    wire        we_h = (szr == 2'd2) | ~mrg;
+    wire        we_m = (szr != 2'd0) | ~mrg;
+    wire [31:0] res = r0;
+
+    // carry and overflow at the operand size
+    wire c_out = (szr == 2'd0) ? (opa[8] ^ opbx[8] ^ sum[8])
+               : (szr == 2'd1) ? (opa[16] ^ opbx[16] ^ sum[16]) : sum[32];
+    wire a_m = (szr == 2'd0) ? opa[7]  : (szr == 2'd1) ? opa[15]  : opa[31];
+    wire b_m = (szr == 2'd0) ? opbx[7] : (szr == 2'd1) ? opbx[15] : opbx[31];
+    wire s_m = (szr == 2'd0) ? sum[7]  : (szr == 2'd1) ? sum[15]  : sum[31];
+    wire v_out = (a_m == b_m) & (s_m != a_m);
+
+    // ------------------------------------------------------------------
+    // first-word checks (the entry word's own bits, registered)
+    // ------------------------------------------------------------------
+    // The checks use the LUT predecode of the opcode in IRD and are registered
+    // at dispatch: is the addressing mode allowed, is the instruction
+    // privileged, and does the row's first word apply to this opcode at all
+    // (if not, its action is dropped and the flow continues at 'next').
+    wire d_valid = vmask(pvc, pd[3:0]);
+    wire d_priv  = pd[30] & ~sr_s;
+    wire d_alt   = pd[31];
+    wire w1_alt   = w1_alt_r;
+    wire w1_priv  = w1_priv_r;
+    wire w1_exc   = first & w1_exc_r;
+    wire kill     = first & (w1_exc_r | w1_alt_r);
+
+    // ------------------------------------------------------------------
+    // stalls
+    // ------------------------------------------------------------------
+    wire imm_use  = (u_bsel == BSEL_IMM);
+    wire brd_use  = (imm_use & (u_src == IMM_BRD)) | (u_cons == CONS_BRD);
+    wire use_w0   = (imm_use & (u_src == IMM_Q16S || u_src == IMM_Q32 || u_src == IMM_Q8S ||
+                                u_src == IMM_Q16Z))
+                  | (brd_use & (brd_w | brd_l))
+                  | (u_sp == SP_EWLD) | (u_sp == SP_MMLD) | (u_sp == SP_XSLD)
+                  | (u_cons == CONS_C1) | (u_cons == CONS_C2) | (u_ra == RA_IRD_R) | (u_rb == RA_IRD_R);
+    wire use_w1   = (imm_use & (u_src == IMM_Q32)) | (brd_use & brd_l) | (u_cons == CONS_C2);
+    wire use_din  = (u_bsel == BSEL_DIN) | (u_asel == ASEL_DIN) | ((u_bus == BUS_WRITE) & (u_dsel == DSEL_DIN));
+    reg         din_v;
+    wire        mul_busy, dv_busy;
+    wire use_mul  = is_res & (u_src <= XBUS_SHRES);
+    wire use_div  = is_res & (u_src > XBUS_SHRES);
+    wire start_mul = (u_sp == SP_MULU) | (u_sp == SP_MULS) | (u_sp == SP_SHIFT);
+    // immediate and special-source operand of the word in execute
+    wire [31:0] cq_f  = cval(uw, wa_is_sp);
+    wire        cq_fv = cvok(uw);
+    reg         ex;               // 0: operand clock, 1: ALU clock
+    reg         idle;             // the word in uw is the idle word (waits for the next opcode)
+    reg         cc_q;             // condition of the opcode, tested in the operand clock
+    // What the word waits for is worked out when it is loaded:
+    //   need[0] stream word in IRD, [1] the word after it, [2] read data,
+    //   [3] a free data port, [4] the multiplier, [5] the divider
+    reg  [5:0]  need;
+    function [5:0] fneed(input [71:0] wd);
+        reg iu, bu, xb;
+        begin
+            iu = (wd[F_BSEL +: 3] == BSEL_IMM);
+            bu = (iu & (wd[F_SRC +: 4] == IMM_BRD)) | (wd[F_CONS +: 2] == CONS_BRD);
+            xb = (wd[F_BSEL +: 3] == BSEL_XBUS);
+            fneed[0] = (iu & (wd[F_SRC +: 4] == IMM_Q16S || wd[F_SRC +: 4] == IMM_Q32 ||
+                              wd[F_SRC +: 4] == IMM_Q8S || wd[F_SRC +: 4] == IMM_Q16Z))
+                     | (bu & (brd_w | brd_l))
+                     | (wd[F_SP +: 5] == SP_EWLD) | (wd[F_SP +: 5] == SP_MMLD) | (wd[F_SP +: 5] == SP_XSLD)
+                     | (wd[F_CONS +: 2] == CONS_C1) | (wd[F_CONS +: 2] == CONS_C2);
+            fneed[1] = (iu & (wd[F_SRC +: 4] == IMM_Q32)) | (bu & brd_l) | (wd[F_CONS +: 2] == CONS_C2);
+            fneed[2] = (wd[F_BSEL +: 3] == BSEL_DIN) | (wd[F_ASEL +: 2] == ASEL_DIN)
+                     | ((wd[F_BUS +: 2] == BUS_WRITE) & (wd[F_DSEL +: 2] == DSEL_DIN));
+            fneed[3] = (wd[F_BUS +: 2] != BUS_NONE);
+            fneed[4] = (xb & (wd[F_SRC +: 4] <= XBUS_SHRES)) | (wd[F_SP +: 5] == SP_MULU)
+                     | (wd[F_SP +: 5] == SP_MULS) | (wd[F_SP +: 5] == SP_SHIFT);
+            fneed[5] = (xb & (wd[F_SRC +: 4] == XBUS_DQ || wd[F_SRC +: 4] == XBUS_DREM))
+                     | (wd[F_SP +: 5] == SP_DIVGO);
+        end
+    endfunction
+    wire stall    = av & ~ex & ~kill & ( (need[0] & ~ird_v) | (need[1] & ~qv0) | (need[2] & ~din_v)
+                         | (need[3] & d_req) | (need[4] & mul_busy) | (need[5] & dv_busy) );
+    wire opgo = av & ~ex & ~idle & ~stall;   // the operand clock completes
+    wire sgo  = opgo & ~kill;                // ... and the word is not dropped
+    wire act  = av & (ex | idle);            // the ALU clock (it always completes)
+    wire run  = act & ~kill;                 // and its actions take effect
+    always @(posedge clk) if (opgo) begin opa <= opa_s; opb <= opb_s; cc_q <= cc_true; end
+
+    // ------------------------------------------------------------------
+    // stream consumption, redirect
+    // ------------------------------------------------------------------
+    wire [1:0] cons_n = (u_cons == CONS_BRD) ? (brd_w ? 2'd1 : brd_l ? 2'd2 : 2'd0) : u_cons;
+    wire [1:0] take_e = sgo ? cons_n : 2'd0;     // stream words are taken in the operand clock
+    wire       redir  = run & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & cc_q));
+    wire [31:1] spc_p1 = spc + 31'd1;
+    wire [31:1] spc_p2 = spc + 31'd2;
+
+    // ------------------------------------------------------------------
+    // sequencing
+    // ------------------------------------------------------------------
+    reg  [2:0] ipl_r;
+    wire       irq_pend = (ipl_r > sr_i) | (ipl_r == 3'd7);
+    wire       w_last = u_last & ~(first & w1_alt);
+    wire       end_i  = act & ~w1_exc & w_last & ~auto2 & (ph == 2'd0);         // instruction ends in this clock
+    wire       irq_take = 1'b0 & end_i & irq_pend & ~redir;      // interrupts are S4
+    wire       disp_ok = end_i & ird_v & pd_v & (take_e == 2'd0) & ~redir & ~irq_take;
+
+    // mode class of an EA field
+    function [3:0] mclass(input [5:0] ea);
+        mclass = (ea[5:3] != 3'd7) ? {1'b0, ea[5:3]} : (ea[2:0] <= 3'd4) ? (4'd7 + {1'b0, ea[2:0]}) : 4'd12;
+    endfunction
+
+    // Early decode of the head word.  It is registered (pd, valid one clock
+    // after the word has entered IRD), so that everything the dispatch needs
+    // starts from a register.
+    //   pd: [3:0] mode class, [6:4] EA kind, [8:7] size, [9] built-in first EA
+    //   step, [10] address-only substitution, [11] immediate substitution,
+    //   [12] indexed mode, [16:13] [20:17] [24:21] ra rb wa codes of the first
+    //   word, [28:25] its immediate source, [29] mode allowed, [30] privileged,
+    //   [31] first word not applicable, [32] built-in step replaces the word
+    //   [38:33] what the first word waits for (see 'need')
+    function [38:0] pdec(input [15:0] w);
+        reg [4:0] pre;
+        reg [3:0] m, asrc, fsrc, fra, frb, fwa;
+        reg [9:0] row;
+        reg       has, ad, simple, index, auto, adsub, immf, sub, alt, bimm, bw, bl, s0, s1, nw0, nw1, nbus;
+        reg [1:0] cn;
+        begin
+            row = w[15:6];
+            pre = predecode(row);
+            m = mclass(w[5:0]);
+            has = (pre[4:2] != EAK_NONE);
+            ad = (pre[4:2] == EAK_AD);
+            simple = (m == 4'd2) | (m == 4'd3) | (m == 4'd4) | (m == 4'd5) | (m == 4'd7) | (m == 4'd8) | (m == 4'd9);
+            index = (m == 4'd6) | (m == 4'd10);
+            auto = has & ~ad & simple;
+            adsub = ad & simple;
+            immf = (pre[4:2] == EAK_RD) & (m == 4'd11);
+            sub = auto | (has & index);
+            asrc = (m == 4'd2) ? IMM_ZERO : (m == 4'd3 || m == 4'd4) ? IMM_SIZE : (m == 4'd8) ? IMM_Q32
+                 : index ? IMM_Q8S : IMM_Q16S;
+            alt = (pre_aan(row) & (m == 4'd1)) | (pre_adn(row) & (m == 4'd0))
+                | (pre_amem(row) & (m >= 4'd2)) | (pre_aimm(row) & (m == 4'd11))
+                | (pre_am(row) & (w[5:0] != pre_m6(row)));
+            fsrc = (sub | adsub) ? asrc : immf ? ((pre[1:0] == 2'd2) ? IMM_Q32 : IMM_Q16S) : pre_src(row);
+            fwa = sub ? RA_RY_A : pre_wa(row);
+            frb = sub ? RA_IRD_R : pre_rb(row);
+            fra = (sub | adsub) ? RA_RY_A : pre_ra(row);
+            // stream words and units the first word needs
+            cn = (sub | adsub) ? ((m == 4'd8) ? 2'd2 : (m == 4'd2 || m == 4'd3 || m == 4'd4) ? 2'd0 : 2'd1)
+               : immf ? ((pre[1:0] == 2'd2) ? 2'd2 : 2'd1) : pre_cons(row);
+            bimm = sub | adsub | immf | pre_bimm(row);
+            bw = (w[7:0] == 8'h00); bl = (w[7:0] == 8'hFF);
+            s0 = (fsrc == IMM_Q16S) | (fsrc == IMM_Q8S) | (fsrc == IMM_Q16Z) | (fsrc == IMM_Q32)
+               | ((fsrc == IMM_BRD) & (bw | bl));
+            s1 = (fsrc == IMM_Q32) | ((fsrc == IMM_BRD) & bl);
+            nw0 = (cn == 2'd1) | (cn == 2'd2) | ((cn == 2'd3) & (bw | bl)) | (bimm & s0) | (has & index);
+            nw1 = (cn == 2'd2) | ((cn == 2'd3) & bl) | (bimm & s1);
+            nbus = auto ? ((pre[4:2] == EAK_RD) | (pre[4:2] == EAK_RMW)) : (has & index) ? 1'b0 : pre_bus(row);
+            pdec = { 1'b0, pre_mul(row), nbus, 1'b0, nw1, nw0,
+                     sub, alt, pre_priv(row), 1'b0, fsrc, fwa, frb, fra,
+                     has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
+        end
+    endfunction
+    reg  [38:0] pd;
+    reg         pd_v;         // pd belongs to the word in IRD
+    reg  [3:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
+    wire [3:0] mc_d = pd[3:0];
+    wire [2:0] pre_eak = pd[6:4];
+    wire [1:0] pre_isz = pd[8:7];
+    wire       d_index  = (mc_d == 4'd6) | (mc_d == 4'd10);
+    wire       d_ad     = (pre_eak == EAK_AD);
+    wire       use_auto  = pd[9];
+    wire       use_adsub = pd[10];
+    wire       use_imm   = pd[11];
+    // an indexed mode: the brief format is done by two built-in steps; the
+    // full format goes to a microcoded routine.  The extension word is the
+    // word behind the opcode, which is still in the queue at this point.
+    wire       use_idx   = pd[12] & qv0 & ~qw0[8];
+    wire       use_ear   = pd[12] & qv0 & qw0[8];
+    wire       idx_wait  = pd[12] & ~qv0;
+
+    wire [71:0] xe;           // entry ROM output for the word in IRD
+    // built-in first step of a simple memory mode
+    reg  [71:0] aw;
+    always @* begin
+        aw = 72'd0;
+        aw[F_RA +: 4]   = RA_RY_A;
+        aw[F_ASEL +: 2] = (mc_d == 4'd9 || mc_d == 4'd10) ? ASEL_SPC : ASEL_RFA;
+        aw[F_BSEL +: 3] = BSEL_IMM;
+        aw[F_SRC +: 4]  = (mc_d == 4'd2) ? IMM_ZERO : (mc_d == 4'd3 || mc_d == 4'd4) ? IMM_SIZE : (mc_d == 4'd8) ? IMM_Q32
+                        : (mc_d == 4'd6 || mc_d == 4'd10) ? IMM_Q8S : IMM_Q16S;
+        aw[F_BINV]      = (mc_d == 4'd4);
+        aw[F_CIN +: 2]  = (mc_d == 4'd4) ? CIN_ONE : CIN_ZERO;
+        aw[F_FN +: 3]   = (mc_d == 4'd7 || mc_d == 4'd8) ? FN_PASSB : FN_SUM;
+        aw[F_SZ +: 2]   = pre_isz;
+        aw[F_CONS +: 2] = (mc_d == 4'd8) ? CONS_C2 : (mc_d == 4'd5 || mc_d == 4'd7 || mc_d == 4'd9 ||
+                           mc_d == 4'd6 || mc_d == 4'd10) ? CONS_C1 : CONS_C0;
+        if (!d_ad) begin
+            aw[F_WA +: 4]  = RA_RY_A;
+            aw[F_WE]       = (mc_d == 4'd3) | (mc_d == 4'd4);
+            aw[F_MAR +: 2] = (mc_d == 4'd2 || mc_d == 4'd3) ? MAR_A : MAR_ALU;
+            aw[F_BUS +: 2] = d_index ? BUS_NONE : (pre_eak == EAK_RD || pre_eak == EAK_RMW) ? BUS_READ : BUS_NONE;
+            aw[F_SP +: 5]  = d_index ? SP_XSLD : (mc_d == 4'd9) ? SP_FCPROG : SP_NONE;
+            aw[F_RB +: 4]  = RA_IRD_R;
+        end else begin
+            aw[F_MAR +: 2] = MAR_ALU;       // indexed address-only modes go through MAR
+            aw[F_SP +: 5]  = SP_XSLD;
+            aw[F_RB +: 4]  = RA_IRD_R;
+        end
+    end
+    // the first word that goes to execute
+    reg [71:0] w1;
+    always @* begin
+        w1 = xe;
+        if (use_auto | use_idx) begin
+            w1 = aw;
+            w1[F_NEXT +: 10] = xe[F_NEXT +: 10];
+            w1[F_DISP +: 3]  = xe[F_DISP +: 3];
+            w1[F_COND +: 5]  = xe[F_COND +: 5];
+        end else if (use_adsub) begin
+            w1[F_RA +: 4]   = aw[F_RA +: 4];
+            w1[F_ASEL +: 2] = aw[F_ASEL +: 2];
+            w1[F_BSEL +: 3] = aw[F_BSEL +: 3];
+            w1[F_SRC +: 4]  = aw[F_SRC +: 4];
+            w1[F_BINV]      = 1'b0;
+            w1[F_CIN +: 2]  = CIN_ZERO;
+            w1[F_FN +: 3]   = aw[F_FN +: 3];
+            w1[F_CONS +: 2] = aw[F_CONS +: 2];
+        end else if (use_imm) begin
+            w1[F_BSEL +: 3] = BSEL_IMM;
+            w1[F_SRC +: 4]  = (pre_isz == 2'd2) ? IMM_Q32 : IMM_Q16S;
+            w1[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
+        end else if (use_ear) begin
+            w1[53:0] = 54'd0;               // no action; the routine does the work
+        end
+    end
+    // second built-in step of a brief indexed mode: MAR <- MAR + XS, start the read
+    reg [71:0] aw2;
+    always @* begin
+        aw2 = uw;
+        aw2[53:0] = 54'd0;
+        aw2[F_ASEL +: 2] = ASEL_MAR;
+        aw2[F_BSEL +: 3] = BSEL_XS;
+        aw2[F_FN +: 3]   = FN_SUM;
+        aw2[F_MAR +: 2]  = MAR_ALU;
+        aw2[F_SZ +: 2]   = SZ_ISZ;
+        aw2[F_BUS +: 2]  = (eakr == EAK_RD || eakr == EAK_RMW) ? BUS_READ : BUS_NONE;
+        aw2[F_SP +: 5]   = (mc == 4'd10) ? SP_FCPROG : SP_NONE;
+    end
+
+    // late two-way choice between the pair read from the flow ROM
+    reg cond_t;
+    always @* begin
+        case (u_cond)
+            COND_NEVER:   cond_t = 1'b0;
+            COND_CC:      cond_t = cc_flow;
+            COND_Z:       cond_t = cc_z;
+            COND_N:       cond_t = cc_n;
+            COND_C:       cond_t = cc_c;
+            COND_V:       cond_t = cc_v;
+            COND_MMEMPTY: cond_t = (mm_mask == 16'd0);
+            COND_EAREG:   cond_t = (mc <= 4'd1);
+            COND_ISZL:    cond_t = (isz == 2'd2);
+            COND_EW8:     cond_t = ew[8];
+            COND_ROX:     cond_t = (ir[4:3] == 2'd2);
+            COND_S:       cond_t = sr_s;
+            COND_EAKRD:   cond_t = (eakr == EAK_RD) | (eakr == EAK_RMW);
+            COND_EAIMM:   cond_t = (mc == 4'd11);
+            COND_EACPLX:  cond_t = (mc == 4'd6) | (mc == 4'd10);
+            default:      cond_t = dv_busy;
+        endcase
+    end
+    wire sel = ua_r[0] ^ cond_t;
+
+    // flow address for the word after this one
+    reg [9:0] ua_c;
+    always @* begin
+        case (u_disp)
+            DISP_EAS:  ua_c = u_next | {6'd0, mc};
+            DISP_EAD:  ua_c = u_next | {6'd0, mclass({ir[8:6], ir[11:9]})};
+            DISP_IR53: ua_c = u_next | {7'd0, ir[5:3]};
+            DISP_IR20: ua_c = u_next | {7'd0, ir[2:0]};
+            DISP_EWF:  ua_c = u_next | {6'd0, ew[8], ew[5:4], ew[6]};
+            DISP_XB:   ua_c = xbase;
+            DISP_IR50: ua_c = u_next | {4'd0, ir[5:0]};
+            default:   ua_c = u_next;
+        endcase
+    end
+    wire [9:0] ua_n = rst ? UA_RESET[9:0]
+                    : (ph != 2'd0) ? ua_r
+                    : w1_exc ? UA_EXC[9:0]
+                    : irq_take ? UA_INT[9:0]
+                    : (first & earr) ? (UA_EAR[9:0] | {6'd0, mc})
+                    : ua_c;
+
+    // entry ROM (looked up for the word that will be in IRD) and flow ROM
+    wire        ird_load;
+    wire [15:0] ird_n;
+    reg  [71:0] erom [0:1023];
+    reg  [71:0] from [0:1023];
+    initial $readmemh("rtl/gen/erom.hex", erom);
+    initial $readmemh("rtl/gen/from.hex", from);
+    reg  [71:0] xe_q;
+    reg  [71:0] x0, x1;       // flow ROM outputs (slow: straight from the block RAM)
+    reg  [71:0] xq;           // the chosen word of the pair, registered for the decode clock
+    always @(posedge clk) begin
+        xe_q <= erom[ird_n[15:6]];
+        x0   <= from[{ua_n[9:1], 1'b0}];
+        x1   <= from[{ua_n[9:1], 1'b1}];
+    end
+    assign xe = xe_q;
+
+    localparam [71:0] UW_IDLE = 72'd1 << F_LAST;
+    wire [79:0] cand_f = rfcand(ir, ird[15:12]);     // for a flow word of this instruction
+    wire [79:0] cand_d = rfcand(ird, qw0[15:12]);    // for the first word of the next one
+    // register-file address codes of a first word: from the early decode, not
+    // from the entry ROM, whose outputs arrive too late for this
+    wire [3:0]  w1_ra = pd[16:13];
+    wire [3:0]  w1_rb = pd[20:17];
+    wire [3:0]  w1_wa = pd[24:21];
+    wire        ld_flow = (ph == 2'd1) & (~av | act);
+    wire        ld_disp = (ph == 2'd0) & act & ~(w1_exc | irq_take) & w_last & disp_ok & ~idx_wait;
+
+    always @(posedge clk) begin
+        dbg_insn <= 1'b0;
+        if (rst) begin
+            uw <= 72'd0; ph <= 2'd2; av <= 1'b0; ex <= 1'b0; idle <= 1'b0; first <= 1'b0; auto2 <= 1'b0;
+            ua_r <= UA_RESET[9:0]; earr <= 1'b0; ir <= 16'd0;
+            w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
+            eakr <= 3'd0; isz <= 2'd2; xbase <= 10'd0;
+        end else begin
+            if (ph == 2'd0) ua_r <= ua_n;
+            if (ph == 2'd2) begin xq <= sel ? x1 : x0; ph <= 2'd1; end
+            if (opgo) begin
+                ex <= 1'b1;
+                // a word that does not end the instruction: its successor is read
+                // from the flow ROM while it is in its ALU clock
+                if ((~w_last | w1_exc) & ~(auto2 & ~first)) ph <= 2'd2;
+            end
+            if (ld_disp) begin
+                ra_i <= rfpick(cand_d, w1_ra, 6'd0);
+                rb_i <= rfpick(cand_d, w1_rb, 6'd0);
+                wa_i <= rfpick(cand_d, w1_wa, 6'd0);
+                bm   <= bmx(w1[F_BSEL +: 3], 4'd15);
+                need <= pd[38:33];
+            end
+            if (ld_flow) begin
+                // decode clock: prepare the register addresses and the B mux select
+                uw <= xq; ph <= 2'd0; av <= 1'b1; first <= 1'b0; auto2 <= 1'b0; ex <= 1'b0; idle <= 1'b0;
+                ra_i <= rfpick(cand_f, xq[F_RA +: 4], xq[F_K +: 6]);
+                rb_i <= rfpick(cand_f, xq[F_RB +: 4], xq[F_K +: 6]);
+                wa_i <= rfpick(cand_f, xq[F_WA +: 4], xq[F_K +: 6]);
+                bm   <= bmx(xq[F_BSEL +: 3], xq[F_SRC +: 4]);
+                need <= fneed(xq);
+            end else if (act) begin
+                ex <= 1'b0;
+                if (first) isz <= u_sz;
+                if (first & earr) xbase <= u_next;
+                if (w1_exc) begin
+                    av <= 1'b0; first <= 1'b0; earr <= 1'b0;
+                end else if (irq_take) begin
+                    ph <= 2'd2; av <= 1'b0; first <= 1'b0; earr <= 1'b0;
+                end else if (first & auto2) begin
+                    // indexed mode, step 1 done: step 2 runs while the flow word is fetched
+                    uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ;
+                    need <= {2'b00, (eakr == EAK_RD) | (eakr == EAK_RMW), 3'b000};
+                end else if (auto2) begin
+                    av <= 1'b0;             // step 2 done before the flow word is ready
+                end else if (w_last) begin
+                    if (disp_ok & ~idx_wait) begin
+                        uw <= w1; first <= 1'b1; av <= 1'b1; idle <= 1'b0;
+                        ir <= ird; mc <= mc_d; eakr <= pre_eak;
+                        brd_w <= (ird[7:0] == 8'h00); brd_l <= (ird[7:0] == 8'hFF);
+                        w1_exc_r <= ~d_valid | d_priv; w1_alt_r <= d_alt; w1_priv_r <= d_priv;
+                        earr <= use_ear; auto2 <= use_idx;
+                        dbg_insn <= 1'b1; dbg_pc <= {spc, 1'b0};
+                    end else begin
+                        uw <= UW_IDLE; first <= 1'b0; av <= 1'b1; idle <= 1'b1; need <= 6'd0;
+                    end
+                end else begin
+                    av <= 1'b0;
+                end
+            end
+        end
+    end
+    // note: when auto2 is set, "first" is true for step 1 only; step 2 runs
+    // with ph = 1 and av = 1, and the flow word is taken when it completes.
+
+    // ------------------------------------------------------------------
+    // queue, IRD, PC registers
+    // ------------------------------------------------------------------
+    wire        disp_now = ld_disp;
+    wire [1:0]  take = disp_now ? 2'd1 : take_e;
+    assign      ird_load = (take != 2'd0) | ~ird_v;
+    wire [1:0]  lptr = qptr + {1'b0, take == 2'd2};
+    wire [15:0] lw = (take == 2'd2) ? qw1 : qw0;     // candidates first; 'take' is late
+    wire        lv = (take == 2'd2) ? qv1 : qv0;
+    assign      ird_n = ird_load ? lw : ird;
+    wire        facc = freq & farm & i_ack;
+    wire [1:0]  fslot = {fpc[2], 1'b0};
+    reg  [3:0]  qv_n;
+    always @* begin
+        qv_n = qv;
+        if (ird_load & lv) qv_n[lptr] = 1'b0;
+        if (take == 2'd2) qv_n[qptr] = 1'b0;
+        if (facc) begin
+            qv_n[fslot] = ~fskip;
+            qv_n[fslot | 2'd1] = 1'b1;
+        end
+    end
+    wire [1:0] nslot = {fpc[2] ^ facc, 1'b0};      // pair the next fetch would fill
+    always @(posedge clk) begin
+        if (rst) begin
+            qv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 39'd0; pd_v <= 1'b0;
+        end else if (redir) begin
+            rpc <= spc;             // the stream words were taken in the operand clock
+            spc <= r0[31:1]; fpc <= r0[31:2]; fskip <= r0[1];
+            qv <= 4'd0; ird_v <= 1'b0; freq <= 1'b1; farm <= 1'b0; fen <= 1'b1; pd_v <= 1'b0;
+        end else begin
+            if (facc) begin
+                if (!fpc[2]) begin q0 <= i_rdata[31:16]; q1 <= i_rdata[15:0]; end
+                else         begin q2 <= i_rdata[31:16]; q3 <= i_rdata[15:0]; end
+                fpc <= fpc + 30'd1; fskip <= 1'b0;
+            end
+            // (the valid bits of that pair can only be cleared in this clock, so the
+            // registered bits are a safe, slightly late, view)
+            freq <= fen & ~qv[nslot] & ~qv[nslot | 2'd1];
+            farm <= freq & ~facc;
+            qv <= qv_n;
+            if (ird_load) begin ird <= lw; ird_v <= lv; end
+            // the early decode of the word in IRD is ready one clock after the word
+            pd <= pdec(ird); pvc <= pre_vclass(ird[15:6]); pd_v <= ird_v & ~ird_load;
+            spc <= (take == 2'd2) ? spc_p2 : (take == 2'd1) ? spc_p1 : spc;
+            if (disp_now) ipc <= spc;
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // register file write, result registers, flags
+    // ------------------------------------------------------------------
+    always @(posedge clk) begin
+        if (run & u_we & we_h) begin rfa_h[wa_i] <= r0[31:16]; rfb_h[wa_i] <= r0[31:16]; end
+        if (run & u_we & we_m) begin rfa_m[wa_i] <= r0[15:8];  rfb_m[wa_i] <= r0[15:8];  end
+        if (run & u_we)        begin rfa_l[wa_i] <= r0[7:0];   rfb_l[wa_i] <= r0[7:0];   end
+    end
+
+    wire fl_nz = (u_fl == FL_LOGIC) | (u_fl == FL_ADD) | (u_fl == FL_SUB) | (u_fl == FL_CMP)
+               | (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_LOGICD) | (u_fl == FL_SHIFT)
+               | (u_fl == FL_MUL) | (u_fl == FL_BITZ);
+    wire sh_c, sh_v, sh_cvalid;
+    wire mul_v;
+    always @(posedge clk) begin
+        if (rst) begin
+            sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_s <= 1'b1; sr_m <= 1'b0; sr_i <= 3'd7;
+            cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
+            zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_zonly <= 1'b0; zn_sz <= 2'd2;
+            vec <= 8'd0; ipl_r <= 3'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0;
+        end else begin
+            ipl_r <= ipl;
+            if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
+            zn_pend <= 1'b0;
+            if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
+            if (run) begin
+                r <= res;
+                if (fl_nz) begin
+                    zn_pend <= 1'b1; zn_sz <= szr; zn_dout <= (u_fl == FL_LOGICD);
+                    zn_sticky <= (u_fl == FL_ADDX) | (u_fl == FL_SUBX);
+                    zn_zonly <= (u_fl == FL_BITZ);
+                end
+                case (u_fl)
+                    FL_LOGIC, FL_LOGICD: begin cc_v <= 1'b0; cc_c <= 1'b0; end
+                    FL_ADD, FL_ADDX:     begin cc_v <= v_out; cc_c <= c_out; cc_x <= c_out; end
+                    FL_SUB, FL_SUBX:     begin cc_v <= v_out; cc_c <= ~c_out; cc_x <= ~c_out; end
+                    FL_CMP:              begin cc_v <= v_out; cc_c <= ~c_out; end
+                    FL_SHIFT:            begin cc_v <= sh_v; cc_c <= sh_c; if (sh_cvalid) cc_x <= sh_c; end
+                    FL_MUL:              begin cc_v <= mul_v; cc_c <= 1'b0; end
+                    FL_CCRW:             begin cc_x <= r0[4]; cc_n <= r0[3]; cc_z <= r0[2];
+                                               cc_v <= r0[1]; cc_c <= r0[0]; end
+                    default: ;
+                endcase
+                case (u_sp)
+                    SP_SRW:  begin sr_t1 <= r0[15]; sr_t0 <= r0[14]; sr_s <= r0[13]; sr_m <= r0[12];
+                                   sr_i <= r0[10:8]; cc_x <= r0[4]; cc_n <= r0[3]; cc_z <= r0[2];
+                                   cc_v <= r0[1]; cc_c <= r0[0]; end
+                    SP_SETS: begin sr_s <= 1'b1; sr_t1 <= 1'b0; sr_t0 <= 1'b0; end
+                    SP_SETI: sr_i <= ipl_r;
+                    SP_VECK: vec <= {2'b00, u_k};
+                    SP_VECTRAP: vec <= {4'h2, ir[3:0]};
+                    SP_CTLW: begin
+                        if (u_k[1:0] == 2'd0) sfc <= r0[2:0];
+                        if (u_k[1:0] == 2'd1) dfc <= r0[2:0];
+                        if (u_k[1:0] == 2'd2) cacr <= r0[1:0];
+                    end
+                    default: ;
+                endcase
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // extension word latch, scaled index, MOVEM mask, misc
+    // ------------------------------------------------------------------
+    wire [31:0] xn = ird[11] ? rfb_q : {{16{rfb_q[15]}}, rfb_q[15:0]};
+    wire [31:0] xn_s = (ird[10:9] == 2'd0) ? xn : (ird[10:9] == 2'd1) ? {xn[30:0], 1'b0}
+                     : (ird[10:9] == 2'd2) ? {xn[29:0], 2'b00} : {xn[28:0], 3'b000};
+    wire [15:0] ird_rev = {ird[0], ird[1], ird[2], ird[3], ird[4], ird[5], ird[6], ird[7],
+                           ird[8], ird[9], ird[10], ird[11], ird[12], ird[13], ird[14], ird[15]};
+    wire        mm_pre = (ir[5:3] == 3'd4);
+    reg  [3:0]  mm_lo;
+    integer mi;
+    always @* begin
+        mm_lo = 4'd0;
+        for (mi = 15; mi >= 0; mi = mi - 1) if (mm_mask[mi]) mm_lo = mi[3:0];
+    end
+    assign mm_reg = mm_pre ? ~mm_lo : mm_lo;
+    reg [7:0] rst_cnt;
+    always @(posedge clk) begin
+        if (rst) begin
+            ew <= 16'd0; xs <= 32'd0; mm_mask <= 16'd0; reset_out <= 1'b0; halted <= 1'b0;
+            rst_cnt <= 8'd0;
+        end else begin
+            if (rst_cnt != 8'd0) rst_cnt <= rst_cnt - 8'd1;
+            reset_out <= (rst_cnt != 8'd0);
+            if (sgo) begin                  // these use the stream head, which moves on at this edge
+                case (u_sp)
+                    SP_EWLD:   ew <= ird;
+                    SP_XSLD:   begin xs <= xn_s; ew <= ird; end
+                    SP_MMLD:   mm_mask <= mm_pre ? ird_rev : ird;
+                    default: ;
+                endcase
+            end
+            if (run) begin
+                case (u_sp)
+                    SP_MMNEXT: mm_mask <= mm_mask & (mm_mask - 16'd1);
+                    SP_RESET:  rst_cnt <= 8'd124;
+                    SP_HALT:   halted <= 1'b1;
+                    default: ;
+                endcase
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // data port
+    // ------------------------------------------------------------------
+    reg d_arm;
+    reg fc_prog, fc_cpu;
+    wire bus_go = run & (u_bus != BUS_NONE);
+    wire dacc = d_req & d_arm & (d_ack | d_berr);
+    assign d_addr = mar;
+    assign d_wdata = dout;
+    always @(posedge clk) begin
+        if (rst) begin
+            d_req <= 1'b0; d_arm <= 1'b0; d_we <= 1'b0; d_size <= 2'd2; d_fc <= 3'd5; d_rmw <= 1'b0;
+            din_v <= 1'b0; mar <= 32'd0; dout <= 32'd0; din <= 32'd0;
+        end else begin
+            d_arm <= d_req & ~dacc;
+            if (dacc) begin
+                d_req <= 1'b0;
+                if (!d_we) begin
+                    din <= (d_size == 2'd2) ? d_rdata
+                         : (d_size == 2'd1) ? {{16{d_rdata[15]}}, d_rdata[15:0]}
+                         : {{24{d_rdata[7]}}, d_rdata[7:0]};
+                    din_v <= 1'b1;
+                end
+                if (d_we) d_rmw <= 1'b0;
+            end
+            if (run) begin
+                if (u_mar == MAR_ALU) mar <= r0;
+                if (u_mar == MAR_A)   mar <= opa;
+            end
+            if (bus_go) begin
+                d_req <= 1'b1; d_arm <= 1'b0;
+                d_we <= (u_bus == BUS_WRITE);
+                d_size <= szr;
+                d_fc <= (u_sp == SP_FCCPU) ? 3'd7 : {sr_s, (u_sp == SP_FCPROG) ? 2'b10 : 2'b01};
+                if (u_bus == BUS_RMWRD) d_rmw <= 1'b1;
+                if (u_bus != BUS_WRITE) din_v <= 1'b0;
+                if (u_bus == BUS_WRITE) begin
+                    case (u_dsel)
+                        DSEL_RES: dout <= r0;
+                        DSEL_RFB: dout <= rfb_q;
+                        DSEL_DIN: dout <= din;
+                        default:  dout <= {rpc, 1'b0};
+                    endcase
+                end
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // multiplier / shifter, divider, BCD adjust
+    // ------------------------------------------------------------------
+    wire [5:0] sh_cnt = ir[5] ? opb[5:0] : {2'b00, ir[11:9] == 3'd0, ir[11:9]};
+    cr_mulsh u_mulsh (
+        .clk(clk), .rst(rst),
+        .start_mul(run & (u_sp == SP_MULU || u_sp == SP_MULS)), .mul_signed(u_sp == SP_MULS),
+        .start_sh(run & (u_sp == SP_SHIFT)), .sh_left(ir[8]), .sh_type(ir[4:3]), .sh_cnt(sh_cnt),
+        .size(szr), .a(opa), .b(opb),
+        .busy(mul_busy), .p(mul_p), .sh_res(sh_res), .sh_c(sh_c), .sh_v(sh_v),
+        .sh_cvalid(sh_cvalid), .mul_v(mul_v));
+
+    cr_div u_div (
+        .clk(clk), .rst(rst), .ld_hi(run & (u_sp == SP_DIVHI)), .go(run & (u_sp == SP_DIVGO)),
+        .hi(r0), .lo(opa), .dv(opb), .busy(dv_busy), .q(dv_q), .rem(dv_rem));
+
+    // decimal adjust of the last byte result (ABCD, SBCD, NBCD)
+    reg bcd_h, bcd_sub;
+    always @(posedge clk) if (run) begin bcd_h <= opa[4] ^ opbx[4] ^ sum[4]; bcd_sub <= u_binv; end
+    wire       adj_lo = bcd_sub ? ~bcd_h : (bcd_h | (r[3:0] > 4'd9));
+    wire       adj_hi = bcd_sub ? cc_c : (cc_c | (r[7:0] > 8'h99));
+    wire [7:0] adj = {1'b0, adj_hi, adj_hi, 1'b0, 1'b0, adj_lo, adj_lo, 1'b0};
+    assign bcd_res = bcd_sub ? (r[7:0] - adj) : (r[7:0] + adj);
+
+    assign bitn = (mc == 4'd0) ? opb[4:0] : {2'b00, opb[2:0]};
+    always @(posedge clk) if (run & ~(imm_use & (u_src == IMM_ONEHOT))) onehot <= 32'd1 << bitn;
+
+    wire _unused = &{1'b0, i_berr, d_avec, sr_t1, sr_t0, u_last, mul_p, cacr, irq_pend, 1'b0};
+endmodule
+
+// ----------------------------------------------------------------------
+// 33 x 33 signed multiplier from four 18 x 18 DSP blocks, registered in
+// and out.  It also does the shifts and rotates: a shift is a multiply by
+// a power of two, and the two halves of the product give the left and the
+// right result.
+// ----------------------------------------------------------------------
+module cr_mulsh (
+    input  wire        clk, rst,
+    input  wire        start_mul, mul_signed,
+    input  wire        start_sh, sh_left,
+    input  wire [1:0]  sh_type,      // 0 arithmetic, 1 logical, 3 rotate
+    input  wire [5:0]  sh_cnt,
+    input  wire [1:0]  size,
+    input  wire [31:0] a, b,
+    output wire        busy,
+    output reg  [63:0] p,
+    output reg  [31:0] sh_res,
+    output reg         sh_c, sh_v, sh_cvalid,
+    output reg         mul_v
+);
+    // operand, extended to the operation size
+    wire        sgn = start_sh ? (sh_type == 2'd0) : mul_signed;
+    wire [32:0] ax = (size == 2'd0) ? {{25{sgn & a[7]}}, a[7:0]}
+                   : (size == 2'd1) ? {{17{sgn & a[15]}}, a[15:0]} : {sgn & a[31], a};
+    wire [32:0] bm = (size == 2'd1) ? {{17{mul_signed & b[15]}}, b[15:0]} : {mul_signed & b[31], b};
+    // shift count -> power of two
+    wire [5:0] bits = (size == 2'd0) ? 6'd8 : (size == 2'd1) ? 6'd16 : 6'd32;
+    wire [5:0] cmod = sh_cnt & (bits - 6'd1);
+    wire       rot = (sh_type == 2'd3);
+    wire       big = sh_cnt[5];                          // count >= 32
+    wire [5:0] kr = 6'd32 - sh_cnt;                      // right shift: multiply by 2^(32-n)
+    wire [5:0] krot = sh_left ? cmod : ((bits - cmod) & (bits - 6'd1));
+    wire [4:0] k = rot ? krot[4:0] : sh_left ? sh_cnt[4:0] : (big ? 5'd0 : kr[4:0]);
+    wire [32:0] bs = {1'b0, 32'd1 << k};
+    wire [32:0] mb = start_sh ? bs : bm;
+
+    reg [2:0] st;
+    reg       busy_r;
+    assign busy = busy_r;
+    reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_nz, r_c32, r_over;
+    reg [1:0]  r_size;
+    always @(posedge clk) begin
+        if (rst) begin st <= 3'd0; busy_r <= 1'b0; end
+        else if (start_mul | start_sh) begin st <= 3'd3; busy_r <= 1'b1; end
+        else if (st != 3'd0) begin st <= st - 3'd1; busy_r <= (st != 3'd1); end
+        if (start_mul | start_sh) begin
+            r_sh <= start_sh; r_left <= sh_left; r_rot <= rot; r_big <= big; r_size <= size;
+            r_zero <= (sh_cnt == 6'd0); r_arith <= (sh_type == 2'd0); r_a0 <= a[0];
+            r_nz <= (ax[31:0] != 32'd0); r_c32 <= (sh_cnt == 6'd32);
+            r_over <= (sh_cnt > 6'd32);
+        end
+    end
+
+    wire [17:0] a_lo = {2'b00, ax[15:0]}, a_hi = {ax[32], ax[32:16]};
+    wire [17:0] b_lo = {2'b00, mb[15:0]}, b_hi = {mb[32], mb[32:16]};
+    wire [35:0] p_ll, p_lh, p_hl, p_hh;
+    cr_mul18 m_ll (.clk(clk), .a(a_lo), .b(b_lo), .p(p_ll));
+    cr_mul18 m_lh (.clk(clk), .a(a_lo), .b(b_hi), .p(p_lh));
+    cr_mul18 m_hl (.clk(clk), .a(a_hi), .b(b_lo), .p(p_hl));
+    cr_mul18 m_hh (.clk(clk), .a(a_hi), .b(b_hi), .p(p_hh));
+    wire signed [36:0] mid = $signed(p_lh) + $signed(p_hl);
+    wire signed [65:0] full = ($signed(p_hh) <<< 32) + ($signed({{29{mid[36]}}, mid}) <<< 16)
+                            + $signed({30'd0, p_ll});
+    reg [65:0] pf;
+    always @(posedge clk) pf <= full;
+
+    // result selection, one clock after the sum
+    wire [31:0] lo = pf[31:0], hi = pf[63:32];
+    wire [31:0] rotv = (r_size == 2'd0) ? {24'd0, lo[7:0] | lo[15:8]}
+                     : (r_size == 2'd1) ? {16'd0, lo[15:0] | lo[31:16]} : (lo | hi);
+    wire        c_left = (r_size == 2'd0) ? lo[8] : (r_size == 2'd1) ? lo[16] : pf[32];
+    wire        msb_rot = (r_size == 2'd0) ? rotv[7] : (r_size == 2'd1) ? rotv[15] : rotv[31];
+    wire        same_hi = (pf[65:31] == 35'd0) | (pf[65:31] == {35{1'b1}});
+    wire        same_w = same_hi & ((pf[30:15] == 16'd0 & ~pf[31]) | (pf[30:15] == 16'hFFFF & pf[31]));
+    wire        same_b = same_w & ((pf[14:7] == 8'd0 & ~pf[15]) | (pf[14:7] == 8'hFF & pf[15]));
+    wire        fits = (r_size == 2'd0) ? same_b : (r_size == 2'd1) ? same_w : same_hi;
+    always @(posedge clk) begin
+        p <= pf[63:0];
+        mul_v <= ~((pf[63:31] == 33'd0) | (pf[63:31] == {33{1'b1}}));
+        sh_cvalid <= ~r_zero & ~r_rot;
+        if (r_rot) begin
+            sh_res <= rotv; sh_v <= 1'b0;
+            sh_c <= ~r_zero & (r_left ? rotv[0] : msb_rot);
+        end else if (r_left) begin
+            sh_res <= r_big ? 32'd0 : lo;
+            sh_c <= ~r_zero & (r_big ? (r_c32 & (r_size == 2'd2) & r_a0) : c_left);
+            sh_v <= r_arith & ~r_zero & (r_big ? r_nz : ~fits);
+        end else begin
+            sh_res <= r_zero ? lo : hi;       // count 0: multiply by 2^32 is not used; see below
+            sh_c <= ~r_zero & ~(r_over & ~r_arith) & pf[31];
+            sh_v <= 1'b0;
+        end
+    end
+    wire _unused = &{1'b0, r_sh, 1'b0};
+endmodule
+
+// 18 x 18 signed multiplier with input and output registers (one DSP block)
+module cr_mul18 (input wire clk, input wire [17:0] a, b, output wire [35:0] p);
+    reg signed [17:0] ar, br;
+    reg signed [35:0] pr;
+    always @(posedge clk) begin ar <= a; br <= b; pr <= ar * br; end
+    assign p = pr;
+endmodule
+
+// ----------------------------------------------------------------------
+// unsigned 64 / 32 divider, one bit per clock (32 clocks)
+// ----------------------------------------------------------------------
+module cr_div (
+    input  wire        clk, rst,
+    input  wire        ld_hi, go,
+    input  wire [31:0] hi, lo, dv,
+    output wire        busy,
+    output wire [31:0] q, rem
+);
+    reg [32:0] rr;
+    reg [31:0] qq, dd;
+    reg [5:0]  cnt;
+    reg        busy_r;
+    assign busy = busy_r;
+    assign q = qq;
+    assign rem = rr[31:0];
+    wire [32:0] sh = {rr[31:0], qq[31]};
+    wire [33:0] df = {1'b0, sh} - {2'b00, dd};
+    always @(posedge clk) begin
+        if (rst) begin cnt <= 6'd0; busy_r <= 1'b0; end
+        else if (go) begin cnt <= 6'd32; busy_r <= 1'b1; end
+        else if (busy) begin cnt <= cnt - 6'd1; busy_r <= (cnt != 6'd1); end
+        if (ld_hi) rr <= {1'b0, hi};
+        if (go) begin qq <= lo; dd <= dv; end
+        else if (busy) begin
+            rr <= df[33] ? sh : df[32:0];
+            qq <= {qq[30:0], ~df[33]};
+        end
+    end
+endmodule
+
+`default_nettype wire

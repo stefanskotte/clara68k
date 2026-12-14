@@ -1,5 +1,53 @@
 # Log (newest first)
 
+## 14 December 2026: S3, architecture
+
+**Goal:** choose the organisation of the core from the requirements, prove size and clock on a placed-and-routed skeleton (4 seeds), estimate clocks per instruction on bench c, and write `docs/ARCH.md`.
+
+**What was read**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md`, `docs/SPEC.md`, the headings of `docs/spec/*.md`, `tests/README.md`, `bench/bench_c.c`, `bench/bench_c.ld`, `tools/Makefile`, `tools/oracle/Makefile` and the start of `tools/oracle/musashi_run.c`.
+- The Motorola manuals were not opened in this session. The design works from `docs/SPEC.md` and general knowledge of the documented 68000-family behaviour. No manual text or figure was copied.
+- Musashi (`~/Devel/m68k-ref/Musashi`), as a black box: it ran bench c and the smoke test to give the instruction traces and the expected D0. Only `m68kconf.h` (option names) and `m68k.h` (function names) were read, to be able to call it. No disagreement was investigated, so no other Musashi source was read.
+- FPGA documentation: the ECP5 cell list in the Yosys share directory (`ecp5/cells_bb.v`) for the MULT18X18D and DP16KD ports; nextpnr timing reports of my own experiments.
+- WinUAE was not used.
+- Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in this session's context. No other 68k HDL was read. No web search was made.
+
+**What was produced**
+
+- `docs/ARCH.md`: the organisation, the measurements, the clock costs, the bench estimate, the rules for microcode, the allowance for unbuilt logic, the risks.
+- `docs/INTERFACE.md`: first version of the memory and system interface (two ports; the adapter handles alignment).
+- `rtl/cr68020.v`: the skeleton (prefetch queue, early decode, entry and flow ROM sequencer, register file, operand and ALU clocks, data port, multiplier-shifter, divider). `rtl/gen/`: the generated ROM images and decode tables.
+- `tools/ucode/ucode.py`: the microcode generator and the single definition of the micro-word; starter microcode.
+- `tb/tb_core.cpp`, `tb/Makefile`: Verilator test bench with a 2-clock memory model and per-instruction clock counts. `tests/smoke/smoke.s`: a smoke test; `make -C tb smoke` runs it on Musashi and on the core and prints both D0 values (the comparison is by eye for now).
+- `syn/pnr_top.v`, `syn/run.sh`, `syn/report.py`: the place-and-route measurement.
+- `tools/bench/musashi_bench.c`, `Makefile`, `estimate.py`: bench c on Musashi with an instruction trace, and the clocks-per-instruction estimate.
+
+**Results**
+
+- Primitive delays measured first (small experiments in `build/exp/`, not kept): block RAM clock-to-out 5.6 to 5.8 ns without the output register and 0.96 ns with it; block RAM, 2 LUT levels, block RAM address: 10.69 ns; a block RAM register file in front of an adder: 61.6 MHz. These ruled out the plan I started with (block RAM register file, block RAM decode table in the microcode address loop).
+- First organisation built (one execute clock per micro-word): 3,505 LUT4, **51.7 MHz, worst path 19.33 ns, 7.58 ns over the limit.** It fitted the size and missed the clock.
+- Revised within the session in measured steps (table in ARCH.md section 2). The changes that mattered: register-file addresses, wait conditions and B-mux select prepared when the micro-word is loaded; flow ROM read registered with a decode clock; the opcode's early decode in LUTs and registered; and execute split into an operand clock and an ALU clock.
+- **Final skeleton, 4 seeds:** 3,859 LUT4 (wrapper included), 1,459 flip-flops, 8 DP16KD, 4 MULT18X18D; Fmax 94.18, 97.90, 92.93 and 105.55 MHz; worst path 10.76 ns against 11.75 ns. One intermediate version passed on three seeds and failed on one (81.5 MHz); it was not kept.
+- Smoke test (108 instructions of the starter set) gives D0 = $AEE0267A on the core and on Musashi.
+- bench c on Musashi: timed pass 7,381 instructions, D0 = $61FEF797 (first pass $05364511).
+- **bench c estimate: 4.02 clocks per instruction** (29,639 clocks), target below 7.0. With the first organisation's one-clock execute it was 2.60; the split was paid for out of that headroom. The cost model agrees with the RTL on the smoke test (4.27 against 4.26). 4% of the estimated clocks are for instruction classes the skeleton does not implement yet (MOVEM, 64-bit multiply, Scc), counted from planned flows.
+- Not met: 156 MHz. The block RAM read time alone (5.6 ns) puts it out of reach for this organisation; about 100 MHz is what it gives.
+
+**Honest limits of this session**
+
+- The skeleton implements a starter set (list in ARCH.md section 10). The 3,859 LUT4 will grow; the allowance of about 1,100 LUT4 for the rest is an estimate.
+- The multiplier-shifter flags, the divider, the MOVEM encoder and the BCD adjust are in the netlist but have never run a test. Interrupts, bus errors, trace and full-format addressing are not built.
+- The only functional test is the smoke test; the S2 reference records have not been run against the core.
+- `rtl/cr68020.v` still declares a few signals that the last revisions left unused; they cost nothing in synthesis and should be cleaned up in S4.
+- Alignment and lane steering are the adapter's job in this design (INTERFACE.md). That moves an estimated 130 to 200 LUT4 out of the core's figure; it must be counted when the adapter is built.
+
+**For S4**
+
+- Keep the microcode rules of ARCH.md section 4 and make `ucode.py` assert them.
+- Run `syn/run.sh` (4 seeds) and `make -C tb smoke` after every step; a block RAM output may be followed by one mux level before a register and nothing more.
+- Open question for the owner, not blocking: the 2-clock execute is a deliberate trade of speed for clock margin. If more speed is wanted later, ARCH.md section 5 lists where the clocks can be won back.
+
 ## 14 December 2026: S2, test oracle and harness
 
 **Goal:** build Musashi as a 68020 reference runner, write a generator of randomised single-instruction tests, compare Musashi with the manuals on a sample, and plan the use of WinUAE's cputest (`docs/PLAN.md` row S2). S1 ran at the same time, so the comparison was made against the manuals directly.
