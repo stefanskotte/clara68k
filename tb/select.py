@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Pick the reference records that belong to an implementation step.
+
+Usage: select.py SCOPE in.t68[.gz] > out.t68        (SCOPE: s4a | all)
+       select.py SCOPE in.t68[.gz] --count          (records per instruction)
+
+Scope s4a (docs/PLAN.md): the instructions a 68000 has in user mode, with
+the 68000 addressing modes (the brief indexed format with a scale factor
+included), started with both trace bits clear, and ending without an
+exception.  Everything else belongs to S4b, S4c or S4d:
+
+  S4b  exceptions, privilege, interrupts, trace: records that end in an
+       exception (zero divide included), start with T1 or T0 set, the
+       privileged instructions, TRAP, TRAPV, TRAPcc, CHK, STOP, RESET, RTE,
+       MOVEC, MOVES, BKPT, ILLEGAL, line A and line F;
+  S4c  the full-format extension words (labels ixf, ixpre, ixpost, ixind
+       and their pc forms);
+  S4d  bit fields, CAS, CAS2, CHK2, CMP2, PACK, UNPK, MULx.L, DIVx.L.
+
+A few 68010/68020 additions that are plain variations of a 68000
+instruction are counted in s4a because they cost nothing extra: RTD,
+LINK.L, EXTB.L, MOVE from CCR, the 32-bit branch displacement, TST and
+CMPI with the modes the 68020 added.
+"""
+import gzip
+import sys
+
+CC = ["t", "f", "hi", "ls", "cc", "cs", "ne", "eq", "vc", "vs", "pl", "mi", "ge", "lt", "gt", "le"]
+S4A = set("""ori andi subi addi eori cmpi ori_to_ccr andi_to_ccr eori_to_ccr
+ btst_dyn bchg_dyn bclr_dyn bset_dyn btst_imm bchg_imm bclr_imm bset_imm
+ movep move movea negx clr neg not move_from_ccr move_to_ccr lea pea ext extb swap nbcd
+ link unlk movem tst tas divs.w divu.w muls.w mulu.w nop rts rtd rtr jsr jmp addq subq
+ moveq or and abcd sbcd add sub adda suba addx subx cmp cmpa eor cmpm exg_dd exg_aa exg_da
+ asl asr lsl lsr rol ror roxl roxr bra bsr""".split())
+S4A |= {"s" + c for c in CC} | {"db" + c for c in CC} | {"b" + c for c in CC[2:]}
+MODES_68000 = {"dn", "an", "ind", "post", "pre", "d16", "ix8", "absw", "absl", "pcd16", "pcix8", "imm"}
+
+
+def base_name(name):
+    """'irq3+add.w_r2m:ind#1.5' -> ('add', 'add.w_r2m', ['ind'])"""
+    n = name.split("#")[0].split("+")[-1]
+    mn, _, modes = n.partition(":")
+    b = mn
+    for suf in ("_r2m", "_m2r", "_mem", "_reg", "_imm"):
+        if b.endswith(suf) and not b.startswith(("btst", "bchg", "bclr", "bset")):
+            b = b[:-len(suf)]
+    if b in ("divs.w", "divu.w", "muls.w", "mulu.w"):
+        return b, mn, modes.split(",") if modes else []
+    if b.split(".")[0] in ("divs", "divu", "muls", "mulu"):
+        return "long-muldiv", mn, []
+    b = b.split(".")[0]
+    return b, mn, modes.split(",") if modes else []
+
+
+def in_s4a(rec):
+    b, mn, modes = base_name(rec["name"])
+    if b not in S4A:
+        return False
+    if any(m not in MODES_68000 for m in modes):
+        return False
+    if int(rec["R"].split()[18], 16) & 0xC000:
+        return False
+    return rec["E"] == "-"
+
+
+def records(path):
+    f = gzip.open(path, "rt") if path.endswith(".gz") else open(path)
+    lines, rec = [], {}
+    for line in f:
+        lines.append(line)
+        k = line[0]
+        if k == "T":
+            rec = {"name": line[2:].strip()}
+        elif k in "RE":
+            rec[k] = line[2:].strip()
+        elif k == ".":
+            yield rec, lines
+            lines = []
+
+
+def main():
+    scope, path = sys.argv[1], sys.argv[2]
+    count = "--count" in sys.argv
+    tally = {}
+    n = 0
+    for rec, lines in records(path):
+        if scope == "all" or in_s4a(rec):
+            n += 1
+            if count:
+                b = base_name(rec["name"])[0]
+                tally[b] = tally.get(b, 0) + 1
+            else:
+                sys.stdout.write("".join(lines))
+    if count:
+        for b in sorted(tally):
+            print("%-14s %d" % (b, tally[b]))
+    print("%s: %d records" % (scope, n), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

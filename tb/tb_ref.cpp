@@ -1,0 +1,275 @@
+// Reference-record runner for cr68020 (tests/FORMAT.md).
+//
+//   tb_ref records.t68 [-w N] [-k] [-v] [-o NAME] [-f LIMIT]
+//
+// For every record: build the memory, reset the core, load the record's
+// registers through the hierarchy, let the core execute until the next
+// instruction is dispatched, and compare registers, status register and
+// memory with the record.
+//   -w N    random wait states, 0 to N clocks, on both ports
+//   -k      skip records that carry a K line (the manual's answer, not Musashi's)
+//   -v      print every clock of the records that are run (use with -o)
+//   -o NAME run only records whose name contains NAME
+//   -f N    print details of the first N failures (default 12)
+// Exit status 0 when every record passes.
+#include "Vcr68020.h"
+#include "Vcr68020___024root.h"
+#include "verilated.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+struct Rec {
+    std::string name;
+    uint32_t seed = 0, regs[25] = {0}, vbase = 0, pc = 0;
+    bool has_v = false;
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> mem, writes;   // C and M lines; W lines
+    std::map<int, uint32_t> fin;
+    int irq = 0, exc = -1, undef = 0;
+    std::vector<uint32_t> undef_mem;
+    bool stopped = false, reset = false, known = false;
+};
+static const char *RN[25] = {"d0","d1","d2","d3","d4","d5","d6","d7","a0","a1","a2","a3","a4","a5","a6",
+                             "usp","isp","msp","sr","pc","vbr","sfc","dfc","cacr","caar"};
+
+static std::vector<uint8_t> hexbytes(const char *s) {
+    std::vector<uint8_t> v;
+    while (s[0] && s[1] && s[0] != '\n') { unsigned b; sscanf(s, "%2x", &b); v.push_back(b); s += 2; }
+    return v;
+}
+
+static bool read_rec(FILE *f, Rec &r) {
+    char line[8192];
+    r = Rec();
+    bool any = false;
+    while (fgets(line, sizeof line, f)) {
+        char k = line[0]; char *p = line + 2;
+        if (k == '.') return true;
+        any = true;
+        if (k == 'T') { r.name = p; while (!r.name.empty() && r.name.back() == '\n') r.name.pop_back(); }
+        else if (k == 'S') r.seed = strtoul(p, 0, 16);
+        else if (k == 'R') { for (int i = 0; i < 25; i++) r.regs[i] = strtoul(p, &p, 16); }
+        else if (k == 'V') { r.vbase = strtoul(p, 0, 16); r.has_v = true; }
+        else if (k == 'C' || k == 'M' || k == 'W') {
+            uint32_t a = strtoul(p, &p, 16);
+            while (*p == ' ') p++;
+            auto b = hexbytes(p);
+            if (k == 'C') r.pc = a;
+            (k == 'W' ? r.writes : r.mem).push_back({a, b});
+        }
+        else if (k == 'Q') r.irq = atoi(p);
+        else if (k == 'F') {
+            char *tok = strtok(p, " \n");
+            while (tok) {
+                char *eq = strchr(tok, '=');
+                if (eq) { *eq = 0; for (int i = 0; i < 25; i++) if (!strcmp(tok, RN[i])) r.fin[i] = strtoul(eq + 1, 0, 16); }
+                tok = strtok(0, " \n");
+            }
+        }
+        else if (k == 'E') r.exc = (p[0] == '-') ? -1 : atoi(p);
+        else if (k == 'X') { r.stopped = strstr(p, "stopped"); r.reset = strstr(p, "reset=1"); }
+        else if (k == 'U') { r.undef = strtoul(p, &p, 16); while (*p == ' ') r.undef_mem.push_back(strtoul(p, &p, 16)); }
+        else if (k == 'K') r.known = true;
+    }
+    return any && false;
+}
+
+// ---- memory ----------------------------------------------------------
+static uint32_t g_seed;
+static std::unordered_map<uint32_t, uint8_t> g_init, g_mem;   // record contents; bytes the core wrote
+static uint8_t mem_default(uint32_t seed, uint32_t addr) {
+    uint32_t x = addr + seed * 0x9E3779B9u;
+    x ^= x >> 16; x *= 0x7FEB352Du;
+    x ^= x >> 15; x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return (uint8_t)x;
+}
+static uint8_t init8(uint32_t a) { auto it = g_init.find(a); return it != g_init.end() ? it->second : mem_default(g_seed, a); }
+static uint8_t rd8(uint32_t a) { auto it = g_mem.find(a); return it != g_mem.end() ? it->second : init8(a); }
+static uint32_t rd(uint32_t a, int n) { uint32_t v = 0; for (int i = 0; i < n; i++) v = (v << 8) | rd8(a + i); return v; }
+static void wr(uint32_t a, int n, uint32_t v) { for (int i = 0; i < n; i++) g_mem[a + i] = v >> (8 * (n - 1 - i)); }
+
+static uint32_t rng_state = 1;
+static uint32_t rnd() { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 17; rng_state ^= rng_state << 5; return rng_state; }
+
+// ---- access to the core's state ----------------------------------------
+#define R(x) top->rootp->cr68020__DOT__##x
+static void set_reg(Vcr68020 *top, int i, uint32_t v) {
+    R(rfa_h)[i] = R(rfb_h)[i] = v >> 16;
+    R(rfa_m)[i] = R(rfb_m)[i] = (v >> 8) & 0xFF;
+    R(rfa_l)[i] = R(rfb_l)[i] = v & 0xFF;
+}
+static uint32_t get_reg(Vcr68020 *top, int i) {
+    return ((uint32_t)R(rfa_h)[i] << 16) | ((uint32_t)R(rfa_m)[i] << 8) | R(rfa_l)[i];
+}
+// record register index -> register file index
+static int rfidx(int i) { return i < 15 ? i : i == 15 ? 28 : i == 16 ? 16 : i == 17 ? 17 : i == 20 ? 18 : 19; }
+
+static void load_state(Vcr68020 *top, const Rec &r) {
+    for (int i = 0; i < 18; i++) set_reg(top, rfidx(i), r.regs[i]);
+    set_reg(top, 18, r.regs[20]); set_reg(top, 19, r.regs[24]);
+    uint32_t sr = r.regs[18];
+    R(sr_t1) = (sr >> 15) & 1; R(sr_t0) = (sr >> 14) & 1; R(sr_s) = (sr >> 13) & 1; R(sr_m) = (sr >> 12) & 1;
+    R(sr_i) = (sr >> 8) & 7;
+    R(cc_x) = (sr >> 4) & 1; R(cc_n) = (sr >> 3) & 1; R(cc_z) = (sr >> 2) & 1; R(cc_v) = (sr >> 1) & 1; R(cc_c) = sr & 1;
+    R(zn_pend) = 0;
+    R(sfc) = r.regs[21]; R(dfc) = r.regs[22]; R(cacr) = r.regs[23] & 3;
+}
+
+static uint32_t get_state(Vcr68020 *top, int i, uint32_t next_pc) {
+    if (i < 18) return get_reg(top, rfidx(i));
+    switch (i) {
+        case 18: return R(sr_now);
+        case 19: return next_pc;
+        case 20: return get_reg(top, 18);
+        case 21: return R(sfc);
+        case 22: return R(dfc);
+        case 23: return R(cacr);
+        default: return get_reg(top, 19);
+    }
+}
+
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
+    if (argc < 2) { fprintf(stderr, "usage: tb_ref records.t68 [-w N] [-k] [-v] [-o NAME] [-f N]\n"); return 2; }
+    int waits = 0, show = 12; bool skip_k = false, verbose = false; const char *only = 0;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "-w") && i + 1 < argc) waits = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-k")) skip_k = true;
+        else if (!strcmp(argv[i], "-v")) verbose = true;
+        else if (!strcmp(argv[i], "-o") && i + 1 < argc) only = argv[++i];
+        else if (!strcmp(argv[i], "-f") && i + 1 < argc) show = atoi(argv[++i]);
+    }
+    FILE *f = fopen(argv[1], "r");
+    if (!f) { perror(argv[1]); return 2; }
+    Vcr68020 *top = new Vcr68020;
+    Rec r;
+    long n_run = 0, n_fail = 0, n_k = 0, n_kfail = 0;
+    unsigned long long clocks = 0;
+    std::map<std::string, std::pair<int, int>> groups;      // mnemonic -> (run, failed)
+    while (read_rec(f, r)) {
+        if (only && r.name.find(only) == std::string::npos) continue;
+        if (skip_k && r.known) continue;
+        g_seed = r.seed; g_init.clear(); g_mem.clear();
+        if (r.has_v) for (int n = 0; n < 256; n++) {
+            uint32_t a = r.regs[20] + 4 * n, v = r.vbase + 8 * n;
+            for (int b = 0; b < 4; b++) g_init[a + b] = v >> (8 * (3 - b));
+        }
+        for (auto &m : r.mem) for (size_t b = 0; b < m.second.size(); b++) g_init[m.first + b] = m.second[b];
+        rng_state = r.seed | 1;
+
+        // reset; the two reads of the reset sequence get the stack pointer and the record's PC
+        bool i_act = false; uint32_t i_cur = 0; int i_left = 0;
+        bool d_act = false; int d_left = 0;
+        int rst_reads = 0, insns = 0; bool loaded = false, done = false, timeout = false;
+        uint32_t next_pc = 0, first_pc = 0; bool reset_seen = false;
+        top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
+        for (int c = 0; c < 3; c++) { top->clk = 0; top->eval(); top->clk = 1; top->eval(); }
+        top->rst = 0;
+        int cyc = 0;
+        for (; cyc < 4000 && !done; cyc++) {
+            // answers for this clock, from what was requested before it
+            bool iack = i_act && i_left == 0;
+            top->i_ack = iack; top->i_rdata = iack ? rd(i_cur, 4) : 0xDEADBEEF;
+            bool dack = d_act && d_left == 0 && top->d_req;
+            top->d_ack = dack;
+            int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
+            if (dack && !top->d_we) {
+                if (rst_reads < 2) { top->d_rdata = rst_reads == 0 ? r.regs[16] : r.pc; rst_reads++; }
+                else top->d_rdata = rd(top->d_addr, sz) | (sz == 4 ? 0 : sz == 2 ? 0xABCD0000u : 0xABCDEF00u);
+            } else top->d_rdata = 0xDEADBEEF;
+            if (dack && top->d_we) wr(top->d_addr, sz, top->d_wdata);
+            top->ipl = loaded ? r.irq : 0;
+            top->clk = 0; top->eval();
+            // requests seen in this clock
+            if (iack) i_act = false;
+            if (top->i_req) {
+                uint32_t a = (uint32_t)top->i_addr << 2;
+                if (!i_act || a != i_cur) { i_act = true; i_cur = a; i_left = waits ? rnd() % (waits + 1) : 0; }
+                else if (i_left > 0) i_left--;
+                if (iack) { i_act = true; i_cur = a; i_left = waits ? rnd() % (waits + 1) : 0; }
+            } else i_act = false;
+            if (dack || !top->d_req) d_act = false;
+            else if (!d_act) { d_act = true; d_left = waits ? rnd() % (waits + 1) : 0; }
+            else if (d_left > 0) d_left--;
+            if (verbose)
+                printf("%4d ua=%03x ph=%d av=%d ex=%d first=%d uw=%018llx ird=%04x%c spc=%08x q=%x mar=%08x din=%08x%c dreq=%d we=%d opa=%08x opb=%08x sr=%04x\n",
+                       cyc, (unsigned)R(ua_r), (int)R(ph), (int)R(av), (int)R(ex), (int)R(first),
+                       (unsigned long long)(R(uw)[0] | ((unsigned long long)R(uw)[1] << 32)),
+                       (unsigned)R(ird), R(ird_v) ? ' ' : '?', (unsigned)R(spc) << 1, (unsigned)R(qv), (unsigned)R(mar),
+                       (unsigned)R(din), R(din_v) ? ' ' : '?', (int)top->d_req, (int)top->d_we,
+                       (unsigned)R(opa), (unsigned)R(opb), (unsigned)R(sr_now));
+            top->clk = 1; top->eval();
+            if (top->reset_out) reset_seen = true;
+            if (!loaded && R(fen)) { load_state(top, r); loaded = true; }
+            if (top->dbg_insn) {
+                insns++;
+                if (insns == 1) first_pc = top->dbg_pc;
+                if (insns == 2) {
+                    next_pc = top->dbg_pc; done = true;
+                    // a write that the instruction started is still on the port
+                    if (top->d_req && top->d_we) {
+                        int s2 = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
+                        wr(top->d_addr, s2, top->d_wdata);
+                    }
+                }
+            }
+        }
+        clocks += cyc;
+        if (!done) timeout = true;
+
+        // compare
+        std::string why;
+        char buf[256];
+        if (timeout) why += " timeout";
+        else {
+            if (first_pc != r.pc) { snprintf(buf, sizeof buf, " start-pc=%08x", first_pc); why += buf; }
+            for (int i = 0; i < 25; i++) {
+                uint32_t exp = r.regs[i]; auto it = r.fin.find(i); if (it != r.fin.end()) exp = it->second;
+                uint32_t got = get_state(top, i, next_pc);
+                uint32_t mask = 0xFFFFFFFFu;
+                if (i == 18) mask = 0xFFFF & ~r.undef;
+                if (i == 23) mask = 3;
+                if ((exp ^ got) & mask) { snprintf(buf, sizeof buf, " %s=%0*x(exp %0*x)", RN[i], i == 18 ? 4 : 8, got, i == 18 ? 4 : 8, exp); why += buf; }
+            }
+            std::unordered_map<uint32_t, uint8_t> expw;
+            for (auto &w : r.writes) for (size_t b = 0; b < w.second.size(); b++) expw[w.first + b] = w.second[b];
+            int shown = 0;
+            for (auto &e : expw) {
+                uint8_t got = rd8(e.first), exp = e.second;
+                bool um = false; for (uint32_t a : r.undef_mem) if (a == e.first) um = true;
+                if ((got ^ exp) & (um ? ~r.undef : 0xFF)) {
+                    if (shown++ < 4) { snprintf(buf, sizeof buf, " [%08x]=%02x(exp %02x)", e.first, got, exp); why += buf; }
+                }
+            }
+            for (auto &m : g_mem) if (!expw.count(m.first) && m.second != init8(m.first)) {
+                if (shown++ < 4) { snprintf(buf, sizeof buf, " [%08x]=%02x(exp unchanged %02x)", m.first, m.second, init8(m.first)); why += buf; }
+            }
+            if (r.reset != reset_seen) why += " reset-output";
+        }
+        std::string g = r.name.substr(0, r.name.find_first_of(":#"));
+        size_t plus = g.find('+'); if (plus != std::string::npos) g = g.substr(plus + 1);
+        n_run++; groups[g].first++;
+        if (r.known) n_k++;
+        if (!why.empty()) {
+            n_fail++; groups[g].second++;
+            if (r.known) n_kfail++;
+            if (n_fail <= show) printf("FAIL %s:%s\n", r.name.c_str(), why.c_str());
+        }
+    }
+    int gf = 0;
+    for (auto &g : groups) if (g.second.second) {
+        if (!gf++) printf("failing groups:");
+        printf(" %s(%d/%d)", g.first.c_str(), g.second.second, g.second.first);
+    }
+    if (gf) printf("\n");
+    printf("records run %ld, passed %ld, failed %ld (K records: %ld run, %ld failed); %d of %zu instruction groups fail; %.1f clocks per record; waits 0-%d\n",
+           n_run, n_run - n_fail, n_fail, n_k, n_kfail, gf, groups.size(), n_run ? (double)clocks / n_run : 0.0, waits);
+    delete top;
+    return n_fail ? 1 : 0;
+}
