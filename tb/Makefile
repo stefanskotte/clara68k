@@ -1,7 +1,7 @@
 # Verilator test bench for the core.
 #   make            build ../build/tb/tb_core
 #   make smoke      assemble tests/smoke/smoke.s, run it on the core and on Musashi, compare D0
-#   make ref        run the reference records of the current step (SCOPE=s4c; s4a and s4b are subsets) against the core
+#   make ref        run the reference records of the current step (SCOPE=s4d; s4a, s4b and s4c are subsets) against the core
 #   make ref WAITS=3   the same with random wait states on both ports
 ROOT := $(abspath ..)
 B    := $(ROOT)/build/tb
@@ -9,7 +9,7 @@ S    := $(ROOT)/build/smoke
 export PATH := $(ROOT)/.venv/bin:/opt/homebrew/bin:$(PATH)
 
 .PHONY: all smoke ref gen opmap directed
-SCOPE ?= s4c
+SCOPE ?= s4d
 WAITS ?= 0
 REFS  ?= $(wildcard $(ROOT)/tests/ref/random-*.t68.gz)
 VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020

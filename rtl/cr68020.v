@@ -568,7 +568,7 @@ module cr68020 (
             index = (m == 4'd6) | (m == 4'd10);
             auto = has & ~ad & simple;
             adsub = ad & simple;
-            immf = (pre[4:2] == EAK_RD) & (m == 4'd11);
+            immf = (pre[4:2] == EAK_RD) & (m == 4'd11) & ~pre_ear(row);
             sub = auto | (has & index);
             asrc = (m == 4'd2) ? IMM_ZERO : (m == 4'd3 || m == 4'd4) ? IMM_SIZE : (m == 4'd8) ? IMM_Q32
                  : index ? IMM_Q8S : IMM_Q16S;
@@ -753,6 +753,7 @@ module cr68020 (
             COND_RF1:     cond_t = (din[15:12] == 4'd1);
             COND_M:       cond_t = sr_m;
             COND_RSTBUSY: cond_t = (rst_cnt != 8'd0);
+            COND_EW10:    cond_t = ew[10];
             default:      cond_t = dv_busy;
         endcase
     end
@@ -1019,7 +1020,7 @@ module cr68020 (
 
     wire fl_nz = (u_fl == FL_LOGIC) | (u_fl == FL_ADD) | (u_fl == FL_SUB) | (u_fl == FL_CMP)
                | (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_LOGICD) | (u_fl == FL_SHIFT)
-               | (u_fl == FL_MUL) | (u_fl == FL_BCD) | (u_fl == FL_ROX);
+               | (u_fl == FL_MUL) | (u_fl == FL_BCD) | (u_fl == FL_ROX) | (u_fl == FL_ZS);
     wire sh_c, sh_v, sh_cvalid;
     wire mul_v;
     always @(posedge clk) begin
@@ -1036,8 +1037,8 @@ module cr68020 (
                 r <= res;
                 if (fl_nz) begin
                     zn_pend <= 1'b1; zn_sz <= szr; zn_dout <= (u_fl == FL_LOGICD);
-                    zn_sticky <= (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_BCD);
-                    zn_zonly <= 1'b0;
+                    zn_sticky <= (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_BCD) | (u_fl == FL_ZS);
+                    zn_zonly <= (u_fl == FL_ZS);     // Z of a second half: Z stays set only if this is zero too
                 end
                 case (u_fl)
                     FL_LOGIC, FL_LOGICD: begin cc_v <= 1'b0; cc_c <= 1'b0; end
@@ -1191,13 +1192,15 @@ module cr68020 (
     // They are worked out when the word is loaded (shctl) and registered with
     // it, so that the path to the multiplier's input registers starts at
     // flip-flops: only the choice "count from the B operand" is left here.
+    // (MULx.L and DIVx.L: the extension word says whether the operation is signed)
+    wire       mlong  = (ir[15:7] == 9'b0100_1100_0);
     wire       sh_k   = (u_sp == SP_ROLK) | (u_sp == SP_LSLK) | (u_sp == SP_LSRK);
     wire [5:0] sh_cnt = sh_opb_r ? opb[5:0] : sh_cnt_r;
     wire [1:0] sh_type = sh_type_r;
     wire       sh_left = sh_left_r;
     cr_mulsh u_mulsh (
         .clk(clk), .rst(rst),
-        .start_mul(run & (u_sp == SP_MULU || u_sp == SP_MULS)), .mul_signed(u_sp == SP_MULS),
+        .start_mul(run & (u_sp == SP_MULU || u_sp == SP_MULS)), .mul_signed((u_sp == SP_MULS) & (~mlong | ew[11])),
         .start_sh(run & ((u_sp == SP_SHIFT) | sh_k)), .sh_left(sh_left), .sh_type(sh_type), .sh_cnt(sh_cnt),
         .size(szr), .a(opa), .b(opb),
         .busy(mul_busy), .p(mul_p), .sh_res(sh_res), .sh_c(sh_c), .sh_v(sh_v),
@@ -1263,14 +1266,14 @@ module cr_mulsh (
     reg [2:0] st;
     reg       busy_r;
     assign busy = busy_r;
-    reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_nz, r_c32, r_over, r_gt;
+    reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_nz, r_c32, r_over, r_gt, r_sgn;
     reg [1:0]  r_size;
     always @(posedge clk) begin
         if (rst) begin st <= 3'd0; busy_r <= 1'b0; end
         else if (start_mul | start_sh) begin st <= 3'd3; busy_r <= 1'b1; end
         else if (st != 3'd0) begin st <= st - 3'd1; busy_r <= (st != 3'd1); end
         if (start_mul | start_sh) begin
-            r_sh <= start_sh; r_left <= sh_left; r_rot <= rot; r_big <= big; r_size <= size;
+            r_sgn <= mul_signed; r_sh <= start_sh; r_left <= sh_left; r_rot <= rot; r_big <= big; r_size <= size;
             r_zero <= (sh_cnt == 6'd0); r_arith <= (sh_type == 2'd0); r_a0 <= a[0];
             r_nz <= (ax[31:0] != 32'd0); r_c32 <= (sh_cnt == 6'd32);
             r_over <= (sh_cnt > 6'd32);
@@ -1305,7 +1308,8 @@ module cr_mulsh (
     // clock of an operation, and then hold until the next one.
     always @(posedge clk) if (st == 3'd1) begin
         p <= pf[63:0];
-        mul_v <= ~((pf[63:31] == 33'd0) | (pf[63:31] == {33{1'b1}}));
+        // the product does not fit in 32 bits (signed: is not the sign extension of its low half)
+        mul_v <= r_sgn ? ~((pf[63:31] == 33'd0) | (pf[63:31] == {33{1'b1}})) : (pf[63:32] != 32'd0);
         sh_cvalid <= ~r_zero & ~r_rot;
         if (r_rot) begin
             sh_res <= rotv; sh_v <= 1'b0;

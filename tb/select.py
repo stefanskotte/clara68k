@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pick the reference records that belong to an implementation step.
 
-Usage: select.py SCOPE in.t68[.gz] > out.t68        (SCOPE: s4a | s4b | s4c | all)
+Usage: select.py SCOPE in.t68[.gz] > out.t68        (SCOPE: s4a | s4b | s4c | s4d | all)
        select.py SCOPE in.t68[.gz] --count          (records per instruction)
 
 Scope s4a (docs/PLAN.md): the instructions a 68000 has in user mode, with
@@ -64,9 +64,15 @@ def base_name(name):
     return b, mn, modes.split(",") if modes else []
 
 
-def in_s4b(rec, all_modes=False):
+# S4d, by the start of the record's mnemonic; grows as session S4d implements them
+S4D = ("muls.l", "mulu.l")
+
+
+def in_s4b(rec, all_modes=False, s4d=False):
     b, mn, modes = base_name(rec["name"])
-    if not ((b in S4A or b in S4B) and (all_modes or all(m in MODES_68000 for m in modes))):
+    if s4d and mn.startswith(S4D):
+        pass
+    elif not ((b in S4A or b in S4B) and (all_modes or all(m in MODES_68000 for m in modes))):
         return False
     # A traced jump whose target is odd (a scaled index can make one) is an
     # address error on the real processor; the reference stacks the odd
@@ -113,7 +119,7 @@ def main():
     tally = {}
     n = 0
     for rec, lines in records(path):
-        if scope == "all" or (scope == "s4b" and in_s4b(rec)) or (scope == "s4c" and in_s4b(rec, True)) or (scope == "s4a" and in_s4a(rec)):
+        if scope == "all" or (scope == "s4b" and in_s4b(rec)) or (scope == "s4c" and in_s4b(rec, True)) or (scope == "s4d" and in_s4b(rec, True, True)) or (scope == "s4a" and in_s4a(rec)):
             n += 1
             if count:
                 b = base_name(rec["name"])[0]

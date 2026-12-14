@@ -45,7 +45,7 @@ CODES = {
     'fn': dict(SUM=0, AND=4, OR=5, XOR=6, PASSB=7),
     'sz': dict(B=0, W=1, L=2, ISZ=3),
     'fl': dict(NONE=0, LOGIC=1, ADD=2, SUB=3, CMP=4, ADDX=5, SUBX=6, BITZ=7, LOGICD=8,
-               SHIFT=9, MUL=10, CCRW=11, BCD=12, DIVOV=13, ROX=14),
+               SHIFT=9, MUL=10, CCRW=11, BCD=12, DIVOV=13, ROX=14, ZS=15),
     'bus': dict(NONE=0, READ=1, WRITE=2, RMWRD=3),
     'mar': dict(HOLD=0, ALU=1, A=2),
     'dsel': dict(RES=0, RFB=1, DIN=2, RPC=3),
@@ -60,7 +60,7 @@ CODES = {
     'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
                  ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
                  HC=16, MMLAST=17, MC3=18, EAMEM=19,
-                 GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28),
+                 GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28, EW10=29),
     'eak': dict(NONE=0, RD=1, AD=2, RMW=3, WR=4),
     'vclass': dict(ANY=0, ALL=1, DATA=2, MEM=3, CTL=4, ALT=5, DALT=6, MALT=7, CALT=8,
                    CTLPOST=9, CALTPRE=10, DN=11, DATANI=12, REG=13, ALLNI=14, CTLDN=15,
@@ -607,6 +607,22 @@ def build():
         chain('sr_' + nm, dict(wa='T0', we=1, bsel='IMM', src='Q16S', fn='PASSB', cons='C1', sz='W'),
               dict(ra='T0', bsel='XBUS', src='SR', fn=fn, sz='W', sp='SRW', next='refill'))
 
+    # ---- MULS.L / MULU.L.  The extension word is latched: Dl in bits 14-12, signed in bit 11 (the core
+    # takes the signedness of a MULS word from there in this row), 64-bit result in bit 10, Dh in bits 2-0.
+    ML = dict(ra='EW_D12', sp='MULS', sz='L', cond='EW10', next=('ml32', 'ml64'))
+    w('ml_r', rb='RY_D', bsel='RFB', **ML)
+    w('ml_m', bsel='DIN', **ML)
+    w('ml_i', bsel='IMM', src='Q32', cons='C2', **ML)
+    w('ml_x', sp='EWRST', next='ml_m')          # an indexed address replaced the extension word
+    w('ml32', wa='EW_D12', we=1, bsel='XBUS', src='PLO', fn='PASSB', sz='L', fl='MUL', last=1)
+    # 64 bits: the high half first (N; Z of the high half), then the low half (Z of both)
+    w('ml64', wa='EW_D0', we=1, bsel='XBUS', src='PHI', fn='PASSB', sz='L', fl='LOGIC', next='ml64b')
+    w('ml64b', wa='EW_D12', we=1, bsel='XBUS', src='PLO', fn='PASSB', sz='L', fl='ZS', last=1)
+
+    def eas(dn, mem, idx, imm):
+        """A table by mode class for rows that latch an extension word first."""
+        return F.tab(dn, 'unimpl', mem, mem, mem, mem, idx, mem, mem, mem, idx, imm, *(['unimpl'] * 4))
+
     E = [None] * 1024           # entry rows
     P = [('NONE', 0)] * 1024    # predecode: (eak, isz)
     ILL = dict(sp='VECK', k=4 + NOTRACE, next='exc0', vclass='ANY')
@@ -867,6 +883,10 @@ def build():
                 e = dict(ra='RY_D', rb='RY_D', bsel='RFB_S16' if lng else 'RFB_S8', fn='PASSB', wa='RY_D', we=1,
                          sz='L' if lng else 'W', fl='LOGIC', last=1, vclass='MOVEMRM', ear=1, pfx='MMLD',
                          next='mmw0')
+            elif r == 0x4C00 >> 6:                                  # MULU.L, MULS.L
+                P[r] = ('RD', 2)
+                e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
+                         next=eas('ml_r', 'ml_m', 'ml_x', 'ml_i'))
             elif r in (0x4C80 >> 6, 0x4CC0 >> 6):                   # MOVEM memory to registers
                 lng = r == 0x4CC0 >> 6
                 P[r] = ('AD', 2 if lng else 1)
