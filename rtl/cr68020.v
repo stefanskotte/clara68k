@@ -1160,7 +1160,9 @@ module cr68020 (
             else if (run & ((u_sp == SP_SETS) | (u_sp == SP_SETI)) & ~srsh_v) begin
                 srsh_v <= 1'b1; sr_sh <= {sr_t1, sr_t0, sr_s, sr_m, sr_i};
             end
-            if (flt_r & srsh_v & (fmid | evx)) {sr_t1, sr_t0, sr_s, sr_m, sr_i} <= sr_sh;
+            // (not for the address error of an odd vector: that exception's processing is complete,
+            // and the frame of the address error holds the SR it left, as on the 68020)
+            if (flt_r & srsh_v & (fmid | evx) & (df_p | ~pc0)) {sr_t1, sr_t0, sr_s, sr_m, sr_i} <= sr_sh;
             if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
             zn_pend <= 1'b0;
             if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
