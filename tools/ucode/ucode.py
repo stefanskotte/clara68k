@@ -61,7 +61,7 @@ CODES = {
     'cond': dict(NEVER=0, CC=1, Z=2, N=3, C=4, V=5, MMEMPTY=6, EAREG=7, ISZL=8, EW8=9,
                  ROX=10, S=11, EAKRD=12, EAIMM=13, EACPLX=14, DIVBUSY=15,
                  HC=16, MMLAST=17, MC3=18, EAMEM=19,
-                 GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28, EW10=29),
+                 GT=20, CRBAD=21, EW11=22, MC9UP=23, RF02=24, RF2=25, RF1=26, M=27, RSTBUSY=28, EW10=29, EW15=30),
     'eak': dict(NONE=0, RD=1, AD=2, RMW=3, WR=4),
     'vclass': dict(ANY=0, ALL=1, DATA=2, MEM=3, CTL=4, ALT=5, DALT=6, MALT=7, CALT=8,
                    CTLPOST=9, CALTPRE=10, DN=11, DATANI=12, REG=13, ALLNI=14, CTLDN=15,
@@ -693,6 +693,27 @@ def build():
     w('dsw0', next='dsw1', **MOVR('EW_D0', 'T2'))
     w('dsw1', fl='LOGIC', last=1, **MOVR('EW_D12', 'T1'))
 
+    # ---- CHK2, CMP2.  The address of the bounds is in MAR; the extension word names the register
+    # (bits 15-12) and, in bit 11, CHK2.  Everything is compared as 32 bits: the bounds arrive sign-
+    # extended, a data register is sign-extended from the operand size, an address register is taken
+    # whole.  With d = Rn - lower and s = upper - lower (modulo 2^32) the register is out of bounds
+    # when d > s (unsigned): this serves bounds read as signed and as unsigned numbers alike.
+    # Z: Rn equals a bound.  N and V are undefined.
+    SUBT = lambda a, b: dict(wa=a, we=1, ra=a, rb=b, bsel='RFB', sz='L', **NEG_B)
+    w('k2_a', next='k2_5', **MOVR('T2', 'EW_R'))
+    w('k2_5', fl='CMP', next='k2_6', **SUBT('T2', 'T0'))                                 # Z: Rn = lower bound
+    w('k2_6', cond='Z', next=('k2_7', 'k2_eq'), **SUBT('T1', 'T0'))
+    w('k2_7', ra='T1', rb='T2', bsel='RFB', sz='L', fl='CMP', next='k2_8', **NEG_B)       # C: d > s; Z: d = s
+    w('k2_eq', bsel='ZERO', fn='PASSB', sz='L', fl='LOGIC', next='k2_8')
+    w('k2_8', cond='C', next=('done', 'k2_9'))
+    w('k2_9', sp='VECK', k=6, cond='EW11', next=('done', 'exc2'))
+    for i, sz in enumerate(SZ):
+        chain('k2%s_' % sz, dict(bus='READ', sz=sz), dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
+              dict(asel='MAR', bsel='IMM', src='K', k=1 << i, fn='SUM', mar='ALU', bus='READ', sz=sz),
+              dict(wa='T1', we=1, bsel='DIN', fn='PASSB', sz='L', cond='EW15', next=('k2%s_4' % sz, 'k2_a')),
+              dict(wa='T2', we=1, rb='EW_R', bsel=['RFB_S8', 'RFB_S16', 'RFB'][i], fn='PASSB', sz='L', next='k2_5'))
+        w('k2%s_x' % sz, sp='EWRST', next='k2%s_0' % sz)
+
     def eas(dn, mem, idx, imm):
         """A table by mode class for rows that latch an extension word first."""
         return F.tab(dn, 'unimpl', mem, mem, mem, mem, idx, mem, mem, mem, idx, imm, *(['unimpl'] * 4))
@@ -744,6 +765,10 @@ def build():
             e = dict(ra='RY_D', bsel='IMM', src=s, cons=c, sz=sz, last=1, aimm=1, ear=1, pfx='IMMT',
                      vclass='DATANI' if cmp_ else 'DALTI' if (ss < 2 and rxm in (0, 1, 5)) else 'DALT',
                      cond='EAIMM', next=(mem, ccr), **a, **({} if cmp_ else dict(wa='RY_D', we=1)))
+        elif line == 0 and ss == 3 and rxm < 3:                     # CHK2, CMP2
+            P[r] = ('AD', rxm)
+            e = dict(sp='EWLD', cons='C1', sz=SZ[rxm], vclass='CTL', ear=1, disp='EA4',
+                     next=F.tab('unimpl', 'unimpl', 'k2%s_0' % SZ[rxm], 'k2%s_x' % SZ[rxm]))
         elif line == 0 and rxm == 7 and ss != 3:                    # MOVES (privileged)
             P[r] = ('WR', ss)
             e = dict(sp='EWLD', cons='C1', sz=SZ[ss], vclass='MALT', ear=1, next='moves0')

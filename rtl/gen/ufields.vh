@@ -203,6 +203,7 @@ localparam COND_RF1 = 26;
 localparam COND_M = 27;
 localparam COND_RSTBUSY = 28;
 localparam COND_EW10 = 29;
+localparam COND_EW15 = 30;
 localparam EAK_NONE = 0;
 localparam EAK_RD = 1;
 localparam EAK_AD = 2;

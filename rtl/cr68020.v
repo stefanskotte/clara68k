@@ -757,6 +757,7 @@ module cr68020 (
             COND_M:       cond_t = sr_m;
             COND_RSTBUSY: cond_t = (rst_cnt != 8'd0);
             COND_EW10:    cond_t = ew[10];
+            COND_EW15:    cond_t = ew[15];
             default:      cond_t = dv_busy;
         endcase
     end
