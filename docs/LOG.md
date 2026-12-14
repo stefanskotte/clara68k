@@ -1,5 +1,53 @@
 # Log (newest first)
 
+## 14 December 2026: S4a, the base integer instruction set
+
+**Goal:** first step of S4. Build a Verilator runner for the S2 reference records and make it the regression; implement everything a 68000 has in user mode, with all 68000 addressing modes; end with the S4a records equal to the reference and with size and timing re-measured on 4 seeds.
+
+**What was read**
+
+- This repository only: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md`, `docs/ARCH.md`, `docs/INTERFACE.md`, `tests/README.md`, `tests/FORMAT.md`, `docs/SPEC.md` sections 4 to 6 and the UNLK entry and open point U-I3-9 in `docs/spec/instr-3.md`, `tools/testgen/gen.py`, the start of `tools/testgen/fmt.py`, `tools/bench/*`, `tb/*`, `syn/*`, `tests/smoke/smoke.s`.
+- No manual pages were opened in this session: the behaviour came from `docs/SPEC.md` and from the reference records.
+- Musashi was used as a black box only: through the existing reference file `tests/ref/random-1.t68.gz`, through one new run of the S2 generator and runner (`gen.py --seed 7 --count 120000`, `musashi_run`, `compare.py`, output in `build/` only), and through the existing bench c trace and the smoke test. No Musashi source was read.
+- WinUAE: not used. No web search. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in the session other than the rule in `CLAUDE.md`.
+
+**What was produced**
+
+- `tb/tb_ref.cpp`: the reference-record runner. For each record it builds the memory (default pattern, then the record's bytes), resets the core, loads all registers when the first instruction is about to start, runs to the next instruction boundary, and compares the 25 registers, SR (with the record's undefined-flag mask), every written byte, unexpected writes and the reset output. Options for random wait states on both ports, one record by name, a per-clock trace.
+- `tb/select.py`: picks the records of a scope. `s4a` is: an instruction and addressing modes a 68000 has, user-mode instructions, trace bits clear, no exception expected. That is 8,909 of the 19,929 records of `random-1`.
+- `make -C tb ref [SCOPE=s4a] [WAITS=n]` is the regression for all later steps.
+- `rtl/cr68020.v` and `tools/ucode/ucode.py`: the instruction set of the scope. The new hardware and the microcode organisation are described in `docs/ARCH.md` section 11.
+- `tools/ucode/ucode.py` writes `rtl/gen/predecode.vh` deterministically now (it used to depend on Python's set order).
+- `tools/bench/estimate.py`: the cost model updated to clock counts measured on the core (MOVEM, SWAP, Scc).
+- `docs/PLAN.md`: the S4 row split into S4a to S4d. `docs/ARCH.md`: a summary line in section 1 and the new section 11. `docs/SPEC.md` D-16 and `docs/spec/instr-3.md` U-I3-9: see below.
+
+**Results**
+
+- `tests/ref/random-1`, S4a scope: **8,909 of 8,909 records pass**, in all 273 instruction groups, with no wait states and with 0 to 3 random wait states on both ports. 66 of them are `K` records (the reference holds the manual's answer where Musashi differs: divide overflow flags, MOVEM to –(An) with An in the list); all pass, so on those points the core follows the manual, not Musashi.
+- A second seed, generated into `build/` (seed 7, 120,000 records): **53,778 of 53,778** S4a records pass, with and without wait states (382 `K` records).
+- The way there: the S3 skeleton passed 4,214 of the 8,909; the first full microcode 7,966; after a wrong table address in the new effective-address routine 8,412; then the shifter (result register not held, carry for left shifts longer than the operand), LINK (size taken from the wrong place) and `UNLK A7`.
+- Smoke test: D0 = $AEE0267A on Musashi and on the core, 4.26 clocks per instruction, unchanged.
+- Size and clock (LFE5U-25F-6BG256C, `syn/run.sh`, seeds 1 to 4): **4,387 LUT4** (limit 5,700), 1,494 flip-flops, 8 block RAMs, 4 DSPs. Worst path **11.17 ns** on seed 4 (limit 11.75); 10.76, 10.42 and 10.79 ns on seeds 1 to 3. All four seeds close.
+- bench c estimate: **4.06 clocks per instruction** (was 4.02). The change is MOVEM, which is slower than S3 planned. The core cannot run bench c yet (scaled indexing and MULx.L are S4c and S4d), so this is still an estimate from Musashi's trace and this core's measured costs.
+
+**A decision changed: `UNLK A7`**
+
+The manual does not say what A7 holds after `UNLK A7` (U-I3-9). SPEC.md D-16 had provisionally chosen "the long read plus 4", with the note to confirm it against the oracle. Musashi and the S2 model both give the long read with nothing added, and the reference records say the same. The core follows them, and D-16 and U-I3-9 were amended. This is the oracle settling an undefined point, not the oracle overruling the manual.
+
+**Things found on the way, worth knowing**
+
+1. **The LUT4 count from `synth_ecp5 -abc9` is noisy by several hundred.** With the same core and only the order of the patterns in the generated early-decode tables changed, yosys gave between 3,600 and 4,206 LUT4 cells (nextpnr reports about 580 more than yosys's cell count). A sum-of-products form of the tables was tried and was no steadier, so the noise is in the mapping, not in the tables. The first measurement of this step was 4,299 and a later one 4,459 for nearly the same logic; the committed, deterministic state gives 4,387. One trial with `-nowidelut` gave 3,262 cells; that flow is not the one the requirements name and its timing was not measured. No orderings were picked to make the number look good: the generator simply sorts.
+2. **The clock margin is down from 0.99 ns to 0.58 ns** on the worst seed. This was not fixed by trying seeds or orderings, and it was not restructured in this step either. The path is the end-of-instruction and dispatch control (ARCH section 11 names it and says how to shorten it). S4b adds logic exactly there and must restructure it first.
+3. A first word that changes the memory address register could do so while a write was still using it. It now waits for the data port.
+
+**Risks and open points**
+
+- Clock margin, as above: the next step's first job.
+- LUT4: about 1,300 left for exceptions, the 68020 modes, bit fields and the rest; the S3 allowance for those was 1,100. Tight but plausible; the noise above makes a single measurement worth little.
+- Some instruction classes are slow (ARCH section 11 table): DBcc 16 clocks when it branches, MOVEM from memory about 7 clocks per register, DIVS.W about 80, MOVEP.L 49. They do not matter to bench c but they will to hand-written 68000 code.
+- The illegal-opcode decode is not exact yet, and no S4a instruction's trapping case (zero divide, CHK, TRAPV) is implemented: both are S4b.
+- The reference is a model checked against Musashi; WinUAE's independent test data is still not available (see the S2 entry).
+
 ## 14 December 2026: S3, architecture
 
 **Goal:** choose the organisation of the core from the requirements, prove size and clock on a placed-and-routed skeleton (4 seeds), estimate clocks per instruction on bench c, and write `docs/ARCH.md`.

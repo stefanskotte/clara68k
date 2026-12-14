@@ -1074,7 +1074,9 @@ extension word; only the first-word pattern matters to this core.)
    faults is not stated (PRM 4-186). Suggestion: no write; bus error.
 9. **U-I3-9** UNLK A7: final A7 not stated (PRM 4-194). Suggestion:
    follow the stated order literally: A7 := (long at old A7) + 4.
-   Confirm against the oracle.
+   Confirm against the oracle. *Settled in S4a:* Musashi and the S2
+   model both end with A7 = the long read (no 4 added); the core and
+   SPEC.md D-16 follow that.
 10. **U-I3-10** UNPK memory form: the access sizes and order of the
     two destination byte writes are not stated, nor whether the
     byte-sized source predecrement on A7 steps by 1 or 2 (PRM 4-196).

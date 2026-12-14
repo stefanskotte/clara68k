@@ -382,6 +382,7 @@ module cr68020 (
     wire use_earm = pd[39];
     wire use_immt = pd[40];
     wire use_mmld = pd[41];
+    wire use_anq  = pd[42];
     wire d_priv  = pd[30] & ~sr_s;
     wire d_alt   = pd[31];
     wire w1_alt   = w1_alt_r;
@@ -483,12 +484,12 @@ module cr68020 (
     //   [39] the effective address is worked out by the microcoded routine
     //   after the first word, [40] built-in first word "T0 := immediate",
     //   [41] built-in first word "load the MOVEM mask"
-    function [41:0] pdec(input [15:0] w);
+    function [42:0] pdec(input [15:0] w);
         reg [4:0] pre;
         reg [3:0] m, asrc, fsrc, fra, frb, fwa;
         reg [9:0] row;
         reg       has, ad, simple, index, auto, adsub, immf, sub, alt, bimm, bw, bl, s0, s1, nw0, nw1, nbus;
-        reg       memm, earm, immt, mmld;
+        reg       memm, earm, immt, mmld, anq;
         reg [1:0] cn;
         begin
             row = w[15:6];
@@ -510,9 +511,12 @@ module cr68020 (
             sub = auto | (has & index);
             asrc = (m == 4'd2) ? IMM_ZERO : (m == 4'd3 || m == 4'd4) ? IMM_SIZE : (m == 4'd8) ? IMM_Q32
                  : index ? IMM_Q8S : IMM_Q16S;
-            alt = (pre_aan(row) & (m == 4'd1)) | (pre_adn(row) & (m == 4'd0))
+            // ADDQ/SUBQ to an address register: the row's first word with the
+            // size forced to long and no flags, instead of the alternative flow
+            anq = (w[15:12] == 4'h5) & (w[7:6] != 2'd3) & (m == 4'd1);
+            alt = ((pre_aan(row) & (m == 4'd1)) | (pre_adn(row) & (m == 4'd0))
                 | (pre_amem(row) & (m >= 4'd2)) | (pre_aimm(row) & (m == 4'd11))
-                | (pre_am(row) & (w[5:0] != pre_m6(row)));
+                | (pre_am(row) & (w[5:0] != pre_m6(row)))) & ~anq;
             fsrc = (sub | adsub) ? asrc : (immf | immt) ? ((pre[1:0] == 2'd2) ? IMM_Q32 : IMM_Q16S)
                  : mmld ? IMM_ZERO : pre_src(row);
             fwa = sub ? RA_RY_A : immt ? RA_T0 : pre_wa(row);
@@ -530,13 +534,13 @@ module cr68020 (
             nw1 = (cn == 2'd2) | ((cn == 2'd3) & bl) | (bimm & s1);
             // (a first word that loads MAR or starts an access waits for a free data port)
             nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : pre_bus(row);
-            pdec = { mmld, immt, earm,
+            pdec = { anq, mmld, immt, earm,
                      1'b0, pre_mul(row) & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
                      sub, alt, pre_priv(row), 1'b0, fsrc, fwa, frb, fra,
                      has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
         end
     endfunction
-    reg  [41:0] pd;
+    reg  [42:0] pd;
     reg         pd_v;         // pd belongs to the word in IRD
     reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
     wire [3:0] mc_d = pd[3:0];
@@ -624,6 +628,10 @@ module cr68020 (
             w1[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
         end else if (use_ear) begin
             w1[53:0] = 54'd0;               // no action; the routine does the work
+        end
+        if (use_anq) begin
+            w1[F_SZ +: 2] = SZ_L;
+            w1[F_FL +: 4] = FL_NONE;
         end
     end
     // second built-in step of a brief indexed mode: MAR <- MAR + XS, start the read
@@ -810,7 +818,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             qv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 42'd0; pd_v <= 1'b0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 43'd0; pd_v <= 1'b0;
         end else if (redir) begin
             rpc <= spc;             // the stream words were taken in the operand clock
             spc <= r0[31:1]; fpc <= r0[31:2]; fskip <= r0[1];

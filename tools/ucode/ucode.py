@@ -767,8 +767,10 @@ def cubes(rows, bits):
                 t[k] = '01'[(m >> n) & 1]
             out.add(''.join(t))
         return out
+    # Ties are broken by the pattern text, so that the output does not depend on Python's set order
+    # (it used to, and rtl/gen/predecode.vh changed from one run of this script to the next).
     need, keep = {format(r, '0%db' % bits) for r in rows}, []
-    for c in sorted(primes, key=lambda c: -c.count('?')):
+    for c in sorted(primes, key=lambda c: (-c.count('?'), c)):
         cv = cover(c)
         if cv & need:
             keep.append(c)

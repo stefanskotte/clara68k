@@ -11,6 +11,12 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After S4a** (the 68000 user-mode instruction set built and passing its
+reference records; details in section 11): 4,387 LUT4, 1,494 flip-flops,
+8 block RAMs, 4 DSPs; worst path 11.17 ns on the worst of 4 seeds (the
+others 10.76, 10.79, 10.42 ns); bench c estimate 4.06 clocks per
+instruction. The table below is the S3 skeleton, kept for the record.
+
 Measured on the skeleton (LFE5U-25F-6BG256C, yowasp-yosys `synth_ecp5
 -abc9`, yowasp-nextpnr-ecp5 at 85.13 MHz, seeds 1 to 4; `syn/run.sh`):
 
@@ -370,3 +376,119 @@ Risks:
    adapter (130 to 200 LUT4 there), and the 2-clock data hit must hold
    for the estimate.
 6. **156 MHz** is not met and will not be by this structure.
+
+## 11. State after S4a
+
+### What was added to the skeleton
+
+- **A microcoded effective-address routine** (flow ROM table at address
+  16: 16 entries that only form the address, 16 that also start the
+  read, indexed by the mode class). Rows whose effective address comes
+  after other extension words (immediate operations, MOVEM, static bit
+  numbers) set the entry flag `ear`; the built-in first word then only
+  takes the leading extension word (`pfx`: "T0 := immediate" or "load
+  the MOVEM mask") and the routine returns to the row's `next` through
+  the `XB` dispatch.
+- **A four-way dispatch on the operand kind** (`EA4`: data register,
+  address register, memory, indexed memory), which replaced the two-way
+  one.
+- **Rotate through X** on the divider's quotient register: one place per
+  clock in either direction, result on the X bus.
+- A hidden carry for multi-word microcode (the divide fix-ups, BCD),
+  direct Z for the bit operations, BCD and divide-overflow flag rules,
+  memory shifts (count 1 through the multiplier-shifter), microcode
+  shifts by a constant, the MOVEM mask walked in either direction, the
+  read-modify-write output for TAS, program space for PC-relative reads.
+- **ADDQ/SUBQ to an address register** is the row's ordinary first word
+  with the size forced to long and the flags off (one early-decode bit),
+  so it takes 2 clocks instead of 5.
+- A first word that changes MAR now also waits for a free data port. (A
+  write still in progress could otherwise have had its address changed
+  under it.)
+
+The flow ROM holds 511 of 1,024 words; 896 of the 1,024 entry rows have
+microcode.
+
+### Measured clock costs of the new classes
+
+Test bench, 2-clock memory, each instruction between two MOVEQs.
+
+| class | clocks |
+|---|---|
+| Scc to a register; NEGX, ADDX, SUBX registers; MOVE to CCR; ADDQ/SUBQ to An | 2 |
+| MOVE #imm,(An); ADDI/ANDI... to a register | 3 to 4 |
+| BTST/BSET/... on a register; ABCD/SBCD registers | 5 |
+| MULU.W, MULS.W (register source) | 7 |
+| EXG | 8 |
+| ADDI/CMPI to memory; TAS memory | 9 |
+| SWAP | 10 |
+| bit operation on memory; memory shift | 11 |
+| ROXL/ROXR register | 7 + count |
+| LINK 12, UNLK 9 | |
+| DBcc: 16 when it branches, 12 when the count runs out | |
+| CMPM | 16 |
+| DIVU.W | about 19 |
+| DIVS.W | about 80 |
+| MOVEM to -(An) | about 10 + 4 per register |
+| MOVEM from (An)+ | about 14 + 7 per register |
+| MOVEP.L | 49 |
+
+The slow ones are slow because every flow word costs 3 clocks and their
+flows were written for size, not speed. Worth shortening later, in this
+order: DBcc (common in hand-written 68000 code), MOVEM from memory (a MAR
+incrementer would let one word write a register and start the next
+read), SWAP, DIVS.W, MOVEP.
+
+### Size and clock
+
+| | S3 skeleton | after S4a | limit |
+|---|---|---|---|
+| LUT4 (TRELLIS_COMB) | 3,859 | 4,387 | 5,700 |
+| worst path, worst of 4 seeds | 10.76 ns | 11.17 ns | 11.75 ns |
+| the other seeds | 10.62, 10.22, 9.47 | 10.79, 10.76, 10.42 | |
+
+Two things to know about these numbers:
+
+1. **The LUT4 count is noisy.** `synth_ecp5 -abc9` maps part of the
+   logic to 5- to 7-input functions built from several LUT4s, and how
+   much it does so changes with tiny changes of the source. The same
+   core, with only the order of the patterns in `rtl/gen/predecode.vh`
+   changed (same function), synthesized to anything from 3,600 to 4,206
+   LUT4 cells (the nextpnr figure is about 580 higher). The generator
+   used to produce those patterns in Python's set order, so the file
+   changed from run to run; it is deterministic now. One run with
+   `-nowidelut` gave 3,262 LUT4 cells for the same core; that is not the
+   flow the requirements name and its timing was not measured, but it
+   shows where the floor is. Treat differences below about 300 LUT4
+   between two steps as noise.
+2. **The clock margin went from 0.99 to 0.58 ns.** The limiting path is
+   the same family as in S3: from the execute state through "this word
+   is dropped", "the instruction ends here", "dispatch is possible" and
+   the queue's take logic to the clock enables of the PC registers: 7
+   LUT levels, three quarters of it routing. It was not restructured in
+   S4a. S4b adds exception and interrupt conditions to exactly this
+   logic, so it should first shorten it: work out "the next opcode can be
+   dispatched" (opcode and early decode valid, nothing to redirect) a
+   clock ahead into one flip-flop, so that the end-of-instruction
+   decision is two levels.
+
+### Bench c estimate
+
+4.06 clocks per instruction (29,994 clocks for 7,381 instructions), with
+`tools/bench/estimate.py` updated to the measured costs: MOVEM as above
+(26 MOVEMs, 829 clocks instead of the 438 planned), SWAP 10, Scc 2. The
+core cannot run bench c itself yet: the program uses scaled indexing
+(S4c) and MULU.L/MULS.L (S4d); it stops at the first scaled-index
+instruction.
+
+### Left for the later steps
+
+- The validity classes are not exact yet: some words that are illegal on
+  a 68020 execute something (for example byte-size ADDQ to an address
+  register). The reference records of S4a never contain them; S4b makes
+  the decode exact against `tests/ref/opmap.txt`.
+- Divide by zero, CHK, TRAPV and the other trapping cases of S4a
+  instructions go to S4b with the exception frames.
+- The rules for microcode of section 4 are still only partly asserted by
+  `ucode.py`.
+

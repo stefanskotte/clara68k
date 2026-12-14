@@ -25,7 +25,10 @@ C = dict(
     ext=1,            # a 2-clock instruction with extension words: the next opcode's early decode is not ready
     shift=7,
     mul64=17, mul32=14, div=50,       # not built yet: counted from the planned flows
-    movem_base=6, movem_reg=3,        # not built yet
+    # MOVEM as built in S4a, measured in the test bench: 18 and 54 clocks for 2 and 11 registers to -(An),
+    # 28 and 91 clocks from (An)+
+    movem_wr_base=10, movem_wr_reg=4, movem_rd_base=14, movem_rd_reg=7,
+    swap=10,          # measured (S4a)
     bus_tail=2,       # the data port is busy for 2 clocks after a write is started
 )
 
@@ -95,10 +98,10 @@ def cost(words, nxt_pc, pc, length, nread, nwrite):
         if (op >> 6) & 3 == 3:
             if mode == 1:                                   # DBcc
                 return r('dbcc', C['taken'] + C['flow'] if taken else C['reg'] + C['flow'])
-            return r('scc', C['reg'] + C['flow'] if not mem else C['rd'], wr=mem, bus=0 if mem else None)
+            return r('scc', C['reg'] if not mem else C['rd'], wr=mem, bus=0 if mem else None)
         if mem:
             return r('addq/subq <mem>', rd_cost(mc, words, 1, o), wr=True, bus=0)
-        return r('addq/subq reg', C['reg'])
+        return r('addq/subq reg', C['reg'])      # also to An (measured 2 clocks)
     if line in (8, 9, 0xB, 0xC, 0xD):
         om = (op >> 6) & 7
         if line == 0xC and om in (3, 7):                    # MULU.W, MULS.W
@@ -139,13 +142,15 @@ def cost(words, nxt_pc, pc, length, nread, nwrite):
                      bus=0 if mem else None)
         if (op & 0xFB80) == 0x4880 and mode >= 2:           # MOVEM
             n = bin(words[1]).count('1')
-            return r('movem', C['movem_base'] + C['movem_reg'] * n, wr=not op & 0x400, bus=2)
+            if op & 0x400:
+                return r('movem', C['movem_rd_base'] + C['movem_rd_reg'] * n, bus=2)
+            return r('movem', C['movem_wr_base'] + C['movem_wr_reg'] * n, wr=True, bus=2)
         if (op & 0xFFF8) in (0x4880, 0x48C0):
             return r('ext', C['reg'])
         if (op & 0xFFF8) == 0x49C0:
             return r('extb', C['reg'] + C['flow'])
         if (op & 0xFFF8) == 0x4840:
-            return r('swap', C['reg'] + C['flow'])
+            return r('swap', C['swap'])
         if (op & 0xF1C0) == 0x41C0:                         # LEA
             return r('lea', C['reg'] if mc not in (6, 10) else 7 + (C['full'] if words[1] & 0x100 else 0))
         if (op & 0xFFC0) == 0x4840:                         # PEA
