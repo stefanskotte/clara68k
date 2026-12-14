@@ -75,6 +75,30 @@ What a record cannot check: bus cycle order, function codes, the
 read-modify-write indication, and timing. Address errors and bus errors
 are not generated; see the WinUAE plan for those.
 
+## Directed tests (since S4b)
+
+What one-instruction records cannot show is tested by three directed
+tests, run on the core from `tb/`:
+
+| Command | What it checks | Reference |
+|---|---|---|
+| `make -C tb opmap` | The class (runs, illegal, privileged, A-line, F-line) of all 65,536 operation words, in supervisor and in user state, each followed by zero extension words. `tb/opmap_check.py` makes the records and compares; `tb_ref -c` runs them. Instructions of later plan steps are listed in `NOT_YET` in that script. | `tests/ref/opmap.txt` |
+| `make -C tb directed` (first part) | `tests/directed/exc.s`: a TRAP, autovectored interrupts at levels 1 to 6 taken when MOVE to SR, ANDI to SR, RTE or STOP lowers the mask, a level equal to the mask, a vector number from the device, a bus error on the acknowledge (spurious), STOP woken by an interrupt, level 7 once per edge, the throwaway frame with M = 1, trace with T1 and with T0, an interrupt pending at the start of traced code, user state with privilege violations, ILLEGAL, A-line, F-line, BKPT, CHK, zero divide, TRAPV, TRAPcc, then RESET and MOVEC. Handlers log their SR and the frame. | The same binary on Musashi (`tools/oracle/musashi_prog.c`); the logs must be equal. |
+| `make -C tb directed` (second part) | `tests/directed/exc2.s`: the five cases where Musashi departs from the manual: a TRAP under T1 (trap, then trace at once), the stacked PC of a format error, trace and interrupt at the same boundary (trace first), NOP traced under T0, STOP under T1. | `tests/directed/exc2.exp`, written by hand from `docs/spec/exceptions.md` 3.9 and 3.10. |
+
+Both programs run with no wait states and with 0 to 3 random wait
+states on both ports. The test devices they use (an interrupt level
+register, the acknowledge mode, a level raised when the processor has
+stopped) are described at the top of `tools/oracle/musashi_prog.c`; the
+programs raise a level only while the mask blocks it, so the instruction
+boundary of every interrupt is the same on Musashi and on the core.
+
+The scope selector `tb/select.py s4b` leaves out a few records (9 in
+`random-1`): a traced JMP or JSR whose scaled index makes the target
+odd. The reference stacks the odd address in the trace frame; a real
+68020 takes an address error. `tests/FORMAT.md` says records never jump
+to an odd address, so these are generator leftovers, not test cases.
+
 ## How Musashi was compared with the manuals
 
 `docs/SPEC.md` was not ready during S2, so the comparison was made

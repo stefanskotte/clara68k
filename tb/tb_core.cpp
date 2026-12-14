@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
     bool prog = argc > 2 && !strcmp(argv[2], "-x");
     int waits = prog && argc > 3 ? atoi(argv[3]) : 0;
     int passes = prog ? 0 : argc > 2 ? atoi(argv[2]) : 1;
-    bool trace = argc > 3 && !strcmp(argv[3], "-t");
+    bool trace = (argc > 3 && !strcmp(argv[3], "-t")) || getenv("TB_TRACE");
     uint32_t rng = 12345; int idle_clocks = 0, resets = 0, reset_len = 0, d_wait = 0, i_wait = 0;
     bool reset_prev = false, bad_iack = false;
     FILE *f = fopen(argv[1], "rb");

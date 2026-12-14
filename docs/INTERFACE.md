@@ -43,7 +43,7 @@ and the Amiga bus.
 | `d_berr` | in | 1 | instead of `d_ack`: the access ended with a bus error |
 | `d_avec` | in | 1 | with `d_ack` on an interrupt acknowledge: use the autovector |
 | `ipl` | in | 3 | interrupt priority level requested, 0 = none, active high (the inverse of the chip's IPL pins) |
-| `reset_out` | out | 1 | high for 124 clocks when the RESET instruction runs |
+| `reset_out` | out | 1 | high for 124 clocks when the RESET instruction runs; the instruction ends when it falls |
 | `halted` | out | 1 | the core has stopped after a double bus fault |
 | `dbg_insn`, `dbg_pc` | out | 1, 32 | test bench only: a pulse and the address for every instruction started |
 
@@ -110,9 +110,42 @@ words.
   same address; `d_rmw` stays high from the start of the read to the end
   of the write. The adapter must not let another master in between
   (on the Amiga bus this is the 68000-style TAS cycle).
-- Interrupt acknowledge is a byte read with `d_fc` = 7 and the level in
-  address bits 3-1 (the CPU-space address the manual defines). The
-  adapter answers with the vector number on `d_rdata`, or with `d_avec`.
+- Interrupt acknowledge is a byte read with `d_fc` = 7 at address
+  `$FFFFFFF1` + 2 x level (the CPU-space address the manual defines: the
+  level in bits 3-1, all other bits 1). The adapter answers in one of
+  three ways:
+  - `d_ack` with the vector number in `d_rdata` bits 7-0;
+  - `d_ack` together with `d_avec`: the core uses vector 24 + level;
+  - `d_berr` instead of `d_ack`: spurious interrupt, vector 24.
+- MOVES uses the function code in SFC (read) or DFC (write) on `d_fc`,
+  whatever it holds; a value of 7 there is an ordinary access to the
+  adapter, told from an acknowledge by `d_we` and the address.
+- The reads of exception processing (the vector) are supervisor data
+  accesses (`d_fc` = 5); the stack frame writes too.
+
+## Interrupts (since S4b)
+
+- `ipl` is the requested level, 0 for none. It must be synchronous to
+  `clk` (the adapter synchronises the Amiga's pins), but its three bits
+  may change in different clocks: the core samples it every clock and
+  acts on a value only when two successive samples are equal.
+- A level above the mask in SR is taken at the next instruction
+  boundary. Level 7 is taken whatever the mask, once for each change of
+  `ipl` from a lower level to 7. (If `ipl` stays at 7 and a handler
+  lowers the mask, no second interrupt follows: `[open]`, see below.)
+- A trace exception due at the same boundary is processed first, then
+  the interrupt.
+- The level that is acknowledged, and that goes into the mask, is the
+  one sampled when the interrupt is taken. The request should stay until
+  the acknowledge cycle; if it has gone, the adapter can answer the
+  acknowledge with `d_berr` (spurious interrupt).
+- From a change on `ipl` to the start of interrupt processing it takes
+  3 clocks plus the rest of the instruction in progress. Interrupt
+  processing itself takes about 36 clocks with 2-clock memory (55 with
+  the second, "throwaway" frame when M = 1) up to the first instruction
+  of the handler.
+- In the stopped state (STOP) both ports are quiet. An interrupt that
+  is taken, or a reset, ends it. There is no "stopped" output.
 
 ## What the speed target assumes
 
@@ -123,9 +156,18 @@ access.
 
 ## Open points
 
-- `i_berr`, `d_berr`, `d_avec`, `ipl` and `halted` are in the port list
-  but the skeleton does not act on them yet (S4 interrupts, S5 bus
-  errors).
+- `ipl`, `d_avec` and `d_berr` on an interrupt acknowledge work since
+  S4b. `i_berr`, `d_berr` on any other access and `halted` are in the
+  port list but the core does not act on them yet: a `d_berr` ends the
+  access like a `d_ack`, with whatever is on `d_rdata` (plan row S4e).
+- `reset_out` lasts 124 clocks (1.46 microseconds at 85.13 MHz). The
+  real chip holds RESET for 512 of its clocks; the adapter can stretch
+  the pulse if the Amiga side needs longer. To be settled with the
+  adapter.
+- Level 7 held while the mask is lowered below 7: the manual's wording
+  can be read as a second level 7 interrupt in that case. The core does
+  not produce one (neither does Musashi). To be checked against the
+  manual text in S-final.
 - Timing budget inside the clock for `i_ack`, `d_ack` and `d_rdata`
   (how late in the clock they may arrive) will be fixed when the
   adapter is designed. In the skeleton `i_ack` and `d_ack` go through 2

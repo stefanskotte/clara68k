@@ -11,6 +11,11 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After S4b** (exceptions, privileged instructions, trace and interrupts
+added; details in section 12): 4,450 LUT4, 1,545 flip-flops, 8 block
+RAMs, 4 DSPs; worst path 11.12 ns on the worst of 4 seeds (the others
+10.83, 10.61, 10.21 ns); bench c estimate 4.06 clocks per instruction.
+
 **After S4a** (the 68000 user-mode instruction set built and passing its
 reference records; details in section 11): 4,387 LUT4, 1,494 flip-flops,
 8 block RAMs, 4 DSPs; worst path 11.17 ns on the worst of 4 seeds (the
@@ -236,8 +241,23 @@ are not stored in the ROM, they go into the early decode.
    the built-in step only. Microcode loads the extension word first and
    uses the "extension word register" codes.
 5. Actions that read the stream head (load extension word, load MOVEM
-   mask, scale index) happen in the operand clock, all others in the ALU
-   clock.
+   mask, scale index, step the MOVEM mask) happen in the operand clock,
+   all others in the ALU clock.
+6. (S4b) A dispatch address (`disp`) is formed in the operand clock, so
+   it sees the state before the word's own actions, including its own
+   extension word load.
+7. (S4b) An instruction with its own extension word and an effective
+   address loads the word in its first micro-word (EWLD). An indexed
+   address then overwrites the extension word register; the first flow
+   word after the address routine brings the instruction's word back
+   with EWRST before using it.
+8. (S4b) A word that stops the processor (STOP) or writes SR is never
+   the last word of its instruction: the next dispatch is decided a
+   clock ahead, with the old state.
+9. (S4b) VECK sets the vector and marks "exception processing": reads
+   after it are data-space reads whatever the opcode's addressing mode.
+   With 32 added to its number it also cancels the trace of the
+   instruction (it did not execute).
 
 ## 5. Clock costs
 
@@ -492,3 +512,158 @@ instruction.
 - The rules for microcode of section 4 are still only partly asserted by
   `ucode.py`.
 
+
+## 12. State after S4b
+
+S4b did two things: it shortened the dispatch path that S4a left as the
+limit, and then added exceptions, the privileged instructions, trace and
+interrupts on top.
+
+### The dispatch path, restructured first
+
+Before any exception logic was added, the end-of-instruction decision
+was moved a clock ahead (commit "dispatch and stall paths restructured"):
+
+- **Decided in the operand clock, used in the ALU clock.** `fin_q`
+  ("this word ends the instruction and nothing redirects") and `rdq`
+  ("this word redirects") are registered when the word goes to execute.
+  `dok` ("the next opcode and its early decode are ready") is a
+  flip-flop too. The dispatch condition is now an AND of flip-flops.
+- **Per-word constants registered with the word:** whether it is
+  dropped (`kill_r`), and how many stream words it consumes (`cons_r`),
+  both from the early decode for a first word.
+- **Queue valid bits relative to the read pointer** (`rv[3:0]`, with the
+  three possible next values prepared for a take of 0, 1 or 2 words), so
+  the stall test reads flip-flops instead of indexing by the pointer.
+  The pointer increment is written at gate level.
+- **The entry ROM is addressed by the registered opcode**, and the
+  MOVEM register number is registered (the mask is stepped a clock
+  earlier, in the operand clock).
+
+Result of that step alone: worst path 11.17 ns to 10.27 ns over the
+same 4 seeds (9.93, 10.27, 10.01, 9.83), at 4,270 LUT4.
+
+### What was added for S4b
+
+- **Exception entry in microcode**, three chains by frame kind: format
+  `$0` with the PC of the instruction (illegal, privilege, A-line,
+  F-line, format error), format `$0` with the next PC (TRAP), format
+  `$2` (CHK, TRAPV, TRAPcc, zero divide, trace). They share the tail
+  that pushes PC and SR, reads the vector at VBR + 4 x vector and
+  refills the stream. The SR image is taken, and S set and T cleared,
+  by one action (SETS) before the pushes.
+- **A first word that must not run** (illegal class, or privileged in
+  user state) is dropped and the flow continues at a fixed address
+  (`UA_EXC`); the vector, 4 or 8, is set by the same event. A forced
+  address is taken as it is, without the condition select (`frc`).
+- **Validity** is the row's validity class against the mode class, as
+  before, now exact (see the tests). **Privilege** is one generated
+  function of the whole operation word (`pre_privx`), registered with
+  the early decode.
+- **Interrupts:** `ipl` is sampled every clock; a value seen twice
+  running is the request. `irq_p` (request above the mask, or a level 7
+  edge) and the level are flip-flops. At the end of an instruction a
+  pending interrupt takes the flow to `UA_INT` instead of dispatching.
+  The flow does the acknowledge (a CPU-space byte read), takes the
+  vector from the answer (the byte, 24 + level with `d_avec`, 24 on
+  `d_berr`), pushes a format `$0` frame, and with M = 1 a second,
+  format `$1` frame on the interrupt stack.
+- **Trace:** `tp` ("a trace is due after this instruction") is set at
+  dispatch from T1, or from T0 for NOP and STOP, and by any redirect
+  while T0 was set when the instruction began (`t0q`). At the end of the
+  instruction `tp` takes the flow to `UA_TRACE`, before an interrupt.
+  An instruction that did not execute clears it. A group 2 trap leaves
+  it set, so the trace follows the trap's processing at once.
+- **STOP:** a `stopped` flip-flop blocks dispatch; the idle word keeps
+  ending, so a pending interrupt (or the trace of a STOP under T1) is
+  taken exactly as at any other boundary.
+- **Privileged instructions:** MOVE to and from SR, the immediate forms
+  to SR, MOVE USP, MOVEC (the control register is picked by the
+  extension word; SFC, DFC and CACR are flip-flops, the others register
+  file entries), MOVES (function code from SFC or DFC), RTE (formats
+  `$0`, `$1` in chains, `$2`; anything else is a format error), RESET
+  (a 124-clock pulse, the instruction waits for its end).
+- **The instruction's own extension word** has a second register (`iw`),
+  because an indexed address reuses the first (rule 7 in section 4).
+
+New or changed micro-word codes: special actions SETI, CLRM, STOP,
+FCALT, EWRST, VECK with the "not executed" flag; conditions GT, CRBAD,
+EW11, MC9UP, RF02, RF2, RF1, M, RSTBUSY; the control-register pick for
+register addresses; a third variant of the address routines ("address
+only, for a write"). The flow ROM holds 599 words of 1,024 (highest
+address 610); 896 of the 1,024 entry rows have microcode.
+
+### Measured clock costs (2-clock memory, from the directed test)
+
+| | clocks |
+|---|---|
+| TRAP #n, to the first instruction of the handler | 37 |
+| illegal, A-line, F-line, privilege violation | 34 |
+| format `$2` traps (CHK, TRAPV, TRAPcc, zero divide) | 43 to 49 |
+| interrupt, from the boundary to the handler | about 36; 55 with the throwaway frame |
+| RTE, format `$0` | 33 |
+| MOVE #,SR and the other SR writers | 10 |
+| MOVEC | 8 (to a control register), 11 (from one) |
+| MOVE USP | 5 |
+| CHK without a trap 11, TRAPV without a trap 8, NOP 5 | |
+| RESET | 134 |
+
+Exception entry is slow for what it does (four or five 3-clock flow
+words between the bus cycles). It is rare, so nothing was spent on it;
+if interrupt latency matters on the Amiga, the pushes can be overlapped
+later.
+
+### Size and clock
+
+| | after S4a | dispatch restructured | after S4b | limit |
+|---|---|---|---|---|
+| LUT4 (TRELLIS_COMB) | 4,387 | 4,270 | 4,450 | 5,700 |
+| flip-flops | 1,494 | 1,502 | 1,545 | |
+| worst path, worst of 4 seeds | 11.17 ns | 10.27 ns | 11.12 ns | 11.75 ns |
+| the other seeds | 10.79, 10.76, 10.42 | 10.01, 9.93, 9.83 | 10.83, 10.61, 10.21 | |
+
+The first measurement with all of S4b in was 4,550 LUT4 and 11.34 ns:
+the limit was the path from the entry ROM's output through the choice of
+the first micro-word to the B operand mux select. That select now comes
+from the early decode (a small generated table, registered with the
+opcode), like the register addresses already did: 4,450 LUT4 and
+11.12 ns.
+
+**The margin is 0.63 ns, less than the 1.48 ns the restructuring had
+bought.** Three different paths are now within 0.5 ns of each other:
+
+1. micro-word `disp` field, dispatch-address mux, the forced addresses
+   (exception, trace or interrupt, address routine), flow ROM address:
+   8 levels (11.12 ns);
+2. the queue's stall chain into the opcode register (10.83 ns);
+3. the early decode itself, opcode register to `pd`: 11 levels
+   (10.61 ns).
+
+What S4c should do before adding the full-format modes (which use the
+dispatch on the extension word, path 1): form the OR-term of the
+dispatch address when the word is loaded, not when it is used. For a
+flow word all its inputs (mode class, opcode fields, extension word) are
+stable then; for a first word it can come from the early decode, as the
+B select now does. The address is then "next OR a registered term", one
+level. Path 3 can be cut by registering the mode class and the row's
+table outputs separately and combining them in the dispatch clock only
+where the result is needed late.
+
+### Tests
+
+See `tests/README.md` (directed tests) and the log. In short: 13,242 of
+13,242 reference records of the S4b scope, 79,432 of 79,432 of a second
+seed, the operation-word classes exact against the opcode map, and two
+directed programs for what single-instruction records cannot show.
+
+### Left for the later steps
+
+- Bus error and address error (plan row S4e): nothing of them exists
+  yet. A `d_berr` on an ordinary access ends it like a `d_ack`; an odd
+  instruction address is used with bit 0 dropped.
+- The S4d instructions take the illegal-instruction trap for now; the
+  list is `NOT_YET` in `tb/opmap_check.py` (1,708 operation words).
+- RESET's pulse length and the level 7 corner are open points in
+  `docs/INTERFACE.md`.
+- CACR holds two bits (enable and freeze), CAAR 32; there is no cache in
+  the core, so they do nothing.

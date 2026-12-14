@@ -1,5 +1,77 @@
 # Log (newest first)
 
+## 14 December 2026: S4b, exceptions, privilege and interrupts
+
+**Goal:** second step of S4. First shorten the end-of-instruction and dispatch path that S4a left with 0.58 ns of margin and re-measure it; then implement the S4b row (exception entries and frames, RTE, the trapping instructions, privilege, the exact illegal-word decode, the SR and control-register instructions, STOP, RESET, trace, interrupts) in increments, each committed when the regression passes; extend the test runner and write directed tests for what the one-instruction records cannot show; end with size and timing on 4 seeds.
+
+**What was read**
+
+- This repository only: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md`, `docs/ARCH.md`, `docs/INTERFACE.md`, `docs/SPEC.md`, `tests/README.md`, `tests/FORMAT.md`, `docs/spec/exceptions.md` (sections 1 to 5 and the open points), the privileged instructions in `docs/spec/instr-3.md`, the exception, trace and privilege parts of `tools/testgen/m68k_model.py` (this project's own model), the head of `tests/ref/opmap.txt`, `tools/oracle/*`, `tools/bench/*`, `tb/*`, `syn/*`.
+- No manual pages were opened in this session: the behaviour came from `docs/SPEC.md`, `docs/spec/exceptions.md` and the reference records.
+- Musashi was used as a black box only: through `tests/ref/random-1.t68.gz`, through the second-seed file `build/random-7.t68` that S4a had generated, through the smoke test, and through one new runner, `tools/oracle/musashi_prog.c`, which runs the directed program. That runner uses Musashi's public API and, like the existing `musashi_run.c`, the "stopped" flag from its internal header. No Musashi source file was opened; the API names came from the two runners already in this repository.
+- WinUAE: not used. No web search. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in the session other than the rule in `CLAUDE.md`.
+
+**What was produced** (five commits)
+
+1. *Dispatch and stall paths restructured*, before any exception logic: the end-of-instruction decision is made a clock ahead and held in flip-flops, the queue's valid bits are kept relative to the read pointer, the entry ROM is addressed by the registered opcode. `syn/run.sh` now runs the four seeds in parallel; `syn/paths.py` prints the worst path of each.
+2. *Exceptions, privileged instructions, trace and interrupts* in `rtl/cr68020.v` and `tools/ucode/ucode.py`; `tb/tb_ref.cpp` extended (an accepted interrupt ends the record at the first instruction of the handler; the acknowledge cycle is answered and checked; the last exception vector is observed from the vector read and compared with the record's `E` line; the stopped state; the `X` flags); `tb/select.py` has the scope `s4b`, now the default of `make -C tb ref`.
+3. *Directed tests*: `make -C tb opmap` (`tb/opmap_check.py`, `tb_ref -c`), `make -C tb directed` (`tests/directed/exc.s` against Musashi through `tools/oracle/musashi_prog.c`, `tests/directed/exc2.s` against the hand-written `tests/directed/exc2.exp`); `tb/tb_core.cpp` got the test devices and optional wait states. Two decode errors found by the opcode map test were fixed in the same commit.
+4. A Python cache file had gone into commit 3 by mistake; it was removed from the repository and `__pycache__/` added to `.gitignore`.
+5. *The first word's B-mux select from the early decode*, a timing restructuring after the final measurement.
+
+Documents: `docs/PLAN.md` (S4b done, new row S4e), `docs/ARCH.md` (summary line, microcode rules 6 to 9, new section 12), `docs/INTERFACE.md` (interrupt acknowledge, a section on interrupts, open points), `tests/README.md` (directed tests).
+
+**Results**
+
+- `tests/ref/random-1`, S4b scope (the S4a scope plus the instructions of this row, traced records, records that end in an exception, interrupts; 68000 addressing modes): **13,242 of 13,242 records pass**, in all 350 instruction groups, with no wait states and with 0 to 3 random wait states on both ports. 253 are `K` records. The 8,909 S4a records pass as before.
+- Second seed (`build/random-7.t68`): **79,432 of 79,432** S4b-scope records pass, with and without wait states (1,336 `K` records).
+- Operation-word decode: all 65,536 words in supervisor and in user state (131,072 runs): **0 differences** from `tests/ref/opmap.txt`, apart from the 1,708 words of S4d instructions (CAS/CAS2, CHK2/CMP2, MULx.L/DIVx.L, PACK, UNPK, bit fields), which take the illegal trap for now and are listed in the test.
+- Directed program `exc.s`: the log (292 lines) is **equal to Musashi's**, with and without wait states. Directed program `exc2.s`: the log (44 lines) is **equal to the manual-derived expectation**; Musashi differs on all five of its cases (below).
+- Smoke test: D0 = $AEE0267A, 4.26 clocks per instruction, unchanged.
+- Size and clock (`syn/run.sh`, seeds 1 to 4): **4,450 LUT4** (limit 5,700), 1,545 flip-flops, 8 block RAMs, 4 DSPs. Worst path **11.12 ns** on seed 3 (limit 11.75); 10.83, 10.61 and 10.21 ns on the others. All four seeds close.
+- bench c estimate: **4.06 clocks per instruction**, unchanged (none of the instructions bench c uses changed its clock count).
+
+**Timing, in order**
+
+| state | LUT4 | seeds 1 to 4 (ns) |
+|---|---|---|
+| S4a as committed (re-measured) | 4,387 | 10.76, 10.42, 10.79, 11.17 |
+| end-of-instruction decision registered | 4,233 | 11.01, 10.42, 11.90, 11.30 |
+| plus gate-level queue pointer, entry ROM by registered opcode, MOVEM number registered | 4,156 | 10.18, 10.78, 11.46, 10.51 |
+| plus relative valid bits (commit 1) | 4,270 | 9.93, 10.27, 10.01, 9.83 |
+| all of S4b in | 4,550 | 10.87, 9.98, 11.34, 9.94 |
+| first word's B-mux select from the early decode (final) | 4,450 | 10.83, 10.61, 11.12, 10.21 |
+
+The first restructuring made one seed fail (11.90 ns): shortening one path exposed the next, the queue's stall chain. That was fixed by structure (two further steps), not by changing seeds. After S4b the margin is 0.63 ns, on three unrelated paths within 0.5 ns of each other; `docs/ARCH.md` section 12 names them and says what S4c should do first.
+
+**Where the core follows the manual and not Musashi** (`exc2.s`; the references are to `docs/spec/exceptions.md`)
+
+1. A TRAP in a traced instruction: trap processing, then trace processing at once (3.9 rule 5). Musashi produces no trace for the trap.
+2. Format error: the stacked PC is the address of the RTE (3.10). Musashi stacks the address after it.
+3. Trace and an interrupt at the same boundary: trace first, so the interrupt handler runs first (rule 8). Musashi processes the interrupt first.
+4. NOP is traced in change-of-flow mode. 5. STOP under T1 loads SR and takes the trace without stopping.
+
+Also: the Z, V and C flags after CHK and N, Z and V after a zero divide differ from Musashi; the manual leaves them undefined, the records mask them, and `exc.s` masks them too.
+
+**Things found on the way, worth knowing**
+
+1. **The exception vector read used the wrong function code** after an instruction with a PC-relative operand (program space instead of data space). No record checks function codes; it showed only because the runner recognises the vector read by its function code. There is now a "this is exception processing" flag.
+2. **MOVES with an indexed address** used the index extension word as its own (wrong register, wrong direction): the address routine overwrites the extension word register. The instruction's word is now kept in a second register and brought back (microcode rule 7). S4d's two-word instructions need the same.
+3. **CHK:** a negative register is tested before "above the bound"; the first version had the order the other way round and N wrong when both held.
+4. **Two decode errors that no record had shown**, found by the opcode map test: rows without microcode still fetched a memory operand and then entered the exception flow without a vector (MOVE to an illegal destination mode, MOVEA.B); and byte-size ADDQ/SUBQ to an address register executed.
+5. **Nine records of `random-1` were left out of the scope:** a traced JMP or JSR whose scaled index gives an odd target. The reference stacks the odd address in the trace frame; a real 68020 takes an address error, and `tests/FORMAT.md` says records never jump to an odd address. The generator's filter misses them because the trace ends the record. Worth fixing in `gen.py` when address errors are done.
+6. A patch script of this session failed half-way once (a quoting error), which left the selector without the new scope while the regression still printed "passed": the scope fell back to the S4a set. It was noticed from the record count. The record count is worth reading every time.
+
+**Risks and open points**
+
+- **Clock margin 0.63 ns**, with three paths close together. S4c adds dispatch on the full-format extension word to one of them; restructure first (ARCH section 12).
+- **Bus error and address error are not done** and were not in the S4b row; they had no plan row at all. Row S4e was added. Until then a `d_berr` on an ordinary access ends it like a `d_ack`, `i_berr` is ignored, and an odd instruction address is used with bit 0 dropped.
+- Exception entry is slow: 34 to 37 clocks for a simple trap, about 36 for an interrupt, 33 for RTE. Correct, but worth overlapping the pushes if interrupt latency matters in the Amiga.
+- `ipl` must be synchronous to the clock (the adapter's job). RESET's pulse is 124 clocks, not the real chip's 512. Level 7 held while the mask is lowered gives no second interrupt. All three are written down in `docs/INTERFACE.md` as open points.
+- The opcode map test runs every word with zero extension words only. Illegal extension words (MOVEC register codes) are covered by the records; the full-format ones belong to S4c.
+- T1 and T0 both set behaves as T1 alone (the spec's suggestion for the reserved combination). The records of `random-1` do not contain it, and no directed case tests it.
+- The LUT4 count is as noisy as S4a said: the same logic measured 4,550 and 4,450 around one small change.
+
 ## 14 December 2026: S4a, the base integer instruction set
 
 **Goal:** first step of S4. Build a Verilator runner for the S2 reference records and make it the regression; implement everything a 68000 has in user mode, with all 68000 addressing modes; end with the S4a records equal to the reference and with size and timing re-measured on 4 seeds.
