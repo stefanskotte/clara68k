@@ -34,8 +34,8 @@ and the Amiga bus.
 | `d_req` | out | 1 | data access request |
 | `d_we` | out | 1 | 1: write |
 | `d_addr` | out | 32 | byte address of the access (any alignment) |
-| `d_size` | out | 2 | 0: byte, 1: word, 2: long word |
-| `d_wdata` | out | 32 | write data, right-justified (a byte in bits 7-0, a word in 15-0) |
+| `d_size` | out | 2 | 0: byte, 1: word, 2: long word, 3: three bytes (bit-field instructions only, since S4d) |
+| `d_wdata` | out | 32 | write data, right-justified (a byte in bits 7-0, a word in 15-0, three bytes in 23-0) |
 | `d_rdata` | in | 32 | read data, right-justified; the upper bits are ignored |
 | `d_fc` | out | 3 | function code of the access: 1 user data, 2 user program, 5 supervisor data, 6 supervisor program, 7 CPU space |
 | `d_rmw` | out | 1 | the read that is starting, and the write that follows it, form one read-modify-write (TAS, CAS, CAS2) |
@@ -110,6 +110,25 @@ words.
   same address; `d_rmw` stays high from the start of the read to the end
   of the write. The adapter must not let another master in between
   (on the Amiga bus this is the 68000-style TAS cycle).
+- Since S4d (CAS, CAS2) the locked sequence has three more shapes:
+  - CAS whose compare fails: the read with `d_rmw` = 1 and **no write**;
+    `d_rmw` falls a few clocks after the read, when the instruction
+    ends.
+  - CAS2: two reads with `d_rmw` = 1 (two addresses), then either no
+    write or two writes, first to the first address. `d_rmw` stays high
+    from the start of the first read to the end of the last write,
+    also between the accesses, when `d_req` is low.
+  So the adapter must treat `d_rmw` as a level ("the bus stays locked"),
+  not count on one read and one write.
+- A **three-byte access** (`d_size` = 3) is made by the bit-field
+  instructions only, when a field lies in three bytes: the bytes at
+  `d_addr`, `d_addr` + 1 and `d_addr` + 2, right-justified in bits 23-0
+  of the data buses (bits 31-24 of `d_rdata` are ignored). The 68020
+  has the same transfer size on its SIZ pins. A bit-field instruction
+  reads and writes only the bytes that hold a part of the field: one
+  access of 1 to 4 bytes at any address, and one more single byte for a
+  field that reaches into a fifth. Its write-back is not a locked
+  sequence (`d_rmw` = 0), as on the 68020.
 - Interrupt acknowledge is a byte read with `d_fc` = 7 at address
   `$FFFFFFF1` + 2 x level (the CPU-space address the manual defines: the
   level in bits 3-1, all other bits 1). The adapter answers in one of
@@ -131,8 +150,8 @@ words.
   ordinary supervisor data space; only the operand uses SFC or DFC.
 - The pointer is a long word at any address, aligned or not: like every
   other access it is one request, and the adapter splits it if it must.
-- `d_rmw` is raised for the operand read of TAS only, not for the
-  pointer read that a memory indirect TAS makes before it.
+- `d_rmw` is raised for the operand read of TAS, CAS and CAS2 only, not
+  for the pointer read that a memory indirect mode makes before it.
 
 ## Interrupts (since S4b)
 

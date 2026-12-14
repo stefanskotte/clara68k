@@ -11,6 +11,15 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After S4d** (the rest of the instruction set: long multiply and divide,
+PACK/UNPK, CHK2/CMP2, CAS/CAS2 and the bit fields; three registering
+changes first; details in section 14): 4,680 LUT4 (3,686 LUT4 cells when
+synthesized without wide LUTs), 1,601 flip-flops, 8 block RAMs, 4 DSPs;
+worst path 10.64 ns on the worst of 4 seeds (the others 10.42, 10.36,
+10.35 ns). **Bench c runs on the core: 4.058 clocks per instruction,
+measured** (the estimate was 4.06). The flow ROM holds 933 of its 1,024
+words.
+
 **After S4c** (the full-format addressing modes added, the dispatch
 address path restructured first; details in section 13): 4,809 LUT4,
 1,564 flip-flops, 8 block RAMs, 4 DSPs; worst path 10.87 ns on the worst
@@ -279,6 +288,32 @@ are not stored in the ROM, they go into the early decode.
 11. (S4c) The immediate source "8-bit displacement of the stream head"
    reads as zero when the head is a full-format extension word. It is
    for index extension words only.
+12. (S4d) A flow word is loaded in the clock after the ALU clock of the
+   word before it. Everything that is prepared at load (register
+   addresses, the dispatch term, the shift controls) therefore sees what
+   the word before wrote: the extension word, the bit-field latches,
+   the flags.
+13. (S4d) The Scc value (immediate source CC) is all ones in the operand
+   clock and is inverted in the ALU clock when the condition is false.
+   It can only be used as a B operand that is passed, or-ed or and-ed.
+14. (S4d) In the rows of MULx.L and DIVx.L the action MULS multiplies
+   signed only if bit 11 of the latched extension word is set, and the
+   dispatch OPX gives twice bits 11-10 of that word (four pairs). In
+   every other row OPX gives opcode bits 10-8.
+15. (S4d) In the bit-field rows the action SHIFT takes its type,
+   direction and count from `k` (section 14), and `sz` = ISZ is the
+   size of the field's memory access (1, 2, 3 or 4 bytes), valid from
+   the second word after the one that latched the width.
+16. (S4d) A word whose B operand is a MISC source and whose A code is
+   SPC gets the shift result as A operand (it waits for the shifter).
+   A MISC source with bit 5 of `k` set also loads the bit-field offset
+   latch (`k` even) or width latch (`k` odd) from the word's result.
+17. (S4d) The special source MISC with `k` = 0, 1, 2 and the BFFFO
+   count (`k` = 7) are functions of the **last result**: the word
+   before must have produced the value, whether it wrote it or not.
+18. (S4d) `d_rmw` rises with a read started as RMWRD and falls by
+   itself: after the last write of the instruction, or at its end when
+   it writes nothing. Microcode has nothing to do for it.
 
 ## 5. Clock costs
 
@@ -878,3 +913,164 @@ still take the illegal-instruction trap.
 - A traced jump through a memory indirect or indexed address to an odd
   target is left out of the scope (63 records of the two reference
   files), as in S4b: it needs the address error of S4e.
+
+## 14. State after S4d
+
+The whole instruction set of the requirements is in the microcode:
+every operation word now gets the class the reference gives it
+(`make -C tb opmap`: 131,072 runs, 0 differences, no exceptions listed).
+
+### Three registering changes, made first
+
+Section 13 asked for the shift controls to be registered before S4d put
+more logic in front of the multiplier. Done, together with two other
+changes on paths that were at or near the top:
+
+1. **Shift controls** (count, type, direction, "count from the B
+   operand") are worked out when the micro-word is loaded and registered
+   with it (`shctl`). The path into the multiplier's input registers now
+   starts at flip-flops.
+2. **The first word's immediate or special source** comes from the early
+   decode (`pd`), not from the entry ROM, like its register codes.
+3. **The Scc value** was the longest path once the others were cut:
+   result register, zero detect, condition, B operand mux, 32 flip-flops
+   (11.77 ns on one seed). The operand is now a constant of all ones,
+   and the ALU clock inverts it when the condition, registered in the
+   operand clock, is false.
+
+| state | LUT4 | without wide LUTs | seeds 1 to 4 (ns) |
+|---|---|---|---|
+| S4c as committed | 4,809 | 3,444 | 10.76, 10.07, 10.29, 10.87 |
+| changes 1 and 2 | 4,445 | | 11.77, 10.33, 10.99, 11.58 |
+| change 3 as well | 4,120 | 3,412 | 9.79, 10.36, 10.08, 10.31 |
+
+### What was added
+
+| instructions | how | flow words |
+|---|---|---|
+| MULU.L, MULS.L | The row latches the extension word and dispatches on the mode class (register, memory, indexed memory, immediate). One multiply word for both signs (rule 14), then one word for a 32-bit result (flags: MUL, with V for a product that does not fit, signed or unsigned) or two for a 64-bit one: high half first, then the low half with the new flag rule ZS, "Z stays set only if this half is zero too". | 14 |
+| DIVU.L, DIVS.L | The divisor goes to T0; one dispatch on signed, 64-bit and "divisor is zero" (8 ways). Unsigned: the existing 64 by 32 divider, after "high half < divisor" (else overflow). Signed: magnitudes in T2:T1 and T0 (a 64-bit negate over two words with the hidden carry), the same divider, then the range check of the quotient and the signs; the remainder's sign comes from the dividend, which is still in its register. Dr is written before Dq. | 48 |
+| PACK, UNPK | Three rearrangements of the last result as a special source (MISC: packed byte, unpacked word, low byte). Register forms 2 and 3 words; memory forms 9 and 8, byte by byte with -(An). | 22 |
+| CHK2, CMP2 | Both bounds are read (they arrive sign-extended), the register is sign-extended from the operand size (a data register) or taken whole (an address register), and everything is compared as 32 bits: out of bounds when (Rn - lower) > (upper - lower), unsigned. This serves signed and unsigned bounds alike. | 27 |
+| CAS, CAS2 | One flow for the three sizes. "Dc := operand" is written before the outcome is used: it changes nothing when the compare holds. CAS2 keeps the first extension word in `iw` and brings it back with EWRST; when both compares hold it writes (Rn1) and then (Rn2); when the first fails it writes Dc2 and then Dc1, and skips Dc1 if they are the same register (condition DCSAME), which gives "operand 2 wins" as the reference has it. | 19 |
+| bit fields | see below | 36 |
+
+(Flow words with the copies that the dispatch tables hold; 27 more table
+slots hold copies of the "illegal", "done" and "zero divide" words. The
+flow ROM went from 740 to 933 words.)
+
+New in the core for these: the register codes "Du" and "bit-field
+offset / width register" (through KREG), the special source MISC, the
+flag rule ZS, the conditions EW10, EW15, DCSAME and BF5 (MMLAST was the
+same test as MMEMPTY and gave its code up), the dispatch OPX, the
+validity classes MALTI and CALTDN, and the `d_rmw` rule (18).
+
+### Bit fields
+
+Two 5-bit latches hold the offset (its low five bits) and the width
+(0 for 32). A word "T0 := register + MISC" loads each: the register is
+the one the extension word names, or the zero register when the word
+holds the number itself, and the MISC source is that number or zero.
+From the latches the core derives, without microcode: the number of
+bytes that hold the field (1 to 5), the size of the memory access (the
+instruction size while a bit-field instruction runs), the field mask,
+and the shift counts.
+
+The field is brought to the top of a long word, "L":
+
+- a data register is rotated left by the offset;
+- memory: MAR := address + (offset >> 3, arithmetic); **one access of
+  1, 2, 3 or 4 bytes** reads the bytes that hold the field, shifted
+  left by 32 - 8 x bytes + (offset mod 8). If the field reaches into a
+  fifth byte, that byte is read on its own (address + 4) and its top
+  bits are or-ed in. Only bytes that hold a part of the field are read
+  or written, as the manual says of these instructions; a 3-byte access
+  is `d_size` = 3 (`docs/INTERFACE.md`).
+
+T1 := L AND mask sets N and Z (flag rule LOGIC on a left-justified
+field is exactly the bit-field rule) and is the start of every tail
+(dispatch OPX on opcode bits 10-8):
+
+| | tail |
+|---|---|
+| BFTST | none |
+| BFEXTU, BFEXTS | shift T1 right by 32 - width, logical or arithmetic, into Dn |
+| BFFFO | Dn := T0 + count, where the count (zeros in front of the first one of the last result, or the width when it is zero) is registered from the result register every clock; for a data register T0 is first reduced to five bits |
+| BFCHG, BFCLR, BFSET, BFINS | T1 := the bits that change (the mask; the field; the field's complement within the mask; the field exclusive-or the new value, which was shifted left by 32 - width and gave the flags). Then T1 is rotated right by the offset and exclusive-or-ed into the register; or shifted right by the read alignment and exclusive-or-ed onto the bytes read, which are written back with the same size. With five bytes the first four are kept in T2, and the fifth byte gets T1 shifted left by 8 - (offset mod 8). |
+
+All shifts use the multiplier-shifter; a shift word in these rows takes
+type, direction and count selector from `k` (count: the offset, 32 -
+width, the memory alignment, 3, or 8 - bit offset).
+
+### Measured clock costs (2-clock memory)
+
+| instruction | clocks |
+|---|---|
+| MULS.L Dn,Dn; MULS.L #imm,Dn | 10 |
+| MULU.L Dn,Dh:Dl (64-bit) | 13 |
+| MULS.L (An),Dn | 14 |
+| DIVU.L Dn,Dq; DIVU.L Dn,Dr:Dq | 51; 54 |
+| DIVS.L Dn,Dq; DIVS.L (An),Dr:Dq | 87; 91 |
+| PACK Dn,Dn; UNPK Dn,Dn | 8; 12 |
+| PACK -(An),-(An); UNPK -(An),-(An) | 33; 29 |
+| CMP2.L (An),Dn; CHK2.W d16(An),Dn; CMP2.B (An),An | 41; 37; 40 |
+| CAS (An) or d16(An), either outcome | 21 |
+| CAS2, first compare fails | 28 |
+| BFTST Dn; BFEXTU Dn; BFEXTS Dn (offset and width in registers) | 19; 24; 24 |
+| BFFFO Dn; BFCHG Dn; BFINS Dn | 28; 27; 35 |
+| BFTST (An); BFEXTU d16(An); BFFFO d16(An) | 31; 36; 34 |
+| BFSET d16(An); BFINS d16(An) | 39; 47 |
+| five bytes: BFEXTS (An); BFCLR d16(An); BFINS d16(An) | 51; 66; 74 |
+
+These are correct, not fast. The signed divide spends about 50 clocks in
+sign handling around the 32-clock divider, and a bit-field instruction
+is six to twelve micro-words of 3 clocks plus two or three waits for the
+shifter. None of them occurs in bench c apart from MULx.L. If Amiga
+software turns out to lean on bit fields, the first things to shorten
+are the two latch words (static offset and width could be latched when
+the extension word is) and the separate flag word.
+
+### Size and clock
+
+`syn/run.sh` now prints two size figures: the normal one (the
+requirement: TRELLIS_COMB after place and route) and the LUT4 cell count
+of a second synthesis with `-nowidelut`, which S4c suggested because it
+does not jump with the mapper's choice of wide functions.
+
+| state | LUT4 | without wide LUTs | seeds 1 to 4 (ns) |
+|---|---|---|---|
+| after the registering changes | 4,120 | 3,412 | 9.79, 10.36, 10.08, 10.31 |
+| MULx.L | 4,238 | 3,474 | 9.94, 10.15, 10.04, 10.75 |
+| DIVx.L, PACK/UNPK, CHK2/CMP2, CAS/CAS2 | 4,477 | 3,496 | 10.44, 10.19, 10.61, 10.52 |
+| bit fields (final) | 4,680 | 3,686 | 10.35, 10.64, 10.36, 10.42 |
+
+Final: 4,680 LUT4 (limit 5,700), 1,601 flip-flops, 8 block RAMs, 4
+DSPs; worst path 10.64 ns (limit 11.75). The four seeds have four
+different worst paths (the adder carry into V twice, the prefetch valid
+bits, the early decode); none is in the logic S4d added. S4d as a whole
+cost 274 LUT4 cells in the steady figure (3,412 to 3,686), of which the
+bit fields are 190.
+
+### Bench c, measured
+
+`build/tb/tb_core build/bench/bench_c.bin 1` (2-clock hits on both
+ports, second pass timed): D0 = $61FEF797, the oracle's value; the
+instruction addresses of the timed pass equal Musashi's trace for all
+7,381 instructions. **29,958 clocks for 7,383 instructions (the 7,381 of
+`run()` and two of the start-up stub): 4.058 clocks per instruction.**
+The estimate of `tools/bench/estimate.py` was 4.06 (29,946 clocks for
+the 7,381).
+
+### Left for the later steps
+
+- S4e: bus error and address error. 63 reference records (33 JMP and 30
+  JSR, traced, with an odd indexed or indirect target) wait for it.
+- The flow ROM has 91 free words. S4e needs some; if it needs more, the
+  two 16-word mode tables of MULx.L and DIVx.L can become 4-word tables
+  with one more micro-word for the immediate form, and the CHK2/CMP2
+  chain can use the instruction size instead of three copies (about 35
+  words together).
+- All 32 special actions, all 32 conditions, all 8 dispatches, all 16
+  flag rules and all 16 special sources are in use. A new one has to
+  share a code the way SHIFT, MULS and OPX now do (by row), or the
+  micro-word has to grow (it is 72 bits: two block RAMs of 36).

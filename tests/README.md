@@ -29,6 +29,8 @@ make -C tools ref                    # rebuilds tests/ref/random-1.t68.gz
 make -C tools ref SEED=3 N=50000     # another reference file
 make -C tools ref SEED=2 N=8000 GENARGS="--modes ixf,ixpre,ixpost,ixind,pcixf,pcixpre,pcixpost,pcixind"
                                      # tests/ref/random-2.t68.gz: full-format addressing modes only
+make -C tools ref SEED=3 N=6000 GENARGS="--extra --only cas,bf,chk2,cmp2,muls.l_64,mulu.l_64,divs.l,divu.l"
+                                     # tests/ref/random-3.t68.gz: the S4d instructions, with corner cases
 make -C tools soak SEED=9 N=200000   # compare only, writes nothing in tests/
 make -C tools opmap                  # rebuilds the two opmap files
 ```
@@ -83,9 +85,50 @@ are not generated; see the WinUAE plan for those.
 `make -C tb ref` runs every `tests/ref/random-*.t68.gz` through
 `tb/select.py`. The scopes are nested: `s4a` (68000 user-mode
 instructions, 68000 modes), `s4b` (plus exceptions, privilege, trace,
-interrupts), `s4c` (the same instructions with every addressing mode;
-the default since S4c). What is still left out is the S4d instruction
-list in `tb/select.py`.
+interrupts), `s4c` (the same instructions with every addressing mode),
+`s4d` (every instruction; the default since S4d). `s4d` is the whole
+reference apart from 63 records that need the address error of S4e: a
+traced JMP or JSR whose indexed or indirect target is odd (33 JMP, 30
+JSR; 23 in `random-1`, 40 in `random-2`). `SCOPE=all` runs those too,
+and they are the only ones that differ.
+
+## The S4d instructions and `random-3`
+
+`random-1` and `random-2` hold 1,905 long multiplies and divides, 2,094
+bit-field records, 549 CAS and CAS2, 524 CHK2 and CMP2 and 290 PACK and
+UNPK. The generator plants equal operands for CAS and CAS2 and mixes
+exact, overflowing and zero divisors, so the outcomes are covered, but
+three things were thin or missing:
+
+- CAS2 never had the same compare register twice, nor a compare
+  register that is also the second address;
+- a bit field of five bytes needs a width above 24, about one memory
+  record in ten;
+- 64-bit multiplies and divides were about 930 records.
+
+`random-3` (5,892 records, S4d instructions only) was generated for
+that with the generator's new option `--extra`, which adds the two CAS2
+cases (a quarter and a seventh of the CAS2 records) and picks a width of
+0, 1 or 25 to 31 for half of the bit fields. Without `--extra` the
+generator's output is what it was, byte for byte. `--only` now takes
+several prefixes. The file holds 2,551 bit-field records, 854 CAS and
+CAS2, 544 CHK2 and CMP2 and 1,943 long multiplies and divides.
+
+The model's emulation of one Musashi deviation (`cas2-word-extends-dc`)
+was put in Musashi's order for the case of one compare register used
+twice; before that, two such records came out as unexplained. The
+model's own result did not change.
+
+For the S4d instructions the runner also checks:
+
+- CAS and CAS2: `d_rmw` is high on the operand read (both reads of
+  CAS2) and on the write or writes that follow, low on a pointer read
+  before and on everything after, and low again when the instruction
+  has ended;
+- bit fields: the instruction reads, and writes if it changes the
+  field, exactly the bytes that hold a part of the field: one access of
+  1 to 4 bytes and, for five bytes, one more of a single byte at the
+  address + 4; nothing at all for a field in a data register.
 
 The full-format extension word has 132 defined combinations of PC or An
 base, base suppress, index suppress, base displacement size (none, word,
@@ -104,7 +147,7 @@ write and no read in program space unless the first operand's mode is
 PC-relative; for a PC-relative operand without an exception, every read
 is a program-space read except the pointer of MOVE's memory indirect
 destination; the supervisor bit of the function code; and `d_rmw` on
-the byte read of TAS and nowhere else. MOVES records are exempt (their
+the byte read of TAS and nowhere else (CAS and CAS2: see below). MOVES records are exempt (their
 function code is whatever SFC or DFC holds).
 
 Reserved full-format encodings are in no record (the oracle's behaviour
