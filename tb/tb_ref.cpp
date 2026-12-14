@@ -201,7 +201,7 @@ int main(int argc, char **argv) {
                 printf("%4d ua=%03x ph=%d av=%d ex=%d first=%d uw=%018llx ird=%04x%c spc=%08x q=%x mar=%08x din=%08x%c dreq=%d we=%d opa=%08x opb=%08x sr=%04x\n",
                        cyc, (unsigned)R(ua_r), (int)R(ph), (int)R(av), (int)R(ex), (int)R(first),
                        (unsigned long long)(R(uw)[0] | ((unsigned long long)R(uw)[1] << 32)),
-                       (unsigned)R(ird), R(ird_v) ? ' ' : '?', (unsigned)R(spc) << 1, (unsigned)R(qv), (unsigned)R(mar),
+                       (unsigned)R(ird), R(ird_v) ? ' ' : '?', (unsigned)R(spc) << 1, (unsigned)R(rv), (unsigned)R(mar),
                        (unsigned)R(din), R(din_v) ? ' ' : '?', (int)top->d_req, (int)top->d_we,
                        (unsigned)R(opa), (unsigned)R(opb), (unsigned)R(sr_now));
             top->clk = 1; top->eval();
