@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pick the reference records that belong to an implementation step.
 
-Usage: select.py SCOPE in.t68[.gz] > out.t68        (SCOPE: s4a | all)
+Usage: select.py SCOPE in.t68[.gz] > out.t68        (SCOPE: s4a | s4b | all)
        select.py SCOPE in.t68[.gz] --count          (records per instruction)
 
 Scope s4a (docs/PLAN.md): the instructions a 68000 has in user mode, with
@@ -16,6 +16,10 @@ exception.  Everything else belongs to S4b, S4c or S4d:
   S4c  the full-format extension words (labels ixf, ixpre, ixpost, ixind
        and their pc forms);
   S4d  bit fields, CAS, CAS2, CHK2, CMP2, PACK, UNPK, MULx.L, DIVx.L.
+
+Scope s4b is s4a without the two restrictions (trace bits clear, no
+exception) plus the instructions of the S4b line above, still with the
+68000 addressing modes only.  It contains every s4a record.
 
 A few 68010/68020 additions that are plain variations of a 68000
 instruction are counted in s4a because they cost nothing extra: RTD,
@@ -33,6 +37,10 @@ S4A = set("""ori andi subi addi eori cmpi ori_to_ccr andi_to_ccr eori_to_ccr
  moveq or and abcd sbcd add sub adda suba addx subx cmp cmpa eor cmpm exg_dd exg_aa exg_da
  asl asr lsl lsr rol ror roxl roxr bra bsr""".split())
 S4A |= {"s" + c for c in CC} | {"db" + c for c in CC} | {"b" + c for c in CC[2:]}
+# S4b adds the exceptions, the privileged instructions, trace and interrupts
+S4B = set("""andi_to_sr ori_to_sr eori_to_sr move_from_sr move_to_sr move_from_usp move_to_usp
+ movec_from movec_to moves reset rte stop trap trapv chk bkpt illegal line_a line_f""".split())
+S4B |= {"trap" + c for c in CC}
 MODES_68000 = {"dn", "an", "ind", "post", "pre", "d16", "ix8", "absw", "absl", "pcd16", "pcix8", "imm"}
 
 
@@ -50,6 +58,21 @@ def base_name(name):
         return "long-muldiv", mn, []
     b = b.split(".")[0]
     return b, mn, modes.split(",") if modes else []
+
+
+def in_s4b(rec):
+    b, mn, modes = base_name(rec["name"])
+    if not ((b in S4A or b in S4B) and all(m in MODES_68000 for m in modes)):
+        return False
+    # A traced jump whose target is odd (a scaled index can make one) is an
+    # address error on the real processor; the reference stacks the odd
+    # address in the trace frame instead.  tests/FORMAT.md says records
+    # never jump to an odd address, so these few are left out.
+    if rec["E"] == "9":
+        for d in rec.get("W", []):
+            if len(d) >= 16 and d[12:16] == "2024" and int(d[4:12], 16) & 1:
+                return False
+    return True
 
 
 def in_s4a(rec):
@@ -73,6 +96,8 @@ def records(path):
             rec = {"name": line[2:].strip()}
         elif k in "RE":
             rec[k] = line[2:].strip()
+        elif k == "W":
+            rec.setdefault("W", []).append(line.split()[2])
         elif k == ".":
             yield rec, lines
             lines = []
@@ -84,7 +109,7 @@ def main():
     tally = {}
     n = 0
     for rec, lines in records(path):
-        if scope == "all" or in_s4a(rec):
+        if scope == "all" or (scope == "s4b" and in_s4b(rec)) or (scope == "s4a" and in_s4a(rec)):
             n += 1
             if count:
                 b = base_name(rec["name"])[0]

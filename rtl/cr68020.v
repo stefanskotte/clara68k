@@ -71,6 +71,7 @@ module cr68020 (
     reg  [9:0]  xbase;        // return address for EA routines
     reg  [9:0]  ua_r;         // flow address last presented
     reg  [15:0] ew;           // latched extension word
+    reg  [15:0] iw;           // the instruction's own extension word, kept while ew serves an indexed address
 
     wire [3:0] u_ra   = uw[F_RA +: 4];
     wire [3:0] u_rb   = uw[F_RB +: 4];
@@ -208,8 +209,12 @@ module cr68020 (
                    a7map({2'b01, irx[11:9]}),                // RX_A
                    {2'b00, irx[11:9]} };                     // RX_D
     endfunction
+    // MOVEC: the register a control register code names (USP, VBR, CAAR, MSP,
+    // ISP).  SFC, DFC and CACR are flip-flops; for them a write goes to T3.
+    wire [4:0] creg = ~ew[11] ? 5'd23 : (ew[2:0] == 3'd0) ? 5'd28 : (ew[2:0] == 3'd1) ? 5'd18
+                    : (ew[2:0] == 3'd2) ? 5'd19 : (ew[2:0] == 3'd3) ? 5'd17 : 5'd16;
     function [4:0] rfpick(input [79:0] c, input [3:0] code, input [5:0] kk);
-        rfpick = (code == RA_KREG) ? kk[4:0] : c[code * 5 +: 5];
+        rfpick = (code == RA_KREG) ? (kk[5] ? creg : kk[4:0]) : c[code * 5 +: 5];
     endfunction
     reg  [4:0]  ra_i, rb_i, wa_i;
     wire [31:0] rfa_q = {rfa_h[ra_i], rfa_m[ra_i], rfa_l[ra_i]};
@@ -242,6 +247,7 @@ module cr68020 (
             IMM_Q16Z:  immval = {16'd0, w0};
             IMM_CC:    immval = {32{cc_true}};
             IMM_C80:   immval = 32'h00000080;
+            IMM_C2000: immval = 32'h00002000;
             default:   immval = 32'd0;
         endcase
     endfunction
@@ -256,6 +262,8 @@ module cr68020 (
     endfunction
 
     reg  [7:0]  vec;          // exception vector number
+    reg  [7:0]  rst_cnt;      // clocks left of the RESET instruction's pulse
+    reg  [2:0]  ilv;          // level of the interrupt being taken
     reg  [31:0] din;          // data port read register
     reg  [31:0] mar;          // data port address register
     reg  [31:0] xs;           // scaled index
@@ -277,8 +285,9 @@ module cr68020 (
             XBUS_VECA:   xstat = {22'd0, vec, 2'b00};
             XBUS_FMTVEC: xstat = {16'd0, kk[3:0], 2'b00, vec, 2'b00};
             XBUS_BCD:    xstat = {24'd0, bcd_res};
-            XBUS_CTL:    xstat = (kk[1:0] == 2'd0) ? {29'd0, sfc} : (kk[1:0] == 2'd1) ? {29'd0, dfc}
+            XBUS_CTL:    xstat = (ew[1:0] == 2'd0) ? {29'd0, sfc} : (ew[1:0] == 2'd1) ? {29'd0, dfc}
                                  : {30'd0, cacr};
+            XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
             XBUS_RPC:    xstat = {rpc, 1'b0};
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
             default:     xstat = {16'd0, mm_mask};
@@ -391,7 +400,7 @@ module cr68020 (
     wire use_immt = pd[40];
     wire use_mmld = pd[41];
     wire use_anq  = pd[42];
-    wire d_priv  = pd[30] & ~sr_s;
+    wire d_priv  = pd[30] & ~sr_s & d_valid;      // an illegal word is illegal first
     wire d_alt   = pd[31];
     // w1_exc_r and w1_alt_r are cleared whenever a word that is not a first
     // word is loaded, so they need no qualification by 'first'.
@@ -479,11 +488,20 @@ module cr68020 (
     // ------------------------------------------------------------------
     // sequencing
     // ------------------------------------------------------------------
-    reg  [2:0] ipl_r;
-    wire       irq_pend = (ipl_r > sr_i) | (ipl_r == 3'd7);
+    // Trace and interrupts are looked at where an instruction ends, in place
+    // of the dispatch of the next opcode (trace first).  All of it comes from
+    // flip-flops:
+    //   tp     a trace exception is due after the instruction in execute
+    //   t0q    T0 was set when it began (a redirect then makes it traced)
+    //   irq_p  an interrupt is pending, at level ilv_p
+    //   stopped  after STOP: nothing is dispatched until an exception
+    reg        tp, t0q, irq_p, nmi_p, stopped;
+    reg        exf;          // exception processing: its reads are data space whatever the opcode's mode
+    reg  [2:0] ipl_r, ipl_s, ilv_p;
+    reg        avec_r, iberr_r;
     wire       w_last = u_last & ~w1_alt;
     wire       end_i  = act & fin_q;                 // the instruction ends in this clock
-    wire       irq_take = 1'b0 & end_i & irq_pend;   // interrupts are S4b
+    wire       evt_take = end_i & (tp | irq_p);
 
     // mode class of an EA field
     function [3:0] mclass(input [5:0] ea);
@@ -502,13 +520,14 @@ module cr68020 (
     //   [39] the effective address is worked out by the microcoded routine
     //   after the first word, [40] built-in first word "T0 := immediate",
     //   [41] built-in first word "load the MOVEM mask", [42] ADDQ/SUBQ to An,
-    //   [44:43] stream words the first word takes
-    function [44:0] pdec(input [15:0] w);
+    //   [44:43] stream words the first word takes, [45] NOP or STOP: counts
+    //   as a change of flow for tracing with T0
+    function [45:0] pdec(input [15:0] w);
         reg [4:0] pre;
         reg [3:0] m, asrc, fsrc, fra, frb, fwa;
         reg [9:0] row;
         reg       has, ad, simple, index, auto, adsub, immf, sub, alt, bimm, bw, bl, s0, s1, nw0, nw1, nbus;
-        reg       memm, earm, immt, mmld, anq;
+        reg       memm, earm, immt, mmld, anq, tcc;
         reg [1:0] cn;
         begin
             row = w[15:6];
@@ -520,7 +539,9 @@ module cr68020 (
             earm = pre_ear(row) & memm;
             immt = (pre_pfx(row) == PFX_IMMT) & memm;
             mmld = (pre_pfx(row) == PFX_MMLD) & memm;
-            has = (pre[4:2] != EAK_NONE) & ~pre_ear(row);
+            // TRAPcc sits in the Scc rows as "modes" 111/010 to 111/100
+            tcc = (w[15:12] == 4'h5) & (w[7:6] == 2'd3) & (m >= 4'd9) & (m <= 4'd11);
+            has = (pre[4:2] != EAK_NONE) & ~pre_ear(row) & ~tcc;
             ad = (pre[4:2] == EAK_AD) & ~pre_ear(row);
             simple = (m == 4'd2) | (m == 4'd3) | (m == 4'd4) | (m == 4'd5) | (m == 4'd7) | (m == 4'd8) | (m == 4'd9);
             index = (m == 4'd6) | (m == 4'd10);
@@ -535,7 +556,7 @@ module cr68020 (
             anq = (w[15:12] == 4'h5) & (w[7:6] != 2'd3) & (m == 4'd1);
             alt = ((pre_aan(row) & (m == 4'd1)) | (pre_adn(row) & (m == 4'd0))
                 | (pre_amem(row) & (m >= 4'd2)) | (pre_aimm(row) & (m == 4'd11))
-                | (pre_am(row) & (w[5:0] != pre_m6(row)))) & ~anq;
+                | (pre_am(row) & (w[5:0] != pre_m6(row))) | tcc) & ~anq;
             fsrc = (sub | adsub) ? asrc : (immf | immt) ? ((pre[1:0] == 2'd2) ? IMM_Q32 : IMM_Q16S)
                  : mmld ? IMM_ZERO : pre_src(row);
             fwa = sub ? RA_RY_A : immt ? RA_T0 : pre_wa(row);
@@ -553,15 +574,16 @@ module cr68020 (
             nw1 = (cn == 2'd2) | ((cn == 2'd3) & bl) | (bimm & s1);
             // (a first word that loads MAR or starts an access waits for a free data port)
             nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : pre_bus(row);
-            pdec = { (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
+            pdec = { (w == 16'h4E71) | (w == 16'h4E72),
+                 (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
                      anq, mmld, immt, earm,
                      1'b0, pre_mul(row) & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
-                     sub, alt, pre_priv(row), 1'b0, fsrc, fwa, frb, fra,
+                     sub, alt, pre_privx(w), 1'b0, fsrc, fwa, frb, fra,
                      has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
         end
     endfunction
-    reg  [44:0] pd;
-    wire [44:0] pd_n = pdec(ird);
+    reg  [45:0] pd;
+    wire [45:0] pd_n = pdec(ird);
     reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
     wire [3:0] mc_d = pd[3:0];
     wire [2:0] pre_eak = pd[6:4];
@@ -690,10 +712,23 @@ module cr68020 (
             COND_MMLAST:  cond_t = (mm_mask == 16'd0);       // (in a word that steps the mask: it has done so)
             COND_MC3:     cond_t = (mc == 4'd3);
             COND_EAMEM:   cond_t = (mc >= 4'd2) & (mc <= 4'd10);
+            COND_GT:      cond_t = ~cc_z & ~(cc_n ^ cc_v);
+            // MOVEC: a control register code the 68020 does not have
+            COND_CRBAD:   cond_t = ~((ew[10:3] == 8'd0) & (ew[11] ? (ew[2:0] <= 3'd4) : (ew[2:0] <= 3'd2)));
+            COND_EW11:    cond_t = ew[11];
+            COND_MC9UP:   cond_t = (mc >= 4'd9);
+            // RTE: the format code of the word just read
+            COND_RF02:    cond_t = (din[15:14] == 2'd0) & ~din[12];
+            COND_RF2:     cond_t = din[13];
+            COND_RF1:     cond_t = (din[15:12] == 4'd1);
+            COND_M:       cond_t = sr_m;
+            COND_RSTBUSY: cond_t = (rst_cnt != 8'd0);
             default:      cond_t = dv_busy;
         endcase
     end
-    wire sel = ua_r[0] ^ cond_t;
+    // (a forced flow address, exception or trace or interrupt, is taken as it is)
+    reg  frc;
+    wire sel = ua_r[0] ^ (cond_t & ~frc);
 
     // flow address for the word after this one
     reg [9:0] ua_c;
@@ -711,11 +746,13 @@ module cr68020 (
         endcase
     end
     wire       ear_rd = (eakr == EAK_RD) | (eakr == EAK_RMW);
+    wire       ear_wr = (eakr == EAK_WR);
     wire [9:0] ua_n = rst ? UA_RESET[9:0]
                     : (ph != 2'd0) ? ua_r
                     : w1_exc ? UA_EXC[9:0]
-                    : irq_take ? UA_INT[9:0]
-                    : (first & earr) ? {4'd0, ear_rd, ~ear_rd, mc}      // UA_EAR + mc, or + 16 + mc to read
+                    : evt_take ? (tp ? UA_TRACE[9:0] : UA_INT[9:0])
+                    // UA_EAR + mc: address only; + 16: with the read; + 32: An updated, no access
+                    : (first & earr) ? {4'd0, ear_rd | ear_wr, ~ear_rd, mc}
                     : ua_c;
 
     // Entry ROM and flow ROM.  The entry ROM is read with the opcode in IRD, so
@@ -745,7 +782,7 @@ module cr68020 (
     wire [3:0]  w1_rb = pd[20:17];
     wire [3:0]  w1_wa = pd[24:21];
     wire        ld_flow = (ph == 2'd1) & (~av | act);
-    wire        ld_disp = act & fin_q & dok & ~irq_take;
+    wire        ld_disp = act & fin_q & dok & ~tp & ~irq_p & ~stopped;
     function [1:0] fcons(input [71:0] wd);
         fcons = (wd[F_CONS +: 2] == CONS_BRD) ? (brd_w ? 2'd1 : brd_l ? 2'd2 : 2'd0) : wd[F_CONS +: 2];
     endfunction
@@ -756,7 +793,8 @@ module cr68020 (
             uw <= 72'd0; ph <= 2'd2; av <= 1'b0; ex <= 1'b0; idle <= 1'b0; first <= 1'b0; auto2 <= 1'b0;
             ua_r <= UA_RESET[9:0]; earr <= 1'b0; ir <= 16'd0;
             w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
-            kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0;
+            kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0;
+            tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; ilv <= 3'd0; exf <= 1'b0;
             eakr <= 3'd0; isz <= 2'd2; xbase <= 10'd0;
         end else begin
             if (ph == 2'd0) ua_r <= ua_n;
@@ -768,6 +806,7 @@ module cr68020 (
                 // a word that does not end the instruction: its successor is read
                 // from the flow ROM while it is in its ALU clock
                 if ((~w_last | w1_exc) & ~(auto2 & ~first)) ph <= 2'd2;
+                if (w1_exc) frc <= 1'b1;
             end
             if (ld_disp) begin
                 ra_i <= rfpick(cand_d, w1_ra, 6'd0);
@@ -779,6 +818,7 @@ module cr68020 (
             if (ld_flow) begin
                 // decode clock: prepare the register addresses and the B mux select
                 uw <= xq; ph <= 2'd0; av <= 1'b1; first <= 1'b0; auto2 <= 1'b0; ex <= 1'b0; idle <= 1'b0;
+                frc <= 1'b0;
                 ra_i <= rfpick(cand_f, xq[F_RA +: 4], xq[F_K +: 6]);
                 rb_i <= rfpick(cand_f, xq[F_RB +: 4], xq[F_K +: 6]);
                 wa_i <= rfpick(cand_f, xq[F_WA +: 4], xq[F_K +: 6]);
@@ -791,8 +831,12 @@ module cr68020 (
                 if (first & earr) xbase <= u_next;
                 if (w1_exc) begin
                     av <= 1'b0; first <= 1'b0; earr <= 1'b0;
-                end else if (irq_take) begin
-                    ph <= 2'd2; av <= 1'b0; first <= 1'b0; earr <= 1'b0;
+                    tp <= 1'b0; t0q <= 1'b0;     // the instruction did not execute: no trace
+                    exf <= 1'b1;
+                end else if (evt_take) begin
+                    ph <= 2'd2; av <= 1'b0; first <= 1'b0; earr <= 1'b0; frc <= 1'b1;
+                    if (!tp) ilv <= ilv_p;
+                    exf <= 1'b1;
                 end else if (first & auto2) begin
                     // indexed mode, step 1 done: step 2 runs while the flow word is fetched
                     uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ;
@@ -809,6 +853,8 @@ module cr68020 (
                         brd_w <= (ird[7:0] == 8'h00); brd_l <= (ird[7:0] == 8'hFF);
                         w1_exc_r <= ~d_valid | d_priv; w1_alt_r <= d_alt; w1_priv_r <= d_priv;
                         earr <= use_ear | use_earm; auto2 <= use_idx;
+                        // the T bits as they are when the instruction begins
+                        tp <= sr_t1 | (sr_t0 & pd[45]); t0q <= sr_t0; exf <= 1'b0;
                         dbg_insn <= 1'b1; dbg_pc <= {spc, 1'b0};
                     end else begin
                         uw <= UW_IDLE; first <= 1'b0; av <= 1'b1; idle <= 1'b1; need <= 6'd0;
@@ -819,6 +865,31 @@ module cr68020 (
                     av <= 1'b0;
                 end
             end
+            // trace and stop state changed by the word in its ALU clock
+            if (redir & t0q) tp <= 1'b1;                 // a change of flow with T0 set
+            if (run) begin
+                case (u_sp)
+                    SP_VECK: begin stopped <= 1'b0; exf <= 1'b1; if (u_k[5]) begin tp <= 1'b0; t0q <= 1'b0; end end
+                    SP_SETI: begin stopped <= 1'b0; tp <= 1'b0; t0q <= 1'b0; end
+                    SP_STOP: stopped <= 1'b1;
+                    default: ;
+                endcase
+            end
+        end
+    end
+    always @(posedge clk) begin
+        if (rst) begin
+            ipl_r <= 3'd0; ipl_s <= 3'd0; ilv_p <= 3'd0; irq_p <= 1'b0; nmi_p <= 1'b0;
+        end else begin
+            // the level must be the same in two samples; level 7 is also an edge
+            ipl_r <= ipl;
+            if (ipl_r == ipl) begin
+                ipl_s <= ipl_r;
+                if ((ipl_r == 3'd7) & (ipl_s != 3'd7)) nmi_p <= 1'b1;
+            end
+            irq_p <= (ipl_s > sr_i) | nmi_p;
+            ilv_p <= nmi_p ? 3'd7 : ipl_s;
+            if (run & (u_sp == SP_SETI) & (ilv == 3'd7)) nmi_p <= 1'b0;
         end
     end
     // note: when auto2 is set, "first" is true for step 1 only; step 2 runs
@@ -857,7 +928,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 45'd0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 46'd0;
             dok <= 1'b0;
         end else if (redir) begin
             rpc <= spc;             // the stream words were taken in the operand clock
@@ -903,9 +974,8 @@ module cr68020 (
             sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_s <= 1'b1; sr_m <= 1'b0; sr_i <= 3'd7;
             cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
             zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_zonly <= 1'b0; zn_sz <= 2'd2;
-            vec <= 8'd0; ipl_r <= 3'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0;
+            vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0;
         end else begin
-            ipl_r <= ipl;
             if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
             zn_pend <= 1'b0;
             if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
@@ -936,13 +1006,17 @@ module cr68020 (
                                    sr_i <= r0[10:8]; cc_x <= r0[4]; cc_n <= r0[3]; cc_z <= r0[2];
                                    cc_v <= r0[1]; cc_c <= r0[0]; end
                     SP_SETS: begin sr_s <= 1'b1; sr_t1 <= 1'b0; sr_t0 <= 1'b0; end
-                    SP_SETI: sr_i <= ipl_r;
-                    SP_VECK: vec <= {2'b00, u_k};
+                    // interrupt: the mask becomes the level; the vector comes from the
+                    // acknowledge cycle (autovector, the device's byte, or spurious)
+                    SP_SETI: begin sr_s <= 1'b1; sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_i <= ilv;
+                                   vec <= iberr_r ? 8'd24 : avec_r ? {5'b00011, ilv} : din[7:0]; end
+                    SP_CLRM: sr_m <= 1'b0;
+                    SP_VECK: vec <= {3'b000, u_k[4:0]};
                     SP_VECTRAP: vec <= {4'h2, ir[3:0]};
                     SP_CTLW: begin
-                        if (u_k[1:0] == 2'd0) sfc <= r0[2:0];
-                        if (u_k[1:0] == 2'd1) dfc <= r0[2:0];
-                        if (u_k[1:0] == 2'd2) cacr <= r0[1:0];
+                        if (~ew[11] & (ew[1:0] == 2'd0)) sfc <= r0[2:0];
+                        if (~ew[11] & (ew[1:0] == 2'd1)) dfc <= r0[2:0];
+                        if (~ew[11] & (ew[1:0] == 2'd2)) cacr <= r0[1:0];
                     end
                     default: ;
                 endcase
@@ -970,17 +1044,17 @@ module cr68020 (
     reg  [3:0]  mm_reg_r;
     always @(posedge clk) mm_reg_r <= mm_pre ? ~mm_lo : mm_lo;   // -(An): mask bit 0 is A7, and A7 goes first
     assign mm_reg = mm_reg_r;
-    reg [7:0] rst_cnt;
     always @(posedge clk) begin
         if (rst) begin
-            ew <= 16'd0; xs <= 32'd0; mm_mask <= 16'd0; reset_out <= 1'b0; halted <= 1'b0;
+            ew <= 16'd0; iw <= 16'd0; xs <= 32'd0; mm_mask <= 16'd0; reset_out <= 1'b0; halted <= 1'b0;
             rst_cnt <= 8'd0;
         end else begin
             if (rst_cnt != 8'd0) rst_cnt <= rst_cnt - 8'd1;
             reset_out <= (rst_cnt != 8'd0);
             if (sgo) begin                  // these use the stream head, which moves on at this edge
                 case (u_sp)
-                    SP_EWLD:   ew <= ird;
+                    SP_EWLD:   begin ew <= ird; if (first) iw <= ird; end
+                    SP_EWRST:  ew <= iw;
                     SP_XSLD:   begin xs <= xn_s; ew <= ird; end
                     SP_XSEW:   xs <= xn_s;
                     SP_MMLD:   mm_mask <= ird;
@@ -1002,6 +1076,7 @@ module cr68020 (
     // data port
     // ------------------------------------------------------------------
     reg d_arm;
+    initial begin avec_r = 1'b0; iberr_r = 1'b0; end
     reg fc_prog, fc_cpu;
     wire bus_go = run & (u_bus != BUS_NONE);
     wire is_tas = (ir[15:6] == 10'b0100_1010_11);
@@ -1016,6 +1091,7 @@ module cr68020 (
             d_arm <= d_req & ~dacc;
             if (dacc) begin
                 d_req <= 1'b0;
+                avec_r <= d_avec; iberr_r <= d_berr;
                 if (!d_we) begin
                     din <= (d_size == 2'd2) ? d_rdata
                          : (d_size == 2'd1) ? {{16{d_rdata[15]}}, d_rdata[15:0]}
@@ -1034,7 +1110,8 @@ module cr68020 (
                 d_size <= szr;
                 // a read of an instruction with a PC-relative operand is that operand
                 d_fc <= (u_sp == SP_FCCPU) ? 3'd7
-                      : {sr_s, ((u_sp == SP_FCPROG) | ((u_bus == BUS_READ) & (mc == 4'd9 || mc == 4'd10)))
+                      : (u_sp == SP_FCALT) ? ((u_bus == BUS_WRITE) ? dfc : sfc)     // MOVES
+                      : {sr_s, ((u_sp == SP_FCPROG) | ((u_bus == BUS_READ) & ~exf & (mc == 4'd9 || mc == 4'd10)))
                                ? 2'b10 : 2'b01};
                 if ((u_bus == BUS_RMWRD) | ((u_bus == BUS_READ) & is_tas)) d_rmw <= 1'b1;
                 if (u_bus != BUS_WRITE) din_v <= 1'b0;
@@ -1087,7 +1164,7 @@ module cr68020 (
     assign bitn = (mc == 4'd0) ? opb[4:0] : {2'b00, opb[2:0]};
     always @(posedge clk) if (run & ~(imm_use & (u_src == IMM_ONEHOT))) onehot <= 32'd1 << bitn;
 
-    wire _unused = &{1'b0, i_berr, d_avec, sr_t1, sr_t0, u_last, mul_p, cacr, irq_pend, 1'b0};
+    wire _unused = &{1'b0, i_berr, u_last, mul_p, 1'b0};
 endmodule
 
 // ----------------------------------------------------------------------

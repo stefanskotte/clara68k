@@ -168,6 +168,9 @@ int main(int argc, char **argv) {
         bool d_act = false; int d_left = 0;
         int rst_reads = 0, insns = 0; bool loaded = false, done = false, timeout = false;
         uint32_t next_pc = 0, first_pc = 0; bool reset_seen = false;
+        // an interrupt that is accepted is processed in place of the instruction
+        bool irq_acc = r.irq == 7 || r.irq > (int)((r.regs[18] >> 8) & 7);
+        int last_vec = -1, stop_clocks = 0; bool stopped = false, bad_iack = false;
         top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
         for (int c = 0; c < 3; c++) { top->clk = 0; top->eval(); top->clk = 1; top->eval(); }
         top->rst = 0;
@@ -178,6 +181,15 @@ int main(int argc, char **argv) {
             top->i_ack = iack; top->i_rdata = iack ? rd(i_cur, 4) : 0xDEADBEEF;
             bool dack = d_act && d_left == 0 && top->d_req;
             top->d_ack = dack;
+            // interrupt acknowledge (CPU space): answer with the autovector request
+            bool iackc = dack && top->d_fc == 7 && irq_acc && !top->d_we && (top->d_addr >> 4) == 0x0FFFFFFFu;
+            top->d_avec = iackc;
+            if (iackc && (top->d_size != 0 || top->d_addr != 0xFFFFFFF1u + 2 * r.irq)) bad_iack = true;
+            // the vector read of an exception: the long word at VBR + 4 * vector
+            if (dack && loaded && !top->d_we && top->d_fc == 5 && top->d_size == 2 &&
+                top->d_addr == get_reg(top, 18) + 4 * (uint32_t)R(vec) && R(sr_s) && !R(first))
+                last_vec = R(vec);
+            if (verbose && dack) printf("   dack a=%08x we=%d fc=%d size=%d vbr=%08x vec=%d s=%d first=%d\n", top->d_addr, top->d_we, top->d_fc, top->d_size, get_reg(top, 18), (int)R(vec), (int)R(sr_s), (int)R(first));
             int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : 4;
             if (dack && !top->d_we) {
                 if (rst_reads < 2) { top->d_rdata = rst_reads == 0 ? r.regs[16] : r.pc; rst_reads++; }
@@ -210,7 +222,7 @@ int main(int argc, char **argv) {
             if (top->dbg_insn) {
                 insns++;
                 if (insns == 1) first_pc = top->dbg_pc;
-                if (insns == 2) {
+                if (insns == (irq_acc ? 1 : 2)) {
                     next_pc = top->dbg_pc; done = true;
                     // a write that the instruction started is still on the port
                     if (top->d_req && top->d_we) {
@@ -219,6 +231,10 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            // STOP: the record ends in the stopped state when nothing follows for a while
+            if (loaded && R(stopped) && R(idle)) {
+                if (++stop_clocks == 40) { stopped = true; done = true; next_pc = (uint32_t)R(spc) << 1; }
+            } else stop_clocks = 0;
         }
         clocks += cyc;
         if (!done) timeout = true;
@@ -228,7 +244,10 @@ int main(int argc, char **argv) {
         char buf[256];
         if (timeout) why += " timeout";
         else {
-            if (first_pc != r.pc) { snprintf(buf, sizeof buf, " start-pc=%08x", first_pc); why += buf; }
+            if (!irq_acc && first_pc != r.pc) { snprintf(buf, sizeof buf, " start-pc=%08x", first_pc); why += buf; }
+            if (last_vec != r.exc) { snprintf(buf, sizeof buf, " exception=%d(exp %d)", last_vec, r.exc); why += buf; }
+            if (stopped != r.stopped) why += stopped ? " stopped" : " not-stopped";
+            if (bad_iack) why += " bad-interrupt-acknowledge";
             for (int i = 0; i < 25; i++) {
                 uint32_t exp = r.regs[i]; auto it = r.fin.find(i); if (it != r.fin.end()) exp = it->second;
                 uint32_t got = get_state(top, i, next_pc);
