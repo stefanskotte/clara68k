@@ -101,6 +101,81 @@ is the clean-room record. Keep it honest and complete.
 - **Language:** Verilog 2005, or SystemVerilog accepted by Yosys and
   Verilator 5.
 
+## Phase 2: the adapter (from the owner, 15 December 2026)
+
+The core is finished in simulation (see `docs/REPORT.md`). Phase 2 builds
+the **adapter** that puts it on real hardware: jbilander's **Base64**
+accelerator, which sits in the 68000 socket of an Amiga 500 / 500+, with
+an iCESugar-Pro module (the LFE5U-25F above) and an IS42S16160J-6 SDRAM
+(32 MB). The adapter is clean-room too, under the same rule: it is
+written from scratch, from documentation, and owes nothing to any
+existing Amiga accelerator or 68k-bus gateware.
+
+**Additional allowed sources for phase 2:**
+- The Base64 hardware: `~/Devel/base64/repo` (jbilander/Base64, CC BY-SA:
+  schematics as PDF, KiCad files with every pad's net). Use it for pins
+  and what is connected to what. It is hardware, not gateware.
+- Datasheets and public documentation, which you may fetch from the web:
+  the MC68000 User's Manual (the 68000 bus cycles, timing diagrams, bus
+  arbitration, interrupt acknowledge; Motorola/NXP `M68000UM`), the
+  IS42S16160J SDRAM datasheet, the iCESugar-Pro module's pinout and
+  documentation (muselab), Lattice ECP5 documentation, and the Amiga
+  Hardware Reference Manual and other Commodore documentation (autoconfig,
+  the memory map, Chip RAM and the custom chips' bus). Save PDFs under
+  `~/Devel/m68k-docs/` (not in this repository) and log what you used.
+- `https://arisamiga.github.io/amiga-bootcamp/AGENTS/` (Amiga coding
+  references) for the software side.
+
+**Additional forbidden sources for phase 2:**
+- Any existing gateware for the Base64 or for any Amiga accelerator or
+  68000-socket board: jbilander/base64_gateware, `~/Devel/base64_gateware020`
+  (already forbidden), and similar projects (Minimig, MiSTer's Minimig,
+  TerribleFire, the A500 accelerators on GitHub, and so on). Don't open
+  them or search for their source.
+- If a datasheet or manual comes with example HDL, don't use the example.
+
+**Owner's requirements for the adapter (targets, not designs):**
+- Runs in an A500 / A500+ with Kickstart 1.3, 2.04, 3.1 and 3.2. The
+  Amiga's 68000 is removed, and the Base64 drives the 68000 bus in its
+  place: 68000-style bus cycles at the Amiga's 7.09 MHz (PAL) clock,
+  synchronised to it, so Chip RAM, the custom chips, the CIAs and the
+  ROM work as with a real 68000, including bus arbitration (the Amiga's
+  DMA takes the bus via BR/BG/BGACK), interrupts (IPL, autovectors via
+  VPA), E-clock (VPA/VMA) cycles, RESET in both directions, and HALT and
+  BERR.
+- The system clock is 12x the Amiga clock: 85.13 MHz. Faster speeds are
+  a later stage: this core closes timing to about 100 MHz, so 16x and
+  above would need the core restructured, and that is not in scope now.
+- Fast RAM in the SDRAM, found by autoconfig: up to 8 MB in the Zorro II
+  space, and 16 MB more at `$08000000` (32-bit space, no autoconfig
+  needed for that part; the owner's existing build places it there).
+- MapROM: Kickstart can be copied to SDRAM and run from there, switched
+  on by software and kept across a reset.
+- Instruction and data caches in front of the slow memories, using block
+  RAM (the budget's "excluding cache RAMs"); cache control from the core's
+  cache port (CACR/CAAR, see `docs/INTERFACE.md`).
+- Chip RAM writes should not hold the CPU up where that can be avoided.
+- Later stages, not in the first plan: SD card boot (an SD socket on the
+  board), run-time clock switching, and the owner's `speed` / `maprom`
+  style utilities.
+- Size: the whole design must fit the LFE5U-25F with room to spare; the
+  owner's existing build uses about 15,500 of 24,288 cells, and routing
+  gets hard above about 18,000.
+- **Benchmarks to compare with** (the incumbent, v2.2, at 12x, caches on,
+  on an A500+): SysInfo 12,608 Dhrystones, AIBB MemTest 19.08 MB/s,
+  xSysInfo 22,118 Dhrystones and fast RAM 26.51 MB/s. These are numbers
+  only; nothing about how it was built.
+- Testing: simulation first, with a model of the Amiga side (the 68000
+  bus as the Amiga presents it, Chip RAM, a ROM image, interrupts, DMA
+  taking the bus) written from the documentation. The hardware test is
+  done by the owner on a real board; a build is not done until the owner
+  has run it. Bitstreams are loaded by copying the `.bit` file onto the
+  iCELink USB drive. `ecppack` is at `/opt/homebrew/bin/ecppack`.
+- A Kickstart ROM image is not in this repository and must never be
+  committed. For simulation, write a small test ROM of your own; if a
+  real Kickstart is needed later, the owner will provide a path outside
+  the repository.
+
 ## Toolchain on this Mac
 
 - `export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"`.
