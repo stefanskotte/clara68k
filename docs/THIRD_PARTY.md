@@ -50,6 +50,26 @@ No source text was copied. These facts were:
 | `rtl/adapter/b64_zorro.v`, `b64_decode.v`, `b64_sdram.v` (session A4) | The same facts as the two rows above, now in RTL: the manufacturer and product numbers, the type byte, the smaller-size fallback, the SDRAM layout of the regions, the address arrangement, the inverted clock, CAS latency 2. No source text: the modules are written from the specification, the Amiga Hardware Reference Manual and the SDRAM's datasheet; the reference's files were not opened in session A4 (only the `sdram_dqm` lines of its pin file) | as above |
 | `docs/ADAPTER_ARCH.md` 8.1 | The Amiga model's first timing values: DTACK 294 ns and read data 400 ns after AS | `sim/tb_base64.sv` |
 
+Facts used in session A6, from `rtl/base64_fx68k/turbomem_zii.v` of the
+copy (read in full; it has no GPL header; no source text was copied):
+that board's place in the chain behind the fast RAM board, its type
+byte `$D1` and product 14 (already in the table), **the boot vector
+value `$2000` with the ROM image repeated so that a byte offset and a
+word offset both find it, and its author's note that this and `$0000`
+were tried on hardware under Kickstart 1.3 and 3.1.4 and that the
+configuration routine runs and `AddMemList` is used there**; the
+register offsets `$F000` (identification `$544D`), `$F002` to `$F006`
+(a flags word and two counters, which this adapter does not have) and
+`$F008` (MapROM control: bit 0 load, bit 1 active, written as a word
+with `$5A` in bits 15 to 8). One thing is deliberately different: in
+that file both MapROM bits are cleared by a reset; here active survives
+(the owner's requirement). The file's header names an emulator's
+expansion code and another accelerator's design as its author's
+sources. Neither was opened, fetched or searched for, and nothing is
+taken from them; the facts above are used as that file states them.
+The reference gateware's boot ROM image (454 bytes, no source) was not
+opened: `fw/bootrom.s` is written from Commodore's documentation.
+
 `fastmem_zii.v` credits a third project ("gottagofast") for its origin.
 Only what the table lists was taken from it, and the smaller-size
 fallback is the one design idea among those; the autoconfig logic of

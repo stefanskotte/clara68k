@@ -1,6 +1,7 @@
 | The adapter's test ROM: start-up and bus tests, interrupts, arbitration, the
-| Chip RAM queue, autoconfig and fast RAM (docs/ADAPTER_ARCH.md section 8.2,
-| items 1 to 8 without the cache cases), and reset in both directions.  Written for this project; it is not a Kickstart and holds
+| Chip RAM queue, autoconfig, fast RAM, the caches, the control board with its
+| boot ROM, MapROM (docs/ADAPTER_ARCH.md section 8.2, items 1 to 10), and reset
+| in both directions.  Written for this project; it is not a Kickstart and holds
 | nothing of one.  It sits at $F80000 as a ROM does, starts with the reset
 | vectors, and prints through the serial data register of the model's custom
 | chips.  The bench compares the text with rom.exp.
@@ -24,6 +25,7 @@
 |              its cycles then adds 1 to the word at $34000
 |   $F00026 r  requests the second master has withdrawn
 |   $F00034 r  marks at $09000020 that the bench saw while another master had the bus
+|   $F00038 r  read cycles the model's ROM has answered (low 16 bits)
 |   $E80000    (when the adapter's boards are done) the model's own expansion board: type $C1,
 |              product $42; configured, it reads $B64A at its base and has a word at base+2
 | Marks for the bench (tb_adapter.cpp): writes to $09000010-$09000020, where nothing is.
@@ -93,7 +95,7 @@
         .text
 rom:    .long   STACK                   | initial stack pointer (used only once the overlay is off)
         .long   start
-        .ascii  "cr68020 adapter test ROM A4"
+        .ascii  "cr68020 adapter test ROM A6"
         .even
 
 start:  move.w  #0x2700,%sr

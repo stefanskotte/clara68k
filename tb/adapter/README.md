@@ -85,7 +85,7 @@ specification, section 12.4.
 | Second bus master | A device as the 68000's manual describes one: BR low, waits for BG and for AS and DTACK high, BGACK low, BR high, its cycles (4 clocks of 7M each, not modelled pin by pin), BGACK high. Started by the test ROM (it writes `$A500`+n to `$034010`+2n), or at random moments through the whole run (`brrand=N`: about every N clocks of 7M; it then counts up the word at `$034000`). One random request in eight is withdrawn without BGACK. `brearly=1` makes it take the bus without waiting for BG (a must-fail run) |
 | Expansion board | A board of the model's own behind the adapter in the autoconfig chain: it answers at `$E80000` while the adapter's `cfgout_n` is low and it is neither configured nor shut up (type `$C1`, product `$42`, manufacturer `$07DB`). Configured, it reads `$B64A` at its base and has a writable word at base+2. A cycle on the bus to `$E8xxxx` while `cfgout_n` is high is an error (the adapter's own registers must not appear on the bus) |
 | RESET, HALT | Open drain with pull-ups. A low RESET resets the CIAs and custom chip registers and makes the second master let go. The model can pull RESET (and HALT) itself, HALT alone, and HALT together with BERR |
-| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word |
+| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word `$F00038` r: read cycles the ROM has answered (low 16 bits; the MapROM test sees that there are none while the image is active) |
 
 ## What the bus checker checks
 
@@ -205,7 +205,6 @@ bench sees it on the core's data port:
 | `$09000010`, `$09000014` | Before and after eight Chip RAM writes (one MOVEM) from code in fast RAM. The bench reports the clocks between the two; more than 150 is an error (not in runs with a random second master, where the queue may be full for long) |
 | `$09000018`, `$0900001C` | The same eight writes, then 20 loops of work in fast RAM: reported only |
 | `$09000020` | Written by a loop in fast RAM; the bench counts those it sees while another master has the bus (BGACK low), and the ROM reads the count at `$F00034` |
-| `$09000024` | The value's bit 0 sets the strict mode bit (`mode_strict` in `b64_top.v`), which the design itself cannot change before the control board of session A6 exists |
 
 The caches' events (`ev` of `b64_ports.v`) are counted by the bench, and
 the test ROM reads the low 16 bits of each count as a word of the
@@ -265,6 +264,13 @@ the constant zero and costs nothing.
 | 17 | 131072 | Fetches are not held while a write to their line is on its way | random test; the test ROM |
 | 18 | 262144 | `cache_clre` is ignored | random test (a hit in the cleared line); the test ROM |
 | 19 | 524288 | A write does not update the data cache | random test (a read gives old bytes); the test ROM |
+| 20 | 1048576 | A control register write is not signalled to the instruction cache (`map_chg`) | random test (a fetch from the map that was switched off); the test ROM (a routine that just ran from the image answers after MapROM is switched off) |
+| 21 | 2097152 | The RESET line does not clear the load bit | random test (a write reaches the image); the test ROM (the register after the RESET instruction) |
+| 22 | 4194304 | The reset vectors do not come from the image | random test (the vector reads after a reset); the test ROM (the warm start is not entered through the image's vector) |
+| 23 | 8388608 | The RESET line clears the active bit | random test; the test ROM (the image's mark is not read after the RESET instruction) |
+| 24 | 16777216 | A control register write needs no key | random test (a write that must do nothing changes a bit); the test ROM |
+| 25 | 33554432 | Writes to the ROM's addresses go to the image while it is active without load | random test (the image changes); the test ROM (the mark is overwritten) |
+| 15 | 32768 | The interrupt level is not hidden in the first clock of a data access (only from the second, through the registered decode) | **nobody: every run passes.** The first clock is margin that no test can show with this core (session A6); the bit is kept so that this stays visible. It is in no run of the regression |
 
 ## The random test of the caches (`tb_cache_rt`)
 
@@ -276,8 +282,17 @@ without waiting and are dropped; data accesses of every size and
 alignment, at the ends of the regions, on the Amiga bus and nowhere. It
 keeps a plain model of the memory and compares every answer with it;
 its header lists the rules. Between the accesses it gives `cache_clr`
-and `cache_clre` pulses, changes the mode bits and the memory map, and
-resets. A fetch must give a value its long word had since its address
+and `cache_clre` pulses, changes the mode bits, and resets. Since
+session A6 the control board (`b64_ctl.v`, the real one) is at
+`$E90000` in `cache_rt.v`: the bench changes the MapROM bits and the
+strict mode bit by writing its registers through the data port while
+fetches are in flight (some writes without the key, as bytes or long
+words, or to other addresses, which must do nothing), reads the board
+at every size and alignment against a model of its ROM and registers,
+pulses the RESET line (load is cleared, active is not) and reads the
+two reset vectors after a reset of the core. A fetch whose address
+first appears before the first clock of a new map may be answered from
+either map, a later one only from the new. A fetch must give a value its long word had since its address
 appeared on the port: a fetch asked for after the clock of a write's
 request must see the write.
 
@@ -323,6 +338,13 @@ it), four routines 16 KB apart that share one cache line, writes and
 reads of the same bytes, CACR's clear and clear-entry bits (seen in the
 number of line fills while 96 bytes of code run), and strict mode
 (cache off, on, frozen, frozen with the lines in, off again).
+Since session A6: the control board in the autoconfig chain (its
+registers, shut up, configured at `$E90000` with the model's board
+behind it at `$EA0000`), the strict mode bit set through its register,
+item 9 (the control board's registers and the boot ROM called as
+expansion.library calls it) and item 7 (MapROM), both described in
+`docs/ADAPTER_ARCH.md` 8.2. The model counts the read cycles its ROM
+answers (`$F00038`).
 
 ## Not modelled, not tested (after session A5)
 
@@ -343,7 +365,11 @@ number of line fills while 96 bytes of code run), and strict mode
   test over all 32 MB is a hardware test (A7).
 - A fast RAM access that runs over the end of a region (specification
   section 10).
-- The control board (board 2), the boot ROM, MapROM: session A6. The
-  map change that MapROM makes is driven in the random test only.
+- A real Kickstart calling the boot ROM: the test ROM's stand-in does
+  what the documentation says expansion.library does. That the four
+  Kickstarts find the 16 MB is a hardware test (A7).
+- A MapROM image of a real Kickstart, and one of 256 KB written twice.
+- The registers' values after power-up, other than as the zeros the
+  test ROM reads at its cold start.
 - The caches with another master writing the fast RAM: no such master
   exists (specification 13.4).

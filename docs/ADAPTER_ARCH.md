@@ -12,7 +12,9 @@ registers. It existed to be synthesised. The real RTL was written in
 sessions A2 to A5 without copying it, and since session A5 the skeleton
 is gone from the repository: what is synthesised is `b64_top.v` as it
 is simulated (section 9.7). Sections 5 and 6 end with what the real
-caches do differently from the plan above them.
+caches do differently from the plan above them. Session A6 added the
+control board (`b64_ctl.v`); the complete design's figures are in
+section 9.8.
 
 ## 1. Blocks
 
@@ -56,7 +58,7 @@ caches do differently from the plan above them.
 | Write buffer | in `b64_sdram.v` | 8 long word writes waiting for the SDRAM | A4 |
 | Instruction cache | `rtl/adapter/b64_icache.v` | Section 5 | A5 |
 | Data cache | `rtl/adapter/b64_dcache.v` | Section 6 | A5 |
-| Own boards | `rtl/adapter/b64_zorro.v` | Autoconfig of the two boards, the control registers, MapROM state, the boot ROM | A4 (RAM board), A6 |
+| Own boards | `rtl/adapter/b64_zorro.v`, `b64_ctl.v` | Autoconfig of the two boards (`b64_zorro.v`); the control board's registers, the MapROM bits, the mode bit, the boot ROM and the reset vector counter (`b64_ctl.v`; the ROM's contents are `fw/bootrom.hex`, built from `fw/bootrom.s`) | A4 (RAM board), A6 |
 | Boot ROM | `fw/bootrom.s` | The program of section 9.2 of the specification | A6 |
 
 ## 2. Clocking
@@ -415,12 +417,31 @@ the log with an expected file, as the core's directed tests do.
 7. MapROM: copy the ROM to the image, switch on, RESET, check that the
    code now runs from SDRAM (the model sees no ROM cycles) and that the
    vectors came from the image; a reset from outside; power-up clears
-   it.
+   it. As built in session A6: load on, the ROM copied through its own
+   addresses, three places of the copy changed (a mark, a routine's
+   result, the reset vector to a second entry that sets a register);
+   active on and the program goes on from the image; writes with and
+   without load; the key; no ROM cycle counted by the model; off right
+   after a routine ran from the image, and on again; the RESET
+   instruction (active stays, load goes); two resets from outside,
+   entered through the image's vector; off at the end. "Power-up clears
+   it" is seen only as zeros in the registers at the cold start.
 8. Arbitration: the scripted master takes the bus while the ROM runs a
    loop in fast RAM (which must go on) and one in Chip RAM (which must
    wait).
 9. The boot ROM: a stand-in for Kickstart's call of the boot vector,
-   with a stub `AddMemList` that checks its arguments.
+   with a stub `AddMemList` that checks its arguments. As built in
+   session A6: the control board's registers at every size, the key and
+   what is not a register; then what the documentation says
+   expansion.library does: the image found at the board's base plus the
+   boot vector, its first byte (word wide, configuration time), a boot
+   routine offset that is not zero, the size, the image copied to
+   Chip RAM by words and compared with the bytes at the board's base
+   (the repeat), and the configuration routine called in the copy with
+   A0, A2, A3, A5 and A6 as the system sets them, against a stand-in
+   for exec whose entry -618 records D0, D1, D2, A0, A1 and A6 and then
+   spoils D0, D1, A0 and A1; the result, the five arguments, the name
+   in the copy, the kept registers and the stack pointer are checked.
 10. bench c from fast RAM, for the clocks per instruction on the real
     adapter RTL.
 
@@ -869,13 +890,61 @@ compare is in the data port's request clock, the path the skeleton
 struggled with); nothing else was tuned. Both are in the plan's row
 A5b as options.
 
+### 9.8 Session A6: the complete design
+
+`syn/adapter/run.sh` on `b64_top` with the control board (15 December
+2026, 16 seeds, the final RTL of the session).
+
+| | A5 | A6 |
+|---|---|---|
+| LUT4 cells | 8,311 | **8,587** |
+| Flip-flops | 3,368 | 3,450 |
+| Block RAMs | 28 | **29** (the boot ROM) |
+| DSPs | 4 | 4 |
+| bench c from fast RAM | 4.954 | **4.954** (36,564 clocks, 7,381 instructions) |
+| ... caches emptied at the start | 5.066 | 5.065 (37,382 clocks) |
+
+The control board, board 2's autoconfig and the reader of the boot ROM
+cost about 280 cells and 80 flip-flops. The budget of the whole design
+(room to spare under about 18,000 cells) is not near.
+
+Worst path, seeds 1 to 16: **10.57 10.83 10.04 10.21 10.50 10.29 11.68
+10.56 10.34 10.60 10.55 11.28 10.65 10.31 10.62 11.00 ns.** All meet
+11.75; mean 10.63. Thirteen seeds have 0.92 ns of margin or more;
+seed 16 has 0.75, seed 12 has 0.47 and seed 7 has 0.07.
+
+| Where the worst path is | Seeds |
+|---|---|
+| Core: into the multiplier's operand register or its result-zero flag | 2, 3, 9, 11, 12, 14 |
+| Core: bit field register or data-in register through the stall logic into the prefetch queue | 5, 6, 10 |
+| Core, elsewhere: from the instruction register, the early decode candidates, the prefetch registers and the divider's busy flag into predecode, operand select and sequencing registers (told from the first and last register names of each path) | 1, 7, 8, 13, 15, 16 |
+| Adapter: the core's instruction address into the instruction cache's recent-line registers | 4 (10.21 ns) |
+| The interrupt-level gate (5 seeds in A5) | none |
+
+**The interrupt-level gate.** In A5 the path from the core's data
+address register through the adapter's decoder and the gate into the
+core's interrupt sampling was the worst on 5 seeds (10.26 to 10.81 ns).
+The decode now goes through a register and the first clock of every
+access is hidden without it (specification section 6; `b64_ports.v`).
+What is left between the core and its own interrupt input is the data
+request, one register of the adapter and one gate. No clock was added
+to any access. The path is the worst on no seed.
+
+**The margin.** The figures did not get better as a whole: the mean is
+10.63 against 10.54, and one seed is 0.07 ns under the limit where A5's
+worst was 0.21. All 15 core seeds are in the cones that row A5b of the
+plan names (its core part, which the coordinator has put after the
+first hardware results). The mapper and the placer move these by a few
+tenths from one run to the next for the same core; a bitstream is built
+from a seed whose report is kept (section 10, R-3).
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback. Decided by the coordinator in session A5: the parameter and the falling-edge default stay; A7's memory-test bitstream tries both edges on the board and the owner's result decides (specification O-14) |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) waits for the first hardware results by the coordinator's decision | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
@@ -889,4 +958,6 @@ A5b as options.
 | R-12 | The core runs on while a write is pending, so the order "write to the hardware, then the next instruction" holds only where the adapter makes it hold (the level hidden during interrupt-register accesses; everything else waits for the queue). Another access with a side effect the next instruction depends on within a few clocks would not be covered | None is known in an A500. If one appears, its address range is added to the same rule in `b64_ports.v` |
 | R-13 | While HALT is low the adapter keeps driving the address and data lines (a 68000 lets them go). A device that halts the processor in order to drive the bus without BR/BG would collide | Nothing in an A500 or the documented expansion bus does this; such a device must use bus arbitration |
 | R-16 | The fetch-after-write rule (specification 13.4) rests on timing between the two ports that only the random test exercises in full; the hole found in session A5 (section 5.3) was one clock wide | The random test runs in `make -C tb adapter` (7 runs, 130 million clocks) with one must-fail run per rule; 16 seeds of 20 million clocks were run on the final RTL. Any change to `b64_icache.v`, `b64_dcache.v` or `b64_ports.v` must be followed by more seeds than the regression's |
-| R-17 | `map_chg` must come no later than the first clock of a new memory map (specification 13.4); the control board that will switch MapROM does not exist yet | Session A6 builds it with this rule; the random test changes the map at random moments in which neither port has a request, and found that a fetch answered just after such a change came from the old map (repaired: the request is taken again under the new map) |
+| R-17 | `map_chg` must come no later than the first clock of a new memory map (specification 13.4) | **Built in session A6** (`b64_ctl.v`): a register write is applied two clocks after the request and `map_chg` is high in that clock. The random test now makes every map change by a register write through the data port, with fetches in flight, and checks which map each fetch is answered from; a build that does not signal the change fails in the random test and in the test ROM. What remains: the rule is one of timing between the two ports, like R-16, and rests on the random test |
+| R-18 | The boot ROM is called by a stand-in in simulation, not by a Kickstart. What expansion.library really does with the image (the boot vector's unit, word-wide reading under Kickstart 1.3, the registers at the call) is taken from documentation that disagrees with itself in one place (specification 9.2) | The vector and the repeated ROM are chosen so that both readings work, and they are the values the reference board uses on hardware. A7's third bitstream is the test: if the 16 MB do not appear, the control board still works and the memory can be added by a small program (`AddMemList` from the CLI) while the cause is found |
+| R-19 | A program that turns MapROM on or off under its own feet runs a few already-fetched instructions from the old map (specification 11) | The intended use is load, set active, reset. The test ROM does switch under itself (its image is a copy of the ROM, so the old and new instructions are the same) |

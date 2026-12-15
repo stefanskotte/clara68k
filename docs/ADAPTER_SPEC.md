@@ -423,6 +423,16 @@ buffers, or a `MEMF_24BITDMA`-style mask in its driver. This is risk R-6.
     The core runs on while a write is pending, so without this an
     instruction that is already in the core could lower the mask before
     the write has even reached the chip.
+    As built since session A6: "such an access" is decided through a
+    register, which hides the level from the access's second clock to
+    the clock after its acknowledge; the first clock is hidden for
+    every data access, whatever its address. An access that is not one
+    of these therefore shows the core one clock of level 0, which the
+    core does not act on (it wants two equal samples in a row), and a
+    level that stays gets through between two accesses. The rule above
+    is unchanged; the address decoder is no longer in the path from the
+    core's address to the core's interrupt input (it was the design's
+    worst path on 5 seeds of 16).
   The cost is 3 clocks of 7M (0.42 microseconds) on each of these
   accesses; nothing else is slowed. How long Paula and the CIAs really
   take from the write to the IPL lines is not in the documentation; the
@@ -513,13 +523,17 @@ reference gateware); the owner's existing tools look for them.
 - Kickstart 1.3 configures an 8 MB board and calls a boot vector; so do
   the later ones.
 
-As built in session A4 (`rtl/adapter/b64_zorro.v`): board 1 only; board 2
-is session A6's, and until then the chain goes on after board 1
-(`cfgout_n` goes low when board 1 is configured or has given up).
-Bytes and words can be read and written; the nibble of a write is taken
-from D15 to D12 of the cycle it would have been; the low-nibble register
-`$4A` is accepted and ignored (a Zorro II memory board's base is A23 to
-A20). The second word of a long word read is `$FFFF`. The registers
+As built (`rtl/adapter/b64_zorro.v`; board 1 in session A4, board 2 in
+A6): board 1 is offered first, then board 2; `cfgout_n` goes low when
+both are configured or have given up. Bytes and words can be read and
+written. Board 1 takes its base (A23 to A20) from D15 to D12 of the
+write to `$48`. Board 2 takes its base (A23 to A16) from D15 to D8 of
+the write to `$48`, the whole byte, as the Hardware Reference Manual
+describes that register; a write to `$4A` (the low nibble alone) is
+accepted and ignored for both. Board 2's flags byte is zero (it can be
+shut up, and it may be placed anywhere in the I/O space), and its boot
+vector register reads `$2000` (section 9.2 says why). The second word
+of a long word read is `$FFFF`. The registers
 answer the data port only: a fetch from `$E80000` goes to the Amiga
 bus. A configured board 1 is fast RAM only where it lies inside
 `$200000`-`$9FFFFF`.
@@ -532,20 +546,71 @@ made to work (open point O-8 asks how far that compatibility must go):
 
 | Offset | Access | What |
 |---|---|---|
-| `$0000` - `$1FFF` | read | Boot ROM, 8 KB, in one block RAM. A program of this project's own (section 9.2) |
-| `$F000` | read word | An identification word (`$544D`) and a version |
-| `$F008` | read and write byte | MapROM control. A write takes effect only with `$5A` in the upper byte of the written word. Bit 0: load (writes to the ROM addresses go to the image). Bit 1: active (reads of the ROM addresses come from the image) |
-| `$F00A` | read and write byte | Mode, new in this adapter, keyed the same way. Bit 0: caches follow CACR strictly (section 13.5). Other bits reserved |
+| `$0000` - `$EFFF` | read | Boot ROM, 2 KB in one block RAM, repeated through the range. A program of this project's own (section 9.2) |
+| `$F000` | read word | The identification word `$544D` |
+| `$F002` | read word | A version: `$0100` |
+| `$F004`, `$F006` | read word | Zero (the reference gateware has counters here; this adapter has none) |
+| `$F008` | read and write word | MapROM control. Bit 0: load (writes to the ROM addresses go to the image). Bit 1: active (reads of the ROM addresses come from the image). Reads give the two bits in the low byte |
+| `$F00A` | read and write word | Mode, new in this adapter. Bit 0: the instruction cache follows CACR strictly (section 13.5). Other bits reserved, read as zero |
+| the rest of `$F000` - `$FFFF` | read | Zero |
 
 Writes are decoded only inside the board's configured 64 KB.
 
+As built in session A6 (`rtl/adapter/b64_ctl.v`):
+- A write changes a register only when it is a **word** write to
+  `$F008` or `$F00A` with **`$5A` in the upper byte** of the word (as
+  in `move.w #$5A03,base+$F008`). Byte writes, long word writes, writes
+  without the key and writes anywhere else on the board are
+  acknowledged and do nothing.
+- Reads work with every size and at every alignment (5 clocks). The
+  board answers the data port only: an instruction fetch from its
+  addresses goes to the Amiga bus. Nothing needs to run code from the
+  board: the system copies the boot ROM to RAM before it calls it.
+- After power-up (a new bitstream) all three bits are zero. The RESET
+  line, whoever drives it, clears load and leaves active and the mode
+  bit as they are.
+
 ### 9.2 The boot ROM
 
-A short program, written for this project in `fw/` (session A5), called
-by Kickstart through the boot vector when it configures board 2. It adds
-the 16 MB at `$08000000` to the system's free memory with exec's
-`AddMemList`, with a priority above the Zorro II RAM so that programs
-get it first. Nothing else in the first plan.
+A short program, written for this project (`fw/bootrom.s`, session A6),
+called by Kickstart through the boot vector when it configures board 2.
+It adds the 16 MB at `$08000000` to the system's free memory with
+exec's `AddMemList`, with a priority above the Zorro II RAM so that
+programs get it first. Nothing else in the first plan.
+
+As built, from Commodore's documentation (the sources are listed in the
+log entry of session A6):
+
+- The image starts with the structure the system expects at the board's
+  base plus the boot vector (a "DiagArea"): one byte that says how the
+  image is to be read and when it is to be called (`$90`: by words, at
+  configuration time), a flags byte (zero), the image's size (74
+  bytes), the offsets of the routine to call at configuration time, of
+  the boot routine and of a name, and two reserved words.
+- expansion.library copies the image to RAM and calls the configuration
+  routine there with the board's base in A0, the copy in A2, the
+  board's ConfigDev in A3, ExpansionBase in A5 and ExecBase in A6. The
+  routine calls `AddMemList` (exec's entry at -618) with size
+  `$01000000`, attributes fast and public (5), priority 10, base
+  `$08000000` and a name that lies in the copy (exec does not copy the
+  name), keeps D2 to D7 and A2 to A6, and returns 1, so that the copy
+  stays in memory.
+- The boot routine only returns. It is there because the system ignores
+  an image whose boot routine's offset is zero. No boot node is made
+  and no resident tag is in the image.
+- **The boot vector is `$2000`, not zero,** and the ROM repeats every
+  2 KB, so that `$2000` is its first byte again. Commodore's include
+  file calls the vector a word offset while the manual's example treats
+  it as a byte offset; with the repeat both readings find the image.
+  jbilander's board uses the same value and reports that it works on
+  Kickstart 1.3 and 3.1.4 hardware (`docs/THIRD_PARTY.md`).
+- Kickstart 1.3 reads a DiagArea by nibbles or by words, not by bytes
+  (the include file says so), which is why the image is word wide.
+
+What simulation cannot show: that the four Kickstarts call it. The test
+ROM's stand-in does what the documentation says expansion.library does
+(section 8.2 of `docs/ADAPTER_ARCH.md`, item 9); the first real call is
+session A7's.
 
 The reference gateware carries a 454-byte image for the same purpose
 without its source. It is not used: this project writes its own.
@@ -603,6 +668,29 @@ block that ends in the middle of a long word at the region's end.
   second control bit is not planned; active covers both ranges only if
   the utility loaded both. First plan: active covers `$F80000` only and
   `$E00000` is a later addition (decision D-6).
+
+As built in session A6 (`rtl/adapter/b64_ctl.v`, `b64_decode.v`):
+
+- The image is 512 KB at SDRAM address `$0800000`. A 256 KB Kickstart
+  must be written twice by the utility (at `$F80000` and at `$FC0000`).
+- A register write is applied two clocks after the data port's request
+  appears, three clocks before its acknowledge. The instruction cache
+  is told in the first clock of the new map (section 13.4). The
+  instructions the core has already fetched when the write is made are
+  executed as they were fetched: a program that switches the ROM under
+  itself must expect that, as on any 68020 with a prefetch. The
+  intended use is: load, set active, reset.
+- The reset vectors: a counter is set to 2 by every reset of the core
+  and counts the data accesses that end. While it is not zero and
+  active is set, reads of `$000000` - `$000007` come from the image's
+  first eight bytes. (The core reads its vectors on the data port,
+  `docs/INTERFACE.md`.) The RESET instruction does not reset the core
+  and so reads no vectors.
+- The image is fast RAM as far as the caches go: code that runs from it
+  is cached, and the Amiga bus sees no cycle for it.
+- "Power-up clears both" is the registers' initial value in the
+  bitstream; simulation shows it only as the first values the test ROM
+  reads.
 
 ## 12. SDRAM
 
@@ -792,8 +880,16 @@ the overlay and cartridges handled; open point O-2).
 - A change of the memory map (the fast RAM board configured or shut
   up, MapROM switched) clears the instruction cache, and no fetch in
   progress across the change is answered from the old map. The control
-  board of session A6 must signal the change (`map_chg`) no later than
-  the first clock in which the new map decodes.
+  board must signal the change (`map_chg`) no later than the first
+  clock in which the new map decodes. As built in session A6: a write
+  to a control register is applied two clocks after the data port's
+  request first appears, and `map_chg` is high in exactly that clock;
+  the RESET line holds `map_chg` high while it is low. A fetch whose
+  address first appears in that clock or later is answered from the
+  new map; an earlier one may be answered from either (its answer may
+  have been decided in the last clock of the old map). The data port
+  needs no such rule: it is the data port that makes the change, and
+  its next access comes after the acknowledge.
 - When a later stage lets another bus master write the fast RAM, its
   writes must go the same way.
 
@@ -879,6 +975,8 @@ writes costs the core 2 clocks each instead of about 100.
 | D-9 | Interrupt acknowledge | A real cycle on the Amiga bus | Vectored devices on the expansion connector need it; the requirement names it |
 | D-10 | Which writes are queued | Chip RAM only (`$000000` - `$1FFFFF`) | Registers have side effects; the trapdoor RAM range is shared with register mirrors |
 | D-11 | Control board registers | Laid out as the reference gateware's, plus a mode register | The owner's existing utilities |
+| D-14 | Boot vector of board 2 | `$2000`, with the 2 KB ROM repeated through the board | Found by both readings of the vector (byte offset, word offset); the value the reference board uses on hardware |
+| D-15 | When a control register write takes effect | Two clocks after the request, before the acknowledge; fetches already asked for may come from either map | Section 11; the instruction cache's rule (13.4) is kept without stopping the instruction port |
 | D-12 | Reused code | None from the reference gateware as source text; its pin constraints, measured parameters, numbers and register layout are used as facts | Section 17 |
 | D-13 | The reference's automatic second reset at power-up | Not taken over; tested for in A7 | The cause should be known first |
 
@@ -926,4 +1024,6 @@ experience is.
 | O-13 | (Session A3.) Interrupt settling (section 6): every write to INTENA or INTREQ and every CIA access is held 3 clocks of 7M (0.42 microseconds) longer, so that the core cannot take an interrupt again whose request it has just cleared. Is that cost acceptable as the default? The real delay from those writes to the IPL lines is not documented; A7 can measure it on the board (the parameter `IPL_SETTLE` goes down to 0), and if 1 or 2 clocks prove enough the default can drop. The alternative, no settling, risks a second, spurious pass through an interrupt handler on real hardware. **Answered (coordinator, session A4): keep 3 clocks of 7M as the default, as the parameter `IPL_SETTLE`; the owner's hardware test in A7 decides** |
 | O-14 | (Session A4.) SDRAM capture edge: make the rising edge the default on the strength of the calculation (12.4), or wait for the board? **Answered (coordinator, session A5): keep the parameter and the current default (falling edge); the memory-test bitstream of A7 must try both edges on the board, and the owner's result decides** |
 | O-15 | (Session A4.) A second core timing round (plan row A4b) before the caches? **Answered (coordinator, session A5): not then; the caches first, the timing round afterwards in the real context.** Session A5 measured the real context (`docs/ADAPTER_ARCH.md` 9.7): 15 of 16 seeds have 0.94 ns of margin or more, one has 0.21; the round is plan row A5b, for the owner to decide |
-| O-16 | (Session A5.) Speed against logic in the caches: bench c runs at 4.954 clocks per instruction from fast RAM. Two known steps would bring it to about 4.8: eight recent-line registers in the data cache (measured: 4.919) and a faster path for data reads over two long words. Each adds compare logic to the data port's request clock. Wanted now, after the first hardware results (A8), or not? |
+| O-16 | (Session A5.) Speed against logic in the caches: bench c runs at 4.954 clocks per instruction from fast RAM. Two known steps would bring it to about 4.8: eight recent-line registers in the data cache (measured: 4.919) and a faster path for data reads over two long words. Each adds compare logic to the data port's request clock. Wanted now, after the first hardware results (A8), or not? **Answered (coordinator, session A6): not now; it is noted for A8's tuning** |
+| O-17 | (Session A6.) The boot ROM's choices, for the owner to confirm or change before A7's third bitstream: priority 10 for the 16 MB (above Zorro II fast RAM at 0); the memory's name `base64 fast memory`; the version word `$0100` at `$F002`; zeros at `$F004` and `$F006` where the reference gateware has counters (does an existing utility read them?) |
+| O-18 | (Session A6.) The control board answers only keyed **word** writes. Do the owner's `maprom` and `speed` utilities write the registers as words with `$5A` in the upper byte, and nothing else? (That is what the reference gateware's own comment shows.) |
