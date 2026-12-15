@@ -240,6 +240,87 @@ ram9:   lea     s_ram(%pc),%a0
         lea     s_cust(%pc),%a0
         bsr     puts
 
+        | ---- 3. the Chip RAM write queue
+        lea     0x34300,%a1
+        lea     BENCH+0x30,%a2
+        move.l  #0xD0D00001,%d0
+        move.l  #0xD1D10203,%d1
+        move.l  #0xD2D20405,%d2
+        move.l  #0xD3D30607,%d3
+        move.l  #0xD4D40809,%d4
+        move.l  #0xD5D50A0B,%d5
+        move.l  #0xD6D60C0D,%d6
+        move.l  #0xD7D70E0F,%d7
+        move.l  #0xA0A01011,%a0
+        move.l  #0xA3A31213,%a3
+        move.l  #0xA4A41415,%a4
+        move.l  #0xA6A61617,%a6
+        | 15 long words from one instruction: the queue (8 entries) fills and the core waits for room;
+        | the read behind it waits until all of them are in Chip RAM
+        movem.l %d0-%d7/%a0-%a6,(%a1)
+        cmp.l   56(%a1),%a6
+        OK      0x0E01
+        cmp.l   #0xA3A31213,44(%a1)
+        OK      0x0E02
+        movea.l %a1,%a3
+        cmp.l   (%a3)+,%d0
+        OK      0x0E10
+        cmp.l   (%a3)+,%d1
+        OK      0x0E11
+        cmp.l   (%a3)+,%d2
+        OK      0x0E12
+        cmp.l   (%a3)+,%d3
+        OK      0x0E13
+        cmp.l   (%a3)+,%d4
+        OK      0x0E14
+        cmp.l   (%a3)+,%d5
+        OK      0x0E15
+        cmp.l   (%a3)+,%d6
+        OK      0x0E16
+        cmp.l   (%a3)+,%d7
+        OK      0x0E17
+        cmp.l   (%a3)+,%a0
+        OK      0x0E18
+        cmp.l   (%a3)+,%a1
+        OK      0x0E19
+        cmp.l   (%a3)+,%a2
+        OK      0x0E1A
+        addq.l  #4,%a3
+        cmp.l   (%a3)+,%a4
+        OK      0x0E1C
+        cmp.l   (%a3)+,%a5
+        OK      0x0E1D
+        cmp.l   (%a3)+,%a6
+        OK      0x0E1E
+        | a register write behind queued writes: the model notes what Chip RAM holds at $3441E when
+        | the register is written.  It must be the last word of the block, each time
+        .rept   6
+        addq.l  #7,%d7
+        movem.l %d0-%d7,0x100(%a1)
+        move.w  %d0,(%a2)
+        cmp.w   (%a2),%d7
+        OK      0x0E20
+        .endr
+        | bytes and odd addresses through the queue (one, two and three cycles), read at once
+        move.b  #0x5A,0x201(%a1)
+        move.w  #0x1234,0x203(%a1)
+        move.l  #0xCAFEF00D,0x205(%a1)
+        cmp.b   #0x5A,0x201(%a1)
+        OK      0x0E30
+        cmp.w   #0x1234,0x203(%a1)
+        OK      0x0E31
+        cmp.l   #0xCAFEF00D,0x205(%a1)
+        OK      0x0E32
+        | a read-modify-write behind queued writes: its read waits for them, its write is not queued
+        clr.l   0x220(%a1)
+        tas     0x220(%a1)
+        OK      0x0E33
+        cmp.l   #0x80000000,0x220(%a1)
+        OK      0x0E34
+        lea     CUSTOM,%a5
+        lea     s_que(%pc),%a0
+        bsr     puts
+
         | ---- addresses above the 24-bit space: no cycle, zero, and nothing in Chip RAM changes
         suba.l  %a0,%a0
         move.l  #0x11111111,(%a0)
@@ -565,6 +646,8 @@ irq1:   moveq   #0,%d7
 
         | ---- the RESET instruction: the Amiga is reset, the core is not
         move.l  #0x600DCAFE,%d4
+        lea     0x34500,%a1
+        movem.l %d0-%d7,(%a1)           | eight writes in the queue: the reset pulse waits for them
         reset
         suba.l  %a0,%a0
         move.l  (%a0),%d0               | the CIAs were reset: the overlay is back
@@ -576,6 +659,10 @@ irq1:   moveq   #0,%d7
         OK      0x0902
         cmp.l   #0x600DCAFE,%d4
         OK      0x0903
+        cmp.l   16(%a1),%d4             | the queued writes were finished before the pulse
+        OK      0x0905
+        cmp.l   28(%a1),%d7
+        OK      0x0906
         tst.w   BENCH+0xC               | HALT was not driven
         OK      0x0904
         lea     s_reset(%pc),%a0
@@ -734,6 +821,7 @@ s_ram:  .asciz  "Chip RAM: ok\n"
 s_bus:  .asciz  "bytes, words, long words, three bytes, even and odd: ok\n"
 s_cia:  .asciz  "CIA registers: ok\n"
 s_cust: .asciz  "custom chip register write, then read: ok\n"
+s_que:  .asciz  "Chip RAM write queue: full, order against reads and register writes, odd addresses, TAS: ok\n"
 s_none: .asciz  "above the 24-bit space: zero, no cycle: ok\n"
 s_trap: .asciz  "exception through Chip RAM: ok\n"
 s_berr: .asciz  "bus error, read and write: ok\n"

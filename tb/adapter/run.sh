@@ -3,7 +3,8 @@
 # Each line of the list is one run of the test ROM: a name and the bench's
 # settings.  A run passes when the bench ends with status 0 and the console
 # text equals tb/adapter/rom/rom.exp.  Runs marked "!" must fail in the bus
-# checker (they test the checker).  Runs marked "@" must fail too and use the
+# checker (they test the checker); a must-fail run may also fail in the test
+# ROM (its "FAIL nnnn" line), where the rule is one only the program can see.  Runs marked "@" must fail too and use the
 # build whose grid constant is wrong.  Runs marked "%" must fail and use the
 # build with the fault register (fault=N breaks one rule of the adapter; the
 # bits are listed in tb/adapter/README.md).
@@ -41,6 +42,8 @@ echo "second_master_every_6_clocks phase=4 brrand=6 waits=1 seed=13" >> $L
 echo "second_master_every_90_clocks_slow_dtack phase=10 brrand=90 dtack=300 data=400 seed=14" >> $L
 echo "%bus_given_away_inside_a_read_modify_write phase=0 fault=8 expect=fail" >> $L
 echo "!second_master_takes_the_bus_without_BG phase=3 brearly=1 brrand=20 expect=fail max=3000000" >> $L
+# the Chip RAM write queue: another access goes to the bus before the queued writes
+echo "%other_accesses_overtake_queued_writes phase=0 fault=16 expect=romfail" >> $L
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter
@@ -56,8 +59,8 @@ xargs < $L -P 8 -L 1 sh -c '
     if [ $st = 0 ] && cmp -s tb/adapter/rom/rom.exp $f.out; then echo "pass  $name: $(tail -1 $f.err | sed "s/.*clocks; //")"
     else echo "FAIL  $name"; tail -4 $f.err; fi
   else
-    if [ $st = 0 ]; then echo "pass  $name (the checker objects, as it must; first message: $(grep -m1 CHECK $f.err | sed "s/.*]: //"))"
-    else echo "FAIL  $name: the checker did not object"; fi
+    if [ $st = 0 ]; then echo "pass  $name (the run fails, as it must; first message: $( (grep -m1 CHECK $f.err || grep -m1 FAIL $f.out) | sed "s/.*]: //"))"
+    else echo "FAIL  $name: the run did not fail"; fi
   fi' > $A/results.txt
 grep -v '^pass' $A/results.txt
 n=$(grep -c '^pass' $A/results.txt); t=$(wc -l < $L | tr -d ' ')

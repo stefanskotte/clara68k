@@ -73,11 +73,12 @@ module b64_top #(
 
     // ---------------------------------------------------------------- reset
     wire reset_drv, halt_drv, pwr_ok, core_rst, amiga_rst, bus_hold, halt_hold, ri_active, bus_idle;
+    wire q_quiet;                        // the Chip RAM queue is empty and the ports have nothing with the bus master
     wire reset_out, halted;
     b64_reset #(.PWRUP_BIT(PWRUP_BIT)) u_reset (
         .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
         .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(reset_out), .core_halted(halted),
-        .bus_idle(bus_idle), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
+        .bus_idle(bus_idle && q_quiet), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
         .bus_hold(bus_hold), .halt_hold(halt_hold), .ri_active(ri_active));
     assign cpu_reset_n = reset_drv ? 1'b0 : 1'bz;
     assign cpu_halt_n  = halt_drv  ? 1'b0 : 1'bz;
@@ -107,7 +108,7 @@ module b64_top #(
         .cache_caar(cache_caar));
 
     // -------------------------------------------------------------- decoder
-    wire i_bus, d_bus, d_iack;
+    wire i_bus, d_bus, d_iack, d_chipq;
     b64_decode u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
         .z2_on(1'b0), .z2_base(4'd0), .z2_mbs(4'd0), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
@@ -117,7 +118,7 @@ module b64_top #(
         .addr(d_addr), .we(d_we), .fc(d_fc),
         .z2_on(1'b0), .z2_base(4'd0), .z2_mbs(4'd0), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
         .maprom_load(1'b0), .maprom_on(1'b0),
-        .sel_bus(d_bus), .sel_sdram(), .sel_own(), .sel_acfg(), .sel_iack(d_iack), .sel_none(), .chipq(), .sd_addr());
+        .sel_bus(d_bus), .sel_sdram(), .sel_own(), .sel_acfg(), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .sd_addr());
 
     // ---------------------------------------------------------------- ports
     wire        ab_req, ab_we, ab_done, ab_berr, ab_iack, ab_avec, ab_stl;
@@ -129,8 +130,8 @@ module b64_top #(
         .clk(clk), .rst(core_rst),
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
-        .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
-        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack),
+        .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq), .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 
@@ -140,7 +141,9 @@ module b64_top #(
     wire        d_oe, as_q, uds_q, lds_q, rw_q, vma_q, dsw_on, own, bg_q;
     wire [2:0]  fc_q;
     reg         hold_q = 1'b1;
-    always @(posedge clk) hold_q <= bus_hold | ~locked;
+    // The RESET instruction does not hold the bus master any more: the ports take nothing new
+    // while it waits (hold_new), the queue drains, and the pulse starts when all is quiet.
+    always @(posedge clk) hold_q <= ~pwr_ok | ~locked;
     b64_bus #(.IPL_SETTLE(IPL_SETTLE)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),

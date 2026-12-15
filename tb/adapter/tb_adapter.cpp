@@ -13,6 +13,7 @@
 //     pwrup=N       the power-up hold the build was made with, in clocks (default 1024)
 //     max=N         give up after N system clocks                    (default 40,000,000)
 //     expect=fail   the run is expected to end with checker errors (a test of the checker)
+//     expect=romfail  the run is expected to end with the test ROM's "FAIL nnnn"
 //     tco=ns        the adapter's output delay at the socket           (default 8)
 //     ipl=ns        the IPL lines follow the requests after this time  (default 100)
 //     iplskew=ns    ... plus 0..iplskew at random, each line for itself (default 0)
@@ -99,6 +100,13 @@ int main(int argc, char **argv) {
         if (top->sdram_clk != 0) sdclk_bad++;                 // the SDRAM clock is the system clock inverted
         m.pins(te + TCO, read_pins(top));
         if (hold_clk < 0 && m.power_up_done()) hold_clk = k;
+        {   // the write queue, for the summary
+            auto *r = top->rootp;
+            int depth = (r->b64_top__DOT__u_ports__DOT__q_wp - r->b64_top__DOT__u_ports__DOT__q_rp) & 15;
+            if (depth > m.n_qmax) m.n_qmax = depth;
+            if (r->b64_top__DOT__u_ports__DOT__q_take) m.n_qpush++;
+            if (r->b64_top__DOT__u_ports__DOT__q_full && r->b64_top__DOT__d_req && r->b64_top__DOT__d_chipq && !r->b64_top__DOT__core_rst) m.n_qwait++;
+        }
         if (top->led_b && !blue && m.verbose) fprintf(stderr, "[clock %ld] the core leaves reset\n", k);
         blue = top->led_b;
         if (trace && top->rootp->b64_top__DOT__core__DOT__dbg_insn)
@@ -124,6 +132,10 @@ int main(int argc, char **argv) {
     fprintf(stderr, "phase %d, waits %d+0..%d, DTACK %.0f ns, data %.0f ns: %ld clocks; ", m.phase, m.wait_base, m.wait_rand, m.t_dtack, m.t_data, k);
     m.summary(stderr);
     delete top;
+    if (kv.count("expect") && kv["expect"] == "romfail") {       // a rule only the program can see
+        if (m.finished && m.exit_code != 0) { fprintf(stderr, "ok: the test ROM reports a failure, as this run expects\n"); return 0; }
+        fprintf(stderr, "FAIL: the test ROM did not report a failure in a run that must fail\n"); return 1;
+    }
     if (expect_fail) {
         if (m.errors) { fprintf(stderr, "ok: the checker reported errors, as this run expects\n"); return 0; }
         fprintf(stderr, "FAIL: the checker stayed silent in a run that must fail\n"); return 1;

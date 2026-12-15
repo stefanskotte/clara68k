@@ -77,6 +77,7 @@ public:
     long n_read = 0, n_write = 0, n_byte = 0, n_word = 0, n_cia = 0, n_wait = 0, n_late = 0, n_unmapped = 0,
          n_berr = 0, n_abort = 0, n_e = 0, n_iack = 0, n_avec = 0, n_spur = 0,
          n_grant = 0, n_noack = 0, n_mcyc = 0, n_rmw = 0;
+    long   n_qpush = 0, n_qwait = 0; int n_qmax = 0;                 // the adapter's write queue, counted by the bench
     std::string console;
     bool finished = false; int exit_code = -1;
     int  boots = 0;              // times the RESET line went high
@@ -294,9 +295,9 @@ public:
         fprintf(f, "cycles: %ld read, %ld write (%ld byte, %ld word), %ld CIA, %ld bus error, %ld ended by reset; "
                    "%ld wait clocks, %ld recognised a clock late; %ld to unmapped addresses; E edges %ld; resets seen %d; "
                    "interrupt acknowledges %ld (%ld autovector, %ld spurious); bus granted %ld times (%ld cycles of the other master), "
-                   "%ld requests withdrawn; read-modify-write pairs watched %ld; checker errors %d\n",
+                   "%ld requests withdrawn; read-modify-write pairs watched %ld; queued writes %ld (most waiting %d, %ld clocks waited for room); checker errors %d\n",
                 n_read, n_write, n_byte, n_word, n_cia, n_berr, n_abort, n_wait, n_late, n_unmapped, n_e, boots,
-                n_iack, n_avec, n_spur, n_grant, n_mcyc, n_noack, n_rmw, errors);
+                n_iack, n_avec, n_spur, n_grant, n_mcyc, n_noack, n_rmw, n_qpush, n_qmax, n_qwait, errors);
     }
 
 private:
@@ -335,6 +336,8 @@ private:
     double m_at = 0, m_t0 = 0, t_br_fall = 0, t_bg_fall = 0, t_bgack_fall = 0;
     double sc_at = 0; int sc_cycles = 1; bool sc_noack = false;      // the test ROM's own request
     bool   rmw_win = false, rmw_open = false;
+    static constexpr uint32_t SNAP_ADDR = 0x3441E;
+    uint16_t snap = 0;
     int  iack_mode = 0, iack_vector = 0x40, last_iack = 0;   // how the next acknowledge is answered: 0 VPA, 1 DTACK and a vector, 2 BERR
     bool ovl() const { return !(cia[0][2] & 1) || (cia[0][0] & 1); }      // CIA-A port A bit 0, pulled up while it is an input
     // the reset the model pulls
@@ -645,6 +648,7 @@ private:
             case 0x18: return (uint16_t)(n_e & 0xFFFF);
             case 0x20: return (uint16_t)(n_grant & 0xFFFF);
             case 0x26: return (uint16_t)(n_noack & 0xFFFF);
+            case 0x30: return snap;
             default: return 0;
             }
         case K_IACK: return (uint16_t)((rnd() << 8) | (iack_vector & 0xFF));
@@ -677,6 +681,7 @@ private:
                 sc_cycles = (v & 0xFF) ? (v & 0xFF) : 1; sc_noack = v >> 15;
                 sc_at = now + (1 + ((v >> 8) & 0x7F)) * period7; break;
             case 0x22: rmw_win = v & 1; rmw_open = false; break;
+            case 0x30: snap = (uint16_t)((chip[SNAP_ADDR] << 8) | chip[SNAP_ADDR + 1]); break;   // what Chip RAM holds at this moment
             case 0x24: br_rom = v & 0xFF; break;
             default: break;
             }
