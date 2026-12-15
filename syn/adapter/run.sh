@@ -6,6 +6,8 @@
 #                                     (every block is the real one, the control
 #                                     board of session A6 included); results in build/syn_adapter/
 #   PATHS=1 ...                       also print the worst path of every seed
+#   DETAIL=1 ...                      write the arrival of every register into the reports, and rank the
+#                                     registers over all seeds (syn/arrivals.py)
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 OUT=${OUT:-build/syn_adapter}; TOP=b64_top
@@ -17,7 +19,7 @@ SEEDS=${@:-1 2 3 4}
 for s in $SEEDS; do rm -f $OUT/report_$s.json; done      # (no stale numbers if a run fails)
 for s in $SEEDS; do
   (yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json $OUT/skel.json \
-    --lpf syn/adapter/base64_revc.lpf --freq 85.13 --seed $s --report $OUT/report_$s.json \
+    --lpf syn/adapter/base64_revc.lpf --freq 85.13 --seed $s --report $OUT/report_$s.json ${DETAIL:+--detailed-timing-report} \
     --textcfg $OUT/skel_$s.config > $OUT/nextpnr_$s.log 2>&1 || true) &
 done
 wait
@@ -27,3 +29,4 @@ for s in $SEEDS; do
   grep -E "TRELLIS_COMB|TRELLIS_FF|DP16KD|MULT18X18D|TRELLIS_IO|TRELLIS_RAMW" $OUT/nextpnr_$s.log | tail -6 | tr -s ' ' | tr '\n' ';'; echo
 done
 echo "yosys cells: $(awk '{printf "%s %s  ", $2, $1}' $OUT/cells.txt)"
+[ -z "$DETAIL" ] || python3 syn/arrivals.py $OUT

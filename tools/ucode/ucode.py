@@ -1330,6 +1330,25 @@ def write(outdir):
             assert d not in (CODES['disp']['EWB'], CODES['disp']['EWI'], CODES['disp']['XB']), 'row %03x' % r
             return d
 
+        # (session A5b) codes the core's register-file address choices and controls leave out
+        def ucf(w, n):
+            lo, wd = FPOS[n]
+            return (w >> lo) & ((1 << wd) - 1)
+        RC, SC = CODES['ra'], CODES['sp']
+        for w in F.image():
+            assert RC['IRD_R'] not in (ucf(w, 'ra'), ucf(w, 'rb'), ucf(w, 'wa')), 'IRD_R in a flow word'
+        for w in erom:
+            assert RC['KREG'] not in (ucf(w, 'ra'), ucf(w, 'rb'), ucf(w, 'wa')), 'KREG in a first word'
+            assert ucf(w, 'sp') != SC['XSEW'], 'XSEW in a first word'
+            assert ucf(w, 'bsel') != CODES['bsel']['XBUS'] or ucf(w, 'src') in (CODES['xbus']['SR'], CODES['xbus']['CCR']), 'special source of a first word'
+            assert ucf(w, 'bsel') != CODES['bsel']['IMM'] or ucf(w, 'src') not in (CODES['imm']['K'], CODES['imm']['UNDO0'], CODES['imm']['UNDO1']), 'k or undo in a first word'
+        for w in list(F.image()) + list(erom):
+            assert ucf(w, 'ra') not in (RC['MOVEM'], RC['IRD_R']), 'port A code'
+            assert ucf(w, 'rb') not in (RC['SP'], RC['ZERO'], RC['IRD_R']), 'port B code'
+            assert ucf(w, 'wa') not in (RC['IRD_R'], RC['ZERO']), 'write port code'
+            assert ucf(w, 'sp') != SC['SRW'] or ucf(w, 'fl') == 0, 'SRW with flags of its own'
+            assert ucf(w, 'cond') != CODES['cond']['MMEMPTY'] or ucf(w, 'sp') in (0, SC['MMNEXT']), 'MMEMPTY with another mask step'
+
         # The row class ROM (session A2b), rtl/gen/prom.hex: 18 bits per opcode row that the core
         # reads when a word enters the prefetch queue, so that the early decode of the word in IRD
         # starts from them and not from table logic:
@@ -1341,8 +1360,8 @@ def write(outdir):
         # passes on:
         #   [3:0] ra, [7:4] rb, [11:8] wa, [15:12] immediate or special source, [17:16] stream words
         #   taken, [21:18] B operand select (the core's BM_ codes), [22] ... as the opcode's 8-bit
-        #   displacement says (BRD), [25:23] dispatch code, [26] it needs the stream head, [27] and
-        #   the word after it, [28] ... as the 8-bit displacement says, [29] it loads MAR or starts
+        #   displacement says (BRD: also what it takes and waits for; pre_brd gives this bit alone), [25:23] dispatch code, [26] it needs the stream head, [27] and
+        #   the word after it, [29] it loads MAR or starts
         #   an access, [30] it starts the multiplier, [31] its B operand is the condition (Scc),
         #   [36:32] the row's validity class (which addressing modes it allows)
         # There are exactly 64 different ones today, which is what six bits can number.  If the
@@ -1354,8 +1373,8 @@ def write(outdir):
         I = CODES['imm']
         BS = CODES['bsel']
         BMC = {BS['RFB']: 0, BS['RFB_S16']: 1, BS['RFB_S8']: 2, BS['DIN']: 3, BS['XBUS']: 6}
-        BMI = {I['Q16S']: 8, I['Q32']: 9, I['Q8S']: 10, I['Q16Z']: 11, I['UNDO0']: 13, I['UNDO1']: 13,
-               I['SIZE']: 14, I['K']: 15}
+        BMI = {I['Q16S']: 8, I['Q32']: 9, I['Q8S']: 10, I['Q16Z']: 11,
+               I['SIZE']: 14}
 
         def tuple_of(r):
             cons, bsel, src = fld(r, 'cons'), fld(r, 'bsel'), w1src(r)
@@ -1365,12 +1384,13 @@ def write(outdir):
             brd = int(bimm and src == I['BRD'])
             n0 = int(cons in (1, 2) or (bimm and src in (I['Q16S'], I['Q8S'], I['Q16Z'], I['Q32'])))
             n1 = int(cons == 2 or (bimm and src == I['Q32']))
-            nb = int(cons == 3 or brd)
+            # (a branch takes the displacement it uses: the core resolves both with one bit, pre_brd)
+            assert (cons == 3) == bool(brd), 'row %03x: BRD source and BRD consumption go together' % r
             bus = int(fld(r, 'bus') != 0 or fld(r, 'mar') != 0)
             mul = int(fld(r, 'sp') in (CODES['sp']['MULU'], CODES['sp']['MULS'], CODES['sp']['SHIFT']))
             scc = int(bimm and src == I['CC'])
-            return (fld(r, 'ra') | fld(r, 'rb') << 4 | fld(r, 'wa') << 8 | src << 12 | cons << 16 | bm << 18
-                    | brd << 22 | w1disp(r) << 23 | n0 << 26 | n1 << 27 | nb << 28 | bus << 29 | mul << 30
+            return (fld(r, 'ra') | fld(r, 'rb') << 4 | fld(r, 'wa') << 8 | src << 12 | (0 if brd else cons) << 16 | bm << 18
+                    | brd << 22 | w1disp(r) << 23 | n0 << 26 | n1 << 27 | bus << 29 | mul << 30
                     | scc << 31 | fld(r, 'vclass') << 32)
         tups = {}
         with open(os.path.join(outdir, 'prom.hex'), 'w') as pf:
@@ -1393,6 +1413,9 @@ def write(outdir):
                      for c in cubes(on, 6)]
             f.write('    pre_tup[%d] = %s;\n' % (bit, ' | '.join('(%s)' % x for x in terms) if terms else "1'b0"))
         f.write('  end\nendfunction\n')
+        brds = [t for v, t in tups.items() if (v >> 22) & 1]
+        f.write('function pre_brd(input [5:0] t);\n  pre_brd = %s;\nendfunction\n' % ' | '.join(
+            '(%s)' % ' & '.join(('' if ch == '1' else '~') + 't[%d]' % (5 - i) for i, ch in enumerate(c) if ch != '?') for c in cubes(brds, 6)))
         f.write('// the privileged operation words\n')
         f.write('function pre_privx(input [15:0] w);\n  (* parallel_case *) casez (w)\n')
         f.write('    %s: pre_privx = 1\'b1;\n' % ', '.join("16'b" + c for c in cubes(PRIV_WORDS, 16)))
