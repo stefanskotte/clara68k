@@ -1,0 +1,317 @@
+// b64_dcache: the data cache, and the data port's way to the SDRAM.
+//
+// Written from scratch for this project (clean-room rule in CLAUDE.md), from
+// docs/ADAPTER_SPEC.md section 13 and docs/ADAPTER_ARCH.md section 6.
+//
+// Direct mapped, 1,024 lines of 16 bytes, over the SDRAM's own addresses (`la`
+// is a long word's address in the SDRAM, byte address bits 24-2; a line is
+// la[22:2], its index la[11:2], its tag la[22:12]).  The data is four memories
+// of 4,096 bytes, one per byte of a long word, so that bytes can be written
+// separately; the tags are one memory of 1,024 x 12 (valid and tag).
+//
+// RULE (docs/ADAPTER_ARCH.md 5.1 and 9.4): a block RAM's output goes into a
+// register and nowhere else.  The data memories' output goes to `dc_qr`, the
+// tag memory's to `dt_qr`; everything else starts from those registers.
+//
+// b64_ports.v says `start` while an access to the SDRAM waits at the data
+// port; this module takes it when it can and says `ack_nx` one clock before
+// the core's acknowledge.  Read data is either `rot` (the memory's register,
+// its bytes turned so that the access's last byte is at the right end; the
+// core ignores the bytes above the access's size) with `rsel`, or `ld_data`
+// with `ld`, which b64_ports.v puts into its own data register.
+//
+// Reads (clocks counted from the core's request to its acknowledge):
+//  - The line is one of the four used most recently (registers): 3 clocks.
+//    Request; the comparison, while the memory's output goes into its
+//    register; acknowledge.
+//  - Else the tag memory decides (its output is registered, then compared
+//    into a register): 5 clocks for a hit.
+//  - Else the line is read from the SDRAM in one burst that starts at the long
+//    word wanted, which goes to the core at once; the port takes nothing new
+//    until the burst is complete and the tag is written.
+//  - An access over two long words reads the memory twice (6 clocks when the
+//    line is a recent one).  If the two long words are in two lines, each line
+//    is looked up (and filled) on its own.
+//
+// Writes go into the SDRAM controller's write buffer in the clock of the
+// request and are acknowledged in the next (one clock more for the second
+// long word of a write over two).  Each long word written is an "operation"
+// that passes three stages behind the request:
+//    stage 1  the tag memory's output for its line arrives
+//    stage 2  that tag, registered, is compared with the operation's
+//    stage 3  if the line is in the cache, the bytes are written into it
+// A write to a line that is not in the cache does not load it.  The
+// instruction cache follows the same three stages to drop a line that is
+// written (b64_icache.v).
+//
+// Pending writes and reads.  The memory's register shows a long word two
+// clocks after its address, so a read decided in stage 4 or 5 of a write to
+// the same long word would still see the old bytes.  A read therefore waits
+// while a write is in stages 1 to 3, and while one in stage 4 or 5 has the
+// same six low bits of the long word's address (the pending-write comparator;
+// a read over two long words waits for every write in stages 4 and 5).  The
+// core leaves a clock between two accesses, so in practice only a read of the
+// long word just written waits.
+//
+// Why the cache cannot be stale: the SDRAM is written only through this
+// module, every write that hits updates the line, a line is read from the
+// SDRAM only when every write before it is in the memory (b64_sdram.v starts a
+// read only when the write buffer is empty), and no write is taken while a
+// line is being read.  A reset clears all tags (1,024 clocks; nothing is taken
+// meanwhile), because a reset can cut a line fill short.
+`default_nettype none
+
+// one byte of the data cache: 4,096 x 8
+module b64_ram8 (
+    input  wire        clk,
+    input  wire [11:0] ra,
+    output reg  [7:0]  q,
+    input  wire        we,
+    input  wire [11:0] wa,
+    input  wire [7:0]  d
+);
+    reg [7:0] mem [0:4095];
+    always @(posedge clk) begin
+        q <= mem[ra];
+        if (we) mem[wa] <= d;
+    end
+endmodule
+
+module b64_dcache (
+    input  wire        clk,
+    input  wire        rst,
+    // the core's data port, as the core drives it
+    input  wire [31:0] d_addr,
+    input  wire [1:0]  d_size,
+    input  wire        d_we,
+    input  wire [31:0] d_wdata,
+    input  wire [22:0] d_sda,            // the decoder's long word address in the SDRAM
+    input  wire        start,            // an access to the SDRAM waits at the data port
+    output wire        ack_nx,           // acknowledge it in the next clock
+    output reg         rsel,             // (in the clock of the acknowledge) the data is `rot`
+    output wire [31:0] rot,
+    output wire        ld,               // (with ack_nx) the data is ld_data
+    output wire [31:0] ld_data,
+    // the SDRAM controller's write buffer
+    output reg         wb_push,
+    output reg  [58:0] wb_din,
+    input  wire        wb_room,
+    // the read channel (b64_ports.v shares it between the two caches)
+    output wire        rd_want,
+    output wire [22:0] rd_addr,
+    input  wire        rd_go,
+    input  wire        rd_beat,
+    input  wire        rd_done,
+    input  wire [1:0]  rd_idx,
+    input  wire [31:0] rd_data,
+    // for the instruction cache: the tag read address and the write operations' stages
+    output wire [9:0]  sn_ra,
+    output wire        s1_v,
+    output wire [20:0] s1_la,
+    output reg         s2_v,
+    output wire [20:0] s2_la,
+    output reg         s3_v,
+    output wire [20:0] s3_la,
+    output wire        busy,             // a write is in stages 1 to 3, or the port is at work
+    // test bench: events, and rules that can be taken away
+    output wire        ev_fast, ev_hit, ev_fill, ev_upd,
+    input  wire [1:0]  fault             // [0] reads do not wait for pending writes; [1] writes do not update the cache
+);
+    localparam [3:0] S_IDLE = 4'd0, S_WR2 = 4'd1, S_CHK = 4'd2, S_T1 = 4'd3, S_T2 = 4'd4, S_SW0 = 4'd5, S_SW1 = 4'd6,
+                     S_FW = 4'd7, S_FILL = 4'd8, S_FT = 4'd9, S_XA = 4'd11, S_XB = 4'd12, S_XC = 4'd13,
+                     S_XD = 4'd14;
+    reg  [3:0]  st = S_IDLE;
+    reg         flushing = 1'b1;
+    reg  [9:0]  fl_cnt = 10'd0;
+    initial begin wb_push = 1'b0; rsel = 1'b0; s2_v = 1'b0; s3_v = 1'b0; end
+
+    // ---- the bytes of the access in its long word(s)
+    wire [1:0]  d_nb1   = (d_size == 2'd0) ? 2'd0 : (d_size == 2'd1) ? 2'd1 : (d_size == 2'd3) ? 2'd2 : 2'd3;
+    wire [2:0]  d_end   = {1'b0, d_addr[1:0]} + {1'b0, d_nb1};        // offset of the last byte, 0 to 6
+    wire        d_cross = d_end[2];
+    wire [31:0] d_wl    = (d_size == 2'd0) ? {d_wdata[7:0], 24'd0} : (d_size == 2'd1) ? {d_wdata[15:0], 16'd0} :
+                          (d_size == 2'd3) ? {d_wdata[23:0], 8'd0} : d_wdata;
+    wire [63:0] d_w64   = {d_wl, 32'd0} >> {d_addr[1:0], 3'b000};
+    wire [3:0]  d_bm    = (d_size == 2'd0) ? 4'b1000 : (d_size == 2'd1) ? 4'b1100 : (d_size == 2'd3) ? 4'b1110 : 4'b1111;
+    wire [7:0]  d_be8   = {d_bm, 4'b0000} >> d_addr[1:0];
+
+    // ---- the access in progress
+    reg  [22:0] sda0, sda1;               // its long word, and the next one
+    reg  [2:0]  end_q;
+    reg         cross_q, xl_q;            // over two long words; and those in two lines
+    reg         pass2;                    // the second line of the two is being looked up
+    reg         acked;
+    reg         sec = 1'b0;               // the memories are addressed with the second long word
+    reg  [11:0] lw1;                      // the second long word's place in the cache
+    reg  [3:0]  be1_q;                    // the second operation of a write over two long words
+    reg  [31:0] w1_q;
+    reg  [31:0] xa;                       // the first long word of a read over two
+    wire [22:0] cur     = pass2 ? sda1 : sda0;
+
+    // ---- the memories
+    wire [11:0] dc_ra   = sec ? lw1 : d_addr[13:2];
+    wire [9:0]  dt_ra   = sec ? lw1[11:2] : d_addr[13:4];
+    assign sn_ra = dt_ra;
+    wire [31:0] dc_q;
+    reg  [31:0] dc_qr;
+    reg  [3:0]  dc_we;
+    reg  [11:0] dc_wa;
+    reg  [31:0] dc_wd;
+    genvar g;
+    generate for (g = 0; g < 4; g = g + 1) begin : lane
+        b64_ram8 u (.clk(clk), .ra(dc_ra), .q(dc_q[8*g +: 8]), .we(dc_we[g]), .wa(dc_wa), .d(dc_wd[8*g +: 8]));
+    end endgenerate
+    reg  [11:0] dt_mem [0:1023];
+    reg  [11:0] dt_q, dt_qr;
+    reg         dt_we;
+    reg  [9:0]  dt_wa;
+    reg  [11:0] dt_wd;
+    always @(posedge clk) begin
+        dt_q <= dt_mem[dt_ra];
+        if (dt_we) dt_mem[dt_wa] <= dt_wd;
+        dt_qr <= dt_q;
+        dc_qr <= dc_q;
+    end
+
+    // ---- the write operations' stages: stage 1 is the write buffer's input register
+    reg  [22:0] s2_a;
+    reg  [3:0]  s2_be;
+    reg  [31:0] s2_d;
+    reg  [11:0] s3_a;
+    reg  [3:0]  s3_be;
+    reg  [31:0] s3_d;
+    reg         s4_v = 1'b0, s5_v = 1'b0;
+    reg  [5:0]  s4_l, s5_l;
+    reg         wm;                       // (stage 3) the operation's line is in the cache
+    assign s1_v  = wb_push;
+    assign s1_la = wb_din[58:38];
+    assign s2_la = s2_a[22:2];
+    assign s3_la = {11'd0, s3_a[11:2]};
+    always @(posedge clk) begin
+        s2_v <= wb_push & ~rst; s2_a <= wb_din[58:36]; s2_be <= wb_din[35:32]; s2_d <= wb_din[31:0];
+        s3_v <= s2_v & ~rst;    s3_a <= s2_a[11:0];    s3_be <= s2_be;         s3_d <= s2_d;
+        s4_v <= s3_v & ~rst;    s4_l <= s3_a[5:0];
+        s5_v <= s4_v & ~rst;    s5_l <= s4_l;
+        wm   <= dt_qr == {1'b1, s2_a[22:12]};
+    end
+    wire        upd = s3_v && wm && !fault[1];
+
+    // ---- the four lines used most recently
+    reg  [20:0] dm_la [0:3];
+    reg  [3:0]  dm_v = 4'd0;
+    reg  [1:0]  dm_next = 2'd0;
+    wire        rhit = (dm_v[0] && dm_la[0] == sda0[22:2]) || (dm_v[1] && dm_la[1] == sda0[22:2]) ||
+                       (dm_v[2] && dm_la[2] == sda0[22:2]) || (dm_v[3] && dm_la[3] == sda0[22:2]);
+    reg         dt_mr;                    // the registered tag is the line's
+    always @(posedge clk) dt_mr <= dt_qr == {1'b1, cur[22:12]};
+
+    // ---- a read must not be decided on bytes that a pending write is about to change
+    wire        conf = !fault[0] && (wb_push || s2_v || s3_v ||
+                       (cross_q ? (s4_v || s5_v)
+                                : ((s4_v && s4_l == sda0[5:0]) || (s5_v && s5_l == sda0[5:0]))));
+
+    wire        can     = st == S_IDLE && !flushing;
+    wire        take_w  = start && d_we && can && wb_room;
+    wire        take_r  = start && !d_we && can;
+    wire        chk_go  = st == S_CHK && !conf;
+    wire        chk_hit = chk_go && rhit && !cross_q;
+    wire        fill1   = st == S_FILL && rd_beat && !cross_q && !acked;   // the long word wanted comes first
+    assign ack_nx  = (take_w && !d_cross) || st == S_WR2 || chk_hit || (st == S_T2 && dt_mr && !cross_q) ||
+                     fill1 || st == S_XD;
+    assign ld      = fill1 || st == S_XD;
+    wire [63:0] r64 = cross_q ? {xa, dc_qr} : {rd_data, 32'd0};
+    assign ld_data = r64 >> {~end_q, 3'b000};
+    assign rot     = (end_q[1:0] == 2'd3) ? dc_qr :
+                     (end_q[1:0] == 2'd2) ? {dc_qr[7:0],  dc_qr[31:8]}  :
+                     (end_q[1:0] == 2'd1) ? {dc_qr[15:0], dc_qr[31:16]} : {dc_qr[23:0], dc_qr[31:24]};
+    assign rd_want = st == S_FW;
+    assign rd_addr = cur;
+    assign busy    = st != S_IDLE || wb_push || s2_v || s3_v || flushing;
+    assign ev_fast = chk_hit;
+    assign ev_hit  = st == S_T2 && dt_mr && !pass2;
+    assign ev_fill = st == S_FW && rd_go;
+    assign ev_upd  = upd;
+
+    // the memories' write ports: a line fill's long word, or a write operation's bytes; the tags:
+    // the line just filled, or the clearing after a reset
+    always @(*) begin
+        if (st == S_FILL && rd_beat) begin dc_we = 4'b1111; dc_wa = {cur[11:2], rd_idx}; dc_wd = rd_data; end
+        else begin dc_we = upd ? s3_be : 4'b0000; dc_wa = s3_a; dc_wd = s3_d; end
+        if (flushing) begin dt_we = 1'b1; dt_wa = fl_cnt; dt_wd = 12'd0; end
+        else begin dt_we = st == S_FT; dt_wa = cur[11:2]; dt_wd = {1'b1, cur[22:12]}; end
+    end
+
+    integer k;
+    always @(posedge clk) begin
+        wb_push <= 1'b0;
+        rsel <= chk_hit || (st == S_T2 && dt_mr && !cross_q);
+        sda1 <= sda0 + 23'd1;
+        if (flushing) begin fl_cnt <= fl_cnt + 10'd1; if (&fl_cnt) flushing <= 1'b0; end
+
+        case (st)
+        S_IDLE: begin
+            if (take_w) begin
+                wb_push <= 1'b1; wb_din <= {d_sda, d_be8[7:4], d_w64[63:32]};
+                sda0 <= d_sda; be1_q <= d_be8[3:0]; w1_q <= d_w64[31:0]; lw1 <= d_addr[13:2] + 12'd1;
+                if (d_cross) begin sec <= 1'b1; st <= S_WR2; end
+            end else if (take_r) begin
+                sda0 <= d_sda; end_q <= d_end; cross_q <= d_cross; xl_q <= d_cross && d_addr[3:2] == 2'b11;
+                lw1 <= d_addr[13:2] + 12'd1; pass2 <= 1'b0; acked <= 1'b0;
+                st <= S_CHK;
+            end
+        end
+        S_WR2: begin                                             // the second long word of a write
+            wb_push <= 1'b1; wb_din <= {sda0 + 23'd1, be1_q, w1_q};
+            sec <= 1'b0; st <= S_IDLE;
+        end
+
+        // every input of this choice is a register
+        S_CHK: if (!conf) begin
+            if (rhit && !cross_q)     st <= S_IDLE;                                  // acknowledged with `rot`
+            else if (rhit && !xl_q)   begin sec <= 1'b1; st <= S_XB; end             // both long words are in this line
+            else if (rhit)            begin pass2 <= 1'b1; sec <= 1'b1; st <= S_SW0; end
+            else                      st <= S_T1;
+        end
+        S_T1: st <= S_T2;                                        // the registered tag is compared in this clock
+        S_T2: begin
+            if (dt_mr) begin
+                if (!pass2) begin dm_la[dm_next] <= sda0[22:2]; dm_v[dm_next] <= 1'b1; dm_next <= dm_next + 2'd1; end
+                if (!cross_q)              st <= S_IDLE;                             // acknowledged with `rot`
+                else if (xl_q && !pass2)   begin pass2 <= 1'b1; sec <= 1'b1; st <= S_SW0; end
+                else                       begin sec <= 1'b0; st <= S_XA; end
+            end else st <= S_FW;
+        end
+        S_SW0: st <= S_SW1;                                      // the second line's tag is read ...
+        S_SW1: st <= S_T1;                                       // ... and registered
+
+        // a line fill: 4 long words, the one wanted first
+        S_FW: if (rd_go) begin
+            for (k = 0; k < 4; k = k + 1) if (dm_la[k][9:0] == cur[11:2]) dm_v[k] <= 1'b0;
+            st <= S_FILL;
+        end
+        S_FILL: begin
+            if (rd_beat) acked <= 1'b1;
+            if (rd_done) st <= S_FT;
+        end
+        S_FT: begin                                              // the tag is written in this clock
+            dm_la[dm_next] <= cur[22:2]; dm_v[dm_next] <= 1'b1; dm_next <= dm_next + 2'd1;
+            if (!cross_q)              st <= S_IDLE;
+            else if (xl_q && !pass2)   begin pass2 <= 1'b1; sec <= 1'b1; st <= S_SW0; end
+            else                       begin sec <= 1'b0; st <= S_XA; end
+        end
+
+        // a read over two long words, both in the cache now: the memory's register shows the first
+        // one two clocks after a clock with `sec` low, the second one two clocks after one with it high
+        S_XA: begin sec <= 1'b1; st <= S_XB; end
+        S_XB: st <= S_XC;
+        S_XC: begin xa <= dc_qr; st <= S_XD; end
+        S_XD: begin sec <= 1'b0; st <= S_IDLE; end              // acknowledged with ld_data
+        default: st <= S_IDLE;
+        endcase
+
+        if (rst) begin
+            st <= S_IDLE; sec <= 1'b0; wb_push <= 1'b0; dm_v <= 4'd0; flushing <= 1'b1; fl_cnt <= 10'd0; rsel <= 1'b0;
+        end
+    end
+endmodule
+`default_nettype wire

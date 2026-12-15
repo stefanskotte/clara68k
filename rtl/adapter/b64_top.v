@@ -5,12 +5,12 @@
 // port names are those of syn/adapter/base64_revc.lpf; the pins and their
 // balls are described in docs/ADAPTER_SPEC.md section 2.
 //
-// Sessions A2 to A4: the core, the grid and E, reset, the decoder, the port
+// Sessions A2 to A5: the core, the grid and E, reset, the decoder, the port
 // logic, the Amiga bus master with interrupts, bus arbitration and the Chip
-// RAM write queue, the SDRAM controller with its write buffer, and the fast
-// RAM: 16 MB at $08000000 and the Zorro II board found by autoconfig.  Not yet
-// here: the caches (every fast RAM access goes to the SDRAM), the control
-// board with the boot ROM, MapROM.
+// RAM write queue, the SDRAM controller with its write buffer, the fast RAM
+// (16 MB at $08000000 and the Zorro II board found by autoconfig), and the
+// instruction and data caches in front of the SDRAM.  Not yet here: the
+// control board with the boot ROM, MapROM (session A6).
 `default_nettype none
 
 module b64_top #(
@@ -52,9 +52,9 @@ module b64_top #(
     // breaks one rule of the adapter, so that the regression can show that its checks notice
     // (tb/adapter/README.md lists the bits).  In every other build it is the constant zero.
 `ifdef B64_FAULTS
-    reg  [15:0] tb_fault = 16'd0;
+    reg  [23:0] tb_fault = 24'd0;
 `else
-    wire [15:0] tb_fault = 16'd0;
+    wire [23:0] tb_fault = 24'd0;
 `endif
 
     // ------------------------------------------------------ not used yet
@@ -149,6 +149,17 @@ module b64_top #(
         .maprom_load(1'b0), .maprom_on(1'b0),
         .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
 
+    // -------------------------------------------------------- cache control
+    // The mode bit "the instruction cache follows CACR strictly" (specification 13.5) belongs to
+    // the control board, which session A6 builds.  Until then it is a register that nothing in
+    // the design writes: zero, the default mode.  The test bench sets it.
+    reg         mode_strict = 1'b0;
+    // The map of addresses to the SDRAM changes when the fast RAM board is configured or reset
+    // (and, from session A6 on, with the MapROM state): the instruction cache's address
+    // registers are emptied.
+    reg         map_chg = 1'b0;
+    always @(posedge clk) map_chg <= amiga_rst | ac_wr;
+
     // ---------------------------------------------------------------- ports
     wire        ab_req, ab_we, ab_done, ab_berr, ab_iack, ab_avec, ab_stl;
     wire [23:0] ab_addr;
@@ -164,7 +175,9 @@ module b64_top #(
         .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(d_acfg),
         .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault), .own(own),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
-        .sd_rd_data(sd_rd_data), .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
+        .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
+        .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
+        .cache_caar(cache_caar), .map_chg(map_chg), .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
         .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_nib(ac_wr_nib),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
@@ -217,7 +230,6 @@ module b64_top #(
     assign led_r = halted | slipped;
     assign led_b = ~core_rst;
 
-    wire _unused = &{1'b0, dbg_insn, dbg_pc, cache_en, cache_frz, cache_clr, cache_clre, cache_caar,
-                     uart_rx, ri_active, sd_ready, sd_rd_idx, wb_idle, 1'b0};
+    wire _unused = &{1'b0, dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire

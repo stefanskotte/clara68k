@@ -111,7 +111,7 @@ est: $(B)/tb_est
 #   adapter is built with one of its rules broken, and a check must notice.
 A     := $(ROOT)/build/adapter
 ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v \
-         rtl/adapter/b64_bus.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
+         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
          --public-flat-rw -CFLAGS "-O2 -std=c++17"
 APWR  ?= 10
