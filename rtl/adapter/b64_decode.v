@@ -28,6 +28,7 @@ module b64_decode (
     input  wire [7:0]  io_base,          // its base, address bits 23-16
     input  wire        maprom_load,      // writes to $F80000-$FFFFFF go to the image
     input  wire        maprom_on,        // reads of $F80000-$FFFFFF come from the image
+    input  wire        vec,              // reads of $000000-$000007 come from the image (the reset vectors)
     output wire        sel_bus, sel_sdram, sel_own, sel_acfg, sel_iack, sel_none,
     output wire        chipq,
     output wire [22:0] sd_addr           // SDRAM byte address bits 24-2
@@ -37,8 +38,9 @@ module b64_decode (
     wire [3:0]  z2_o  = addr[23:20] - z2_base;                // MB inside the board
     wire        z2    = a24 && z2_on && addr[23:20] >= z2_base && z2_o < z2_mbs &&
                         addr[23:20] >= 4'h2 && addr[23:20] <= 4'h9;
-    wire        rom   = a24 && addr[23:19] == 5'b11111;       // $F80000-$FFFFFF
-    wire        romsd = rom && (we ? maprom_load : maprom_on);
+    wire        romv  = a24 && vec && !we && addr[23:3] == 21'd0;   // the reset vectors, from the image
+    wire        rom   = (a24 && addr[23:19] == 5'b11111) || romv;   // $F80000-$FFFFFF
+    wire        romsd = rom && (we ? maprom_load : maprom_on || romv);
     wire        romdr = rom && we && maprom_on && !maprom_load;   // a write to the image when it is not being loaded
     assign sel_iack  = fc == 3'b111 && !we && addr[31:4] == 28'hFFFFFFF;
     wire        norm  = !sel_iack;

@@ -48,6 +48,10 @@
         .equ    BUF,    0x020000
         .equ    STACK,  0x040000
         .equ    ACFG,   0xE80000
+        .equ    CTL,    0xE90000        | where the test puts the control board
+        .equ    DIAGCPY,0x030000        | item 9: the copy of the boot ROM,
+        .equ    FAKEXEC,0x031000        | the stand-in for ExecBase,
+        .equ    AMLREC, 0x031800        | and what AddMemList was called with
         .equ    FAST32, 0x08000000
         .equ    BCLOAD, 0x08010000
         .equ    BCSTUB, 0x080001F4      | the stub's NOP is then at $08000200, where the bench stops its count
@@ -755,7 +759,16 @@ irq1:   moveq   #0,%d7
         move.w  %d0,ACFG+0x4C           | (as a word)
         ACR     0x00, 0xE5, 0x110C
         ACR     0x04, 0xF2, 0x110D
-        move.b  %d0,ACFG+0x4C           | and then it gives up: the next board of the chain is at $E80000
+        move.b  %d0,ACFG+0x4C           | and then it gives up: the control board shows
+        ACR     0x00, 0xD1, 0x1120      | type: Zorro II, boot vector valid, 64 KB
+        ACR     0x04, 0xF1, 0x1121      | product 14, inverted
+        ACR     0x08, 0xFF, 0x1122      | flags 0, inverted
+        ACR     0x10, 0xEB, 0x1123      | manufacturer $144A, inverted
+        ACR     0x14, 0xB5, 0x1124
+        ACR     0x28, 0xDF, 0x1125      | boot vector $2000, inverted
+        ACR     0x2C, 0xFF, 0x1126
+        ACR     0x0C, 0xFF, 0x1127
+        move.b  %d0,ACFG+0x4C           | shut up, it stays away: the next board of the chain is at $E80000
         ACR     0x00, 0xC1, 0x110E      | (the model's: these are cycles on the bus)
         ACR     0x04, 0xBD, 0x110F
         move.b  #0xE9,ACFG+0x48
@@ -770,7 +783,7 @@ irq1:   moveq   #0,%d7
         ACR     0x00, 0xE7, 0x1113
         move.b  #0x00,ACFG+0x4A
         move.b  #0x40,ACFG+0x48
-        ACR     0x00, 0xC1, 0x1114      | configured: the next board shows
+        ACR     0x00, 0xD1, 0x1114      | configured: the next board shows (the control board)
         move.l  #0xFA574D42,0x400000
         move.l  #0x12344321,0x7FFFFC
         cmp.l   #0xFA574D42,0x400000
@@ -781,9 +794,15 @@ irq1:   moveq   #0,%d7
         ACR     0x00, 0xE0, 0x1117
         move.b  #0x00,ACFG+0x4A         | 8 MB at $200000, as an A500 gets it
         move.b  #0x20,ACFG+0x48
-        ACR     0x00, 0xC1, 0x1118
-        move.b  #0xE9,ACFG+0x48         | the model's board too
-        cmp.w   #0xB64A,0xE90000
+        ACR     0x00, 0xD1, 0x1118
+        move.b  #0x90,ACFG+0x4A         | the control board at $E90000 (the low nibble alone does nothing)
+        ACR     0x00, 0xD1, 0x1128
+        move.b  #0xE9,ACFG+0x48
+        cmp.w   #0x544D,CTL+0xF000
+        OK      0x1129
+        ACR     0x00, 0xC1, 0x112A
+        move.b  #0xEA,ACFG+0x48         | the model's board too
+        cmp.w   #0xB64A,0xEA0000
         OK      0x1119
         cmp.l   #0xFA574D42,0x200000    | the board's first long word, as it was left (refresh went on)
         OK      0x111A
@@ -792,6 +811,150 @@ irq1:   moveq   #0,%d7
         cmp.l   #0x11111111,0x0         | Chip RAM is where it was
         OK      0x111C
         lea     s_acfg(%pc),%a0
+        bsr     puts
+
+        | ---- 9. the control board: its registers, and its boot ROM used as expansion.library uses it
+        cmp.l   #0x544D0100,CTL+0xF000  | the identification word and the version
+        OK      0x1301
+        cmp.b   #0x4D,CTL+0xF001
+        OK      0x1302
+        tst.l   CTL+0xF004
+        OK      0x1303
+        cmp.l   #0x00544D01,CTL+0xEFFF  | across the end of the ROM's space, at an odd address
+        OK      0x1304
+        tst.l   CTL+0xF008              | nothing is set after power-up
+        OK      0x1305
+        tst.l   CTL+0xFFFC
+        OK      0x1306
+        move.w  #0x0001,CTL+0xF00A      | the mode register: not without the key
+        tst.w   CTL+0xF00A
+        OK      0x1307
+        move.w  #0x5A01,CTL+0xF00A
+        cmp.w   #1,CTL+0xF00A
+        OK      0x1308
+        cmp.b   #1,CTL+0xF00B
+        OK      0x1309
+        move.b  #0x00,CTL+0xF00B        | bytes and long words write nothing
+        move.b  #0x5A,CTL+0xF00A
+        move.l  #0x5A005A00,CTL+0xF008
+        move.w  #0x5A00,CTL+0xF00C      | and other addresses are not the register
+        move.w  #0x5A00,CTL+0x700A
+        cmp.l   #0x00000001,CTL+0xF008
+        OK      0x130A
+        move.w  #0x5A00,CTL+0xF00A
+        tst.w   CTL+0xF00A
+        OK      0x130B
+        | what expansion.library does with a board whose type says "boot vector valid": the image
+        | is at the board's base plus the vector; its first byte says how to read it and when to
+        | call it; the boot point must not be zero; da_Size bytes are copied to memory, by words
+        lea     CTL,%a0
+        add.l   #0x2000,%a0
+        move.b  (%a0),%d0
+        and.b   #0xF0,%d0
+        cmp.b   #0x90,%d0               | word wide, called at configuration time
+        OK      0x1310
+        tst.w   6(%a0)
+        sne     %d0
+        cmp.b   #0xFF,%d0
+        OK      0x1311
+        move.w  2(%a0),%d1              | da_Size
+        cmp.w   #14,%d1
+        scc     %d0
+        cmp.b   #0xFF,%d0
+        OK      0x1312
+        cmp.w   #0x800,%d1
+        sls     %d0
+        cmp.b   #0xFF,%d0
+        OK      0x1313
+        lea     DIAGCPY,%a1
+        addq.w  #1,%d1
+        lsr.w   #1,%d1
+        subq.w  #1,%d1
+        move.w  %d1,%d2
+1:      move.w  (%a0)+,(%a1)+
+        dbra    %d1,1b
+        lea     CTL,%a0                 | the ROM repeats every 2 KB: the same bytes at the base
+        lea     DIAGCPY,%a1
+1:      cmpm.w  (%a0)+,(%a1)+
+        dbne    %d2,1b
+        OK      0x1314
+        | a stand-in for exec: AddMemList's entry (-618) jumps to a routine here that records
+        | its arguments and then spoils the registers a library call may spoil
+        lea     FAKEXEC,%a6
+        move.w  #0x4EF9,-618(%a6)
+        move.l  #amlrec,-616(%a6)
+        lea     AMLREC,%a0
+        moveq   #7,%d0
+1:      clr.l   (%a0)+
+        dbra    %d0,1b
+        move.l  #0xD2D2D2D2,%d2
+        move.l  #0xD3D3D3D3,%d3
+        move.l  #0xD4D4D4D4,%d4
+        move.l  #0xD5D5D5D5,%d5
+        move.l  #0xD6D6D6D6,%d6
+        move.l  #0xD7D7D7D7,%d7
+        lea     CTL,%a0                 | A0 the board, A2 the copy, A3 its ConfigDev, A5 ExpansionBase
+        lea     DIAGCPY,%a2
+        lea     0xA3A3A3A2,%a3
+        lea     0xA4A4A4A4,%a4
+        lea     0xA5A5A5A4,%a5
+        move.l  %sp,AMLREC+28
+        move.w  4(%a2),%d0              | da_DiagPoint
+        jsr     (%a2,%d0.w)
+        cmp.l   AMLREC+28,%sp
+        beq.s   1f
+        move.l  AMLREC+28,%sp
+        move.w  #0x1315,%d0
+        bra     fail
+1:      cmp.l   #0xA5A5A5A4,%a5
+        sne     %d1
+        lea     CUSTOM,%a5
+        tst.b   %d1
+        OK      0x1316
+        tst.l   %d0                     | not zero: the copy is kept
+        sne     %d0
+        cmp.b   #0xFF,%d0
+        OK      0x1317
+        lea     AMLREC,%a0
+        cmp.l   #1,24(%a0)              | AddMemList was called once
+        OK      0x1318
+        cmp.l   #0x01000000,(%a0)       | D0: 16 MB
+        OK      0x1319
+        cmp.l   #5,4(%a0)               | D1: fast and public
+        OK      0x131A
+        cmp.l   #10,8(%a0)              | D2: priority 10
+        OK      0x131B
+        cmp.l   #FAST32,12(%a0)         | A0: the base
+        OK      0x131C
+        lea     DIAGCPY,%a1
+        add.w   8(%a1),%a1              | A1: the name, in the copy
+        cmp.l   16(%a0),%a1
+        OK      0x131D
+        cmp.l   #0x62617365,(%a1)       | "base"
+        OK      0x131E
+        cmp.l   #FAKEXEC,20(%a0)        | A6: exec
+        OK      0x131F
+        cmp.l   #0xD2D2D2D2,%d2         | the registers a routine must keep
+        OK      0x1320
+        cmp.l   #0xD3D3D3D3,%d3
+        OK      0x1321
+        cmp.l   #0xD4D4D4D4,%d4
+        OK      0x1322
+        cmp.l   #0xD5D5D5D5,%d5
+        OK      0x1323
+        cmp.l   #0xD6D6D6D6,%d6
+        OK      0x1324
+        cmp.l   #0xD7D7D7D7,%d7
+        OK      0x1325
+        cmp.l   #DIAGCPY,%a2
+        OK      0x1326
+        cmp.l   #0xA3A3A3A2,%a3
+        OK      0x1327
+        cmp.l   #0xA4A4A4A4,%a4
+        OK      0x1328
+        cmp.l   #FAKEXEC,%a6
+        OK      0x1329
+        lea     s_ctl(%pc),%a0
         bsr     puts
 
         | ---- 5. fast RAM: the board in the Zorro II space and the 16 MB at $08000000
@@ -1023,6 +1186,16 @@ irqwait: move.l #40000,%d0
         subq.l  #1,%d0
         bne.s   1b
 2:      rts
+
+        | ---- the stand-in for AddMemList (item 9)
+amlrec: movem.l %d0-%d2/%a0-%a1,AMLREC
+        move.l  %a6,AMLREC+20
+        addq.l  #1,AMLREC+24
+        moveq   #-1,%d0
+        moveq   #-1,%d1
+        move.l  %d0,%a0
+        move.l  %d0,%a1
+        rts
 
         | ---- an autoconfig register: D0 = its offset; gives the byte as the two nibbles show it
 acreg:  lea     ACFG,%a0
@@ -1272,7 +1445,7 @@ ccopy:  lea     ccode(%pc),%a0
         | D0 = 0, or the number of the check that failed.  The bench's registers used here:
         |   $F00040 r  instruction cache: 2-clock hits        $F00042 r  ordinary hits
         |   $F00044 r  line fills started                     $F00046 r  long words read past the cache
-        |   $09000024 w  (a mark) bit 0: the strict mode bit of the adapter
+        |   the strict mode bit is the control board's mode register (CTL+$F00A)
         .macro  CK cc, id
         b\cc\().s 8f
         move.w  #\id,%d0
@@ -1369,8 +1542,7 @@ ccode:  lea     ccode(%pc),%a2
         tst.w   %d4
         CK      eq, 0x1916
         | 5. strict mode: the instruction cache does what CACR says
-        moveq   #1,%d0
-        move.l  %d0,0x09000024
+        move.w  #0x5A01,CTL+0xF00A
         moveq   #8,%d0
         movec   %d0,%cacr               | cleared, and off
         bsr     cmeas
@@ -1433,7 +1605,7 @@ ccode:  lea     ccode(%pc),%a2
         CK      eq, 0x1932
         moveq   #0,%d0
         movec   %d0,%cacr               | CACR as after a reset, and the default mode: the cache
-        move.l  %d0,0x09000024          | is on whatever CACR says
+        move.w  #0x5A00,CTL+0xF00A      | is on whatever CACR says
         bsr     cmeas
         bsr     cmeas
         tst.w   %d4
@@ -1571,7 +1743,8 @@ s_berr: .asciz  "bus error, read and write: ok\n"
 s_irq:  .asciz  "interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok\n"
 s_arb:  .asciz  "bus arbitration: grant, withdrawn request, no grant inside TAS and CAS: ok\n"
 s_halt: .asciz  "HALT and BERR from outside: the bus stops, arbitration goes on, BERR with HALT, BERR in a second cycle: ok\n"
-s_acfg: .asciz  "autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the chain, RESET, 4 MB, 8 MB: ok\n"
+s_acfg: .asciz  "autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the control board, the chain, RESET, 4 MB, 8 MB: ok\n"
+s_ctl:  .asciz  "control board: registers, the key, the boot ROM copied and called as expansion.library does it, AddMemList: ok\n"
 s_fast: .asciz  "fast RAM in both regions: rows and banks, every alignment, TAS and CAS, stack, code: ok\n"
 s_away: .asciz  "fast RAM while another master has the bus, Chip RAM writes from fast RAM: ok\n"
 s_cache: .asciz "caches: self-modifying code, one line shared by four, read after write, CACR clear and clear entry, strict mode: ok\n"

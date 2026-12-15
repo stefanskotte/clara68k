@@ -9,8 +9,8 @@
 // logic, the Amiga bus master with interrupts, bus arbitration and the Chip
 // RAM write queue, the SDRAM controller with its write buffer, the fast RAM
 // (16 MB at $08000000 and the Zorro II board found by autoconfig), and the
-// instruction and data caches in front of the SDRAM.  Not yet here: the
-// control board with the boot ROM, MapROM (session A6).
+// instruction and data caches in front of the SDRAM.  Session A6: the control
+// board with the boot ROM, the MapROM bits and the mode bit (b64_ctl.v).
 `default_nettype none
 
 module b64_top #(
@@ -52,9 +52,9 @@ module b64_top #(
     // breaks one rule of the adapter, so that the regression can show that its checks notice
     // (tb/adapter/README.md lists the bits).  In every other build it is the constant zero.
 `ifdef B64_FAULTS
-    reg  [23:0] tb_fault = 24'd0;
+    reg  [31:0] tb_fault = 32'd0;
 `else
-    wire [23:0] tb_fault = 24'd0;
+    wire [31:0] tb_fault = 32'd0;
 `endif
 
     // ------------------------------------------------------ not used yet
@@ -126,40 +126,50 @@ module b64_top #(
     // ------------------------------------------------- the adapter's boards
     wire        acfg_on, z2_on, ac_wr;
     wire        own;                     // the adapter owns the Amiga bus (the bus master, below)
-    wire [3:0]  z2_base, z2_mbs, ac_wr_nib;
+    wire [3:0]  z2_base, z2_mbs;
+    wire [7:0]  ac_wr_byte, io_base;
+    wire        io_on;
     wire [15:0] ac_rd_w;
     b64_zorro u_zorro (
         .clk(clk), .amiga_rst(amiga_rst), .cfgin_n(cfgin_n), .cfgout_n(cfgout_n),
-        .rd_a(d_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(d_addr[7:1]), .wr_nib(ac_wr_nib),
-        .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs));
+        .rd_a(d_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(d_addr[7:1]), .wr_byte(ac_wr_byte),
+        .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .io_on(io_on), .io_base(io_base));
+
+    // the control board: boot ROM, MapROM bits, the mode bit
+    wire        d_own, ctl_start, ctl_ld, ctl_chg, maprom_load, maprom_on, mode_strict, rst_vec;
+    wire [31:0] ctl_ld_data;
+    b64_ctl u_ctl (
+        .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
+        .start(ctl_start), .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata[15:0]),
+        .d_done(d_ack | d_berr), .ld(ctl_ld), .ld_data(ctl_ld_data),
+        .maprom_load(maprom_load), .maprom_on(maprom_on), .strict(mode_strict), .vec(rst_vec), .chg(ctl_chg),
+        .fault(tb_fault[25:20]));
 
     // -------------------------------------------------------------- decoder
-    // (an instruction fetch from $E80000 while a board waits there goes to the Amiga bus: nothing
-    // runs code from the autoconfig registers)
+    // (an instruction fetch from $E80000 while a board waits there, or from the control board,
+    // goes to the Amiga bus: nothing runs code from the autoconfig registers, and the boot ROM's
+    // code is run from the copy that the system makes of it)
     wire        i_bus, d_bus, d_iack, d_chipq, i_sd, d_sd, d_acfg;
     wire [22:0] i_sda, d_sda;
     b64_decode u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
         .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
-        .maprom_load(1'b0), .maprom_on(1'b0),
+        .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
         .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
     b64_decode u_ddec (
         .addr(d_addr), .we(d_we), .fc(d_fc),
-        .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(acfg_on), .io_on(1'b0), .io_base(8'd0),
-        .maprom_load(1'b0), .maprom_on(1'b0),
-        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
+        .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(acfg_on), .io_on(io_on), .io_base(io_base),
+        .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
+        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
 
     // -------------------------------------------------------- cache control
-    // The mode bit "the instruction cache follows CACR strictly" (specification 13.5) belongs to
-    // the control board, which session A6 builds.  Until then it is a register that nothing in
-    // the design writes: zero, the default mode.  The test bench sets it.
-    reg         mode_strict = 1'b0;
-    // The map of addresses to the SDRAM changes when the fast RAM board is configured or reset
-    // (and, from session A6 on, with the MapROM state): the instruction cache's address
-    // registers are emptied.
+    // The map of addresses to the SDRAM changes when a board is configured or reset and when
+    // the control board's registers are written: the instruction cache's address registers are
+    // emptied.  `map_chg` is high in the first clock in which the decoders see the new state
+    // (b64_ctl.v; docs/ADAPTER_ARCH.md R-17), or earlier.
     reg         map_chg = 1'b0;
     wire [9:0]  cache_ev;                 // for the bench only
-    always @(posedge clk) map_chg <= amiga_rst | ac_wr;
+    always @(posedge clk) map_chg <= amiga_rst | ac_wr | ctl_chg;
 
     // ---------------------------------------------------------------- ports
     wire        ab_req, ab_we, ab_done, ab_berr, ab_iack, ab_avec, ab_stl;
@@ -174,12 +184,13 @@ module b64_top #(
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
         .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq),
         .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(d_acfg),
-        .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault), .ev(cache_ev), .own(own),
+        .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault[23:0]), .ev(cache_ev), .own(own),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar), .map_chg(map_chg), .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
-        .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_nib(ac_wr_nib),
+        .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),
+        .d_own(d_own), .ctl_start(ctl_start), .ctl_ld(ctl_ld), .ctl_ld_data(ctl_ld_data),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 

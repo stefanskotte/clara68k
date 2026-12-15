@@ -150,7 +150,6 @@ int main(int argc, char **argv) {
                 if (n == 5) { q_clk = k - mark[4]; if (q_clk > 150 && !m.br_rand) m.bench_err(te, "eight Chip RAM writes from fast RAM held the core (more than 150 clocks)"); }
                 if (n == 7) q_clk2 = k - mark[6];
                 if (n == 8 && m.bus_away()) m.n_away++;
-                if (n == 9) r->b64_top__DOT__mode_strict = r->b64_top__DOT__d_wdata & 1;
             }
             d_was = d_now;
             for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) m.cev[e]++;

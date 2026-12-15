@@ -7,8 +7,8 @@
 // (fast RAM, through the caches), in the autoconfig registers of a board of
 // the adapter's own, or nowhere (zero, in 3 clocks).  The data port goes
 // before the instruction port at the bus master and at the SDRAM.  The
-// interrupt acknowledge is an access of the bus master too.  Session A6 adds
-// the control board here.
+// interrupt acknowledge is an access of the bus master too.  The control
+// board (b64_ctl.v) answers the data port in 5 clocks.
 //
 // The SDRAM (session A5; docs/ADAPTER_SPEC.md sections 10, 12, 13):
 //  - The instruction port is b64_icache.v: the instruction cache, and fetches
@@ -28,7 +28,7 @@
 // is granted to another master.
 //
 // Autoconfig registers (b64_zorro.v): answered in 3 clocks.  Bytes and words;
-// a write passes the bus cycle's D15-D12 on.
+// a write passes the bus cycle's D15-D8 on.
 //
 // The Chip RAM write queue (docs/ADAPTER_SPEC.md section 14): a write to
 // $000000-$1FFFFF is put into a queue of 8 entries and acknowledged in the
@@ -104,7 +104,12 @@ module b64_ports (
     // the autoconfig registers
     input  wire [15:0] ac_rd_w,          // the word at d_addr[7:1]
     output reg         ac_wr,            // one clock: a write (address and data are the data port's)
-    output wire [3:0]  ac_wr_nib,
+    output wire [7:0]  ac_wr_byte,       // D15-D8 of the bus cycle a 68000 would run
+    // the control board (b64_ctl.v)
+    input  wire        d_own,            // the data port's address is in it
+    output wire        ctl_start,        // one clock: such an access is taken
+    input  wire        ctl_ld,           // one clock: its read data
+    input  wire [31:0] ctl_ld_data,
     // the bus master
     output reg         ab_req,
     output reg  [23:0] ab_addr,
@@ -120,7 +125,7 @@ module b64_ports (
     input  wire        ab_avec,
     input  wire [31:0] ab_rdata
 );
-    localparam [2:0] P_IDLE = 3'd0, P_BUS = 3'd1, P_ZERO = 3'd2, P_ACF = 3'd5;
+    localparam [2:0] P_IDLE = 3'd0, P_BUS = 3'd1, P_ZERO = 3'd2, P_OWN = 3'd4, P_ACF = 3'd5;
     reg [2:0]  dst = P_IDLE;
     reg        d_iq;                     // the access is an interrupt acknowledge
     reg [31:0] d_od;                     // read data that does not come from the data cache's memory
@@ -201,9 +206,11 @@ module b64_ports (
         .ev_poi(ic_ev_poi),
         .fault({fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
 
-    // ---- the autoconfig registers: D15-D12 of the bus cycle a 68000 would run
-    assign ac_wr_nib = (d_size == 2'd0) ? d_wdata[7:4] : (d_size == 2'd1) ? d_wdata[15:12] :
-                       (d_size == 2'd3) ? d_wdata[23:20] : d_wdata[31:28];
+    // ---- the autoconfig registers: D15-D8 of the bus cycle a 68000 would run
+    assign ac_wr_byte = (d_size == 2'd0) ? d_wdata[7:0] : (d_size == 2'd1) ? d_wdata[15:8] :
+                        (d_size == 2'd3) ? d_wdata[23:16] : d_wdata[31:24];
+    // ---- the control board: b64_ctl.v reads and writes; this module waits for its data
+    assign ctl_start = d_new && d_own && !d_queue && !d_sd && !d_acfg;
 
     // Accesses that can take an interrupt request away: a write to the custom chips' interrupt
     // enable and request registers ($DFF09A, $DFF09C; taken as $DFx098-$DFx09F, so that a long
@@ -238,6 +245,8 @@ module b64_ports (
             end else if (d_sd) begin                             // (the data cache)
             end else if (d_acfg) begin
                 ac_wr <= d_we && !d_addr[0]; dst <= P_ACF;
+            end else if (d_own) begin
+                dst <= P_OWN;
             end else begin
                 d_iq <= d_iack;
                 dst  <= (d_bus || d_iack) ? P_BUS : P_ZERO;
@@ -250,6 +259,9 @@ module b64_ports (
             d_od <= (d_size == 2'd0) ? {24'd0, d_addr[0] ? 8'hFF : ac_rd_w[15:8]} :
                     (d_size == 2'd1) ? {16'd0, ac_rd_w} : {ac_rd_w, 16'hFFFF};
             d_ack <= 1'b1; dst <= P_IDLE;
+        end
+        P_OWN: if (ctl_ld) begin
+            d_od <= ctl_ld_data; d_ack <= 1'b1; dst <= P_IDLE;
         end
         // an interrupt acknowledge is a cycle on the Amiga bus: VPA gives the autovector, DTACK a
         // vector number on D7-D0, BERR the spurious interrupt

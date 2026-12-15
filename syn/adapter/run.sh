@@ -10,7 +10,7 @@
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 OUT=${OUT:-build/syn_adapter}; TOP=b64_top
-SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v"
+SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v"
 mkdir -p $OUT
 yowasp-yosys -q -l $OUT/yosys.log -p "read_verilog -Irtl $SRC; synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
 grep -E '^ +[0-9]+ +[A-Z]' $OUT/yosys.log | tail -30 > $OUT/cells.txt

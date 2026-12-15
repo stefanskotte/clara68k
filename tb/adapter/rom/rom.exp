@@ -11,7 +11,8 @@ bus error, read and write: ok
 interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok
 bus arbitration: grant, withdrawn request, no grant inside TAS and CAS: ok
 HALT and BERR from outside: the bus stops, arbitration goes on, BERR with HALT, BERR in a second cycle: ok
-autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the chain, RESET, 4 MB, 8 MB: ok
+autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the control board, the chain, RESET, 4 MB, 8 MB: ok
+control board: registers, the key, the boot ROM copied and called as expansion.library does it, AddMemList: ok
 fast RAM in both regions: rows and banks, every alignment, TAS and CAS, stack, code: ok
 fast RAM while another master has the bus, Chip RAM writes from fast RAM: ok
 caches: self-modifying code, one line shared by four, read after write, CACR clear and clear entry, strict mode: ok

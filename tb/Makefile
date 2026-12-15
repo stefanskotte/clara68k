@@ -110,13 +110,22 @@ est: $(B)/tb_est
 #   DTACK timings, interrupt line timings, and runs that must fail: the model misbehaves, or the
 #   adapter is built with one of its rules broken, and a check must notice.
 A     := $(ROOT)/build/adapter
-ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v \
+ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
          --public-flat-rw -CFLAGS "-O2 -std=c++17"
 APWR  ?= 10
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*)
+# the boot ROM of the control board (fw/bootrom.s): the hex file is checked in, and made again when the source changes
+.PHONY: bootrom
+bootrom: $(ROOT)/fw/bootrom.hex
+$(ROOT)/fw/bootrom.hex: $(ROOT)/fw/bootrom.s $(ROOT)/fw/mkhex.py
+	mkdir -p $(A)
+	m68k-elf-as -m68020 $(ROOT)/fw/bootrom.s -o $(A)/bootrom.o
+	m68k-elf-objcopy -O binary -j .text $(A)/bootrom.o $(A)/bootrom.bin
+	python3 $(ROOT)/fw/mkhex.py $(A)/bootrom.bin $@
+
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null

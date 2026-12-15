@@ -47,12 +47,12 @@ module cache_rt (
     b64_decode u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc(3'b110),
         .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
-        .maprom_load(mapon), .maprom_on(mapon),
+        .maprom_load(mapon), .maprom_on(mapon), .vec(1'b0),
         .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
     b64_decode u_ddec (
         .addr(d_addr), .we(d_we), .fc(3'b101),
         .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
-        .maprom_load(mapon), .maprom_on(mapon),
+        .maprom_load(mapon), .maprom_on(mapon), .vec(1'b0),
         .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
 
     wire        sd_rd_req, sd_rd_beat, sd_rd_done, wb_push, wb_room;
@@ -76,7 +76,8 @@ module cache_rt (
     wire [1:0]  ab_size;
     wire [31:0] ab_wdata;
     wire [2:0]  ab_fc;
-    wire [3:0]  ac_wr_nib;
+    wire [7:0]  ac_wr_byte;
+    wire        ctl_start;
     reg         ab_done = 1'b0;
     reg  [1:0]  ab_cnt = 2'd0;
     reg  [31:0] ab_rdata;
@@ -102,10 +103,11 @@ module cache_rt (
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
-        .ac_rd_w(16'hFFFF), .ac_wr(ac_wr), .ac_wr_nib(ac_wr_nib),
+        .ac_rd_w(16'hFFFF), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),
+        .d_own(1'b0), .ctl_start(ctl_start), .ctl_ld(1'b0), .ctl_ld_data(32'd0),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate),
         .ab_done(ab_done), .ab_berr(1'b0), .ab_avec(1'b0), .ab_rdata(ab_rdata));
-    wire _unused = &{1'b0, d_avec, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr, ab_size, ab_wdata, ab_fc, ac_wr_nib, 1'b0};
+    wire _unused = &{1'b0, d_avec, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr, ab_size, ab_wdata, ab_fc, ac_wr_byte, ctl_start, 1'b0};
 endmodule
 `default_nettype wire

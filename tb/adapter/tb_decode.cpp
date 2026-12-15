@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstdint>
 
-struct Cfg { bool z2_on; int z2_base, z2_mbs; bool acfg_on, io_on; int io_base; bool load, on; };
+struct Cfg { bool z2_on; int z2_base, z2_mbs; bool acfg_on, io_on; int io_base; bool load, on, vec; };
 enum { BUS, SDRAM, OWN, ACFG, IACK, NONE };
 static const char *nm[] = {"bus", "sdram", "own", "acfg", "iack", "none"};
 
@@ -20,6 +20,7 @@ static int spec(uint32_t a, bool we, int fc, const Cfg &c, uint32_t &sd, bool &q
     if (c.io_on && (int)(a >> 16) == c.io_base) return OWN;
     uint32_t zb = (uint32_t)c.z2_base << 20;
     if (c.z2_on && a >= 0x200000 && a <= 0x9FFFFF && a >= zb && a < zb + ((uint32_t)c.z2_mbs << 20)) { sd = a - zb; return SDRAM; }
+    if (c.vec && !we && a < 8) { sd = 0x800000 + a; return SDRAM; }   // the reset vectors, from the image
     if (a >= 0xF80000) {
         if (we ? c.load : c.on) { sd = 0x800000 + (a & 0x7FFFF); return SDRAM; }
         if (we && c.on) return NONE;                          // a write to the image when it is not being loaded
@@ -41,7 +42,7 @@ int main(int argc, char **argv) {
         uint32_t r = rnd();
         c.z2_on = r & 1; c.z2_mbs = 1 << ((r >> 1) & 3); c.z2_base = 2 + ((r >> 3) & 7);
         if (c.z2_base + c.z2_mbs > 10) c.z2_base = 10 - c.z2_mbs;
-        c.acfg_on = r >> 6 & 1; c.io_on = r >> 7 & 1; c.io_base = 0xE9 + ((r >> 8) % 7); c.load = r >> 11 & 1; c.on = r >> 12 & 1;
+        c.acfg_on = r >> 6 & 1; c.io_on = r >> 7 & 1; c.io_base = 0xE9 + ((r >> 8) % 7); c.load = r >> 11 & 1; c.on = r >> 12 & 1; c.vec = (r >> 29 & 3) == 3;
         bool we = r >> 13 & 1; int fc = (r >> 14) & 7;
         uint32_t a = rnd();
         switch ((r >> 17) & 7) {                             // most addresses near something
@@ -54,7 +55,7 @@ int main(int argc, char **argv) {
         }
         d->addr = a; d->we = we; d->fc = fc;
         d->z2_on = c.z2_on; d->z2_base = c.z2_base; d->z2_mbs = c.z2_mbs; d->acfg_on = c.acfg_on; d->io_on = c.io_on;
-        d->io_base = c.io_base; d->maprom_load = c.load; d->maprom_on = c.on;
+        d->io_base = c.io_base; d->maprom_load = c.load; d->maprom_on = c.on; d->vec = c.vec;
         d->eval();
         uint32_t sd; bool q;
         int want = spec(a, we, fc, c, sd, q);
@@ -64,8 +65,8 @@ int main(int argc, char **argv) {
         bool ok = ones == 1 && got == want && (bool)d->chipq == q && (want != SDRAM || d->sd_addr == (sd >> 2));
         if (!ok) {
             bad++;
-            printf("decode: $%08X we=%d fc=%d (z2 %d base %X mbs %d, acfg %d, io %d %02X, load %d on %d): got %s%s, expected %s; sd %06X / %06X, q %d / %d\n",
-                   a, we, fc, c.z2_on, c.z2_base, c.z2_mbs, c.acfg_on, c.io_on, c.io_base, c.load, c.on,
+            printf("decode: $%08X we=%d fc=%d (z2 %d base %X mbs %d, acfg %d, io %d %02X, load %d on %d vec %d): got %s%s, expected %s; sd %06X / %06X, q %d / %d\n",
+                   a, we, fc, c.z2_on, c.z2_base, c.z2_mbs, c.acfg_on, c.io_on, c.io_base, c.load, c.on, c.vec,
                    got < 0 ? "?" : nm[got], ones == 1 ? "" : " (not one-hot)", nm[want], d->sd_addr, sd >> 2, d->chipq, q);
         }
         count[want]++; n++;
