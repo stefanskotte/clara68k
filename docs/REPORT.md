@@ -6,7 +6,8 @@ error, the cache control port: sections 2, 4, 6.1 and 7 changed, 5a is
 new), and by the phase 2 timing session A2b of the same day (the core
 restructured for the adapter's full top level: the size, clock and
 bench c figures of sections 2 and 7 and the clock margin note of
-section 6 changed; `docs/ARCH.md` section 18). This report says what the core is,
+section 6 changed; `docs/ARCH.md` section 18), and by the second timing
+session A5b (size and clock figures; section 19 there). This report says what the core is,
 how it stands against the stop point, what was tested and by which
 oracle, what is known not to match a real 68020, and the numbers. The
 history is in `docs/LOG.md`; the design in `docs/ARCH.md`; the interface
@@ -56,9 +57,9 @@ bench c.
 |---|---|---|---|
 | Passes the reference (Musashi and the manual-derived model) | 0 differences | 33,936 of 33,936 records, with and without wait states (63 records left out, section 3) | met |
 | Passes WinUAE's cputest data | judged per difference | see section 4 | met, with the documented differences of section 6 |
-| Size | under 5,700 LUT4 | **4,992 LUT4** (4,082 LUT4 cells without wide LUTs) | met, 708 under |
-| Block RAMs, DSPs | about 10, up to 10 | 9 block RAMs, 4 DSPs; 1,920 flip-flops | met |
-| Clock | 11.75 ns (85.13 MHz) | core alone: worst path **10.74 ns** on the slowest of 4 seeds (10.69, 10.74, 10.19, 10.66). In the adapter's full top level: **10.15 to 10.89 ns over 16 seeds** after A2b, 10.36 to 11.20 ns after the adapter's session A3, 10.11 to 11.11 ns after A4 (the real SDRAM controller in place), and 10.20 to 11.54 ns after A5 (the real caches; fifteen seeds at 10.81 or better) (the core unchanged; `docs/ADAPTER_ARCH.md` 9.5 to 9.7) | met on every seed; margin 1.01 ns alone, 0.86 ns in the full top level after A2b, 0.55 ns after A3, 0.64 after A4 and 0.21 after A5 (one seed of sixteen; the others 0.94 or more) (before A2b: 0.82 ns alone, and one seed in four failed in the full top level) |
+| Size | under 5,700 LUT4 | **4,896 LUT4** (4,077 LUT4 cells without wide LUTs) | met, 804 under |
+| Block RAMs, DSPs | about 10, up to 10 | 9 block RAMs, 4 DSPs; 2,168 flip-flops | met |
+| Clock | 11.75 ns (85.13 MHz) | core alone: worst path **10.27 ns** on the slowest of 4 seeds (9.81, 9.98, 9.60, 10.27). In the complete design (session A5b): **10.01 to 10.74 ns over seeds 1 to 16**, and 9.93 to 10.69 over seeds 17 to 32. Before that, in the adapter's full top level: **10.15 to 10.89 ns over 16 seeds** after A2b, 10.36 to 11.20 ns after the adapter's session A3, 10.11 to 11.11 ns after A4 (the real SDRAM controller in place), and 10.20 to 11.54 ns after A5 (the real caches; fifteen seeds at 10.81 or better) (the core unchanged; `docs/ADAPTER_ARCH.md` 9.5 to 9.7) | met on every seed; margin 1.48 ns alone, **1.01 ns in the complete design**. Earlier, in the full top level: 0.86 ns after A2b, 0.55 ns after A3, 0.64 after A4 and 0.21 after A5 (one seed of sixteen; the others 0.94 or more) (before A2b: 0.82 ns alone, and one seed in four failed in the full top level) |
 | "Ideally up to 156 MHz" | 6.41 ns | 93 to 98 MHz | not met; it was a wish, and the design was not aimed at it |
 | Speed on bench c | under 7.0 clocks per instruction | **4.202** (31,021 clocks for 7,383 instructions, reads answered in 2 clocks; 4.058 before A2b); full-system estimate with the adapter's latencies 4.829 (with the real SDRAM controller's clocks, session A4; 4.793 before); measured on the real adapter RTL from fast RAM without caches: 9.75; **with the adapter's caches (session A5): 4.954**, 5.066 with cold caches | met |
 
@@ -66,7 +67,7 @@ Compared with the incumbent soft core, on the owner's figures: it
 measures 7.03 clocks per instruction on bench c in its real system and
 takes 9,560 LUT4 and 10 DSPs for its core. This core: 4.202 clocks per
 instruction (in simulation, with a memory system that answers reads in
-2 clocks), 4,992 LUT4 and 4 DSPs. The two speed figures are not measured
+2 clocks), 4,896 LUT4 and 4 DSPs. The two speed figures are not measured
 the same way: the incumbent's includes its real caches and bus; this
 core's will get worse by whatever its adapter's misses cost.
 
@@ -186,6 +187,11 @@ flow is dispatched one clock later than before. Bench c takes 31,021
 clocks since then. Every test of sections 3 and 4 was run again on the
 result.
 
+Session A5b (phase 2, the timing round in the complete design) changed no
+behaviour and no clock count: bench c takes the same 31,021 clocks on the
+core and the same 36,564 from fast RAM. Every test of sections 3 and 4
+was run again on the result.
+
 ## 6. Known limits
 
 ### 6.1 Address error
@@ -285,16 +291,17 @@ address ranges nothing answers).
 |---|---|
 | Source | `rtl/cr68020.v`, `tools/ucode/ucode.py` |
 | Flow ROM | 967 of 1,024 words; 896 of 1,024 entry rows with microcode |
-| LUT4 (yosys `synth_ecp5 -abc9`, nextpnr count) | 4,992 |
-| LUT4 cells without wide LUTs | 4,082 |
-| Flip-flops | 1,920 |
+| LUT4 (yosys `synth_ecp5 -abc9`, nextpnr count) | 4,896 |
+| LUT4 cells without wide LUTs | 4,077 |
+| Flip-flops | 2,168 |
 | Block RAM (DP16KD) | 9 (entry ROM 4, flow ROM 4, row class ROM 1) |
 | DSP (MULT18X18D) | 4 |
-| Worst path, seeds 1 to 4 | 10.69, 10.74, 10.19, 10.66 ns (limit 11.75; margin 1.01 ns) |
+| Worst path, seeds 1 to 4 | 9.81, 9.98, 9.60, 10.27 ns (limit 11.75; margin 1.48 ns) |
 | Worst path in the adapter's full top level, seeds 1 to 16 | 10.15 to 10.89 ns, mean 10.54 (margin 0.86 ns); 8,096 cells and 28 block RAMs with the skeleton |
 | Bench c | 4.202 clocks per instruction: 31,021 clocks, 7,383 instructions, D0 = `$61FEF797` (4.058 before A2b) |
 | Bench c from fast RAM through the adapter's caches (session A5) | 4.954 clocks per instruction: 36,564 clocks, 7,381 instructions; 5.066 with cold caches; the adapter's top level with the core: 8,311 cells, 28 block RAMs, 10.20 to 11.54 ns over 16 seeds |
 | The complete adapter in simulation (session A6: control board, boot ROM, MapROM) | bench c from fast RAM unchanged at 4.954 clocks per instruction (5.065 cold); the top level with the core: 8,587 cells, 29 block RAMs, 4 DSPs, 10.04 to 11.68 ns over 16 seeds (all meet 11.75; thirteen with 0.92 ns of margin or more); `make -C tb adapter` 117 of 117 runs |
+| The complete design after the timing round (session A5b) | 8,657 cells, 3,698 flip-flops, 29 block RAMs, 4 DSPs; 10.01 to 10.74 ns over seeds 1 to 16 (margin 1.01 ns, mean 10.44), 9.93 to 10.69 over seeds 17 to 32; bench c from fast RAM 4.954 (5.065 cold), as before |
 | Smoke | 4.409 clocks per instruction, D0 = `$AEE0267A` |
 | Reference records | 33,936 of 33,936 (58.2 clocks per record without waits) |
 | Opcode map | 131,072 of 131,072 |

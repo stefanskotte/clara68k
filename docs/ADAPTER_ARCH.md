@@ -14,7 +14,7 @@ is gone from the repository: what is synthesised is `b64_top.v` as it
 is simulated (section 9.7). Sections 5 and 6 end with what the real
 caches do differently from the plan above them. Session A6 added the
 control board (`b64_ctl.v`); the complete design's figures are in
-section 9.8.
+section 9.8, and after the core's timing round (session A5b) in 9.9.
 
 ## 1. Blocks
 
@@ -938,13 +938,44 @@ first hardware results). The mapper and the placer move these by a few
 tenths from one run to the next for the same core; a bitstream is built
 from a seed whose report is kept (section 10, R-3).
 
+### 9.9 Session A5b: the core's timing round in the complete design
+
+`syn/adapter/run.sh` on `b64_top` (15 December 2026). Only the core
+changed (`docs/ARCH.md` section 19); no adapter file was touched.
+
+| | A6 | A5b |
+|---|---|---|
+| LUT4 cells | 8,587 | **8,657** |
+| Flip-flops | 3,450 | 3,698 |
+| Block RAMs, DSPs | 29, 4 | 29, 4 |
+| Worst path, seeds 1 to 16 | 11.68 ns | **10.74 ns** (margin 1.01) |
+| Mean of seeds 1 to 16 | 10.63 ns | 10.44 ns |
+| bench c from fast RAM | 4.954 | **4.954** (36,564 clocks) |
+| ... caches emptied at the start | 5.065 | 5.065 (37,382 clocks) |
+
+Seeds 1 to 16: **10.13 10.45 10.74 10.68 10.58 10.69 10.37 10.65 10.32 10.49 10.33 10.33 10.51 10.01 10.17 10.53 ns.** Seeds 17 to 32 of the same netlist:
+10.32 10.34 9.93 10.65 10.19 9.93 10.31 10.10 10.60 10.03 10.30 10.57 10.41 10.38 10.30 10.69 ns (mean 10.32). No seed of 32 has less than 1.01 ns of margin.
+
+| Where the worst path is | Seeds (1 to 16) |
+|---|---|
+| Core: stream pointer, class of the word or stall logic into the early decode's registers | 5, 7, 8, 9, 10, 11, 12, 14, 15, 16 |
+| Core: register fields into a register-file address | 2 |
+| Adapter: fetch address into the instruction cache's recent-line registers | 4, 6, 13 (10.51 to 10.69 ns) |
+| Adapter: fetch address into the instruction port's acknowledge | 1 (10.13 ns) |
+| Adapter: data cache into the data port's acknowledge | 3 (10.74 ns) |
+
+The worst seed of the first 16 is an adapter path, so more work on the
+core alone would not move the worst case; the next step, if one is
+wanted, has to take the early decode and the instruction cache's
+recent-line registers together.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback. Decided by the coordinator in session A5: the parameter and the falling-edge default stay; A7's memory-test bitstream tries both edges on the board and the owner's result decides (specification O-14) |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) waits for the first hardware results by the coordinator's decision | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) was to wait for the first hardware results. **After session A5b (section 9.9): all of 32 seeds at 10.74 ns or better (1.01 ns of margin), mean 10.44 on seeds 1 to 16**; five of those 16 worst paths are in the adapter now. The margin holds for this netlist; a change of the RTL makes a new one | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |

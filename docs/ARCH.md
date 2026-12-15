@@ -11,6 +11,14 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After A5b** (timing inside the complete adapter; details in section
+19): 4,896 LUT4 (4,077 LUT4 cells when synthesized without wide LUTs),
+2,168 flip-flops, 9 block RAMs, 4 DSPs; worst path of the core alone
+10.27 ns on the worst of 4 seeds (the others 9.81, 9.98, 9.60 ns), a
+margin of 1.48 ns. In the complete design: 10.01 to 10.74 ns over seeds
+1 to 16. Bench c: **4.202** clocks per instruction, unchanged: no clock
+was spent. The reference passes (33,936 records).
+
 **After A2b** (timing for the full top level of phase 2; details in
 section 18): 4,992 LUT4 (4,082 LUT4 cells when synthesized without wide
 LUTs), 1,920 flip-flops, 9 block RAMs, 4 DSPs; worst path of the core
@@ -331,7 +339,8 @@ are not stored in the ROM, they go into the early decode.
    word before it. Everything that is prepared at load (register
    addresses, the dispatch term, the shift controls) therefore sees what
    the word before wrote: the extension word, the bit-field latches,
-   the flags.
+   the flags. (A5b: the field mask and the "fifth byte" condition are
+   registered behind the bit-field latches and need one word in between.)
 13. (S4d) The Scc value (immediate source CC) is all ones in the operand
    clock and is inverted in the ALU clock when the condition is false.
    It can only be used as a B operand that is passed, or-ed or and-ed.
@@ -353,6 +362,13 @@ are not stored in the ROM, they go into the early decode.
 18. (S4d) `d_rmw` rises with a read started as RMWRD and falls by
    itself: after the last write of the instruction, or at its end when
    it writes nothing. Microcode has nothing to do for it.
+19. (A5b) The special sources other than SR, CCR and the BFFFO count, the
+   `k` field and the undo values are read in the **decode** clock of a
+   flow word, not in its operand clock. A condition on the mode, the
+   opcode, C, V, the frame word in the data-in register, or the MOVEM
+   mask is evaluated in the word's operand clock; the word's own step of
+   the MOVEM mask is counted. `ucode.py` asserts which codes each
+   register-file port and a first word may use (section 19).
 
 ## 5. Clock costs
 
@@ -1597,3 +1613,117 @@ Bench c: D0 = `$61FEF797`, 31,021 clocks for 7,383 instructions,
   only by a class that is as early as the word; the instruction port
   would have to deliver it, which is the adapter's cache.
 
+## 19. State after A5b
+
+The second timing session, in the real context: the complete adapter
+with its caches, SDRAM controller and control board. There the design
+met 11.75 ns on all of 16 seeds, but with 0.07 ns to spare on the worst,
+and 15 of the 16 worst paths were in the core. The goal was a worst seed
+of about 10.9 ns, by structure. Everything below is in `rtl/cr68020.v`;
+`tools/ucode/ucode.py` has new assertions and one small new table.
+
+### How the paths were found
+
+As in section 18 (`syn/depth.py -abc` for the mapper's longest cone),
+plus `syn/arrivals.py` (new). Place and route can write the arrival time
+of every register (`DETAIL=1 syn/adapter/run.sh`); the script ranks the
+registers by their mean over all seeds. That shows on routed numbers
+what stands behind the one worst path of each seed. Before the session:
+the early decode, the multiplier's operand registers and zero flag, the
+flow word register, the register-file addresses.
+
+### The idea: the word does not change between its two clocks
+
+A micro-word stays in `uw` from its operand clock to its ALU clock, and
+the operand clock is always the clock right before. So whatever the ALU
+clock decodes from the word can be decoded one clock earlier and
+registered, and costs no clock. One word is different: the idle word acts
+in every clock and has no operand clock, so the registered controls would
+still be the last instruction's. It is now loaded with `kill` set and
+does nothing at all.
+
+### What was changed
+
+1. **Controls of the ALU clock** are flip-flops: the operand size
+   (`szq`), the flag classes, the special functions that write SR, the
+   vector and the control registers, the undo log's enable, "in its
+   operand clock" (`opi`), what the multiplier is started with. `szq`
+   counts the size that a bit-field instruction takes at that same edge.
+2. **Shift count.** The path was second operand, count, size, power of
+   two, multiplier operand. The count now comes from port B of the
+   register file directly, in the operand clock (the words that take a
+   count from a register have no other B operand), and the position of
+   the one in the power of two is registered. Row A4b had expected
+   this to cost a clock in every shift and multiply; it costs none.
+   The operand's zero flag is three flags, put together later. The two
+   overflow flags come from the result register, a clock after the
+   result; the first word that can use them does so in the clock after
+   that.
+3. **The flow condition.** The 32-way choice is made in the operand clock
+   and registered. Only what can still change at that clock's end (N, Z
+   and the extension word) is chosen in the ALU clock, by a registered
+   select.
+4. **Register-file addresses.** A flow word and a first word are never
+   loaded in the same clock, so there is one set of candidates and
+   choices for both, from an opcode register (`irs`) that is chosen a
+   clock earlier. Codes a port is never given are don't-cares.
+5. **B operand.** The special sources of flow words, the `k` field and
+   the undo values are taken in the word's decode clock into the
+   register that held the opcode's constants (`cq_r`). SR and CCR (a
+   pending N and Z) and the BFFFO count (registered one clock after the
+   result) stay in the operand clock.
+6. **Early decode.** What the operation word alone says (mode class and
+   its groups, the special cases, privilege) is worked out in the clock
+   in which the class ROM is read, and held beside the class in the
+   word's queue slot. The branch displacement cases are resolved by the
+   same small code as the built-in operands.
+7. **X, C, V:** the sources that come out of the adder stand last, next
+   to the flip-flops. The bit-field mask is registered.
+
+Not kept: working out more of the early decode on the way from the class
+ROM to the slot (12 to 13.9 ns). The registers there called `pa0` and
+`pa1` *are* the block RAM's outputs, 5.8 ns into the clock, so there is
+room for nothing between them and the slot. The mapper does not know
+that (it takes every block RAM output at time 0), and `syn/depth.py -abc`
+does not show it either; `syn/depth.py` without `-abc` does.
+
+A build with `` `define CR_CHECK `` compares the new flip-flops and
+choices with the expressions they replace in every clock, the early
+decode with its A2b form included. It is silent on the reference with and
+without wait states.
+
+### Numbers
+
+Complete design (`b64_top`), seeds 1 to 16; every step passed the
+reference with and without waits and the self-check:
+
+| Step | Cells | Worst, mean (ns) |
+|---|---|---|
+| before (A6) | 8,587 | 11.68, 10.63 |
+| items 1 to 3, shared addresses, steering of the decode in the slots (four copies) | 8,945 | 12.10, 11.54 |
+| + steering on the way from the ROM to the slot (two copies); address codes, `opi` | 8,765 | 12.96, 12.24 |
+| + the displacement cases there too | 8,841 | 13.92, 13.33 |
+| only the word's own facts in the slot (item 6 as built) | 8,485 | 10.88, 10.45 |
+| + item 5, overflow flags, flag classes | 8,650 | 11.66, 10.70 (the carry into X stood first in a chain) |
+| **+ item 7** | **8,657** | **10.74, 10.44** |
+
+| | LUT4 | LUT4 cells, no wide LUTs | FF | block RAM | DSP | core alone, 4 seeds |
+|---|---|---|---|---|---|---|
+| A2b | 4,992 | 4,082 | 1,920 | 9 | 4 | 10.69, 10.74, 10.19, 10.66 ns |
+| A5b | 4,896 | 4,077 | 2,168 | 9 | 4 | 9.81, 9.98, 9.60, 10.27 ns |
+
+Seeds 17 to 32 of the same netlist: 9.93 to 10.69 ns, mean 10.32. Bench
+c: D0 = `$61FEF797`, 31,021 clocks, 4.202 clocks per instruction, as
+before.
+
+### What stands next in line
+
+- The early decode is still the core's longest cone: 10 of the 16 worst
+  paths end in its registers, most of them starting at the stream
+  pointer's two low bits, which choose the slot and drive the queue's
+  muxes as well. A copy of those two bits for this choice alone would be
+  the next step.
+- Then the register-file addresses, the zero flags, and "redirect" and
+  "ends the instruction" from the pending Z.
+- In the adapter: the instruction cache's recent-line registers and the
+  data port's acknowledge (`docs/ADAPTER_ARCH.md` 9.9).

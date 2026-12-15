@@ -1,5 +1,85 @@
 # Log (newest first)
 
+## 15 December 2026: A5b (core part), the core's timing round in the complete design
+
+**Goal.** The core part of plan row A5b: `b64_top` with the control board
+met 11.75 ns on 16 seeds of 16, but with 0.07 ns to spare on the worst,
+and 15 of the 16 worst paths were in the core. Wanted: a worst seed of
+about 10.9 ns, by structure, each change's cost in clocks measured.
+
+**How the session ran.** One session, no helper agents; its context was
+summarised once on the way. An earlier attempt had ended in a network
+error and left about 56 changed lines in `rtl/cr68020.v` and a new
+`syn/arrivals.py`, neither committed. Kept after testing: the script; the
+registered operand size and multiplier/shifter controls, corrected (the
+size was one clock old for the second word of bit-field instructions, and
+the controls would have been the last instruction's in the idle word).
+Discarded: its 32-bit copy of the operand for the zero flag.
+
+**Read.** Only this repository: `CLAUDE.md`, the plan, this log (A2b, A5,
+A6), `docs/ARCH.md` (4, 17, 18), the timing accounts of
+`docs/ADAPTER_ARCH.md`, `docs/REPORT.md`, `rtl/cr68020.v`,
+`tools/ucode/ucode.py`, the `syn/` scripts, and the tools' reports. No
+manual, no oracle source, no web page, no other HDL; nothing under the
+forbidden directory was opened. Oracles used as black boxes: the stored
+reference records (Musashi) and WinUAE's cputest sets.
+
+**Produced** (commit c8a744a, and the documents):
+- `rtl/cr68020.v`: the changes of `docs/ARCH.md` section 19.
+- `tools/ucode/ucode.py`: assertions for what the core now relies on, and
+  a small table for the branch displacement cases (`rtl/gen/predecode.vh`).
+- `syn/arrivals.py` (ranks every register's arrival over all seeds) and
+  `DETAIL=1` in `syn/adapter/run.sh`.
+
+**Results: timing and size.** The steps are tabulated in `docs/ARCH.md`
+section 19, the failed ones too. Complete design, 8,657 cells, 3,698
+flip-flops, 29 block RAMs, 4 DSPs (were 8,587, 3,450, 29, 4):
+- seeds 1 to 16: 10.13 10.45 10.74 10.68 10.58 10.69 10.37 10.65 10.32
+  10.49 10.33 10.33 10.51 10.01 10.17 10.53 ns; mean 10.44, worst 10.74
+  (were 10.63 and 11.68);
+- seeds 17 to 32, same netlist: 10.32 10.34 9.93 10.65 10.19 9.93 10.31
+  10.10 10.60 10.03 10.30 10.57 10.41 10.38 10.30 10.69 ns;
+- worst paths of seeds 1 to 16: core 11, adapter 5 (the worst is one of
+  the adapter's).
+- Core alone: 4,896 LUT4 (4,077 LUT4 cells without wide LUTs), 2,168
+  flip-flops, 9 block RAMs, 4 DSPs; 9.81, 9.98, 9.60, 10.27 ns.
+
+**Results: speed.** No clock was spent. bench c, D0 = `$61FEF797`: core
+alone 31,021 clocks, 4.202; from fast RAM through the caches 36,564
+clocks, 4.954 (37,382 and 5.065 with the caches emptied). All as before.
+
+**Results: tests**, on the committed RTL:
+- reference 33,936 of 33,936 with waits 0 and 0 to 3 (every kept or tried
+  step passed this, with the self-check build silent); opcode map
+  131,072, no difference; `exc.s`, `exc2.s`, `berr.s` logs equal with and
+  without waits;
+- `make -C tb adapter`: 117 of 117 runs;
+- random cache test, seeds 31 to 38 of 20 million clocks: no error. (That
+  bench has no core in it and the caches did not change, so it says
+  nothing new about this session's RTL.)
+- WinUAE's eight sets: 22,404,441 rounds with waits 0 and the same with
+  waits 0 to 3, none failed; every count as in `docs/REPORT.md` section 4.
+
+**Learned.**
+- A word's ALU-clock controls can be registered for nothing, because the
+  word stands still from its operand clock on.
+- `pa0` and `pa1` are the class ROM's own output registers: logic put
+  behind them starts 5.8 ns into the clock. The mapper's account does not
+  show that. Three steps were lost to it.
+- The mapper relaxes everything to its longest cone, so one cone made
+  longer (X's priority chain, with the carry at its far end) moved the
+  mean of all seeds by 0.25 ns.
+
+**Not done, and risks.**
+- Nothing here has run on hardware.
+- The figures belong to this netlist. Any later change of the RTL has to
+  be placed again on 16 seeds.
+- The registered controls depend on properties of the microcode. The
+  generator asserts them and the `CR_CHECK` build compares them; use both
+  after any microcode change.
+- More margin would need the early decode and, in the adapter, the
+  instruction cache's recent-line registers, together.
+
 ## 15 December 2026: A6, the control board, the boot ROM and MapROM
 
 **Goal:** row A6 of `docs/PLAN.md`, in testable increments: board 2 (the control board) with its registers; `fw/bootrom.s`, which gives the 16 MB at `$08000000` to exec with `AddMemList`; MapROM load and active, the reset rules, the reset vectors from the image; the strict mode bit as a real register; the test ROM and the random cache test extended for map changes, with a must-fail run for each new rule; bench c warm and cold and the whole design on 16 seeds at the end; then A7 prepared in writing. The coordinator's answers on A5's open questions were to be carried out and recorded: **A5b is split:** its adapter part (the path through the interrupt-level gate) is done here, its core part waits for the first hardware results and the row stays open for it; **O-16** (more data cache speed): not now, noted for A8; **R-17:** the control board signals a map change no later than the first clock of the new map.
