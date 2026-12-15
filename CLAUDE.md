@@ -108,8 +108,9 @@ the **adapter** that puts it on real hardware: jbilander's **Base64**
 accelerator, which sits in the 68000 socket of an Amiga 500 / 500+, with
 an iCESugar-Pro module (the LFE5U-25F above) and an IS42S16160J-6 SDRAM
 (32 MB). The adapter is clean-room too, under the same rule: it is
-written from scratch, from documentation, and owes nothing to any
-existing Amiga accelerator or 68k-bus gateware.
+written from documentation and from jbilander's own Base64 gateware
+(allowed below), and owes nothing to any other Amiga accelerator or
+68k-bus gateware.
 
 **Additional allowed sources for phase 2:**
 - The Base64 hardware: `~/Devel/base64/repo` (jbilander/Base64, CC BY-SA:
@@ -126,10 +127,30 @@ existing Amiga accelerator or 68k-bus gateware.
 - `https://arisamiga.github.io/amiga-bootcamp/AGENTS/` (Amiga coding
   references) for the software side.
 
+- **jbilander's own Base64 gateware** (owner's decision, 15 December
+  2026: "it's his design this will run on in the end, and he opened it
+  for all"). A copy without its 68k CPU cores is at
+  `~/Devel/m68k-ref/base64_gateware-adapter` (`SOURCE.txt` says what was
+  removed). You may read it and reuse it: the board top level and pin
+  constraints (`fpga/`), the PLLs, the SDRAM controller, autoconfig, the
+  fast RAM, the SD card subsystem and the firmware. Reused files keep
+  their author's header and are listed, with where they came from, in
+  `docs/THIRD_PARTY.md`. Some files carry a GPL header (`sdcard.v`,
+  `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`, `rtl/sdram.sv`,
+  `fw/libsoc/minfat.c`, the jtag files): don't copy those into this
+  repository without asking the owner first (write the question in
+  `docs/LOG.md`), because GPL would then cover the bitstream; reading
+  them to learn how the board behaves is fine. Its glue for its own CPU
+  (the fx68k instance and the signals around it) tells you nothing about
+  this core and need not be followed.
+
 **Additional forbidden sources for phase 2:**
-- Any existing gateware for the Base64 or for any Amiga accelerator or
-  68000-socket board: jbilander/base64_gateware, `~/Devel/base64_gateware020`
-  (already forbidden), and similar projects (Minimig, MiSTer's Minimig,
+- Any 68k CPU core, as before, including the fx68k and TG68K.C copies in
+  jbilander's original repository (they are not in the filtered copy;
+  don't fetch them).
+- Any other gateware for the Base64 or for an Amiga accelerator or
+  68000-socket board: `~/Devel/base64_gateware020` (already forbidden),
+  and similar projects (Minimig, MiSTer's Minimig,
   TerribleFire, the A500 accelerators on GitHub, and so on). Don't open
   them or search for their source.
 - If a datasheet or manual comes with example HDL, don't use the example.
