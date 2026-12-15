@@ -40,6 +40,7 @@ struct AdapterPins {             // what the adapter drives at its own pins
     uint8_t fc = 0;  bool fc_en = false;
     bool vma_n = true, vma_en = false;
     bool e = false, bg_n = true;
+    bool cfgout_n = true;        // the autoconfig chain's output
     bool reset_low = false, halt_low = false;                                 // open drain: driven low
     bool sw_d_hi = false, sw_d_lo = false, sw_ctl = false, sw_a_hi = false, sw_a_lo = false;   // switch on
 };
@@ -78,6 +79,10 @@ public:
          n_berr = 0, n_abort = 0, n_e = 0, n_iack = 0, n_avec = 0, n_spur = 0,
          n_grant = 0, n_noack = 0, n_mcyc = 0, n_rmw = 0;
     long   n_qpush = 0, n_qwait = 0; int n_qmax = 0;                 // the adapter's write queue, counted by the bench
+    long   n_away = 0;           // marks of the test ROM seen while another master had the bus (counted by the bench)
+    long   n_xcfg = 0;           // cycles to the autoconfig registers of the model's own board
+    bool   bus_away() const { return bgack_low; }
+    void   bench_err(double t, const char *msg) { err(t, "%s", msg); }
     std::string console;
     bool finished = false; int exit_code = -1;
     int  boots = 0;              // times the RESET line went high
@@ -324,7 +329,13 @@ private:
            t_ds_fall = -1e9, t_ds_rise = -1e9, t_e = -1, t_vma_fall = -1e9, e_xfer_t = -1, t_reset_fall = 0;
     bool in_reset_hold = true, reset_by_adapter = false, e_high_with_vma = false;
     // the cycle in progress
-    enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED, K_IACK };
+    enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED, K_IACK, K_XCFG, K_XBOARD };
+    // An expansion board of the model's own, behind the adapter in the autoconfig chain (64 KB, Zorro II,
+    // manufacturer 2011, product $42).  It is at $E80000 while the adapter's chain output is low and it
+    // is neither configured nor shut up.  Configured, it has a constant word at its base and a word
+    // that can be written at base + 2.
+    bool x_cfg = false, x_shut = false; uint8_t x_base = 0; uint16_t x_reg = 0;
+    bool x_waits() const { return !cur.cfgout_n && !x_cfg && !x_shut; }
     int cyc_kind = K_NONE; uint32_t cyc_a = 0; bool cyc_uds = false, cyc_lds = false, cyc_done = false, cyc_aborted = false;
     bool cyc_vpa = false, cyc_berr = false;              // how this cycle is answered
     bool dtack_low = false, vpa_low = false, berr_low = false;
@@ -357,6 +368,7 @@ private:
         memset(cia, 0, sizeof cia); intena = 0; intreq = 0;
         for (int n = 0; n < 2; n++) { cia_t[n][0] = cia_t[n][1] = cia_latch[n][0] = cia_latch[n][1] = 0xFFFF; cia_icr[n] = cia_mask[n] = cia_icr_read[n] = 0; }
         force_ipl = 0; iack_mode = 0;
+        x_cfg = x_shut = false;                           // every board is unconfigured after a reset
         irq_update(now);
         // a device on the bus lets go of it when it is reset
         halt_ext = false; halt_at = 0; berr_halt = false;
@@ -484,6 +496,8 @@ private:
         if (a < 0x200000) return (ovl() && a < 0x80000) ? K_ROM : (a < chip_size ? K_RAM : K_UNMAPPED);
         if (a >= 0xA00000 && a < 0xC00000) return K_CIA;
         if (a >= 0xDFF000 && a < 0xE00000) return K_CUSTOM;
+        if (a >= 0xE80000 && a < 0xE90000 && x_waits()) return K_XCFG;
+        if (x_cfg && (a >> 16) == x_base) return K_XBOARD;
         if (a >= 0xF00000 && a < 0xF10000) return K_BENCH;
         if (a >= 0xF10000 && a < 0xF20000) return K_BERR;
         if (a >= 0xF80000) return K_ROM;
@@ -501,6 +515,9 @@ private:
         if (t - t_as_rise < 150.0 - EPS) err(t, "AS was high for only %.1f ns (minimum 150)", t - t_as_rise);
         t_as_fall = t; s_write = !rw;
         cyc_kind = (p.fc_en && p.fc == 7) ? K_IACK : kind_of(p.a);
+        if (cyc_kind == K_XCFG) n_xcfg++;
+        if (cyc_kind != K_IACK && (p.a >> 16) == 0xE8 && cur.cfgout_n && !s_reset)
+            err(t, "a cycle to the autoconfig space on the bus while a board of the adapter's own is waiting there");
         cyc_waits = wait_base + (wait_rand ? (int)(rnd() % (uint32_t)(wait_rand + 1)) : 0);
         dtack_low = vpa_low = berr_low = false; t_release = -1; cyc_vpa = cyc_berr = false;
         double w = cyc_waits * period7;
@@ -661,8 +678,15 @@ private:
             case 0x26: return (uint16_t)(n_noack & 0xFFFF);
             case 0x28: return (uint16_t)(n_haltgrant & 0xFFFF);
             case 0x30: return snap;
+            case 0x34: return (uint16_t)(n_away & 0xFFFF);
             default: return 0;
             }
+        case K_XCFG: {                                   // a register is two nibbles on D15-D12, inverted but for the first
+            static const uint8_t reg[16] = {0xC1, 0x42, 0x00, 0x00, 0x07, 0xDB};
+            int o = (a >> 1) & 0x7F, r = o >> 1;             // o: which word; r: which register
+            uint8_t v = r < 16 ? reg[r] : 0; if (r != 0) v = ~v;
+            return (uint16_t)((((o & 1) ? v & 15 : v >> 4) << 12) | 0x0FFF); }
+        case K_XBOARD: return (a & 0xFFFE) == 0 ? 0xB64A : (a & 0xFFFE) == 2 ? x_reg : 0;
         case K_IACK: return (uint16_t)((rnd() << 8) | (iack_vector & 0xFF));
         default: return (uint16_t)rnd();
         }
@@ -700,6 +724,12 @@ private:
             default: break;
             }
             break;
+        case K_XCFG:
+            if (!uds) break;
+            if ((a & 0xFE) == 0x48) { x_base = v >> 8; x_cfg = true; }
+            else if ((a & 0xFC) == 0x4C) x_shut = true;
+            break;
+        case K_XBOARD: if ((a & 0xFFFE) == 2) { if (uds) x_reg = (x_reg & 0x00FF) | (v & 0xFF00); if (lds) x_reg = (x_reg & 0xFF00) | (v & 0x00FF); } break;
         default: break;                                      // ROM and nothing: no effect
         }
     }

@@ -1,0 +1,234 @@
+// b64_sdram: the SDRAM controller and the write buffer.
+//
+// Written from scratch for this project (clean-room rule in CLAUDE.md), from
+// docs/ADAPTER_SPEC.md section 12 (which is written from the IS42S16160J
+// datasheet) and docs/ADAPTER_ARCH.md section 7.  Three facts are jbilander's,
+// from his board (docs/THIRD_PARTY.md): the address arrangement (row, bank,
+// column), the inverted clock, and CAS latency 2 at this clock.
+//
+// The device: IS42S16160J-6, 4 banks x 8,192 rows x 512 columns x 16 bits.  The
+// SDRAM's clock is this clock inverted (b64_top.v), so a command that leaves
+// the pins' registers at a rising edge here is taken by the SDRAM half a clock
+// later.  CAS latency 2, read bursts of 8 words (sequential, wrapping), one
+// word per write command: mode register $223.
+//
+// Addresses: `la` is a long word's address in the SDRAM, byte address bits
+// 24-2.  Row la[22:10], bank la[9:8], column {la[7:0], word}.  The four long
+// words with the same la[22:2] are one line of 16 bytes: one burst.
+//
+// Reads.  `rd_req` with `rd_addr` and `rd_n` asks for rd_n + 1 long words (1 to
+// 4), starting with the one at rd_addr and going on inside its line, wrapping.
+// A burst shorter than the line is cut with a burst stop command.  Each long
+// word is on `rd_data` in the clock in which `rd_beat` is high, with its place
+// in the line on `rd_idx`; `rd_done` comes with the last one, and the request
+// must go away in the clock after it.  A read starts only when the write buffer
+// is empty, so it sees every write made before it.
+//
+// Writes.  `wb_push` with `wb_din` = {la, byte enables, data} puts one long
+// word write into a buffer of 8 (distributed RAM).  `wb_room` says that two
+// more entries fit, also counting the one being pushed in this clock; it is a
+// register, one clock old, which is safe for a single pusher that pushes at
+// most two entries per access.  The controller empties the buffer in order,
+// two write commands per entry, bytes by the data mask pins.
+//
+// One row may stay open in each bank.  A request is first taken into this
+// module's own register (S_IDLE); the open-row compare and the command start
+// from that register in the next clock (S_SEL).  Clocks between commands (the
+// device's limits in clocks of 11.75 ns are in the specification's table):
+//   precharge -> activate 2, activate -> read/write 2, last write -> precharge 2,
+//   activate -> precharge at least 4 (5 here), refresh -> activate 6,
+//   mode register -> next command 2.
+//
+// Refresh: every REF_CLKS clocks, at the next idle moment: precharge all (if a
+// row is open), refresh.  It never stops; this module has no reset, because
+// the memory must keep its contents through every reset of the Amiga.
+//
+// Power-up: INIT_CLKS clocks without a command (200 us), precharge all, two
+// refreshes, the mode register; then `ready`.
+//
+// Read data at the pins: `dq_i` is taken at the falling edge of this clock
+// (RD_EDGE = 0) or at the rising edge (RD_EDGE = 1), and is in `dq_p` in the
+// clock after that.  Which edge fits depends on the delays of the board
+// (specification 12.4); the state machine is the same for both.
+//
+// All pin outputs are registers.
+`default_nettype none
+
+module b64_sdram #(
+    parameter integer INIT_CLKS = 17100,  // 200 us at 85.13 MHz
+    parameter integer REF_CLKS  = 640,
+    parameter         RD_EDGE   = 0
+) (
+    input  wire        clk,
+    output reg         ready,
+    // reads
+    input  wire        rd_req,
+    input  wire [22:0] rd_addr,
+    input  wire [1:0]  rd_n,
+    output reg         rd_beat,
+    output reg  [1:0]  rd_idx,
+    output wire [31:0] rd_data,
+    output reg         rd_done,
+    // the write buffer
+    input  wire        wb_push,
+    input  wire [58:0] wb_din,           // {la[22:0], be[3:0], data[31:0]}; be[3] is the byte at the lowest address
+    output reg         wb_room,
+    output wire        wb_idle,          // nothing in the buffer and no write in progress
+    // pins
+    (* syn_useioff *) output reg  [12:0] sdram_a,
+    (* syn_useioff *) output reg  [1:0]  sdram_ba,
+    (* syn_useioff *) output reg  [1:0]  sdram_dqm,
+    (* syn_useioff *) output reg         sdram_ras_n, sdram_cas_n, sdram_we_n,
+    output wire        sdram_cke, sdram_cs_n,
+    (* syn_useioff *) output reg  [15:0] dq_o,
+    output reg         dq_oe,
+    input  wire [15:0] dq_i,
+    input  wire [2:0]  fault             // test bench only (b64_top.v); zero in a real build
+);
+    localparam [2:0] C_NOP = 3'b111, C_BST = 3'b110, C_RD = 3'b101, C_WR = 3'b100,
+                     C_ACT = 3'b011, C_PRE = 3'b010, C_REF = 3'b001, C_MRS = 3'b000;
+    localparam [3:0] S_INIT = 4'd0, S_IDLE = 4'd1, S_SEL = 4'd2, S_PRE = 4'd3, S_ACT = 4'd4, S_RDW = 4'd5,
+                     S_WR1 = 4'd6, S_WRR = 4'd7, S_PALL = 4'd8, S_REF = 4'd9;
+    localparam [12:0] MODE = 13'b000_1_00_010_0_011;   // single-location writes, CAS latency 2, sequential, bursts of 8
+
+    reg  [3:0]  st = S_INIT;
+    reg  [15:0] init_cnt = 16'd0;
+    reg  [2:0]  t = 3'd0;                 // clocks to wait
+    reg  [10:0] ref_cnt = 11'd0;
+    reg         ref_due = 1'b0;
+    reg  [12:0] open_row [0:3];
+    reg  [3:0]  row_open = 4'd0;
+    reg         cur_we = 1'b0;
+    reg  [22:0] cur_a;
+    reg  [31:0] cur_d;
+    reg  [3:0]  cur_be;
+    reg  [1:0]  cur_n;
+    reg  [3:0]  rc;                       // clocks since the read command was at the pins
+    reg  [1:0]  bno;                      // long words delivered
+    initial begin
+        ready = 1'b0; rd_beat = 1'b0; rd_done = 1'b0; dq_oe = 1'b0; wb_room = 1'b1;
+        sdram_ras_n = 1'b1; sdram_cas_n = 1'b1; sdram_we_n = 1'b1; sdram_dqm = 2'b00;
+    end
+    assign sdram_cke = 1'b1;
+    assign sdram_cs_n = 1'b0;
+
+    // the write buffer
+    reg  [58:0] wb [0:7];
+    reg  [3:0]  wb_wp = 4'd0, wb_rp = 4'd0;
+    wire [58:0] wb_head  = wb[wb_rp[2:0]];
+    wire [3:0]  wb_cnt   = wb_wp - wb_rp;
+    wire        wb_empty = wb_wp == wb_rp;
+    assign wb_idle = wb_empty && !wb_push && !cur_we;
+    always @(posedge clk) begin
+        if (wb_push) begin wb[wb_wp[2:0]] <= wb_din; wb_wp <= wb_wp + 4'd1; end
+        wb_room <= ({1'b0, wb_cnt} + {4'd0, wb_push}) <= 5'd6;
+    end
+
+    // read data: pin, (falling-edge register,) rising-edge register; two words make a long word
+    reg  [15:0] dq_n, dq_p, hi_r;
+    always @(negedge clk) dq_n <= dq_i;
+    always @(posedge clk) begin dq_p <= RD_EDGE ? dq_i : dq_n; hi_r <= dq_p; end
+    assign rd_data = {hi_r, dq_p};
+
+    wire [1:0]  cur_b   = cur_a[9:8];
+    wire        cur_hit = row_open[cur_b] && open_row[cur_b] == cur_a[22:10];
+    // a read is taken only when every write before it is in the memory
+    wire        rd_go   = rd_req && ((wb_empty && !wb_push) || fault[2]);
+
+    always @(posedge clk) begin
+        {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_NOP;
+        rd_beat <= 1'b0; rd_done <= 1'b0; dq_oe <= 1'b0; sdram_dqm <= 2'b00;
+        if (t != 3'd0) t <= t - 3'd1;
+        if (ref_cnt == ((fault[1] ? 2 * REF_CLKS : REF_CLKS) - 1)) begin ref_cnt <= 11'd0; ref_due <= 1'b1; end
+        else ref_cnt <= ref_cnt + 11'd1;
+        rc <= rc + 4'd1;
+
+        case (st)
+        // 200 us without a command; precharge all; 2 clocks; refresh; 6; refresh; 6; mode register; 2
+        S_INIT: begin
+            init_cnt <= init_cnt + 16'd1;
+            if (init_cnt == INIT_CLKS) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b1; end
+            if (init_cnt == INIT_CLKS + 2 || init_cnt == INIT_CLKS + 8) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF;
+            if (init_cnt == INIT_CLKS + 14) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_MRS; sdram_ba <= 2'b00; sdram_a <= MODE; end
+            if (init_cnt == INIT_CLKS + 16) begin ready <= 1'b1; st <= S_IDLE; end
+        end
+
+        S_IDLE: begin
+            cur_we <= 1'b0;
+            if (ref_due) begin
+                if (row_open != 4'd0) begin
+                    {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b1;
+                    row_open <= 4'd0; t <= 3'd1; st <= S_PALL;
+                end else begin
+                    {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF; ref_due <= 1'b0; t <= 3'd3; st <= S_REF;
+                end
+            end else if (!wb_empty && !(fault[2] && rd_req)) begin
+                cur_we <= 1'b1; cur_a <= wb_head[58:36]; cur_be <= wb_head[35:32]; cur_d <= wb_head[31:0];
+                wb_rp <= wb_rp + 4'd1; st <= S_SEL;
+            end else if (rd_go) begin
+                cur_a <= rd_addr; cur_n <= rd_n; st <= S_SEL;
+            end
+        end
+
+        // the row: open (go on), another row open in the bank (precharge it), or none (activate)
+        S_SEL: begin
+            sdram_ba <= cur_b;
+            if (cur_hit) begin
+                start;
+            end else if (row_open[cur_b]) begin
+                {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b0;
+                row_open[cur_b] <= 1'b0; t <= fault[0] ? 3'd0 : 3'd1; st <= S_PRE;
+            end else begin
+                activate;
+            end
+        end
+        S_PRE: if (t == 3'd0) activate;
+        S_ACT: if (t == 3'd0) start;
+
+        // The read command was at the pins in the clock in which rc was 0.  Word i of the burst is
+        // in dq_p in the clock in which rc is 3 + i, so a long word is complete when rc is 4, 6, 8,
+        // 10.  The burst stop goes to the pins when rc is 2 * cur_n + 2.
+        S_RDW: begin
+            if (cur_n != 2'd3 && rc == {1'b0, cur_n, 1'b1}) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_BST;
+            if (rc[0] && rc >= 4'd3) begin
+                rd_beat <= 1'b1; rd_idx <= cur_a[1:0] + bno; bno <= bno + 2'd1;
+                if (bno == cur_n) rd_done <= 1'b1;
+            end
+            if (rd_done) st <= S_IDLE;
+        end
+
+        // the second word of a write
+        S_WR1: begin
+            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR; sdram_a <= {4'b0000, cur_a[7:0], 1'b1};
+            dq_o <= cur_d[15:0]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[1:0];
+            st <= S_WRR;
+        end
+        S_WRR: st <= S_IDLE;              // one clock: a precharge may follow two clocks after the last data
+
+        S_PALL: if (t == 3'd0) begin
+            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF; ref_due <= 1'b0; t <= 3'd3; st <= S_REF;
+        end
+        S_REF: if (t == 3'd0) st <= S_IDLE;
+        default: st <= S_IDLE;
+        endcase
+    end
+
+    task activate; begin
+        {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_ACT; sdram_a <= cur_a[22:10];
+        open_row[cur_b] <= cur_a[22:10]; row_open[cur_b] <= 1'b1; t <= 3'd1; st <= S_ACT;
+    end endtask
+
+    // the read command, or the first word of a write
+    task start; begin
+        sdram_a <= {4'b0000, cur_a[7:0], 1'b0};
+        if (cur_we) begin
+            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR;
+            dq_o <= cur_d[31:16]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[3:2];
+            st <= S_WR1;
+        end else begin
+            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_RD;
+            rc <= 4'd0; bno <= 2'd0; st <= S_RDW;   // (rc is 0 in the clock in which the command is at the pins)
+        end
+    end endtask
+endmodule
+`default_nettype wire

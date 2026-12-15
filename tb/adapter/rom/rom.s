@@ -1,6 +1,6 @@
-| The adapter's test ROM, session A2: start-up and bus tests
-| (docs/ADAPTER_ARCH.md section 8.2, items 1 and 2), and reset in both
-| directions.  Written for this project; it is not a Kickstart and holds
+| The adapter's test ROM: start-up and bus tests, interrupts, arbitration, the
+| Chip RAM queue, autoconfig and fast RAM (docs/ADAPTER_ARCH.md section 8.2,
+| items 1 to 8 without the cache cases), and reset in both directions.  Written for this project; it is not a Kickstart and holds
 | nothing of one.  It sits at $F80000 as a ROM does, starts with the reset
 | vectors, and prints through the serial data register of the model's custom
 | chips.  The bench compares the text with rom.exp.
@@ -23,6 +23,10 @@
 |   $F00024 w  the second master asks at random, about every 2n clocks of 7M (0: stop); each of
 |              its cycles then adds 1 to the word at $34000
 |   $F00026 r  requests the second master has withdrawn
+|   $F00034 r  marks at $09000020 that the bench saw while another master had the bus
+|   $E80000    (when the adapter's boards are done) the model's own expansion board: type $C1,
+|              product $42; configured, it reads $B64A at its base and has a word at base+2
+| Marks for the bench (tb_adapter.cpp): writes to $09000010-$09000020, where nothing is.
 |   $F10000    answers with BERR
 |
 | Three passes, told apart by a word the ROM leaves in Chip RAM:
@@ -43,6 +47,11 @@
         .equ    MAGIC,  0x000100
         .equ    BUF,    0x020000
         .equ    STACK,  0x040000
+        .equ    ACFG,   0xE80000
+        .equ    FAST32, 0x08000000
+        .equ    BCLOAD, 0x08010000
+        .equ    BCSTUB, 0x080001F4      | the stub's NOP is then at $08000200, where the bench stops its count
+        .equ    BCSTACK,0x08030000
 
         | print one character; needs A5 = CUSTOM, no stack
         .macro  PUTC c
@@ -55,11 +64,32 @@
         bra     fail
 1:
         .endm
+        | the same, with D6 added to the number (which region of fast RAM)
+        .macro  OKR id
+        beq.s   7f
+        move.w  #\id,%d0
+        add.w   %d6,%d0
+        bra     fail
+7:
+        .endm
+        | read an autoconfig register (two nibbles) and compare
+        .macro  ACR reg, val, id
+        moveq   #\reg,%d0
+        bsr     acreg
+        cmp.b   #\val,%d0
+        OK      \id
+        .endm
+        | the RESET instruction, and the overlay off again
+        .macro  RSTAMIGA
+        reset
+        move.b  #0x03,CIAA+0x200
+        move.b  #0x02,CIAA
+        .endm
 
         .text
 rom:    .long   STACK                   | initial stack pointer (used only once the overlay is off)
         .long   start
-        .ascii  "cr68020 adapter test ROM A3"
+        .ascii  "cr68020 adapter test ROM A4"
         .even
 
 start:  move.w  #0x2700,%sr
@@ -706,6 +736,148 @@ irq1:   moveq   #0,%d7
         lea     s_halt(%pc),%a0
         bsr     puts
 
+        | ---- 4. autoconfig.  The adapter's fast RAM board waits at $E80000 (no bus cycle: the model
+        |      objects to one while the chain's output is high)
+        ACR     0x00, 0xE0, 0x1101      | type: Zorro II, memory, 8 MB
+        ACR     0x04, 0xF2, 0x1102      | product 13, inverted
+        ACR     0x08, 0x7F, 0x1103      | flags $80, inverted
+        ACR     0x10, 0xEB, 0x1104      | manufacturer $144A, inverted
+        ACR     0x14, 0xB5, 0x1105
+        ACR     0x0C, 0xFF, 0x1106      | the rest: zero, inverted
+        ACR     0x18, 0xFF, 0x1107
+        ACR     0x40, 0xFF, 0x1108
+        cmp.w   #0xEFFF,ACFG            | a word
+        OK      0x1109
+        move.b  %d0,ACFG+0x4C           | shut up: it comes back with 4 MB, 2 MB, 1 MB
+        ACR     0x00, 0xE7, 0x110A
+        move.b  %d0,ACFG+0x4C
+        ACR     0x00, 0xE6, 0x110B
+        move.w  %d0,ACFG+0x4C           | (as a word)
+        ACR     0x00, 0xE5, 0x110C
+        ACR     0x04, 0xF2, 0x110D
+        move.b  %d0,ACFG+0x4C           | and then it gives up: the next board of the chain is at $E80000
+        ACR     0x00, 0xC1, 0x110E      | (the model's: these are cycles on the bus)
+        ACR     0x04, 0xBD, 0x110F
+        move.b  #0xE9,ACFG+0x48
+        cmp.w   #0xB64A,0xE90000
+        OK      0x1110
+        move.w  #0x1234,0xE90002
+        cmp.w   #0x1234,0xE90002
+        OK      0x1111
+        RSTAMIGA                           | every board forgets
+        ACR     0x00, 0xE0, 0x1112
+        move.b  %d0,ACFG+0x4C           | this time: 4 MB at $400000
+        ACR     0x00, 0xE7, 0x1113
+        move.b  #0x00,ACFG+0x4A
+        move.b  #0x40,ACFG+0x48
+        ACR     0x00, 0xC1, 0x1114      | configured: the next board shows
+        move.l  #0xFA574D42,0x400000
+        move.l  #0x12344321,0x7FFFFC
+        cmp.l   #0xFA574D42,0x400000
+        OK      0x1115
+        cmp.l   #0x12344321,0x7FFFFC
+        OK      0x1116
+        RSTAMIGA
+        ACR     0x00, 0xE0, 0x1117
+        move.b  #0x00,ACFG+0x4A         | 8 MB at $200000, as an A500 gets it
+        move.b  #0x20,ACFG+0x48
+        ACR     0x00, 0xC1, 0x1118
+        move.b  #0xE9,ACFG+0x48         | the model's board too
+        cmp.w   #0xB64A,0xE90000
+        OK      0x1119
+        cmp.l   #0xFA574D42,0x200000    | the board's first long word, as it was left (refresh went on)
+        OK      0x111A
+        cmp.l   #0x12344321,0x5FFFFC
+        OK      0x111B
+        cmp.l   #0x11111111,0x0         | Chip RAM is where it was
+        OK      0x111C
+        lea     s_acfg(%pc),%a0
+        bsr     puts
+
+        | ---- 5. fast RAM: the board in the Zorro II space and the 16 MB at $08000000
+        lea     0x200000,%a4
+        move.l  #0x800000,%d4
+        moveq   #0,%d6
+        bsr     ftest
+        lea     FAST32,%a4
+        move.l  #0x1000000,%d4
+        move.w  #0x100,%d6
+        bsr     ftest
+        cmp.l   #0xFFDFFFFF,0x200000    | two regions, two memories
+        OK      0x1201
+        cmp.l   #0xF7FFFFFF,FAST32
+        OK      0x1202
+        lea     s_fast(%pc),%a0
+        bsr     puts
+
+        | ---- fast RAM goes on while another master has the bus (the bench counts the marks it sees
+        |      in that time)
+        lea     acode(%pc),%a0
+        lea     FAST32+0x60000,%a1
+        moveq   #(acend-acode)/2-1,%d0
+1:      move.w  (%a0)+,(%a1)+
+        dbra    %d0,1b
+        lea     FAST32+0x61000,%a2
+        clr.l   (%a2)
+        move.w  BENCH+0x34,%d5
+        move.w  BENCH+0x20,%d3
+        move.w  #399,%d1
+        move.w  #0x3C10,BENCH+0x20      | 16 cycles, 60 clocks from now: the loop is running by then
+        jsr     FAST32+0x60000
+        cmp.l   #400,(%a2)
+        OK      0x1601
+        move.w  BENCH+0x20,%d0          | the master has had the bus
+        cmp.w   %d0,%d3
+        bne.s   2f
+        move.w  #0x1602,%d0
+        bra     fail
+2:      move.w  BENCH+0x34,%d0          | and the loop ran meanwhile
+        sub.w   %d5,%d0
+        cmp.w   #5,%d0
+        bcc.s   2f
+        move.w  #0x1603,%d0
+        bra     fail
+2:
+        | ---- Chip RAM writes from fast RAM do not hold the core up (the bench measures)
+        lea     qcode(%pc),%a0
+        lea     FAST32+0x62000,%a1
+        moveq   #(qcend-qcode)/2-1,%d0
+1:      move.w  (%a0)+,(%a1)+
+        dbra    %d0,1b
+        lea     0x34600,%a1
+        lea     FAST32+0x63000,%a2
+        move.l  #0x0A0B0C0D,%d0
+        move.l  #0x71727374,%d7
+        jsr     FAST32+0x62000
+        cmp.l   28(%a1),%d7
+        OK      0x1701
+        cmp.l   (%a1),%d0
+        OK      0x1702
+        lea     s_away(%pc),%a0
+        bsr     puts
+
+        | ---- bench c (bench/bench_c.c) in fast RAM, stack in fast RAM: twice, the bench times the
+        |      second pass
+        lea     bcbin(%pc),%a0
+        lea     BCLOAD,%a1
+        move.w  #bcend-bcbin-1,%d0
+1:      move.b  (%a0)+,(%a1)+
+        dbra    %d0,1b
+        lea     bstub(%pc),%a0
+        lea     BCSTUB,%a1
+        moveq   #(bsend-bstub)/2-1,%d0
+1:      move.w  (%a0)+,(%a1)+
+        dbra    %d0,1b
+        move.l  %sp,0x34700
+        lea     BCSTACK,%sp
+        jsr     BCSTUB
+        move.l  0x34700,%sp
+        lea     CUSTOM,%a5
+        cmp.l   #0x61FEF797,%d0
+        OK      0x1801
+        lea     s_bc(%pc),%a0
+        bsr     puts
+
         | ---- the RESET instruction: the Amiga is reset, the core is not
         move.l  #0x600DCAFE,%d4
         lea     0x34500,%a1
@@ -834,6 +1006,257 @@ irqwait: move.l #40000,%d0
         bne.s   1b
 2:      rts
 
+        | ---- an autoconfig register: D0 = its offset; gives the byte as the two nibbles show it
+acreg:  lea     ACFG,%a0
+        move.b  (%a0,%d0.w),%d1
+        and.w   #0xF0,%d1
+        move.b  2(%a0,%d0.w),%d0
+        lsr.b   #4,%d0
+        and.w   #0x0F,%d0
+        or.b    %d1,%d0
+        rts
+
+        | ---- fast RAM tests.  A4 = the region, D4 = its size, D6 = added to the failure numbers
+ftest:  moveq   #0,%d3                  | long words across rows and banks: their address, then its inverse
+ft1:    lea     fofs(%pc),%a2
+2:      move.l  (%a2)+,%d0
+        bmi.s   3f
+        lea     (%a4,%d0.l),%a0
+        move.l  %a0,%d1
+        eor.l   %d3,%d1
+        move.l  %d1,(%a0)
+        bra.s   2b
+3:      lea     -4(%a4,%d4.l),%a0       | and the region's last
+        move.l  %a0,%d1
+        eor.l   %d3,%d1
+        move.l  %d1,(%a0)
+        lea     fofs(%pc),%a2
+2:      move.l  (%a2)+,%d0
+        bmi.s   3f
+        lea     (%a4,%d0.l),%a0
+        move.l  %a0,%d1
+        eor.l   %d3,%d1
+        cmp.l   (%a0),%d1
+        OKR     0x1401
+        bra.s   2b
+3:      lea     -4(%a4,%d4.l),%a0
+        move.l  %a0,%d1
+        eor.l   %d3,%d1
+        cmp.l   (%a0),%d1
+        OKR     0x1402
+        not.l   %d3
+        bne.s   ft1
+        | a block of 256 long words
+        move.l  %a4,%a0
+        add.l   #0x20000,%a0
+        move.l  #0x01020304,%d0
+        move.w  #255,%d1
+2:      move.l  %d0,(%a0)+
+        add.l   #0x11111111,%d0
+        dbra    %d1,2b
+        move.l  %a4,%a0
+        add.l   #0x20000,%a0
+        move.l  #0x01020304,%d0
+        move.w  #255,%d1
+2:      cmp.l   (%a0)+,%d0
+        OKR     0x1403
+        add.l   #0x11111111,%d0
+        dbra    %d1,2b
+        | bytes, words and long words at every alignment, across long words and 16-byte lines
+        move.l  %a4,%a3
+        add.l   #0x30000,%a3
+        moveq   #63,%d1
+        moveq   #0,%d0
+        move.l  %a3,%a0
+2:      move.b  %d0,(%a0)+              | 00 01 02 ... 3F, byte by byte
+        addq.b  #1,%d0
+        dbra    %d1,2b
+        cmp.l   #0x00010203,(%a3)
+        OKR     0x1410
+        cmp.w   #0x0405,4(%a3)
+        OKR     0x1411
+        cmp.w   #0x0506,5(%a3)
+        OKR     0x1412
+        cmp.w   #0x0304,3(%a3)          | a word over two long words
+        OKR     0x1413
+        cmp.l   #0x05060708,5(%a3)      | a long word over two long words
+        OKR     0x1414
+        cmp.l   #0x06070809,6(%a3)
+        OKR     0x1415
+        cmp.l   #0x0B0C0D0E,11(%a3)
+        OKR     0x1416
+        cmp.l   #0x0D0E0F10,13(%a3)     | over two lines
+        OKR     0x1417
+        cmp.l   #0x0E0F1011,14(%a3)
+        OKR     0x1418
+        cmp.l   #0x0F101112,15(%a3)
+        OKR     0x1419
+        cmp.w   #0x0F10,15(%a3)
+        OKR     0x141A
+        cmp.b   #0x07,7(%a3)
+        OKR     0x141B
+        cmp.b   #0x10,16(%a3)
+        OKR     0x141C
+        move.w  #0xA1B2,1(%a3)          | writes: each is read back at once
+        cmp.l   #0x00A1B203,(%a3)
+        OKR     0x1420
+        move.l  #0xC1C2C3C4,5(%a3)
+        cmp.l   #0x04C1C2C3,4(%a3)
+        OKR     0x1421
+        cmp.l   #0xC4090A0B,8(%a3)
+        OKR     0x1422
+        move.l  #0xD1D2D3D4,14(%a3)     | over two lines
+        cmp.l   #0x0C0DD1D2,12(%a3)
+        OKR     0x1423
+        cmp.l   #0xD3D41213,16(%a3)
+        OKR     0x1424
+        move.w  #0xE1E2,31(%a3)
+        cmp.l   #0x1C1D1EE1,28(%a3)
+        OKR     0x1425
+        cmp.l   #0xE2212223,32(%a3)
+        OKR     0x1426
+        move.b  #0xF1,35(%a3)
+        move.b  #0xF2,36(%a3)
+        cmp.l   #0x22F1F225,34(%a3)
+        OKR     0x1427
+        move.l  #0xB1B2B3B4,47(%a3)
+        cmp.l   #0x2C2D2EB1,44(%a3)
+        OKR     0x1428
+        cmp.l   #0xB2B3B433,48(%a3)
+        OKR     0x1429
+        bfextu  5(%a3){4:16},%d0        | three bytes: C1 C2 C3 -> 1C2C
+        cmp.l   #0x00001C2C,%d0
+        OKR     0x142A
+        moveq   #-1,%d0
+        bfins   %d0,13(%a3){4:16}       | three bytes over two lines: 0D D1 D2 -> 0F FF F2
+        cmp.l   #0x0C0FFFF2,12(%a3)
+        OKR     0x142B
+        | read-modify-write
+        clr.b   20(%a3)
+        tas     20(%a3)
+        OKR     0x1430
+        cmp.b   #0x80,20(%a3)
+        OKR     0x1431
+        tas     20(%a3)
+        smi     %d0
+        cmp.b   #0xFF,%d0
+        OKR     0x1432
+        move.l  #0x13572468,24(%a3)
+        move.l  #0x13572468,%d0
+        move.l  #0x0BADF00D,%d1
+        cas.l   %d0,%d1,24(%a3)
+        OKR     0x1433
+        cmp.l   #0x0BADF00D,24(%a3)
+        OKR     0x1434
+        move.w  #0x1234,37(%a3)         | an odd address
+        move.w  #0x1234,%d0
+        move.w  #0xABCD,%d1
+        cas.w   %d0,%d1,37(%a3)
+        OKR     0x1435
+        cmp.w   #0xABCD,37(%a3)
+        OKR     0x1436
+        cas.w   %d0,%d1,37(%a3)         | no match: D0 gets the value
+        cmp.w   #0xABCD,%d0
+        OKR     0x1437
+        | the stack in fast RAM
+        move.l  %sp,%a2
+        lea     0x200(%a3),%sp
+        movem.l %d0-%d7/%a0-%a6,-(%sp)
+        move.w  #0x55AA,-(%sp)
+        cmp.w   #0x55AA,(%sp)+
+        OKR     0x1438
+        movem.l (%sp)+,%d0-%d7/%a0-%a6
+        move.l  %a2,%sp
+        cmp.l   #CUSTOM,%a5
+        OKR     0x1439
+        | code in fast RAM, at 4n and at 4n+2; A3 = where it writes
+        move.l  %a4,%a1
+        add.l   #0x40000,%a1
+        bsr     fcopy
+        move.l  %a4,%a3
+        add.l   #0x50000,%a3
+        jsr     (%a1)
+        cmp.l   #0x23456793,%d0
+        OKR     0x1440
+        tst.l   %d2
+        OKR     0x1441
+        add.l   #0x1002,%a1
+        bsr     fcopy
+        addq.l  #6,%a3
+        jsr     (%a1)
+        cmp.l   #0x23456793,%d0
+        OKR     0x1442
+        tst.l   %d2
+        OKR     0x1443
+        rts
+fcopy:  lea     fcode(%pc),%a0
+        move.l  %a1,%a2
+        moveq   #(fcend-fcode)/2-1,%d0
+2:      move.w  (%a0)+,(%a2)+
+        dbra    %d0,2b
+        rts
+        | (copied to fast RAM) data next to the code, a loop, eight writes and a read right behind them
+fcode:  move.l  #0x12345678,%d0
+        lea     fcdata(%pc),%a0
+        add.l   (%a0),%d0
+        move.l  %d0,4(%a0)
+        moveq   #9,%d1
+2:      addq.l  #1,%d0
+        dbra    %d1,2b
+        cmp.l   #0x23456789,4(%a0)
+        sne     %d2
+        movem.l %d0-%d7,(%a3)
+        cmp.l   28(%a3),%d7
+        sne     %d3
+        or.b    %d3,%d2
+        cmp.l   (%a3),%d0
+        sne     %d3
+        or.b    %d3,%d2
+        not.l   %d7
+        move.l  %d7,28(%a3)             | a write and a read of the same long word, at once
+        cmp.l   28(%a3),%d7
+        sne     %d3
+        or.b    %d3,%d2
+        ext.w   %d2
+        ext.l   %d2
+        rts
+fcdata: .long   0x11111111, 0
+fcend:
+        | (copied to fast RAM) a loop that touches nothing on the Amiga bus; a mark each time round
+acode:  addq.l  #1,(%a2)
+        move.l  %d1,0x09000020
+        dbra    %d1,acode
+        rts
+acend:
+        | (copied to fast RAM) eight writes to Chip RAM between marks, then eight more with work in
+        | fast RAM behind them.  The loops before let the queue drain (the return address is in it)
+qcode:  move.w  #249,%d1
+2:      dbra    %d1,2b
+        move.l  %d0,0x09000010
+        movem.l %d0-%d7,(%a1)
+        move.l  %d0,0x09000014
+        move.w  #249,%d1
+2:      dbra    %d1,2b
+        move.l  %d0,0x09000018
+        movem.l %d0-%d7,(%a1)
+        moveq   #19,%d1
+2:      addq.l  #1,(%a2)
+        dbra    %d1,2b
+        move.l  %d0,0x0900001C
+        rts
+qcend:
+        | (copied to $080001F4) bench c twice; the bench stops its count at the NOP
+bstub:  jsr     BCLOAD
+        jsr     BCLOAD
+        nop
+        rts
+bsend:
+fofs:   .long   0, 4, 0x3FC, 0x400, 0x7FC, 0x800, 0xC00, 0xFFC, 0x1000, 0x1004, 0x2000, 0x2400
+        .long   0x10000, 0x100000, 0x3FFFFC, 0x400000, -1
+bcbin:  .incbin "bench_c.bin"
+bcend:
+        .even
+
         | ---- failure: "FAIL nnnn", result 1.  Uses no stack
 fail:   lea     CUSTOM,%a5
         PUTC    'F'
@@ -890,6 +1313,10 @@ s_berr: .asciz  "bus error, read and write: ok\n"
 s_irq:  .asciz  "interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok\n"
 s_arb:  .asciz  "bus arbitration: grant, withdrawn request, no grant inside TAS and CAS: ok\n"
 s_halt: .asciz  "HALT and BERR from outside: the bus stops, arbitration goes on, BERR with HALT, BERR in a second cycle: ok\n"
+s_acfg: .asciz  "autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the chain, RESET, 4 MB, 8 MB: ok\n"
+s_fast: .asciz  "fast RAM in both regions: rows and banks, every alignment, TAS and CAS, stack, code: ok\n"
+s_away: .asciz  "fast RAM while another master has the bus, Chip RAM writes from fast RAM: ok\n"
+s_bc:   .asciz  "bench c in fast RAM: ok\n"
 s_reset: .asciz "RESET instruction: ok, clocks of 7M low: "
 s_st1:  .asciz  "asking for a reset from outside\n"
 s_warm1: .asciz "warm start 1 (RESET): ok\n"

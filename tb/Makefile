@@ -110,13 +110,13 @@ est: $(B)/tb_est
 #   DTACK timings, interrupt line timings, and runs that must fail: the model misbehaves, or the
 #   adapter is built with one of its rules broken, and a check must notice.
 A     := $(ROOT)/build/adapter
-ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v \
+ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
          --public-flat-rw -CFLAGS "-O2 -std=c++17"
 APWR  ?= 10
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*)
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*)
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null
@@ -134,18 +134,27 @@ $(A)/tb_adapter_flt: $(A)/tb_adapter
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DB64_FAULTS" -DB64_FAULTS -GPWRUP_BIT=$(APWR) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_flt -o ../tb_adapter_flt >/dev/null
 
+# the same top level with the SDRAM's read data taken at the rising edge (b64_sdram.v, RD_EDGE)
+$(A)/tb_adapter_re: $(A)/tb_adapter
+	mkdir -p $(A)/obj_re
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_re -o ../tb_adapter_re >/dev/null
+
 $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
 	mkdir -p $(A)/obj_dec
 	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
 	  --top-module b64_decode rtl/adapter/b64_decode.v tb/adapter/tb_decode.cpp --Mdir build/adapter/obj_dec -o ../tb_decode >/dev/null
 
-$(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld
+$(ROOT)/build/bench/bench_c.bin: $(ROOT)/bench/bench_c.c $(ROOT)/bench/bench_c.ld
+	$(MAKE) -C $(ROOT)/tools/bench $@
+
+$(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.bin
 	mkdir -p $(A)
-	m68k-elf-as -m68020 adapter/rom/rom.s -o $(A)/rom.o
+	m68k-elf-as -m68020 -I $(ROOT)/build/bench adapter/rom/rom.s -o $(A)/rom.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_decode $(A)/rom.bin
+adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh

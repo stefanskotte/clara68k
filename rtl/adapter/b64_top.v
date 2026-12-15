@@ -5,17 +5,21 @@
 // port names are those of syn/adapter/base64_revc.lpf; the pins and their
 // balls are described in docs/ADAPTER_SPEC.md section 2.
 //
-// Sessions A2 and A3: the core, the grid and E, reset, the decoder, the port
-// logic and the Amiga bus master with interrupts, bus arbitration and the Chip
-// RAM write queue.  The core runs from the Amiga's ROM and Chip RAM.  Not yet
-// here: the SDRAM (its pins idle), the caches, the adapter's own boards.
+// Sessions A2 to A4: the core, the grid and E, reset, the decoder, the port
+// logic, the Amiga bus master with interrupts, bus arbitration and the Chip
+// RAM write queue, the SDRAM controller with its write buffer, and the fast
+// RAM: 16 MB at $08000000 and the Zorro II board found by autoconfig.  Not yet
+// here: the caches (every fast RAM access goes to the SDRAM), the control
+// board with the boot ROM, MapROM.
 `default_nettype none
 
 module b64_top #(
     parameter integer PWRUP_BIT = 25,    // power-up hold: 2^25 clocks, 394 ms
     parameter [3:0]   PHASE_OFS = 4'd3,
     parameter [3:0]   DTACK_LAT = 4'd3,
-    parameter [1:0]   IPL_SETTLE = 2'd3  // b64_bus.v
+    parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
+    parameter integer SD_INIT = 17100,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
+    parameter         SD_RD_EDGE = 0     // b64_sdram.v: read data taken at the falling (0) or rising (1) edge
 ) (
     input  wire        clk_12x, clk_7m,
     inout  wire [23:1] cpu_a,
@@ -48,21 +52,33 @@ module b64_top #(
     // breaks one rule of the adapter, so that the regression can show that its checks notice
     // (tb/adapter/README.md lists the bits).  In every other build it is the constant zero.
 `ifdef B64_FAULTS
-    reg  [7:0] tb_fault = 8'd0;
+    reg  [15:0] tb_fault = 16'd0;
 `else
-    wire [7:0] tb_fault = 8'd0;
+    wire [15:0] tb_fault = 16'd0;
 `endif
 
     // ------------------------------------------------------ not used yet
-    // the SDRAM's clock is the system clock inverted (specification 12.4); the device is deselected
-    ODDRX1F u_sdclk (.D0(1'b0), .D1(1'b1), .SCLK(clk), .RST(1'b0), .Q(sdram_clk));
-    assign sdram_cke = 1'b1; assign sdram_cs_n = 1'b1;
-    assign sdram_ras_n = 1'b1; assign sdram_cas_n = 1'b1; assign sdram_we_n = 1'b1;
-    assign sdram_a = 13'd0; assign sdram_ba = 2'd0; assign sdram_dqm = 2'b11; assign sdram_dq = 16'bz;
     assign sd_clk = 1'b0; assign sd_cmd = 1'bz; assign sd_d = 4'bzzzz; assign uart_tx = 1'b1;
-    reg [1:0] cfg_s = 2'b11;
-    always @(posedge clk) cfg_s <= {cfg_s[0], cfgin_n};
-    assign cfgout_n = cfg_s[1];          // no boards of the adapter's own yet: the chain passes through
+
+    // ---------------------------------------------------------------- SDRAM
+    // the SDRAM's clock is the system clock inverted (specification 12.4)
+    ODDRX1F u_sdclk (.D0(1'b0), .D1(1'b1), .SCLK(clk), .RST(1'b0), .Q(sdram_clk));
+    wire        sd_ready, sd_rd_req, sd_rd_beat, sd_rd_done, wb_push, wb_room, wb_idle, sd_dq_oe;
+    wire [22:0] sd_rd_addr;
+    wire [1:0]  sd_rd_n, sd_rd_idx;
+    wire [31:0] sd_rd_data;
+    wire [58:0] wb_din;
+    wire [15:0] sd_dq_o;
+    b64_sdram #(.INIT_CLKS(SD_INIT), .RD_EDGE(SD_RD_EDGE)) u_sdram (
+        .clk(clk), .ready(sd_ready),
+        .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
+        .rd_data(sd_rd_data), .rd_done(sd_rd_done),
+        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room), .wb_idle(wb_idle),
+        .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
+        .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
+        .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+        .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_i(sdram_dq), .fault(tb_fault[10:8]));
+    assign sdram_dq = sd_dq_oe ? sd_dq_o : 16'bz;
 
     // -------------------------------------------------------------- grid, E
     wire tick_r, tick_f, tick_s, locked, slipped, e_q, e_vma, e_end;
@@ -107,18 +123,31 @@ module b64_top #(
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar));
 
+    // ------------------------------------------------- the adapter's boards
+    wire        acfg_on, z2_on, ac_wr;
+    wire        own;                     // the adapter owns the Amiga bus (the bus master, below)
+    wire [3:0]  z2_base, z2_mbs, ac_wr_nib;
+    wire [15:0] ac_rd_w;
+    b64_zorro u_zorro (
+        .clk(clk), .amiga_rst(amiga_rst), .cfgin_n(cfgin_n), .cfgout_n(cfgout_n),
+        .rd_a(d_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(d_addr[7:1]), .wr_nib(ac_wr_nib),
+        .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs));
+
     // -------------------------------------------------------------- decoder
-    wire i_bus, d_bus, d_iack, d_chipq;
+    // (an instruction fetch from $E80000 while a board waits there goes to the Amiga bus: nothing
+    // runs code from the autoconfig registers)
+    wire        i_bus, d_bus, d_iack, d_chipq, i_sd, d_sd, d_acfg;
+    wire [22:0] i_sda, d_sda;
     b64_decode u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
-        .z2_on(1'b0), .z2_base(4'd0), .z2_mbs(4'd0), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
         .maprom_load(1'b0), .maprom_on(1'b0),
-        .sel_bus(i_bus), .sel_sdram(), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr());
+        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
     b64_decode u_ddec (
         .addr(d_addr), .we(d_we), .fc(d_fc),
-        .z2_on(1'b0), .z2_base(4'd0), .z2_mbs(4'd0), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(acfg_on), .io_on(1'b0), .io_base(8'd0),
         .maprom_load(1'b0), .maprom_on(1'b0),
-        .sel_bus(d_bus), .sel_sdram(), .sel_own(), .sel_acfg(), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .sd_addr());
+        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
 
     // ---------------------------------------------------------------- ports
     wire        ab_req, ab_we, ab_done, ab_berr, ab_iack, ab_avec, ab_stl;
@@ -131,14 +160,19 @@ module b64_top #(
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
-        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq), .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq),
+        .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(d_acfg),
+        .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault), .own(own),
+        .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
+        .sd_rd_data(sd_rd_data), .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
+        .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_nib(ac_wr_nib),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 
     // ----------------------------------------------------------- bus master
     wire [23:1] a_q;
     wire [15:0] d_q;
-    wire        d_oe, as_q, uds_q, lds_q, rw_q, vma_q, dsw_on, own, bg_q;
+    wire        d_oe, as_q, uds_q, lds_q, rw_q, vma_q, dsw_on, bg_q;
     wire [2:0]  fc_q;
     reg         hold_q = 1'b1;
     // The RESET instruction does not hold the bus master any more: the ports take nothing new
@@ -153,7 +187,7 @@ module b64_top #(
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
         .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
         .br_n_i(cpu_br_n), .bgack_n_i(cpu_bgack_n), .bg_n_o(bg_q), .own(own),
-        .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(tb_fault));
+        .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(tb_fault[7:0]));
 
     // The adapter drives the bus while it owns it: from the end of the power-up hold on, and not
     // while the bus is granted to another master.  `own` falls one clock before the BG pin goes
@@ -184,6 +218,6 @@ module b64_top #(
     assign led_b = ~core_rst;
 
     wire _unused = &{1'b0, dbg_insn, dbg_pc, cache_en, cache_frz, cache_clr, cache_clre, cache_caar,
-                     uart_rx, amiga_rst, ri_active, 1'b0};
+                     uart_rx, ri_active, sd_ready, sd_rd_idx, wb_idle, 1'b0};
 endmodule
 `default_nettype wire

@@ -11,6 +11,10 @@ bus error, read and write: ok
 interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok
 bus arbitration: grant, withdrawn request, no grant inside TAS and CAS: ok
 HALT and BERR from outside: the bus stops, arbitration goes on, BERR with HALT, BERR in a second cycle: ok
+autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the chain, RESET, 4 MB, 8 MB: ok
+fast RAM in both regions: rows and banks, every alignment, TAS and CAS, stack, code: ok
+fast RAM while another master has the bus, Chip RAM writes from fast RAM: ok
+bench c in fast RAM: ok
 RESET instruction: ok, clocks of 7M low: 0084
 asking for a reset from outside
 warm start 1 (RESET): ok

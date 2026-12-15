@@ -7,7 +7,8 @@
 # ROM (its "FAIL nnnn" line), where the rule is one only the program can see.  Runs marked "@" must fail too and use the
 # build whose grid constant is wrong.  Runs marked "%" must fail and use the
 # build with the fault register (fault=N breaks one rule of the adapter; the
-# bits are listed in tb/adapter/README.md).
+# bits are listed in tb/adapter/README.md).  Runs marked "+" use the build that
+# takes the SDRAM's read data at the rising edge; "+!" must fail there.
 A=build/adapter
 L=$A/runs.txt
 : > $L
@@ -46,6 +47,26 @@ echo "!second_master_takes_the_bus_without_BG phase=3 brearly=1 brrand=20 expect
 echo "%other_accesses_overtake_queued_writes phase=0 fault=16 expect=romfail" >> $L
 # HALT from outside is not obeyed
 echo "%cycles_start_while_HALT_is_low phase=0 fault=32 expect=fail" >> $L
+# the SDRAM: its clock and data delayed against the system clock (sdd = the clock's delay on its
+# way out plus the data's on its way in).  Falling-edge capture holds up to about 6.3 ns,
+# rising-edge capture from about 3.4 ns
+echo "sdram_loop_delay_2ns phase=3 sdd=2 seed=21" >> $L
+echo "sdram_loop_delay_4ns phase=5 sdd=4 waits=2 seed=22" >> $L
+echo "sdram_loop_delay_6ns phase=8 sdd=6 brrand=20 seed=23" >> $L
+echo "sdram_slow_access_time_6ns_delay_0 phase=1 tac=6.0 seed=24" >> $L
+echo "!sdram_loop_delay_7ns phase=3 sdd=7 expect=any max=9000000" >> $L
+echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25" >> $L
+echo "+rising_edge_capture_loop_delay_6ns phase=6 sdd=6 waits=2 seed=26" >> $L
+echo "+rising_edge_capture_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=27" >> $L
+echo "+!rising_edge_capture_loop_delay_2ns phase=2 sdd=2 expect=any max=9000000" >> $L
+# rules of the SDRAM broken (the model objects), and of the write buffer (the test ROM notices)
+echo "%sdram_precharge_time_one_clock phase=0 fault=256 expect=fail" >> $L
+echo "%sdram_refresh_at_half_the_rate phase=0 fault=512 expect=fail" >> $L
+echo "%sdram_reads_overtake_buffered_writes phase=0 fault=1024 expect=romfail" >> $L
+# A3's two: Chip RAM writes not queued (the bench's stopwatch objects), fast RAM stops while
+# another master has the bus (the test ROM notices)
+echo "%chip_ram_writes_not_queued phase=0 fault=2048 expect=fail" >> $L
+echo "%fast_ram_waits_for_the_amiga_bus phase=0 fault=4096 expect=romfail" >> $L
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter
@@ -54,8 +75,10 @@ xargs < $L -P 8 -L 1 sh -c '
     !*) must=fail ;;
     @*) must=fail; bin=$A/tb_adapter_ofs ;;
     %*) must=fail; bin=$A/tb_adapter_flt ;;
+    +!*) must=fail; bin=$A/tb_adapter_re ;;
+    +*) bin=$A/tb_adapter_re ;;
   esac
-  f=$A/run_$(echo $name | tr -d "!@%")
+  f=$A/run_$(echo $name | tr -d "!@%+")
   if $bin $A/rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi
   if [ $must = pass ]; then
     if [ $st = 0 ] && cmp -s tb/adapter/rom/rom.exp $f.out; then echo "pass  $name: $(tail -1 $f.err | sed "s/.*clocks; //")"

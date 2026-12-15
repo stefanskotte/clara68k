@@ -14,6 +14,7 @@
 //     max=N         give up after N system clocks                    (default 40,000,000)
 //     expect=fail   the run is expected to end with checker errors (a test of the checker)
 //     expect=romfail  the run is expected to end with the test ROM's "FAIL nnnn"
+//     expect=any    the run is expected to fail in one way or another
 //     tco=ns        the adapter's output delay at the socket           (default 8)
 //     ipl=ns        the IPL lines follow the requests after this time  (default 100)
 //     iplskew=ns    ... plus 0..iplskew at random, each line for itself (default 0)
@@ -22,6 +23,9 @@
 //     brearly=1     that master is faulty: it takes the bus without waiting for BG
 //     fault=N       (only in the build with B64_FAULTS) break a rule of the adapter:
 //                   the bits are listed in tb/adapter/README.md
+//     sdd=ns        the SDRAM's clock arrives this much later than the bench assumes: the delay
+//                   of the clock on its way out plus that of the data on its way in  (default 0)
+//     tac=ns        the SDRAM's access time from its clock                         (default 5.4)
 //     trace=1       print every instruction's address;  v=1  model messages
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
@@ -30,10 +34,27 @@
 // into the device); outputs change at the socket TCO = 8 ns after the edge
 // (clock to pin, and the bus switch).  The 7M pin is sampled half a period
 // after the edge.  The console text goes to stdout, everything else to stderr.
+//
+// The SDRAM (sdram_model.h) sees a rising edge of its clock half a period after
+// each edge here, plus `sdd`, with the command the adapter's pins hold in that
+// clock.  Its data pins are looked at where the adapter's registers take them:
+// at each rising edge here and half a period later.
+//
+// Marks.  The test ROM writes to addresses where nothing is ($09000000 on: no
+// bus cycle, no wait for the Chip RAM queue), and the bench notes the clock:
+//   $09000010, $09000014   before and after eight Chip RAM writes from fast RAM: the bench
+//                          reports the clocks between them, and more than 150 is an error
+//   $09000018, $0900001C   the same eight writes and then work in fast RAM: only reported
+//   $09000020              another master must have the bus now; counted for $F00034
+// bench c: the clocks and instructions from the second time an instruction
+// runs at $08010000 to the next instruction at $08000200 (the span tb_core.cpp
+// measures), reported with the run's summary.
 #include "Vb64_top.h"
 #include "Vb64_top___024root.h"
 #include "verilated.h"
 #include "amiga_model.h"
+#include "sdram_model.h"
+#include <deque>
 #include <map>
 
 static const double INS = 2.5;
@@ -49,7 +70,7 @@ static AdapterPins read_pins(Vb64_top *t) {
     p.vma_n = t->cpu_vma_n__out; p.vma_en = t->cpu_vma_n__en;
     if (!p.ctl_en) p.as_n = p.uds_n = p.lds_n = p.rw = true;      // not driven: the motherboard's pull-ups
     if (!p.vma_en) p.vma_n = true;
-    p.e = t->cpu_e; p.bg_n = t->cpu_bg_n;
+    p.e = t->cpu_e; p.bg_n = t->cpu_bg_n; p.cfgout_n = t->cfgout_n;
     p.reset_low = t->cpu_reset_n__en && !t->cpu_reset_n__out;
     p.halt_low = t->cpu_halt_n__en && !t->cpu_halt_n__out;
     p.sw_d_hi = !t->cbt_oe_d8_15_n; p.sw_d_lo = !t->cbt_oe_d0_7_n; p.sw_ctl = !t->cbt_oe_ctl_hi_n;
@@ -73,6 +94,15 @@ int main(int argc, char **argv) {
     m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
     m.init((uint32_t)num("seed", 1));
+    SdramModel sd; sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
+    const double sdd = num("sdd", 0);
+    std::deque<std::pair<double, SdPins>> sd_edges;              // clock edges the SDRAM has not seen yet
+    auto sd_dq = [&](double t) {                                 // the SDRAM's data pins at time t
+        while (!sd_edges.empty() && sd_edges.front().first <= t) { sd.edge(sd_edges.front().first, sd_edges.front().second); sd_edges.pop_front(); }
+        return sd.dq(t);
+    };
+    long mark[16] = {0}, q_clk = -1, q_clk2 = -1, bc_calls = 0, bc_start = -1, bc_end = -1, bc_insn = 0;
+    bool bc_on = false, d_was = false;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     const double P = m.period7 / 12.0;
 
@@ -96,8 +126,32 @@ int main(int argc, char **argv) {
         top->cpu_dtack_n = in.dtack_n; top->cpu_vpa_n = in.vpa_n; top->cpu_berr_n = in.berr_n;
         top->cpu_br_n = in.br_n; top->cpu_bgack_n = in.bgack_n; top->cpu_ipl_n = in.ipl_n;
         top->cpu_reset_n = in.reset_n; top->cpu_halt_n = in.halt_n; top->cpu_d = in.d;
+        top->sdram_dq = sd_dq(te);
         top->clk_12x = 1; top->eval();
         if (top->sdram_clk != 0) sdclk_bad++;                 // the SDRAM clock is the system clock inverted
+        {   // the command the SDRAM takes at its clock's rising edge in this clock
+            SdPins q;
+            q.a = top->sdram_a; q.ba = top->sdram_ba; q.cs_n = top->sdram_cs_n; q.ras_n = top->sdram_ras_n; q.cas_n = top->sdram_cas_n;
+            q.we_n = top->sdram_we_n; q.cke = top->sdram_cke; q.dqm = top->sdram_dqm; q.dq = top->sdram_dq__out; q.dq_en = top->sdram_dq__en;
+            sd_edges.push_back({te + P / 2 + sdd, q});
+        }
+        {   // the test ROM's marks, and bench c
+            auto *r = top->rootp;
+            bool d_now = r->b64_top__DOT__d_req && r->b64_top__DOT__d_we && r->b64_top__DOT__d_ack;
+            uint32_t da = r->b64_top__DOT__d_addr;
+            if (d_now && !d_was && (da & 0xFFFFFFC3u) == 0x09000000u) {
+                int n = (da >> 2) & 15; mark[n] = k;
+                if (n == 5) { q_clk = k - mark[4]; if (q_clk > 150 && !m.br_rand) m.bench_err(te, "eight Chip RAM writes from fast RAM held the core (more than 150 clocks)"); }
+                if (n == 7) q_clk2 = k - mark[6];
+                if (n == 8 && m.bus_away()) m.n_away++;
+            }
+            d_was = d_now;
+            if (r->b64_top__DOT__core__DOT__dbg_insn) {
+                uint32_t pc = r->b64_top__DOT__core__DOT__dbg_pc;
+                if (bc_on) { if (pc == 0x08000200u) { bc_on = false; bc_end = k; } else bc_insn++; }
+                if (pc == 0x08010000u && ++bc_calls == 2) { bc_on = true; bc_start = k; bc_insn = 1; }
+            }
+        }
         m.pins(te + TCO, read_pins(top));
         if (hold_clk < 0 && m.power_up_done()) hold_clk = k;
         {   // the write queue, for the summary
@@ -116,6 +170,7 @@ int main(int argc, char **argv) {
                     top->rootp->b64_top__DOT__u_grid__DOT__miss, top->rootp->b64_top__DOT__u_grid__DOT__locked,
                     top->rootp->b64_top__DOT__u_grid__DOT__slipped, top->rootp->b64_top__DOT__u_grid__DOT__lost);
         top->clk_7m = m.pin_7m(te + P / 2 + INS);
+        top->sdram_dq = sd_dq(te + P / 2);
         top->clk_12x = 0; top->eval();
         if (top->sdram_clk != 1) sdclk_bad++;
         if (m.errors > 200) break;
@@ -129,12 +184,21 @@ int main(int argc, char **argv) {
     // E never stops: one edge every 5 clocks of 7M on average
     if (std::labs(m.n_e - k / 60) > 2) { fprintf(stderr, "FAIL: E made %ld edges in %ld clocks\n", m.n_e, k); bad = 1; }
     if (top->led_r) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
+    sd_dq(k * P + 1e9); sd.finish(k * P);
+    sd.summary(stderr);
+    if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
+    if (bc_end > 0) fprintf(stderr, "bench c from fast RAM: instructions=%ld clocks=%ld cpi=%.3f\n", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);
+    m.errors += sd.errors;
     fprintf(stderr, "phase %d, waits %d+0..%d, DTACK %.0f ns, data %.0f ns: %ld clocks; ", m.phase, m.wait_base, m.wait_rand, m.t_dtack, m.t_data, k);
     m.summary(stderr);
     delete top;
     if (kv.count("expect") && kv["expect"] == "romfail") {       // a rule only the program can see
         if (m.finished && m.exit_code != 0) { fprintf(stderr, "ok: the test ROM reports a failure, as this run expects\n"); return 0; }
         fprintf(stderr, "FAIL: the test ROM did not report a failure in a run that must fail\n"); return 1;
+    }
+    if (kv.count("expect") && kv["expect"] == "any") {           // wrong data from the SDRAM: where it shows is not fixed
+        if (bad || m.errors) { fprintf(stderr, "ok: the run fails, as it must\n"); return 0; }
+        fprintf(stderr, "FAIL: nothing went wrong in a run that must fail\n"); return 1;
     }
     if (expect_fail) {
         if (m.errors) { fprintf(stderr, "ok: the checker reported errors, as this run expects\n"); return 0; }
