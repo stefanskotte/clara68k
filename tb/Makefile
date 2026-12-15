@@ -174,3 +174,5 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
+
+include a7/a7.mk

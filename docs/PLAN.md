@@ -38,7 +38,7 @@ the board.
 | A5 | **Caches:** instruction and data cache with fast and ordinary hits, line fills, the snoop, clears from the core's cache port, default and strict mode; the pending-write comparator. bench c from fast RAM on the real RTL. | Test ROM item 5 complete (self-modifying code, misaligned and line-crossing accesses) and item 10; **bench c measured under 7.0 clocks per instruction** (estimate 4.65); a random test that compares every read with a plain memory model, caches on, for millions of accesses. | **done** (15 December 2026), with one thing of the session's brief carried to row A5b: the timing margin of one seed in sixteen. Built: `rtl/adapter/b64_icache.v` (1,024 lines of four long words; four recent-line registers and a next-line register for 2-clock hits, ordinary hits in 5, line fills that start at the wanted long word and give the beats to the core, a single long word read in strict mode, the snoop's copy of the tags, clears from the cache port), `b64_dcache.v` (read hits in 3 clocks on a recent line and 5 otherwise, writes into the write buffer in 2 with the cache updated behind them, the pending-write comparator), `b64_ports.v` rewritten around them; the strict mode bit is a register the bench sets until A6's control board owns it. **bench c from fast RAM on the real RTL: 4.954 clocks per instruction** (36,564 clocks for 7,381 instructions, D0 `$61FEF797`); 5.066 with both caches emptied at the start of the timed pass; estimate 4.829, without caches 9.75, the incumbent 7.03. **Random test** (`tb/adapter/tb_cache_rt`, the two ports without the core, the real decoders and SDRAM controller, a plain memory model): 16 seeds of 20 million clocks on the final RTL without an error (320 million clocks: 28.4 million fetches, 13.8 million data reads and 9.2 million writes, with clears, mode and map changes and resets among them); it found four errors of the first version and three of the later timing changes, each repaired (log). `make -C tb adapter`: **105 of 105 runs**, 31 of them must fail and do (14 new: one per cache rule in the random test, six of them again in the test ROM). Test ROM: item 5 complete (self-modifying code by word, byte and line-crossing long word writes, four routines sharing a cache line, read after write, every size and alignment across long words and lines) and item 10 (CACR clear and clear entry seen in the count of line fills, strict mode off, on, frozen). **Size and timing** (`b64_top` with every real block; the skeleton is gone): 8,311 cells, 3,368 flip-flops, 28 block RAMs, 4 DSPs; seeds 1 to 16: 10.37 10.40 10.71 10.81 10.39 10.68 10.36 10.26 10.57 10.29 10.37 10.55 10.70 10.47 11.54 10.20 ns: all meet 11.75; fifteen have 0.94 ns of margin or more, seed 15 has 0.21. No cache, SDRAM or write buffer path is the worst on any seed (11 in the core, 5 from the core's data address through the interrupt-level gate into the core). The core was not changed; its regression is unchanged (33,936 records with and without waits, opcode map, directed logs, bench c 4.202) |
 | A5b | **Timing round in the real context, and the caches' speed** (proposed by session A5; the owner or coordinator decides whether before A6, with it, or after the first hardware results). Timing: one seed of sixteen has 0.21 ns of margin (11.54 ns, a core path that is mostly wire: fetch release through the predecode into a predecode register); the others have 0.94 or more. Options, with what they cost: (a) the core's cones that take turns as the worst path, as row A4b listed them, plus the predecode path of seed 15: registers of their own for the predecode's inputs (a few dozen flip-flops, no clocks if done as A2b did it) and a register between the second operand and the shift count's decoding (one clock in every shift and multiply; bench c perhaps 0.02 to 0.05 clocks per instruction): a core change, so the whole regression with the eight WinUAE sets; (b) the interrupt-level gate (worst path on 5 seeds, at 10.26 to 10.81 ns): the adapter's decision "this access touches the interrupt registers" taken from a register one clock later, if session A3's rule allows the level to stay visible one clock longer (to be shown with A3's must-fail runs; no clocks, about 10 cells); (c) accept the figures: every seed meets, and the mean is 1.2 ns under the limit; a bitstream is built from a seed that is known. Speed (specification O-16): eight recent-line registers in the data cache (measured 4.919 against 4.954; about 100 cells and a wider compare in the data port's request clock); data reads over two long words whose lines are not both in the recent set done with one look-up for both halves instead of two in a row (214 reads of bench c at 9 to 13 clocks; about 0.1); the next-line look-up in 3 clocks instead of 4 (about 0.03). | As A2b for a core change: the core's whole regression after every change, the eight WinUAE sets at the end; `make -C tb adapter` with the random test on 16 seeds; 16 seeds of `b64_top` with a worst margin of about 0.8 ns; bench c on the core and from fast RAM, and what each step cost or gained. | **split by the coordinator (session A6).** The adapter part, option (b), was done in A6: the interrupt-level gate's decode goes through a register and the first clock of every data access hides the level, so A3's rule is kept with no clock added anywhere; that path is the worst on no seed now (it was on 5 of 16). **The core part, option (a): done** (15 December 2026, session A5b; asked for before the hardware results after all). No clock was spent: what the ALU clock decodes is registered a clock earlier, the shift count is worked out in the operand clock, the flow condition is chosen there too, and the word's part of the early decode is made in the queue (`docs/ARCH.md` 19). Complete design: 8,657 cells, 3,698 flip-flops, 29 block RAMs, 4 DSPs; **seeds 1 to 16: 10.01 to 10.74 ns, mean 10.44, worst margin 1.01 ns**; seeds 17 to 32 of the same netlist 9.93 to 10.69. Core: 4,896 LUT4, 4,077 without wide LUTs; alone 9.60 to 10.27 ns. bench c 4.202 on the core and 4.954 (5.065 cold) from fast RAM, both unchanged. Regression: the reference with and without waits, opcode map, directed logs, the eight WinUAE sets with and without waits (22,404,441 rounds each way, none failed), 117 of 117 adapter runs. The figures it started from were A6's: 16 seeds 10.04 to 11.68 ns, all meet 11.75; thirteen have 0.92 ns of margin or more, three have less (seed 16: 0.75, seed 12: 0.47, seed 7: 0.07); 15 of the 16 worst paths are inside the core (into the multiplier's operand and result-zero registers: 6; stall and prefetch queue: 3; predecode, operand select and sequencing registers: 6), one runs from the core's instruction address into the instruction cache's recent-line registers at 10.21 ns. The speed items (O-16) are not wanted now (coordinator, session A6): they are noted in row A8 |
 | A6 | **Control board, boot ROM, MapROM:** board 2 with its registers; `fw/bootrom.s` (adds the 16 MB with `AddMemList`); MapROM load, active, reset rules, reset vectors from the image. Documentation of the Amiga side read for it (DiagArea layout, `AddMemList`) is logged. Full regression; size and timing on the complete design. | Test ROM items 7 and 9 pass; everything of the first plan passes together; the complete design closes at 85.13 MHz on 4 seeds and its size is recorded. | **done** (15 December 2026), in simulation; the boot ROM's first call by a real Kickstart is A7's. Built: board 2 in the autoconfig chain (`b64_zorro.v`: type `$D1`, product 14, boot vector `$2000`, the base from D15 to D8); `rtl/adapter/b64_ctl.v` (the boot ROM in one block RAM, the identification and version words, the MapROM control word and the mode word, keyed word writes only, reads of every size in 5 clocks, load cleared by the RESET line, active and the strict bit kept through every reset, the change signalled to the instruction cache in the first clock of the new map, the reset vectors from the image); `fw/bootrom.s` (74 bytes: a DiagArea whose configuration routine calls `AddMemList` for the 16 MB at priority 10), written from Commodore's documentation, which is listed in the log; the strict mode bit is the board's register. Tests: test ROM items 7 and 9 and the control board in the autoconfig item (26 console lines); the random test drives the real control board (map changes by register writes with fetches in flight, RESET pulses, vector reads); six new fault bits, each with a must-fail run in the test ROM and in the random test. **`make -C tb adapter`: 117 of 117 runs** (43 must fail and do). **bench c from fast RAM: 4.954 clocks per instruction** (36,564 clocks, 7,381 instructions, D0 `$61FEF797`), 5.065 with the caches emptied (37,382 clocks). **Size and timing of the complete design:** 8,587 LUT4 cells, 3,450 flip-flops, 29 block RAMs, 4 DSPs; seeds 1 to 16: 10.57 10.83 10.04 10.21 10.50 10.29 11.68 10.56 10.34 10.60 10.55 11.28 10.65 10.31 10.62 11.00 ns, all meet 11.75 (mean 10.63); see row A5b for the margin. The core was not changed; its regression is unchanged |
-| A7 | **First bitstreams for the owner's board,** in steps, each a `.bit` the owner copies to the iCELink drive and reports on: (1) pins only: LEDs, E on the socket, RESET released, nothing else driven; (2) SDRAM memory test from a small ROM-less program in the FPGA, result on the LEDs and the serial pin, both capture edges; (3) the full adapter: Kickstart 1.3, 2.04, 3.1 and 3.2 boot, fast RAM found, `PHASE_OFS` and `DTACK_LAT` confirmed or adjusted, cold start and warm reset repeated, MapROM tried. Needs the owner's answers to open points O-4 and O-5 first. | **The owner has booted the four Kickstarts on an A500 or A500+** and run the benchmarks of `CLAUDE.md` (SysInfo, AIBB MemTest, xSysInfo); results in the log. | **prepared, not built** (session A6): the section "A7, step by step" below says exactly which bitstreams there will be, what the owner does with each and what to report. Nothing is built before the owner has answered that section's questions |
+| A7 | **First bitstreams for the owner's board,** in steps, each a `.bit` the owner copies to the iCELink drive and reports on: (1) pins only: LEDs, E on the socket, RESET released, nothing else driven; (2) SDRAM memory test from a small ROM-less program in the FPGA, result on the LEDs and the serial pin, both capture edges; (3) the full adapter: Kickstart 1.3, 2.04, 3.1 and 3.2 boot, fast RAM found, `PHASE_OFS` and `DTACK_LAT` confirmed or adjusted, cold start and warm reset repeated, MapROM tried. Needs the owner's answers to open points O-4 and O-5 first. | **The owner has booted the four Kickstarts on an A500 or A500+** and run the benchmarks of `CLAUDE.md` (SysInfo, AIBB MemTest, xSysInfo); results in the log. | **in progress** (session A7, 15 December 2026): steps 0a, 0b (new: the module alone on USB), 1 and 2 are simulated and built, **none has run on hardware yet**; the files are in `~/Devel/cleanroom-68020-bitstreams/a7/`. Next: the owner does step 0a and reports. Step 3 is built after steps 0 to 2 have been reported. See "A7, step by step" below |
 | A8 | **After the first hardware results:** fixes; the bus cycles compared with a real 68000's where the owner can measure; a decision on caching ROM and Chip RAM fetches (O-2); performance tuning against the incumbent's numbers, with the data cache's speed items of O-16 (eight recent-line registers, measured 4.919 against 4.954; one look-up for a read over two long words, about 0.1; the next-line look-up in 3 clocks, about 0.03). (The core part of row A5b, the timing margin, is done.) | Agreed with the owner after A7. | |
 | A9 | Later stage: **the fast RAM served to another bus master** (DMA devices on the expansion connector), if the owner needs it (risk R-6). | | later |
 | A10 | Later stage: **SD card boot.** Depends on the owner's decision on the GPL files and the driver ROM (O-3). | | later |
@@ -47,26 +47,48 @@ the board.
 
 ## A7, step by step
 
-Written in session A6. Three steps, each a set of `.bit` files the owner
-copies onto the iCELink USB drive, one at a time. **A step is loaded
-only when the step before it has been reported and looked at:** step 1
-drives nothing on the 68000 bus, step 2 only the SDRAM, step 3
-everything. Every file's name, the seed it was placed with, its worst
+Written in session A6; step 0 and the owner's answers were added in
+session A7. Four steps (0 on the bench, 1 to 3 in the Amiga), each a set
+of `.bit` files the owner copies onto the iCELink USB drive, one at a time. **A step is loaded
+only when the step before it has been reported and looked at:** step 0
+needs no Amiga, step 1 drives no address, data or strobe, step 2 only the
+SDRAM, step 3 everything. Every file's name, the seed it was placed with, its worst
 path and its SHA-256 are written into the log when it is built; the
-files themselves stay out of the repository (`build/`).
+files themselves stay out of the repository: they are in
+`~/Devel/cleanroom-68020-bitstreams/a7/`, one directory each, with a
+`README.txt` that says what to do and what to report. They are built with
+`syn/a7/build.sh NAME`.
 
-Common to all: the Amiga's 68000 is out, the Base64 with the module is
+**State (session A7, 15 December 2026):** steps 0a, 0b, 1 and 2 are
+simulated and built; none has been on hardware yet. Step 3 is not built.
+
+**USB and the Amiga (the owner's rule):** the USB cable must not be
+plugged in while the module sits in the Amiga: the two 5 V supplies would
+feed each other. So a bitstream for steps 1 to 3 is copied with the module
+out of the Amiga (it is written to the module's flash and survives), and
+in the Amiga the instruments are the LEDs, the oscilloscope and the logic
+analyser. The serial lines of steps 1 to 3 are sent all the same; a logic
+analyser on ball B9 can decode them if that signal can be reached.
+
+Common to steps 1 to 3: the Amiga's 68000 is out, the Base64 with the module is
 in its socket, nothing on the expansion connector, the machine is
 switched on (the system clock is made from the Amiga's 7M, so nothing
-works on USB power alone). The module's three LEDs and its serial pins
-(they go to the module's USB programmer; 115,200 baud, 8 data bits, no
-parity; step 1 says what is sent) are the only instruments assumed.
-Whether a lit LED means a high or a low pin on this module is checked
-when step 1 is built; the log entry of that build says which colour is
-lit when. A logic analyser or
-oscilloscope helps and is asked for below.
+works on USB power alone). By the module's schematic (v1.3) a high pin
+lights an LED, and the colours are red B11, green A11, blue A12; step 0a
+confirms it.
 
-### Before anything is built: the owner's answers
+### The questions asked before anything was built, and the answers
+
+Answered by the owner on 15 December 2026: (1) an A500 with Kickstart 3.1;
+Chip RAM size and trapdoor memory were not said. (2) Not answered; only
+step 3's points 9 and 10 wait for it. (3) An oscilloscope and a Saleae Logic 8
+(8 channels); whether the module's serial port appears is not known,
+step 0a shows it; no USB in the Amiga, see above. (4) Yes, a `.bit`
+survives a power cycle. (5) O-6: read from the board file, see the
+specification, section 9: **`cfgin_n` is not tied low. A jumper on J2 pins
+2 and 3 is needed before step 3**, or the boards never appear. O-17: the
+boot ROM's choices are fine as they are. The board is the owner's own Base64
+Rev C (being assembled) with the iCESugar-Pro module. The questions were:
 
 1. The machine: A500 or A500+, which Kickstart ROM is in it, how much
    Chip RAM, what else is fitted (trapdoor memory, clock).
@@ -83,6 +105,36 @@ oscilloscope helps and is asked for below.
 5. O-6: is `cfgin_n` tied low on the board? O-17: the boot ROM's
    choices (priority 10, the memory's name).
 
+### Step 0: the module alone on USB, no Amiga
+
+The module may lie on the bench by itself. Neither bitstream has a pin of
+the carrier connector in it; those pins keep only the FPGA's weak
+pull-down (checked in the bitstream).
+
+**0a, `a7_0_hello.bit`.** LEDs in a cycle of six seconds: pin `led_r`
+high, then `led_g`, then `led_b`, then all three, then none for two
+seconds. A serial line each second (115,200 baud, 8 data bits, no parity,
+1 stop bit) names the pins that are high now. Report: the colours seen, in
+order, with the two dark seconds (if it is bright for two seconds
+instead, a low pin lights the LED); whether a serial port appeared and
+what it shows. It decides how the LEDs of every later step are read.
+
+**0b, `a7_0_sdram_fall.bit` and `a7_0_sdram_rise.bit`.** Step 2's memory
+test (core, caches, SDRAM controller, all 32 MB), clocked from the module's
+25 MHz oscillator through one of the FPGA's PLLs at **85.00 MHz**:
+85.13 cannot be made from 25 MHz inside the PLL's limits (phase detector
+10 MHz or more, oscillator 400 to 800 MHz), and 85.00 is 0.15 % slower.
+LEDs and serial lines as in step 2. Report for each file: ten minutes or
+more; LEDs; the serial lines. One of the two failing is a result, not a
+fault: by calculation (specification 12.4) the falling edge works with a
+loop delay up to 6.35 ns and the rising edge from 3.4 to 12.2 ns.
+
+**The edge found on the bench is not the final one.** It must be
+confirmed in the Amiga in step 2: there the clock comes from the Amiga's
+7M through U1 and reaches the SDRAM by a different path. What 0b does
+settle is that the core, the caches, the controller and the SDRAM work
+on real silicon.
+
 ### Step 1: pins only (`a7_1_pins.bit`)
 
 What it is: the grid counter locked to 7M, E generated and driven on
@@ -94,7 +146,15 @@ is locked, how many slips, the level of DTACK, VPA, BERR, BR, BGACK,
 the three IPL lines, RESET, HALT and `cfgin_n` as sampled, and a count
 of the seconds since the hold ended.
 
-What the owner does: load it, switch the Amiga on, watch for one
+Blue shows the state of the lines: off during the hold and during a
+reset, then steadily on if every line looks idle, or else groups of
+flashes: 3 BERR low, 4 BR low, 5 BGACK low, 6 DTACK low, 7 VPA low, 8 an
+IPL line low, 9 `cfgin_n` high (no jumper on J2). The lowest number wins.
+**Nine flashes is the expected answer without the jumper, steady blue
+with it.**
+
+What the owner does: copy it with the module on USB, unplug USB, put the
+module into the Base64 in the Amiga, switch the Amiga on, watch for one
 minute; press Ctrl-Amiga-Amiga once; switch off and on once.
 
 What to report:
@@ -105,6 +165,9 @@ What to report:
 - The screen: with no CPU on the bus a dark or grey screen that never
   changes is expected. Anything else is worth a line.
 - The serial lines, pasted, if the serial port is there.
+- Blue's number of flashes.
+- With the logic analyser, all eight channels (socket pins): CLK 15, E 20,
+  RESET 18, HALT 17, AS 6, DTACK 10, VPA 21, BG 11.
 - With an oscilloscope: E at the socket's pin 20 (709 kHz, high 4 of 10
   clocks of 7M); RESET (pin 18) going high after power-on and how long
   after; that AS (pin 6) is not driven low.
@@ -117,10 +180,11 @@ If green does not blink, nothing else is tried.
 
 ### Step 2: the SDRAM (`a7_2_sdram_fall.bit`, `a7_2_sdram_rise.bit`)
 
-What it is: the core, the caches and the SDRAM controller as they are
-in the full design, running a memory test from a small ROM inside the
+What it is: step 0b's test with the clock of the full design: 85.13 MHz
+made from the Amiga's 7M by U1. The core, the caches and the SDRAM
+controller are as they are in the full design, running a memory test from a small ROM inside the
 FPGA (a block RAM in the place of the Amiga bus; the 68000 bus is still
-not driven, the switches are off). The test covers all 32 MB: each
+not driven except BG, which is held high; the switches are off). The test covers all 32 MB: each
 long word's address, its inverse, a pseudo-random pattern, bytes at
 every alignment, and a block that is run as code, each with the
 instruction cache on and off (strict mode), over and over. The two
@@ -133,8 +197,9 @@ second file.
 
 What to report, for each file:
 - The LEDs: green changes state at the end of every pass (a pass takes
-  some seconds; the log entry will say how many); red comes on at the
-  first error and stays; blue is on while the test runs.
+  about 14 seconds); red comes on at the
+  first error and stays; blue changes about five times a second while the
+  program runs, and stands still if it does not.
 - The serial lines, if the serial port is there: one per pass (pass number,
   errors so far) and one per error for the first 16 (which test, the
   SDRAM address, the value expected and the value read).

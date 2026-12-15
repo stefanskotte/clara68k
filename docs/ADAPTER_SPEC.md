@@ -515,7 +515,12 @@ reference gateware); the owner's existing tools look for them.
   configured or shut up, accesses to `$E80000` go to the Amiga bus and
   the adapter drives `cfgout_n` low, so that devices on the expansion
   connector configure after it. `cfgin_n` is read: the adapter's boards
-  appear only while it is low (it is tied so on the board; O-6).
+  appear only while it is low. **It is not tied low on the board** (O-6,
+  read from the Rev C board file in session A7): the net joins the FPGA's
+  bus switch U6 (always on), a 10 k resistor R5 to the supply, and pin 2 of the
+  header J2, whose pin 1 is CFGOUT and pin 3 ground. A jumper on J2 pins 2
+  and 3 makes the Base64 the first board of the chain; without it
+  `cfgin_n` stays high and neither board ever appears.
 - Autoconfig cycles for the adapter's own boards are answered inside the
   FPGA and do not appear on the Amiga bus.
 - A reset from outside and the RESET instruction both put the two boards
@@ -1014,7 +1019,7 @@ experience is.
 | O-3 | *(Waits for the owner until session A10.)* SD card stage: the reference's SD files (`sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`) are GPL-2.0-only and its driver ROM `sfsd.mem` has no licence. Reuse them (the bitstream is then GPL), or write the SD interface and driver new? None is needed before that stage |
 | O-4 | **Answered: P12.** The A8 to A17 switch enable: ball P12 by the Rev C board file, M11 in the reference constraints. Which does the real board use? |
 | O-5 | **Answered: IS42S16160J-6.** The SDRAM's marking on the module (IS42S16160J or B, and the speed grade) |
-| O-6 | Is `cfgin_n` tied low on the board, or does something drive it? |
+| O-6 | **Answered (session A7, from the Rev C board file): it is not tied low; 10 k to the supply (R5) and header J2. The owner fits a jumper on J2 pins 2 and 3** (section 9). Is `cfgin_n` tied low on the board, or does something drive it? |
 | O-7 | 7 MB of the SDRAM are unused. Offer them (for example the 32-bit region as 23 MB)? |
 | O-8 | *(15 December 2026: the planned default, the same registers, stays for now; the owner can change it.)* How compatible must the control board be with the existing `maprom` and `speed` utilities: same registers (planned), or are new utilities acceptable? |
 | O-9 | A bus time-out that ends a dead cycle with a bus error: wanted? |
@@ -1025,5 +1030,5 @@ experience is.
 | O-14 | (Session A4.) SDRAM capture edge: make the rising edge the default on the strength of the calculation (12.4), or wait for the board? **Answered (coordinator, session A5): keep the parameter and the current default (falling edge); the memory-test bitstream of A7 must try both edges on the board, and the owner's result decides** |
 | O-15 | (Session A4.) A second core timing round (plan row A4b) before the caches? **Answered (coordinator, session A5): not then; the caches first, the timing round afterwards in the real context.** Session A5 measured the real context (`docs/ADAPTER_ARCH.md` 9.7): 15 of 16 seeds have 0.94 ns of margin or more, one has 0.21; the round is plan row A5b. **Done in session A5b:** 16 seeds of the complete design with 1.01 ns of margin or more, no clock spent (`docs/ADAPTER_ARCH.md` 9.9) |
 | O-16 | (Session A5.) Speed against logic in the caches: bench c runs at 4.954 clocks per instruction from fast RAM. Two known steps would bring it to about 4.8: eight recent-line registers in the data cache (measured: 4.919) and a faster path for data reads over two long words. Each adds compare logic to the data port's request clock. Wanted now, after the first hardware results (A8), or not? **Answered (coordinator, session A6): not now; it is noted for A8's tuning** |
-| O-17 | (Session A6.) The boot ROM's choices, for the owner to confirm or change before A7's third bitstream: priority 10 for the 16 MB (above Zorro II fast RAM at 0); the memory's name `base64 fast memory`; the version word `$0100` at `$F002`; zeros at `$F004` and `$F006` where the reference gateware has counters (does an existing utility read them?) |
+| O-17 | **Answered (owner, 15 December 2026): fine as they are.** (Session A6.) The boot ROM's choices, for the owner to confirm or change before A7's third bitstream: priority 10 for the 16 MB (above Zorro II fast RAM at 0); the memory's name `base64 fast memory`; the version word `$0100` at `$F002`; zeros at `$F004` and `$F006` where the reference gateware has counters (does an existing utility read them?) |
 | O-18 | (Session A6.) The control board answers only keyed **word** writes. Do the owner's `maprom` and `speed` utilities write the registers as words with `$5A` in the upper byte, and nothing else? (That is what the reference gateware's own comment shows.) |

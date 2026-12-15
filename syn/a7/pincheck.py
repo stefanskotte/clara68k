@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""pincheck.py NAME UNPACKED.config: the pins of a bitstream of session A7, from the bitstream itself.
+
+The .bit file is unpacked with ecpunpack; every pad whose I/O type is set is found in it, put to its ball
+with Project Trellis' pad table, and compared with the pin table of the board (syn/adapter/base64_revc.lpf,
+which is docs/ADAPTER_SPEC.md's table) and with the directions of the design's ports.  Then the step's own
+rule: which groups of carrier pins may be driven.  (The unpacker prints the first name that fits the bits:
+OUTPUT_SSTL18_II has the same bits as OUTPUT_LVCMOS33.)"""
+import json, re, sys
+name, cfg = sys.argv[1:3]
+raw = cfg.endswith('unpacked.config')
+DB = '/opt/homebrew/share/trellis/database/ECP5/LFE5U-25F/iodb.json'
+balls = json.load(open(DB))['packages']['CABGA256']
+pad2ball = {(v['row'], v['col'], v['pio']): b for b, v in balls.items()}
+rows = sorted({v['row'] for v in balls.values() if v['col'] in (0, 72)})
+
+table = {}                                       # the board's pin table: port -> ball
+for l in open('syn/adapter/base64_revc.lpf'):
+    m = re.match(r'LOCATE COMP "([^"]+)" SITE "([^"]+)"', l)
+    if m: table[m.group(1)] = m.group(2)
+table['clk_25m'] = 'P6'
+port_of = {b: p for p, b in table.items()}
+
+used = {}                                        # ball -> set of directions in the bitstream
+tile = None
+for l in open(cfg):
+    m = re.match(r'\.tile \w+_R(\d+)C(\d+):(\S+)', l)
+    if m: tile = (int(m.group(1)), int(m.group(2)), m.group(3)); continue
+    m = re.match(r'enum: PIO([A-D])\.BASE_TYPE (\S+)', l)
+    if not m or m.group(2) == 'NONE': continue
+    (r, c, t), pio = tile, m.group(1)
+    if c in (0, 72) and r not in (0, 1, 50):     # left and right: a pad group takes rows r to r + 2
+        key = (max(x for x in rows if x <= r), c, pio)
+    else:                                        # top and bottom: pad B is in the next column
+        # Pad B's tile also has the second half of a differential output's bits, and a plain output on B
+        # fits that name too; pad A itself is switched on in its own tile, which is the one that counts.
+        if pio == 'A' and re.search(r'PI[CO][TB]1$', t): continue
+        key = (0 if r <= 1 else 50, c - (pio == 'B'), pio)
+    used.setdefault(pad2ball.get(key, 'pad %s' % (key,)), set()).add(m.group(2).split('_')[0])
+
+net = json.load(open('/'.join(cfg.split('/')[:-1]) + '/net.json'))
+top = next(m for m in net['modules'].values() if int(m['attributes'].get('top', '0'), 2))
+want, level = {}, {}
+drv = {}
+for c in top['cells'].values():
+    if c['type'] in ('OB', 'OBZ', 'BB', 'TRELLIS_IO'):
+        pad = c['connections'].get('B', c['connections'].get('O'))
+        src = c['connections'].get('I')
+        if pad and src: drv[pad[0]] = src[0]
+for p, v in top['ports'].items():
+    for i, b in enumerate(v['bits']):
+        q = p if len(v['bits']) == 1 else '%s[%d]' % (p, i)
+        want[q] = {'input': 'INPUT', 'output': 'OUTPUT', 'inout': 'BIDIR'}[v['direction']]
+        level[q] = drv.get(b, b)
+
+bad = []
+for p, d in sorted(want.items()):
+    b = table.get(p)
+    if b is None: bad.append('%s is not in the pin table' % p); continue
+    u = used.get(b, set())
+    # the unpacker's names for a two-way pad are ambiguous (its bits also fit an output's and an input's
+    # names); the router's own file has the exact name, and build.sh checks both files
+    if d == 'BIDIR' and raw and u & {'BIDIR', 'OUTPUT'}: continue
+    if u != {d}: bad.append('%s (ball %s): %s in the bitstream, %s wanted' % (p, b, used.get(b), d))
+for b, d in sorted(used.items()):
+    if port_of.get(b) not in want: bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), d))
+
+module = lambda p: p.startswith(('sdram_', 'led_')) or p in ('uart_tx', 'clk_25m')
+driven = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d != {'INPUT'} and not module(p))
+inputs = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d == {'INPUT'} and not module(p))
+if name.startswith('a7_0') and (driven or inputs): bad.append('carrier pins in use')
+if name.startswith(('a7_1', 'a7_2')):
+    sw = [p for p in want if p.startswith('cbt_oe')]
+    if len(sw) != 5 or any(level[p] != '1' for p in sw): bad.append('bus switches not constantly off: %s' % {p: level[p] for p in sw})
+    if any(p.startswith(('cpu_a[', 'cpu_d[', 'cpu_as', 'cpu_uds', 'cpu_lds', 'cpu_rw', 'cfgout')) for p in driven):
+        bad.append('an address, data or strobe pin is driven')
+if name.startswith('a7_2') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x']):
+    bad.append('step 2 uses other carrier pins than the switches, BG and the clock')
+print('%s: %d pins used (%d of the module, %d of the carrier), %d of the carrier\'s pins not used' % (
+    name, len(used), sum(module(port_of.get(b, b)) for b in used), len(driven) + len(inputs),
+    sum(not module(p) for p in table) - len(driven) - len(inputs)))
+print('carrier pins driven: %s' % (' '.join(driven) or 'none'))
+print('carrier pins read:   %s' % (' '.join(inputs) or 'none'))
+for b in bad: print('BAD: ' + b)
+print('pins ok' if not bad else 'PINS WRONG')
+sys.exit(1 if bad else 0)

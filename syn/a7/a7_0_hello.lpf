@@ -1,0 +1,16 @@
+# a7_0_hello: the module alone on USB.
+# Session A7.  The lines are those of syn/adapter/base64_revc.lpf for the ports this design has; only these pins are used.
+BLOCK RESETPATHS ;
+BLOCK ASYNCPATHS ;
+# the module's 25 MHz oscillator (iCESugar-Pro v1.3 schematic and README: ball P6)
+LOCATE COMP "clk_25m" SITE "P6" ;
+IOBUF PORT "clk_25m" IO_TYPE=LVCMOS33 PULLMODE=NONE ;
+FREQUENCY PORT "clk_25m" 25 MHz ;
+LOCATE COMP "led_r" SITE "B11" ;
+IOBUF PORT "led_r" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "led_g" SITE "A11" ;
+IOBUF PORT "led_g" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "led_b" SITE "A12" ;
+IOBUF PORT "led_b" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "uart_tx" SITE "B9" ;
+IOBUF PORT "uart_tx" IO_TYPE=LVCMOS33 ;

@@ -1,5 +1,95 @@
 # Log (newest first)
 
+## 15 December 2026: A7 (first part), the first bitstreams: bench step 0, steps 1 and 2
+
+**Goal.** The first bitstreams for the owner's board: the new bench step 0
+(the module alone on USB), step 1 (pins only) and, if there was room,
+step 2 (SDRAM test in the Amiga). **Nothing here has run on hardware.**
+
+**How the session ran.** One session, no helper agents; its context was
+summarised once on the way. The forbidden directory was not opened; it is
+named in `CLAUDE.md`, nothing else about it was seen. One shell command
+was refused by the permission check and was redone in simpler form.
+
+**The owner's answers** (15 December 2026): A500 with Kickstart 3.1; an
+oscilloscope and a Saleae Logic 8; no USB while the module sits in the
+Amiga (5 V back-feed), so the LEDs are the instrument there; a `.bit`
+survives a power cycle; O-17 fine as it is; own Base64 Rev C (being
+assembled) and iCESugar-Pro. Not answered: Chip RAM size, trapdoor
+memory, how the other Kickstarts will be tried.
+
+**Read.** This repository (`CLAUDE.md`, the plan, the log, the
+specification, `docs/ADAPTER_ARCH.md`, `docs/INTERFACE.md`, the adapter's
+RTL, benches and scripts); `~/Devel/base64/repo` (the Rev C board file, the
+hardware README); the iCESugar-Pro v1.3 schematic and README; Lattice's
+ECP5 pin list, data sheet and PLL documentation; jbilander's filtered
+gateware copy (README and pin file only); Project Trellis' pad and bit
+tables as installed with `ecppack`. No other HDL, no web search.
+
+**Facts found.**
+- **O-6: `cfgin_n` is not tied low.** CFGIN joins U6 (a bus switch that is
+  always on), R5 (10 k to the supply) and J2 pin 2; J2 pin 3 is ground.
+  Step 3 needs a jumper on J2 pins 2 and 3. The specification said the
+  opposite and is corrected.
+- The module's LEDs: a high pin lights them (by the schematic; step 0a
+  confirms it); red B11, green A11, blue A12. Oscillator P6. FPGA serial
+  output B9.
+- 85.13 MHz cannot be made from 25 MHz inside the PLL's limits; step 0b
+  runs at **85.00 MHz** (25 x 17 / 5), 0.15 % slower.
+
+**Produced.** `rtl/a7/` (five modules and tops; the core, the ports, the
+caches, the SDRAM controller, the grid and the reset logic are used
+unchanged), `fw/memtest.s` and `.hex`, `tb/a7/`, `syn/a7/` (pin files,
+`build.sh`, `pick.py`, `pincheck.py`). `fw/mkhex.py` takes a size now; the
+boot ROM's hex file comes out the same. Documents: the plan's A7 row and
+section, specification section 9, O-6 and O-17, `docs/THIRD_PARTY.md`.
+
+**Simulation** (`make -C tb a7`): 15 of 15 runs. The LED pattern and text
+of 0a; the hold, E, switches and flash codes of step 1; the memory test on
+256 KB with loop delays of 0, 4 and 6 ns (falling edge) and 4 and 9 ns
+(rising), and step 2's top level; seven faults that must be found and are
+(falling at 7 ns, rising at 2 ns, a stuck data line, a stuck address line,
+one wrong bit in 100,003 reads, no byte mask, the watchdog). With the
+bitstream's own parameters (`make -C tb a7full`, rising edge, 5 ns): one
+pass over all 32 MB, no error, 14.2 s, no SDRAM rule broken. Two bugs of
+this session's own were found on the way: the test's block RAM did not
+take long words over a long word boundary; and the watchdog run was not
+rebuilt after its setting changed (missing dependency).
+
+**Not run:** `make -C tb adapter` and the core's regression; no file under
+`rtl/` that they use was changed.
+
+**Bitstreams.** Six seeds each, the best one packed (`ecppack
+--compress`). All seeds of all files meet their clock. Worst path of the
+file that was packed (limit 40, 11.76 for 0b, 11.75 ns):
+
+| File | Seed | Worst path | Cells | SHA-256 |
+|---|---|---|---|---|
+| `a7_0_hello.bit` | 6 | 7.53 ns | 267 | `2c8bb977ffb3d6d8692bc354366048a9c28ddad53ae8bc3ef9470b98459d9d81` |
+| `a7_0_sdram_fall.bit` | 2 | 10.16 ns | 8483 | `3086fcc6c2e38b13790c423fd6226866c1dd84c7e3158a6bcf1b2a6ecb8690e6` |
+| `a7_0_sdram_rise.bit` | 3 | 10.42 ns | 8536 | `0187b997f611e5609315140eb852b5a5cd785c0a59b2014789644db2ca4b34ca` |
+| `a7_1_pins.bit` | 2 | 10.50 ns | 602 | `ef27f54a290ea2f09c391c561371b6ea16bd3ef4ac95872aaa2dce2607e1517c` |
+| `a7_2_sdram_fall.bit` | 1 | 10.20 ns | 8556 | `e6fffcc3c19e3bc4590bb348670aca7d5c35d6f32b84665f1ab11c04f802d8f1` |
+| `a7_2_sdram_rise.bit` | 4 | 10.24 ns | 8447 | `e0da33a6ec16bbfac941798bd054a516dc1222c8f5f8c7c42a27a2499067d419` |
+
+**Pin check** (`syn/a7/pincheck.py`, on the router's file and on the packed
+bitstream unpacked again): every pin at the ball of the pin table. Step 0:
+no carrier pin used. Step 1: driven are E, BG (high), RESET and HALT (low
+or released), the five switch enables (constant high); no address, data,
+AS, UDS, LDS, R/W or `cfgout_n`. Step 2: driven are BG and the switch
+enables (high); read is the 12x clock.
+
+**Open, and risks.**
+- Step 0b's edge is a bench result; step 2 must confirm it, because the
+  clock then comes from 7M through U1.
+- An unused FPGA pin has a weak pull-down, not nothing.
+- Loading from flash may take up to about 2 s at the default configuration
+  clock, longer than the Amiga's own power-up reset; the power-up hold
+  starts after that. To be measured before step 3's cold-start test.
+- The idle levels of DTACK and VPA with no CPU are not known for sure, so
+  blue's codes 6 and 7 in step 1 are information, not a failure.
+- Step 3 is not built. It waits for the reports and for the jumper.
+
 ## 15 December 2026: A5b (core part), the core's timing round in the complete design
 
 **Goal.** The core part of plan row A5b: `b64_top` with the control board
