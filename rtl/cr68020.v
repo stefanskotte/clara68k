@@ -347,8 +347,8 @@ module cr68020 (
             IMM_SIZE:  immval = {29'd0, (sz2 == 2'd0) ? (wasp ? 3'd2 : 3'd1) : (sz2 == 2'd1) ? 3'd2 : 3'd4};
             IMM_K:     immval = {26'd0, kk};
             IMM_ONEHOT:immval = onehot;
-            IMM_BRD:   immval = (irx[7:0] == 8'h00) ? {{16{w0[15]}}, w0}
-                              : (irx[7:0] == 8'hFF) ? {w0, w1w} : {{24{irx[7]}}, irx[7:0]};
+            // (A2b: brd_w and brd_l are set with the opcode register, so they say the same as its low byte)
+            IMM_BRD:   immval = brd_w ? {{16{w0[15]}}, w0} : brd_l ? {w0, w1w} : {{24{irx[7]}}, irx[7:0]};
             IMM_Q16Z:  immval = {16'd0, w0};
             // (all ones; the ALU clock turns it into the condition, see ccimm_r)
             IMM_CC:    immval = 32'hFFFFFFFF;
@@ -364,7 +364,7 @@ module cr68020 (
         case (src)
             IMM_Q16S, IMM_Q8S, IMM_Q16Z: immok = v0;
             IMM_Q32:   immok = v0 & v1;
-            IMM_BRD:   immok = (irx[7:0] == 8'h00) ? v0 : (irx[7:0] == 8'hFF) ? (v0 & v1) : 1'b1;
+            IMM_BRD:   immok = brd_w ? v0 : brd_l ? (v0 & v1) : 1'b1;
             default:   immok = 1'b1;
         endcase
     endfunction
@@ -993,7 +993,13 @@ module cr68020 (
 
     localparam [71:0] UW_IDLE = 72'd1 << F_LAST;
     wire [79:0] cand_f = rfcand(ir, ird[15:12]);     // for a flow word of this instruction
-    wire [79:0] cand_d = rfcand(ird, qw0[15:12]);    // for the first word of the next one
+    // (A2b) The register field of the word behind the opcode comes from a flip-flop: a dispatch
+    // follows a clock in which nothing was taken from the stream (dgo), and a first word that
+    // uses the field has waited for that word (pd[12], in dok), so the copy made one clock
+    // earlier is the word's field.
+    reg  [3:0]  qx;
+    always @(posedge clk) qx <= qw0[15:12];
+    wire [79:0] cand_d = rfcand(ird, qx);            // for the first word of the next one
     // register-file address codes of a first word: from the early decode, not
     // from the entry ROM, whose outputs arrive too late for this
     wire [3:0]  w1_ra = pd[16:13];
@@ -1001,6 +1007,14 @@ module cr68020 (
     wire [3:0]  w1_wa = pd[24:21];
     wire        ld_flow = (ph == 2'd1) & (~av | act);
     wire        ld_disp = endq & dgo & ~tp & ~stopped;
+`ifdef CR_CHECK
+    // (Only the built-in step of an addressing mode names the field, as its port B register.  The
+    // step of a mode without an index does not read that port: its B operand is the immediate,
+    // it writes nothing to memory and sets no flags.  So the indexed modes are what must agree.)
+    always @(posedge clk) if (!rst && ld_disp && (qx !== qw0[15:12]) && pd[12]
+                              && ((w1_ra == RA_IRD_R) || (w1_rb == RA_IRD_R) || (w1_wa == RA_IRD_R)))
+        $display("CHECK qx %h", ird);
+`endif
     function [1:0] fcons(input [71:0] wd);
         fcons = (wd[F_CONS +: 2] == CONS_BRD) ? (brd_w ? 2'd1 : brd_l ? 2'd2 : 2'd0) : wd[F_CONS +: 2];
     endfunction

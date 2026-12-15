@@ -47,7 +47,7 @@ module sk_sdram (
     localparam [2:0] C_NOP = 3'b111, C_ACT = 3'b011, C_RD = 3'b101, C_WR = 3'b100,
                      C_PRE = 3'b010, C_REF = 3'b001, C_MRS = 3'b000;
     localparam [3:0] S_INIT = 0, S_IDLE = 1, S_PRE = 2, S_ACT = 3, S_RD = 4, S_RDW = 5,
-                     S_WR0 = 6, S_WR1 = 7, S_WRR = 8, S_REF = 9, S_PALL = 10;
+                     S_WR0 = 6, S_WR1 = 7, S_WRR = 8, S_REF = 9, S_PALL = 10, S_SEL = 11;
     reg  [3:0]  st;
     reg  [14:0] init_cnt;
     reg  [3:0]  t;                        // wait counter
@@ -65,9 +65,8 @@ module sk_sdram (
     assign sdram_dq = dq_oe ? dq_o : 16'bz;
     // word address = {row[12:0], bank[1:0], col[8:0]}, long address = word address >> 1
     wire [22:0] sel_a   = wr_req ? wr_addr : rd_addr;
-    wire [12:0] sel_row = sel_a[22:10];
     wire [1:0]  sel_bnk = sel_a[9:8];
-    wire        sel_hit = row_open[sel_bnk] && open_row[sel_bnk] == sel_row;
+    wire        cur_hit = row_open[cur_a[9:8]] && open_row[cur_a[9:8]] == cur_a[22:10];
     task cmd(input [2:0] c); begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= c; end endtask
     always @(posedge clk) begin
         cmd(C_NOP); rd_beat <= 1'b0; rd_done <= 1'b0; wr_done <= 1'b0;
@@ -89,11 +88,15 @@ module sk_sdram (
             else if (ref_due) begin cmd(C_REF); ref_due <= 1'b0; t <= 4'd5; st <= S_REF; end
             else if (wr_req || rd_req) begin
                 cur_we <= wr_req; cur_a <= sel_a; cur_d <= wr_data; cur_be <= wr_be;
-                sdram_ba <= sel_bnk;
-                if (sel_hit) st <= wr_req ? S_WR0 : S_RD;
-                else if (row_open[sel_bnk]) begin cmd(C_PRE); sdram_a[10] <= 1'b0; row_open[sel_bnk] <= 1'b0; t <= 4'd1; st <= S_PRE; end
-                else begin cmd(C_ACT); sdram_a <= sel_row; open_row[sel_bnk] <= sel_row; row_open[sel_bnk] <= 1'b1; t <= 4'd1; st <= S_ACT; end
+                sdram_ba <= sel_bnk; st <= S_SEL;
             end
+        end
+        // (A2b) the request is taken into cur_a first and the open-row compare starts from that
+        // register: the write buffer's read, the compare and the command were one path before
+        S_SEL: begin
+            if (cur_hit) st <= cur_we ? S_WR0 : S_RD;
+            else if (row_open[cur_a[9:8]]) begin cmd(C_PRE); sdram_a[10] <= 1'b0; row_open[cur_a[9:8]] <= 1'b0; t <= 4'd1; st <= S_PRE; end
+            else begin cmd(C_ACT); sdram_a <= cur_a[22:10]; open_row[cur_a[9:8]] <= cur_a[22:10]; row_open[cur_a[9:8]] <= 1'b1; t <= 4'd1; st <= S_ACT; end
         end
         S_PALL: if (t == 0) begin cmd(C_REF); ref_due <= 1'b0; t <= 4'd5; st <= S_REF; end
         S_REF:  if (t == 0) st <= S_IDLE;
