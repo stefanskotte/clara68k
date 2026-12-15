@@ -1,5 +1,62 @@
 # Log (newest first)
 
+## 15 December 2026: A2b, core timing for the full top level
+
+**Goal:** the owner's answer to open point O-12, option (a): restructure the core so that the adapter's full top level (bus master, skeleton of SDRAM and caches, core) closes on all of 8 seeds with a worst-seed margin of about 0.8 ns, by structure and not by seed choice; clocks per instruction may be spent and must be measured (bench c on the core alone and the full-system estimate); every change keeps the core's whole regression; placement constraints only as a complement. Row A2b of `docs/PLAN.md`.
+
+**How the session ran.** One session, no helper agents. Its context was summarised once; this entry is written from the summary, the files and the outputs kept in `build/a2b/`.
+
+**What was read**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md` (the A2, A1 and S-polish entries), `docs/ARCH.md` (sections 1 to 4 and 13 to 17), `docs/ADAPTER_ARCH.md` (sections 9 and 10), `docs/REPORT.md`, `rtl/cr68020.v` (all of it), `syn/run.sh`, `syn/adapter/run.sh`, `syn/report.py`, `syn/paths.py`, `syn/pnr_top.v`, `syn/adapter/b64_skel.v` (the SDRAM controller and the lines of the write buffer and the data cache's read), `tb/Makefile`, `tools/ucode/ucode.py` (the part that writes the early decode), `rtl/gen/predecode.vh`, `tests/WINUAE.md` (how the sets are run).
+- **Tool documentation, from the tools on this Mac:** the help texts of yosys' `abc9`, `abc9_exe` and `synth_lattice` commands (`yowasp-yosys -p "help ..."`), and the delay numbers of the LUT, wide-mux, carry and register-file cells in the yosys Lattice library (`share/lattice/common_sim.vh`, `ccu2c_sim.vh`: the `specify` blocks only). They are general FPGA tool data; the numbers are used in `syn/depth.py -abc` and no text was copied.
+- **No manual pages** were read: no behaviour changed. **No oracle source** was read: Musashi and WinUAE's data were used as black boxes through the regression. Nothing on the web. Nothing under `~/Devel/base64_gateware020/`, and no text about that project appeared in the session apart from the rule in `CLAUDE.md`. The copy of jbilander's gateware was not opened.
+
+**What was produced**
+
+- `rtl/cr68020.v`, `tools/ucode/ucode.py`, `rtl/gen/predecode.vh`, `rtl/gen/prom.hex` (new, generated): the changes of `docs/ARCH.md` section 18. In short: the early decode starts from a row class ROM in block RAM that is read when a pair of words enters the prefetch queue; the fields of a row's first word and its validity class come from a 64-entry table that the ROM numbers; the B operand's immediate or special source is decoded when the word is loaded (a 4-bit select, constants in a register); "in the ALU clock", "ends the instruction" and "may dispatch" are flip-flops of their own; four smaller cuts.
+- `syn/adapter/b64_skel.v`: one more state in the skeleton's SDRAM controller (the open-row compare starts from a register).
+- `syn/depth.py` (new): estimates every register-to-register path of a yosys netlist, by groups of end points, with the cost of routed levels measured on this design, or (`-abc`) in the mapper's own delay model.
+- Documents: `docs/ARCH.md` (result in short, section 18), `docs/ADAPTER_ARCH.md` (9.4, risks R-3 and R-10), `docs/ADAPTER_SPEC.md` (O-12 answered), `docs/REPORT.md` (figures), `docs/PLAN.md` (row A2b; A2 done), this entry.
+- Three commits for the code (parts 1 to 3) and one for the documents.
+
+**Steps and results** (full top level = `syn/adapter/run.sh`, seeds 1 to 8; every step passed the reference with and without waits, the opcode map, the three directed logs, bench c's D0 and, from part 1 on, the 55 adapter runs)
+
+| step | what | full top level, ns | core LUT4 / no wide LUTs / block RAM | bench c | kept |
+|---|---|---|---|---|---|
+| base | the repository as A2 left it | 11.42 11.89 11.40 10.64 11.93 10.53 11.72 11.50 | 5,185 / 4,111 / 8 | 4.058 | |
+| s1 | class ROM addressed by the instruction port's data | 13.0 to 14.1 (the port's data is late; yosys also built the ROM from LUTs) | | 4.058 | no |
+| s2 | class ROM read from the queue registers, output registered twice | 10.65 10.76 10.92 11.38 10.89 11.39 10.70 10.58 | 5,072 / 4,081 / 10 | 4.202 | yes |
+| s3 (part 1) | + control flip-flops, multiplier select, zero flags | 10.67 10.75 11.03 11.41 11.15 10.62 10.98 10.95 | 5,085 / 4,136 / 10 | 4.202 | yes |
+| s4 (part 2) | + `qx`, `brd_w`/`brd_l`, skeleton SDRAM state | 10.26 10.40 10.47 10.25 10.33 10.26 10.45 10.96 | 5,107 / 4,111 / 10 | 4.202 | yes |
+| s5 | + B source select, first-word table (a `case`), one ROM read per pair | 10.65 10.30 10.21 9.93 10.65 10.56 11.17 10.70 | 4,952 / 4,073 / 9 | 4.202 | changed |
+| s6, first try | + validity class in the table | 11.20 to 12.18: yosys made the table a block RAM | / / 10 | 4.202 | no |
+| **s6 (part 3)** | the table as one equation per bit | **10.80 10.40 10.62 10.85 10.69 10.47 10.15 10.54** | **4,992 / 4,082 / 9** | **4.202** | yes |
+
+- Seeds 9 to 16, placed from the same netlists: s4 10.69 10.40 10.37 10.76 10.39 10.49 10.22 10.58; s6 10.89 10.43 10.68 10.60 10.34 10.36 10.15 10.69. Over 16 seeds s4 and s6 are equal within the scatter (means 10.46 and 10.54, worst 10.96 and 10.89). s6 was kept: one block RAM and about 110 cells less.
+- **Final, full top level:** 8,096 cells, 3,412 flip-flops, 28 block RAMs, 4 DSPs; all 16 seeds meet 11.75 ns; worst of the first 8: 10.85 ns (margin 0.90), worst of 16: 10.89 ns (margin 0.86).
+- **Final, core alone** (`syn/run.sh`): 4,992 LUT4, 4,082 LUT4 cells without wide LUTs, 1,920 flip-flops, 9 block RAMs, 4 DSPs; 10.69, 10.74, 10.19, 10.66 ns.
+- **Clock cost:** bench c D0 = `$61FEF797`, 31,021 clocks, 4.202 clocks per instruction (29,958 and 4.058 before); estimate (`tb_est`) 35,388 clocks, 4.793 (4.649 before). All of it is step s2: the first opcode after a change of flow, or after the queue ran empty, waits one clock for its class. No later step cost a clock. Smoke 4.409 (4.264), reference 58.2 clocks per record (57.1).
+- **Self-check build** (`-DCR_CHECK`: each new flip-flop against the expression it replaces, every clock): 0 lines on the reference with waits 0 and 0 to 3.
+- **Regression of the final state:** reference 33,936 of 33,936 with waits 0 and 0 to 3; opcode map 131,072, 0 differences; `berr.s` 173, `exc.s` 292, `exc2.s` 58 lines equal with and without waits; `make -C tb adapter` 55 of 55; WinUAE: all eight sets (BASIC, IRQ, EXTSRC, EXTDST, AE, ODDSTK, ODDEXC, ODDIRQ), 22,404,441 rounds, all pass and 0 fail, both without waits and with waits 0 to 3 (BASIC alone 20,643,656 rounds each way).
+
+**What was learned**
+
+- The mapper (abc9) maps for the shortest delay and then lengthens every path that has slack against the longest path in its own delay model. Many unrelated groups of paths therefore sit at the same depth, and a cut helps only if it shortens that longest cone; then everything gets shorter. Steps s3 to s4 (5.53 to 5.30 on the mapper's scale) and s5 to s6 (6.21 to 5.66) show it in both directions. `syn/depth.py -abc` names the cone.
+- yosys turns a `case` table with a registered user into a block RAM without being asked; behind it the logic starts 5.8 ns into the clock. Tables that must be LUTs are written as equations (or `casez` with merged patterns, as the generator did before).
+- Things that did not help: a larger wire delay for the mapper (the script fixes it at 300 ps; run by hand with 700 and 1,100 it gave no shorter paths), mapping for delay only.
+- A trap in the bench of this session, not in the design: a Verilator build directory reused with other defines gave a binary that failed every record. The self-check script now starts from an empty directory.
+- `make -C tb ...` rewrites `rtl/gen/` at every call. A synthesis started at the same moment read an empty `predecode.vh` once and failed (it was run again alone). Regression and synthesis are run one after the other.
+
+**Not done, and open**
+
+- The margin is 0.86 to 0.90 ns, which is the goal ("about 0.8") without much to spare, and 7 of 16 seeds have their worst path in the skeleton's data cache read (block RAM output, way choice, register), which session A5 must build differently (`docs/ADAPTER_ARCH.md` 9.4).
+- The cones next in line in the core are named in `docs/ARCH.md` section 18. None was cut: each needs a look at when its inputs change (one example found: the operand size of a bit-field instruction follows its registers one clock late).
+- The clock after a change of flow (0.144 clocks per instruction on bench c) was not won back.
+- `b64_top` alone (the A2 top level without the skeleton): 5,429 cells (was 5,687), 2,083 flip-flops, 9 block RAMs, 4 DSPs; seeds 1 to 4: 10.27, 10.79, 10.20, 10.71 ns (A2: worst 11.17).
+- Placement constraints were not tried.
+- No question for the owner arose about sources. One note: the core now has 9 block RAMs, where the requirement says "about 10".
+
 ## 15 December 2026: A2, the Amiga model and the bus master's first part
 
 **Goal:** the A2 row of `docs/PLAN.md`: a model of the Amiga side with a bus checker and a first test ROM; the adapter's top level, grid, E, reset, decoder and 68000 bus master in real RTL, with the core running from the model's ROM and Chip RAM. With it, from the owner: win back the timing margin A1 left (0.08 ns) by structure, and measure the full top level again on 4 seeds. The owner's answers to A1's open points came with the task and are recorded (below).

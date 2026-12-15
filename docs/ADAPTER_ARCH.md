@@ -517,17 +517,67 @@ input's). The longest clock-to-pin path inside the FPGA is then 7.1 ns,
 on a data output or an enable; the strobes and the address leave from
 the pins' cells.
 
+### 9.4 Session A2b: the margin, from the core's side
+
+Open point O-12 was answered with option (a): a timing session on the
+core (`docs/ARCH.md` section 18 has what was changed and why). The full
+top level of 9.3, unchanged except for one state in the skeleton's SDRAM
+controller, was measured after every step on seeds 1 to 8:
+
+| | cells | flip-flops | block RAMs | seeds 1 to 8, ns | worst margin |
+|---|---|---|---|---|---|
+| A2 (9.3; seeds 5 to 8 measured in A2b) | 8,414 | 3,315 | 27 | 11.42 11.89 11.40 10.64 11.93 10.53 11.72 11.50 | -0.18 |
+| A2b part 1 | 8,312 | 3,393 | 29 | 10.67 10.75 11.03 11.41 11.15 10.62 10.98 10.95 | 0.34 |
+| A2b part 2 | 8,153 | 3,400 | 29 | 10.26 10.40 10.47 10.25 10.33 10.26 10.45 10.96 | 0.79 |
+| **A2b part 3 (final)** | **8,096** | **3,412** | **28** | **10.80 10.40 10.62 10.85 10.69 10.47 10.15 10.54** | **0.90** |
+
+Parts 2 and 3 were also run on seeds 9 to 16: part 2 gives 10.69, 10.40,
+10.37, 10.76, 10.39, 10.49, 10.22, 10.58, part 3 gives 10.89, 10.43,
+10.68, 10.60, 10.34, 10.36, 10.15, 10.69. Over 16 seeds the two are the
+same within the scatter (means 10.46 and 10.54 ns, worst 10.96 and
+10.89 ns); part 3 is kept because it is one block RAM and about 110
+cells smaller. **All 16 seeds meet 11.75 ns; the worst leaves 0.86 ns.**
+
+The core is 4,083 LUT4 cells and 9 block RAMs inside this top level.
+The price is in clocks: bench c on the core alone went from 4.058 to
+4.202 clocks per instruction and the estimate of 9.2 from 4.649 to
+**4.793**, because the first opcode after a change of flow waits one
+clock for its class.
+
+What is on the list of worst paths now (one per seed, 16 seeds):
+
+1. **The data cache's read: block RAM output, the way choice, the
+   register `d_pick_r`** (seven seeds, 10.2 to 10.7 ns). Three or four
+   levels, but they start 5.8 ns into the clock. This is the skeleton's
+   path, and the real data cache of session A5 has to avoid it: choose
+   the way from the registered tag compare of the clock before, or
+   register each way and choose after the register.
+2. The core's early decode from the class registers to `pd`, its B
+   operand, and the stall and take logic of the prefetch queue (10.2 to
+   10.9 ns, eight levels).
+3. Once, the skeleton's instruction cache address to `im_next`.
+
+The skeleton's SDRAM controller got one more state: a request is taken
+into the controller's own address register first, and the open-row
+compare and the command start from that register in the next clock.
+Before, the write buffer's read pointer, the buffer's read, the compare
+and the command were one path of 10 to 12 levels and the worst of three
+seeds. It costs one clock per SDRAM access in the skeleton; the real
+controller (A4) should be built the same way.
+
+Placement constraints (option b of O-12) were not needed and not tried.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM pin timing at 85.13 MHz is on the limit by the datasheet for rising-edge capture | Capture edge selectable; a memory test bitstream first; a PLL-shifted SDRAM clock as the fallback (specification 12.4) |
-| R-3 | Timing: the full top level has no margin. After session A2 its worst seed misses 11.75 ns by 0.14 ns, and the paths that decide it are inside the core (section 9.3). The real RTL so far (`b64_top`) has 0.58 ns | The adapter keeps its own paths short (9.3, points 1 and 2) and is re-measured in every session; the margin itself needs work in the core or a placement constraint, which is an open question for the owner |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
 | R-7 | Kickstart 1.3 with a 68020 and 32-bit memory; software that probes addresses above 24 bits | Reads of unmapped addresses give zero without a bus error; tested with real Kickstarts only on the owner's board |
 | R-8 | The always-on data cache has no equivalent on a 68020 | It is coherent by construction (specification 13.4); the strict mode bit does not touch it. If a problem appears, a second mode bit can switch it off |
 | R-9 | No real Kickstart in simulation unless the owner provides one | The test ROM covers the bus; the first bitstreams are small tests before a full boot |
-| R-10 | The skeleton is not the design: its numbers can move | In size there is room: about 9,700 cells are free below the 18,000 where routing gets hard. In timing there is none (R-3) |
+| R-10 | The skeleton is not the design: its numbers can move | In size there is room: about 9,900 cells are free below the 18,000 where routing gets hard. In timing there is 0.86 ns on the worst of 16 seeds (R-3), which the real caches and SDRAM controller must not use up |

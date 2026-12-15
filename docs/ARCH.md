@@ -11,6 +11,16 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After A2b** (timing for the full top level of phase 2; details in
+section 18): 4,992 LUT4 (4,082 LUT4 cells when synthesized without wide
+LUTs), 1,920 flip-flops, 9 block RAMs, 4 DSPs; worst path of the core
+alone 10.74 ns on the worst of 4 seeds (the others 10.69, 10.19,
+10.66 ns), a margin of 1.01 ns. In the full top level of the adapter:
+10.15 to 10.89 ns over 16 seeds. Bench c: **4.202** clocks per
+instruction (4.058 before): the early decode now waits one clock for a
+word that went through an empty prefetch queue. The reference passes
+(33,936 records).
+
 **After S-polish** (timing by structure, the 68020's address error, the
 cache control port; details in section 17): 5,185 LUT4 (4,111 LUT4 cells
 when synthesized without wide LUTs), 1,826 flip-flops, 8 block RAMs, 4
@@ -71,7 +81,7 @@ Measured on the skeleton (LFE5U-25F-6BG256C, yowasp-yosys `synth_ecp5
 |---|---|---|
 | LUT4 (TRELLIS_COMB, whole wrapper) | 3,859 | 5,700 |
 | flip-flops | 1,459 | |
-| block RAM (DP16KD) | 8 | about 10 |
+| block RAM (DP16KD) | 8 (9 since A2b, section 18) | about 10 |
 | DSP (MULT18X18D) | 4 | 10 |
 | worst path, worst of 4 seeds | 10.76 ns (92.9 MHz) | 11.75 ns (85.13 MHz) |
 | worst path, the other seeds | 10.62, 10.22, 9.47 ns | |
@@ -171,6 +181,9 @@ because no single one is both fast enough and small enough:
    for: the EA mode class and kind, the operand size, the register-file
    address codes of W1, what W1 waits for, the validity class, the
    privilege bit and the "W1 does not apply" bit.
+   (Since A2b the bits that steer it come from a class ROM in block RAM,
+   read when the word enters the prefetch queue, and the first word's
+   fields from a small table: section 18.)
 3. **Built-in EA steps.** For the simple memory modes ((An), (An)+,
    -(An), d16(An), absolute, d16(PC)) the first step of the effective
    address is always the same, so it is hardwired: W1 is replaced by
@@ -1443,3 +1456,144 @@ contract. Cost: 34 flip-flops and their enables.
 frame from a late write fault now, and case 23 is new (the fetch fault
 that `istarve` reports); `exc2.s` case G drives the cache control port.
 The bench of WinUAE's data lost its address-error-model allowance.
+
+## 18. State after A2b
+
+A timing session for phase 2. The core alone closed with 0.82 ns of
+margin after S-polish, but inside the adapter's full top level (the core,
+the bus master, the skeleton of SDRAM and caches: 8,400 cells and 27
+block RAMs) its paths were 0.5 to 1 ns longer and one seed in four
+missed 11.75 ns. The goal was a margin of about 0.8 ns on the worst of 8
+seeds, measured in the full top level, by structure. Everything below is
+in `rtl/cr68020.v` and `tools/ucode/ucode.py`.
+
+### How the paths were found
+
+Place and route reports one path per seed. `syn/depth.py` reads the
+netlist yosys writes and estimates every register-to-register path, so
+the groups standing close behind the worst one can be seen before a
+change is made. Two things were learned with it.
+
+1. A LUT level costs about 1.15 ns once it is routed in the full
+   design, and a block RAM output without its register 5.8 ns. Eight
+   routed levels land between 10.6 and 11.4 ns; seven or fewer were
+   wanted everywhere.
+2. **The mapper makes every path as long as its longest one.** abc9
+   first maps for the shortest delay, then recovers area on every path
+   that has slack against the longest path *in its own delay model*
+   (`syn/depth.py -abc` uses that model: the library's pin delays, 0.3 ns
+   of wire per LUT input, nothing for a register-file read, every
+   register and block RAM output at time 0). So many unrelated groups
+   sit at exactly the same depth, and cutting one of them changes
+   nothing. Cutting the one cone the mapper sees as longest shortens all
+   of them at once. The table shows it:
+
+   | step | longest path in the mapper's model | full top level, worst of 8 seeds |
+   |---|---|---|
+   | before (S-polish) | (not measured) | 11.93 ns |
+   | class ROM, control flip-flops (part 1) | 5.53 | 11.41 ns |
+   | `qx`, `brd_w`/`brd_l` (part 2) | 5.30 | 10.96 ns |
+   | first-word table as a `case` | 6.21 | 11.17 ns |
+   | the same as equations, validity class in it (part 3) | 5.66 | 10.85 ns |
+
+   Changing the mapper's wire delay, or mapping for delay only, did not
+   help and is not used.
+
+### What was changed
+
+1. **The row class ROM.** The early decode of the opcode was 515 LUT4
+   and the deepest logic of the core: tables on opcode bits 15 to 6,
+   then the choices that depend on them. The bits that steer the decode
+   are now read from a block RAM (`rtl/gen/prom.hex`, 1,024 words of 18
+   bits) when a pair of words *enters the prefetch queue*: one read
+   through the RAM's two ports in the clock after the fetch, the output
+   registered (a block RAM output is too late in the clock to use), then
+   copied to the class registers of the pair's two slots. The decode of
+   the word in IRD starts from those registers. The instruction port's
+   data itself cannot address the RAM: it arrives late in the clock
+   from the adapter's cache (tried: 13 to 14 ns).
+   *Cost:* the class is there two clocks after the word entered the
+   queue. A word that waited in the queue has it when it reaches IRD, as
+   before. A word that went straight through (the first one after every
+   change of flow, or when the queue ran empty) waits one clock (`rok`).
+   On bench c that is 1,063 clocks: 4.058 to 4.202 clocks per
+   instruction. The pair may be fetched again while its word waits in
+   IRD, so the decode is taken once (`pdw`).
+2. **The first word's fields from a small table.** The fields of a
+   row's first micro-word that the decode only passes on (three register
+   codes, immediate source, stream words, B select, dispatch code, what
+   it waits for) and the row's validity class were five tables on ten
+   opcode bits. The 1,024 rows have only 64 different combinations of
+   them, so the class ROM holds a six-bit number and `pre_tup`
+   (`rtl/gen/predecode.vh`) gives the fields: six inputs, one LUT level
+   with the slice's muxes. It is written as one equation per bit; as a
+   `case` yosys turns it into a block RAM, whose output then reaches the
+   validity check at 11.2 to 12.2 ns.
+3. **The B operand's source is decoded when the word is loaded.** The
+   immediate and special sources were chosen in the operand clock from
+   the micro-word's B select, source and k fields: a wide mux with a
+   deep select, in front of the B mux. The B select `bm` is now four
+   bits and names the source itself (16 codes), worked out at the load
+   from the flow ROM's registered word, or by the early decode for a
+   first word. Sources that depend only on the opcode (its low byte,
+   the quick value, the constants) are computed at the load and held in
+   `cq_r`. The rest are read in the operand clock as before: stream
+   words, special sources, XS, the one-hot register, the undo values,
+   the size, the k field. Nothing changes in when a value is read.
+4. **Flip-flops of their own for the control hub.** "The word is in its
+   ALU clock" (`exi`), "... and it ends the instruction" (`endq`) and
+   "the next opcode can be dispatched and no interrupt is pending"
+   (`dgo`) were combinations of four to six registers in front of every
+   decision at the end of an ALU clock. They are set where their parts
+   are set.
+5. **Smaller cuts.** The register field of the word behind the opcode,
+   used for the register-file addresses at dispatch, comes from a
+   flip-flop (`qx`) instead of the queue's output mux. The branch
+   displacement's choice uses `brd_w` and `brd_l` instead of comparing
+   the opcode's low byte again. The multiplier's operand choice does not
+   wait for "the word runs". The three zero flags are chosen among
+   three zero detects (ALU, register, read data) instead of detecting
+   zero behind a 32-bit choice.
+
+A build with `` `define CR_CHECK `` compares each new flip-flop with the
+expression it replaces in every clock and prints a line on a difference;
+the reference runs clean with and without wait states.
+
+### Numbers
+
+| | LUT4 | LUT4 cells, no wide LUTs | FF | block RAM | DSP | core alone, 4 seeds |
+|---|---|---|---|---|---|---|
+| S-polish | 5,185 | 4,111 | 1,826 | 8 | 4 | 10.65, 10.93, 10.69, 10.87 ns |
+| A2b | 4,992 | 4,082 | 1,920 | 9 | 4 | 10.69, 10.74, 10.19, 10.66 ns |
+
+Full top level (core, bus master, skeleton), seeds 1 to 16: 10.80,
+10.40, 10.62, 10.85, 10.69, 10.47, 10.15, 10.54, 10.89, 10.43, 10.68,
+10.60, 10.34, 10.36, 10.15, 10.69 ns; mean 10.54 ns. The worst of the
+first 8 leaves 0.90 ns, the worst of 16 leaves 0.86 ns. Before: 10.53 to
+11.93 ns on 8 seeds, three of them over the limit.
+
+Bench c: D0 = `$61FEF797`, 31,021 clocks for 7,383 instructions,
+**4.202** clocks per instruction (4.058). Full-system estimate
+(`tb_est`): **4.793** (4.649).
+
+### Limits, and what stands next in line
+
+- The first-word table has exactly 64 entries, which is what six bits
+  number. One more different first word and the generator stops with a
+  message; the validity class then goes back to a table of its own, or
+  the ROM gets a second block RAM.
+- The result depends on which cone the mapper sees as longest, so a
+  change anywhere in the core can move every path. `syn/depth.py -abc`
+  shows that cone after each change; it should be looked at whenever the
+  core changes.
+- The cones that are longest in the mapper's model now, in order: the
+  flow condition (a 32-way choice) to the flow word register `xq`; the
+  multiplier's A operand (sign and size from the opcode register); the
+  register-file addresses through the A7 mapping (`sr_s`, `sr_m`); the
+  zero flags. Each needs its own look at what may be registered
+  earlier (the operand size of a bit-field instruction changes one
+  clock after its registers, for example), so none was done blind.
+- The clock that a word waits after a change of flow could be won back
+  only by a class that is as early as the word; the instruction port
+  would have to deliver it, which is the adapter's cache.
+
