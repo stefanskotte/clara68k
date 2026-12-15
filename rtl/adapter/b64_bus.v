@@ -154,7 +154,8 @@ module b64_bus #(
     wire [7:0]  wb1    = wdata[{sh - 2'd1, 3'b000} +: 8];
     wire        uds_n  = odd && !iack;
     wire        lds_n  = !(odd || two);
-    wire        go     = req && !done && !abort && !halt && (pos != 2'd0 || !hold);   // (a started access is not held)
+    wire        halt_e = halt && !fault[5];
+    wire        go     = req && !done && !abort && !halt_e && (pos != 2'd0 || !hold);   // (a started access is not held)
 
     // arbitration
     localparam [1:0] A_OWN = 2'd0, A_GRANT = 2'd1, A_AWAY = 2'd2, A_BACK = 2'd3;
@@ -243,7 +244,7 @@ module b64_bus #(
                 dsw_on <= 1'b0;
                 if (settle && !bfault) begin stc <= IPL_SETTLE - 2'd1; st <= B_ST; end
                 else begin done <= 1'b1; berr <= bfault; avec <= viae; pos <= 2'd0; st <= B_IDLE; end
-            end else if (give || halt) begin
+            end else if (give || halt_e) begin
                 pos <= pos + step; dsw_on <= 1'b0; st <= B_IDLE;   // between two cycles: the bus can be given away, HALT holds
             end else begin
                 pos <= pos + step; st <= B_S0;             // the next cycle of this access: this edge is its S0

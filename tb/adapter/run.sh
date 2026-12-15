@@ -44,6 +44,8 @@ echo "%bus_given_away_inside_a_read_modify_write phase=0 fault=8 expect=fail" >>
 echo "!second_master_takes_the_bus_without_BG phase=3 brearly=1 brrand=20 expect=fail max=3000000" >> $L
 # the Chip RAM write queue: another access goes to the bus before the queued writes
 echo "%other_accesses_overtake_queued_writes phase=0 fault=16 expect=romfail" >> $L
+# HALT from outside is not obeyed
+echo "%cycles_start_while_HALT_is_low phase=0 fault=32 expect=fail" >> $L
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter

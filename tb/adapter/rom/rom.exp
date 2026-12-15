@@ -10,6 +10,7 @@ exception through Chip RAM: ok
 bus error, read and write: ok
 interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok
 bus arbitration: grant, withdrawn request, no grant inside TAS and CAS: ok
+HALT and BERR from outside: the bus stops, arbitration goes on, BERR with HALT, BERR in a second cycle: ok
 RESET instruction: ok, clocks of 7M low: 0084
 asking for a reset from outside
 warm start 1 (RESET): ok

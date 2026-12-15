@@ -644,6 +644,68 @@ irq1:   moveq   #0,%d7
 1:      lea     s_arb(%pc),%a0
         bsr     puts
 
+        | ---- HALT and BERR from outside
+        | HALT alone: the bus stops for as long as the line is low; arbitration goes on meanwhile
+        move.w  BENCH+0x18,%d3          | E edges so far
+        move.w  BENCH+0x28,%d2          | tenures of the other master that ended while HALT was low
+        move.w  #0x6404,BENCH+0x20      | the other master: 4 cycles, 101 clocks from now
+        move.w  #200,BENCH+0x28         | HALT low for 200 clocks of 7M, 8 clocks from now
+        nop
+        nop
+        move.w  BENCH+0x18,%d0          | (one of these accesses waits for HALT)
+        sub.w   %d3,%d0
+        cmp.w   #38,%d0                 | 200 clocks of 7M are 40 edges of E
+        bcc.s   1f
+        move.w  #0x0F01,%d0
+        bra     fail
+1:      move.w  BENCH+0x28,%d0
+        cmp.w   %d2,%d0                 | the other master had the bus meanwhile
+        bne.s   1f
+        move.w  #0x0F03,%d0
+        bra     fail
+1:
+        cmp.l   #0x11111111,0x0
+        OK      0x0F04
+        | BERR together with HALT (a 68000 would run the cycle again): taken as a bus error
+        lea     buserr(%pc),%a0
+        move.l  %a0,0x08
+        move.l  %sp,%a3
+        move.w  #1,BENCH+0x2C
+        lea     1f(%pc),%a2
+        moveq   #0,%d5
+        tst.w   BERRA
+        moveq   #1,%d5
+1:      cmp.l   #0xBE,%d5
+        OK      0x0F10
+        move.w  #0,BENCH+0x2C
+        | BERR in the second cycle of an access that takes two: a long word and an odd word across
+        | the edge of the area that answers with BERR
+        lea     1f(%pc),%a2
+        moveq   #0,%d5
+        tst.l   BERRA-2
+        moveq   #1,%d5
+1:      cmp.l   #0xBE,%d5
+        OK      0x0F11
+        lea     1f(%pc),%a2
+        moveq   #0,%d5
+        tst.w   BERRA-1
+        moveq   #1,%d5
+1:      cmp.l   #0xBE,%d5
+        OK      0x0F12
+        lea     2f(%pc),%a2
+        moveq   #0,%d5
+        move.l  %d5,BERRA-2
+        nop
+        nop
+        nop
+        nop
+2:      cmp.l   #0xBE,%d5
+        OK      0x0F13
+        cmp.l   #0x11111111,0x0
+        OK      0x0F14
+        lea     s_halt(%pc),%a0
+        bsr     puts
+
         | ---- the RESET instruction: the Amiga is reset, the core is not
         move.l  #0x600DCAFE,%d4
         lea     0x34500,%a1
@@ -827,6 +889,7 @@ s_trap: .asciz  "exception through Chip RAM: ok\n"
 s_berr: .asciz  "bus error, read and write: ok\n"
 s_irq:  .asciz  "interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok\n"
 s_arb:  .asciz  "bus arbitration: grant, withdrawn request, no grant inside TAS and CAS: ok\n"
+s_halt: .asciz  "HALT and BERR from outside: the bus stops, arbitration goes on, BERR with HALT, BERR in a second cycle: ok\n"
 s_reset: .asciz "RESET instruction: ok, clocks of 7M low: "
 s_st1:  .asciz  "asking for a reset from outside\n"
 s_warm1: .asciz "warm start 1 (RESET): ok\n"

@@ -121,7 +121,7 @@ public:
         for (int i = 0; i < 3; i++) if (ipl_line[i] != ipl_next[i] && t >= ipl_at[i]) ipl_line[i] = ipl_next[i];
         in.ipl_n = 7 & ~(ipl_line[0] | ipl_line[1] << 1 | ipl_line[2] << 2);
         in.reset_n = !(cur.reset_low || pull_reset);
-        in.halt_n  = !(cur.halt_low || pull_halt);
+        in.halt_n  = !(cur.halt_low || pull_halt || halt_ext || (berr_halt && berr_low && t >= t_dtack_at));
         // the data pins: the adapter's own level where it drives, the Amiga's through a switch that
         // is on, otherwise nothing defined
         uint16_t am = amiga_data(t), v = 0;
@@ -240,6 +240,7 @@ public:
         }
         // ---- strobes
         bool ds = uds_l || lds_l, s_ds = s_uds || s_lds;
+        bool as_fell = as_l && !s_as;
         if (as_l && !s_as) as_fall(t, p, a_vis, rw);
         if (ds && !s_ds) ds_fall(t, p, uds_l, lds_l);
         else if (ds && (uds_l != s_uds || lds_l != s_lds)) err(t, "a data strobe changed during a cycle");
@@ -263,7 +264,12 @@ public:
                 if (verbose) fprintf(stderr, "[%.0f] power-up hold over\n", t);
             }
         }
-        if (rl && as_l && !s_as && !in_reset_hold) err(t, "a cycle started while RESET was low");
+        // (a reset from outside comes at any moment: the adapter sees it a few system clocks later,
+        // so a cycle may still start within one clock of 7M; its own reset pulse gets no such grace)
+        if (rl && as_fell && !in_reset_hold && (reset_by_adapter || t - t_reset_fall > period7))
+            err(t, "a cycle started while RESET was low (%.0f ns after it fell)", t - t_reset_fall);
+        // HALT alone: the cycle in progress ends, and one that was about to start may still start
+        if (halt_ext && as_fell && t - t_halt_fall > 2 * period7) err(t, "a cycle started while HALT was low");
         if (p.halt_low && !o.halt_low && !in_reset_hold) halted_seen = true;
         s_reset = rl;
     }
@@ -276,11 +282,15 @@ public:
             AdapterPins p = cur; pull_reset = true; pull_halt = pull_with_halt; pull_until = t + pull_len * period7; pull_at = 0;
             pins(t, p);
         }
+        if (halt_at > 0 && t >= halt_at) { halt_ext = true; t_halt_fall = t; halt_at = 0; }
+        if (halt_ext && t >= halt_until) halt_ext = false;
         if (pull_reset && t >= pull_until) {
             AdapterPins p = cur; pull_reset = false; pull_halt = false;
             pins(t, p);
         }
     }
+    // HALT pulled low alone (bench register $28), and HALT together with BERR (register $2C)
+    bool   halt_ext = false, berr_halt = false; double halt_at = 0, halt_until = 0, t_halt_fall = -1e9; long n_haltgrant = 0;
     bool   power_up_done() const { return !in_reset_hold; }
     bool   halted_seen = false;
     double t_hold_over = -1;
@@ -349,6 +359,7 @@ private:
         force_ipl = 0; iack_mode = 0;
         irq_update(now);
         // a device on the bus lets go of it when it is reset
+        halt_ext = false; halt_at = 0; berr_halt = false;
         mst = M_IDLE; br_low = bgack_low = false; m_at = 0; sc_at = 0; br_rom = 0; rmw_win = rmw_open = false;
     }
 
@@ -395,7 +406,7 @@ private:
                 if (m_script) { chip[M_DATA + 2 * m_i] = 0xA5; chip[M_DATA + 2 * m_i + 1] = m_i; }
                 else { uint16_t c = ((chip[M_COUNT] << 8) | chip[M_COUNT + 1]) + 1; chip[M_COUNT] = c >> 8; chip[M_COUNT + 1] = c; }
                 n_mcyc++;
-                if (++m_i >= m_cycles) { bgack_low = false; br_low = false; n_grant++; m_t0 = t; mst = M_DROP; }
+                if (++m_i >= m_cycles) { bgack_low = false; br_low = false; n_grant++; if (halt_ext) n_haltgrant++; m_t0 = t; mst = M_DROP; }
             }
             break;
         case M_DROP:
@@ -648,6 +659,7 @@ private:
             case 0x18: return (uint16_t)(n_e & 0xFFFF);
             case 0x20: return (uint16_t)(n_grant & 0xFFFF);
             case 0x26: return (uint16_t)(n_noack & 0xFFFF);
+            case 0x28: return (uint16_t)(n_haltgrant & 0xFFFF);
             case 0x30: return snap;
             default: return 0;
             }
@@ -683,6 +695,8 @@ private:
             case 0x22: rmw_win = v & 1; rmw_open = false; break;
             case 0x30: snap = (uint16_t)((chip[SNAP_ADDR] << 8) | chip[SNAP_ADDR + 1]); break;   // what Chip RAM holds at this moment
             case 0x24: br_rom = v & 0xFF; break;
+            case 0x28: halt_at = now + 8 * period7; halt_until = halt_at + ((v & 0xFF) ? (v & 0xFF) : 1) * period7; break;   // HALT alone
+            case 0x2C: berr_halt = v & 1; break;             // the next bus errors come with HALT low as well
             default: break;
             }
             break;
