@@ -58,9 +58,9 @@ bench c.
 | Passes WinUAE's cputest data | judged per difference | see section 4 | met, with the documented differences of section 6 |
 | Size | under 5,700 LUT4 | **4,992 LUT4** (4,082 LUT4 cells without wide LUTs) | met, 708 under |
 | Block RAMs, DSPs | about 10, up to 10 | 9 block RAMs, 4 DSPs; 1,920 flip-flops | met |
-| Clock | 11.75 ns (85.13 MHz) | core alone: worst path **10.74 ns** on the slowest of 4 seeds (10.69, 10.74, 10.19, 10.66). In the adapter's full top level: **10.15 to 10.89 ns over 16 seeds** after A2b, 10.36 to 11.20 ns after the adapter's session A3, and 10.11 to 11.11 ns after A4 (the real SDRAM controller in place) (the core unchanged; `docs/ADAPTER_ARCH.md` 9.5) | met on every seed; margin 1.01 ns alone, 0.86 ns in the full top level after A2b and 0.55 ns after A3 (before A2b: 0.82 ns alone, and one seed in four failed in the full top level) |
+| Clock | 11.75 ns (85.13 MHz) | core alone: worst path **10.74 ns** on the slowest of 4 seeds (10.69, 10.74, 10.19, 10.66). In the adapter's full top level: **10.15 to 10.89 ns over 16 seeds** after A2b, 10.36 to 11.20 ns after the adapter's session A3, 10.11 to 11.11 ns after A4 (the real SDRAM controller in place), and 10.20 to 11.54 ns after A5 (the real caches; fifteen seeds at 10.81 or better) (the core unchanged; `docs/ADAPTER_ARCH.md` 9.5 to 9.7) | met on every seed; margin 1.01 ns alone, 0.86 ns in the full top level after A2b, 0.55 ns after A3, 0.64 after A4 and 0.21 after A5 (one seed of sixteen; the others 0.94 or more) (before A2b: 0.82 ns alone, and one seed in four failed in the full top level) |
 | "Ideally up to 156 MHz" | 6.41 ns | 93 to 98 MHz | not met; it was a wish, and the design was not aimed at it |
-| Speed on bench c | under 7.0 clocks per instruction | **4.202** (31,021 clocks for 7,383 instructions, reads answered in 2 clocks; 4.058 before A2b); full-system estimate with the adapter's latencies 4.829 (with the real SDRAM controller's clocks, session A4; 4.793 before); measured on the real adapter RTL from fast RAM without caches: 9.75 | met |
+| Speed on bench c | under 7.0 clocks per instruction | **4.202** (31,021 clocks for 7,383 instructions, reads answered in 2 clocks; 4.058 before A2b); full-system estimate with the adapter's latencies 4.829 (with the real SDRAM controller's clocks, session A4; 4.793 before); measured on the real adapter RTL from fast RAM without caches: 9.75; **with the adapter's caches (session A5): 4.954**, 5.066 with cold caches | met |
 
 Compared with the incumbent soft core, on the owner's figures: it
 measures 7.03 clocks per instruction on bench c in its real system and
@@ -254,7 +254,8 @@ address ranges nothing answers).
 - **CACR and CAAR** are stored and read back, and since S-polish their
   writes are shown on the cache control port (`docs/INTERFACE.md`). The
   core has no cache: what enable, freeze and the two clear requests do
-  is the adapter's, and nothing tests that yet.
+  is the adapter's (built and tested in the adapter's session A5:
+  `docs/ADAPTER_SPEC.md` section 13).
 - **The reset reads** use function code 5 (supervisor data), not 6.
 - **The RESET pulse** is 124 clocks; the adapter stretches it.
 - **Clock margin** is 1.01 ns on the slowest of four seeds for the core
@@ -271,7 +272,9 @@ address ranges nothing answers).
   without wide LUTs (3,818 and 3,861) is the steadier one. Both are
   given for every step of S-polish in `docs/ARCH.md` section 17.
 - **The speed figure is a simulation figure** with ideal 2-clock
-  memory. The adapter, its caches and the Amiga bus are not built.
+  memory. With the adapter's real caches and SDRAM controller, in
+  simulation, bench c from fast RAM takes 4.954 clocks per instruction
+  (adapter session A5). Nothing has run on hardware yet.
 - **Verification is by simulation only.** The core has not run in an
   FPGA, and has not booted an operating system.
 
@@ -289,6 +292,7 @@ address ranges nothing answers).
 | Worst path, seeds 1 to 4 | 10.69, 10.74, 10.19, 10.66 ns (limit 11.75; margin 1.01 ns) |
 | Worst path in the adapter's full top level, seeds 1 to 16 | 10.15 to 10.89 ns, mean 10.54 (margin 0.86 ns); 8,096 cells and 28 block RAMs with the skeleton |
 | Bench c | 4.202 clocks per instruction: 31,021 clocks, 7,383 instructions, D0 = `$61FEF797` (4.058 before A2b) |
+| Bench c from fast RAM through the adapter's caches (session A5) | 4.954 clocks per instruction: 36,564 clocks, 7,381 instructions; 5.066 with cold caches; the adapter's top level with the core: 8,311 cells, 28 block RAMs, 10.20 to 11.54 ns over 16 seeds |
 | Smoke | 4.409 clocks per instruction, D0 = `$AEE0267A` |
 | Reference records | 33,936 of 33,936 (58.2 clocks per record without waits) |
 | Opcode map | 131,072 of 131,072 |

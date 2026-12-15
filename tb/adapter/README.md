@@ -4,7 +4,9 @@
 A2 (15 December 2026); session A3 added interrupts, the CIA timers, the
 second bus master, HALT and BERR from outside, and the fault register;
 session A4 added the SDRAM model, an expansion board behind the adapter
-in the autoconfig chain, the marks and the bench c measurement.
+in the autoconfig chain, the marks and the bench c measurement;
+session A5 added the random test of the caches, the caches' event
+counters and the cache cases of the test ROM.
 
 | File | What it is |
 |---|---|
@@ -14,6 +16,7 @@ in the autoconfig chain, the marks and the bench c measurement.
 | `rom/rom.s`, `rom/rom.ld` | The test ROM, a program of this project's own at `$F80000` |
 | `rom/rom.exp` | The text the test ROM must print |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
+| `tb_cache_rt.cpp`, `cache_rt.v` | The random test of the caches: the two ports without the core (section below) |
 | `ecp5_sim.v` | A simulation stand-in for the one FPGA cell the top level instantiates |
 | `run.sh` | The list of runs |
 
@@ -181,7 +184,11 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   time (6 ns) with the falling-edge build, 4, 6 and 9 ns with the
   rising-edge build; one run each that must fail because the delay is
   outside the edge's window (7 ns falling, 2 ns rising).
-- Runs with the fault register (next section), which must fail.
+- Runs with the fault register (below), which must fail.
+- The random test of the caches: four seeds of 20 million clocks, two
+  with the program-like mix, one without control events; one run that
+  must fail for each of the caches' eight rules; and the test ROM with
+  the six of those faults that it notices by itself.
 
 Every passing run also needs the SDRAM model silent, and runs 87 ms of
 simulated time, more than the 64 ms in which 8,192 refreshes must
@@ -198,6 +205,29 @@ bench sees it on the core's data port:
 | `$09000010`, `$09000014` | Before and after eight Chip RAM writes (one MOVEM) from code in fast RAM. The bench reports the clocks between the two; more than 150 is an error (not in runs with a random second master, where the queue may be full for long) |
 | `$09000018`, `$0900001C` | The same eight writes, then 20 loops of work in fast RAM: reported only |
 | `$09000020` | Written by a loop in fast RAM; the bench counts those it sees while another master has the bus (BGACK low), and the ROM reads the count at `$F00034` |
+| `$09000024` | The value's bit 0 sets the strict mode bit (`mode_strict` in `b64_top.v`), which the design itself cannot change before the control board of session A6 exists |
+
+The caches' events (`ev` of `b64_ports.v`) are counted by the bench, and
+the test ROM reads the low 16 bits of each count as a word of the
+bench's registers:
+
+| Address | Count of |
+|---|---|
+| `$F00040` | instruction fetches answered as fast hits |
+| `$F00042` | instruction fetches answered as ordinary hits |
+| `$F00044` | instruction line fills started |
+| `$F00046` | single long words read for a fetch (strict mode, cache off or frozen) |
+| `$F00048` | instruction lines made invalid by a data write |
+| `$F0004A` | line fills thrown away because a write overtook them |
+| `$F0004C` | data reads answered as fast hits |
+| `$F0004E` | data reads answered as ordinary hits |
+| `$F00050` | data line fills started |
+| `$F00052` | data cache lines updated by a write |
+
+The run's summary prints the counts, and for the timed pass of bench c
+how many fetches, data reads and writes took how many clocks. The
+setting `cold=1` empties both caches (tags and recent-line registers)
+at the start of the timed pass.
 
 bench c (`bench/bench_c.c`, `build/bench/bench_c.bin`) is part of the
 test ROM, which copies it to `$08010000` and calls it twice with the
@@ -227,6 +257,34 @@ the constant zero and costs nothing.
 | 10 | 1024 | SDRAM reads do not wait for the write buffer | the test ROM (code in fast RAM reads back what it has just written) |
 | 11 | 2048 | Chip RAM writes are not queued | the bench's stopwatch (eight writes from fast RAM: 1,074 clocks, against 52) |
 | 12 | 4096 | Fast RAM accesses wait while another master has the bus | the test ROM (the loop in fast RAM made no round while the bus was away) |
+| 6 | 64 | A data write does not make the instruction cache's line invalid, and fetches are not held while a write is on its way | random test (a fetch gives the old word); the test ROM (self-modifying code) |
+| 7 | 128 | Data reads do not wait for a pending write to their line | random test (a read gives old bytes) |
+| 13 | 8192 | `cache_clr` is ignored | random test (a hit after the clear); the test ROM (no line fills after the clear) |
+| 14 | 16384 | Strict mode is ignored | random test (a line fill with the cache off); the test ROM |
+| 16 | 65536 | A line fill that a write overtook is kept | random test (a fetch gives the old word) |
+| 17 | 131072 | Fetches are not held while a write to their line is on its way | random test; the test ROM |
+| 18 | 262144 | `cache_clre` is ignored | random test (a hit in the cleared line); the test ROM |
+| 19 | 524288 | A write does not update the data cache | random test (a read gives old bytes); the test ROM |
+
+## The random test of the caches (`tb_cache_rt`)
+
+`cache_rt.v` is `b64_ports.v` with the real decoders and the real SDRAM
+controller behind it, the SDRAM model, and a stand-in for the bus
+master; there is no core. `tb_cache_rt.cpp` drives the two ports as the
+core does (`docs/INTERFACE.md`): fetches that run on, change address
+without waiting and are dropped; data accesses of every size and
+alignment, at the ends of the regions, on the Amiga bus and nowhere. It
+keeps a plain model of the memory and compares every answer with it;
+its header lists the rules. Between the accesses it gives `cache_clr`
+and `cache_clre` pulses, changes the mode bits and the memory map, and
+resets. A fetch must give a value its long word had since its address
+appeared on the port: a fetch asked for after the clock of a write's
+request must see the write.
+
+Settings: `n=` clocks, `seed=`, `fault=`, `expect=fail`, `mix=1`
+(program-like: long straight runs, few places), `quiet=1` (no control
+events), `watch=` an SDRAM byte address whose writes are printed,
+`from=` and `to=` a span of clocks to print.
 
 ## What the test ROM does
 
@@ -257,9 +315,16 @@ right behind them), a loop in fast RAM while the second master has the
 bus for 16 cycles, eight Chip RAM writes from code in fast RAM, bench c
 in fast RAM, the RESET instruction with writes still in the
 queue (the model measures the pulse), a reset from outside while the
-bus is busy, and one with HALT as well.
+bus is busy, and one with HALT as well. Since session A5, before
+bench c: code copied to both fast RAM regions and changed while it
+runs, without a cache clear (by word, byte and line-crossing long word
+writes, 96 times; one routine in the same line as the loop that changes
+it), four routines 16 KB apart that share one cache line, writes and
+reads of the same bytes, CACR's clear and clear-entry bits (seen in the
+number of line fills while 96 bytes of code run), and strict mode
+(cache off, on, frozen, frozen with the lines in, off again).
 
-## Not modelled, not tested (after session A4)
+## Not modelled, not tested (after session A5)
 
 - Signal rise times: the open-drain lines change at once.
 - The switches' enable and disable times (2.6 to 10 ns, 1 to 6 ns).
@@ -278,5 +343,7 @@ bus is busy, and one with HALT as well.
   test over all 32 MB is a hardware test (A7).
 - A fast RAM access that runs over the end of a region (specification
   section 10).
-- The control board (board 2), the boot ROM, MapROM, the caches:
-  sessions A5 and A6.
+- The control board (board 2), the boot ROM, MapROM: session A6. The
+  map change that MapROM makes is driven in the random test only.
+- The caches with another master writing the fast RAM: no such master
+  exists (specification 13.4).

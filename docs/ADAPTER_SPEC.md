@@ -673,10 +673,10 @@ As built in session A4 (`rtl/adapter/b64_sdram.v`):
 | Instruction read, hit in a recently used line or the next line | 2 | 2 |
 | Instruction read, other hit | 5 | 5 |
 | Data read, hit in a recently used line | 3 | 3 |
-| Data read, other hit | 6 | 6 |
+| Data read, other hit | 6 (built in A5: 5) | 6 |
 | Read miss, instruction | first long word after about 11 (row open) to 15 (another row open in that bank); the other three long words of the line follow 2 clocks apart and can be used as they arrive | 13, then 2 per long word |
 | Read miss, data | as above plus the wait for writes to the same memory still in the buffer | 15 |
-| Data read over two long words | 3 more | 3 more |
+| Data read over two long words | 3 more (built in A5: 6 in all when both long words are in recently used lines, 9 to 13 otherwise) | 3 more |
 | Write | 2 (into the write buffer); the SDRAM write itself takes about 6 clocks per long word behind the core's back | 2; 6 |
 
 ### 12.4 Pin timing
@@ -740,12 +740,17 @@ the overlay and cartridges handled; open point O-2).
 
 - Direct mapped, 16 KB: 1,024 lines of 16 bytes (4 long words). Data in
   8 block RAMs, tags (valid bit and the upper address bits of the
-  SDRAM address) in 1.
+  SDRAM address) in 1, and a second copy of the tags in 1 more
+  (13.4).
 - A miss reads the whole line in one burst. The long word the core
   waits for arrives first and is given to the core directly.
 - Hits in one of the four most recently used lines, and in the line
   that follows the last one fetched from, are answered in 2 clocks. Any
   other hit takes 5. (`docs/ADAPTER_ARCH.md` section 5 says why.)
+- As built in A5: the look-up of the following line takes 4 clocks
+  from the acknowledge that starts it, so a run of code that enters a
+  new line sooner than that waits for it (3 or 4 clocks for that
+  fetch instead of 2).
 
 ### 13.3 Data cache
 
@@ -754,13 +759,15 @@ the overlay and cartridges handled; open point O-2).
   access that crosses a long word boundary is done as two (3 clocks
   more).
 - A hit in one of the four most recently used lines takes 3 clocks, any
-  other hit 6. (One clock more than the instruction cache: the read data
+  other hit 5 (the first plan said 6). (One clock more than the instruction cache: the read data
   passes a register before the core. `docs/ADAPTER_ARCH.md` section 6.)
 - Read miss: fills the line, as the instruction cache does.
-- Write: if the line is in the cache, the cache is updated in the same
-  clock; in every case the write goes into a write buffer of 8 long
-  words and is acknowledged in 2 clocks. A write miss does not load the
-  line.
+- Write: in every case the write goes into a write buffer of 8 long
+  words and is acknowledged in 2 clocks (3 over two long words). If
+  the line is in the cache, the cache is updated three clocks after
+  the request; a read of the same line in those clocks is held until
+  the update is done (the pending-write comparator), so it never sees
+  the old bytes. A write miss does not load the line.
 - The 68020 has no data cache. This one is invisible to software: see
   13.4.
 
@@ -772,8 +779,21 @@ the overlay and cartridges handled; open point O-2).
   if that line is in the instruction cache. Self-modifying code and
   loaders therefore work even without the cache flushes a 68020 needs.
   This costs a second copy of the instruction tags (1 block RAM).
-- A line fill waits until the write buffer holds nothing for that line
-  (first plan: until it is empty).
+- A line fill waits until the write buffer is empty.
+- **What a fetch sees after a write (as built in A5).** A fetch whose
+  address appears on the instruction port after the clock in which the
+  write was asked for gets the new contents. A fetch asked for in that
+  clock or before it may get the old contents, as on a 68020 whose
+  prefetch has already read the word. To keep this: while a write to
+  a line is on its way through the adapter (four clocks), fetches from
+  lines with the same low index bits are held; a line fill or a single
+  read that a write to its line overtakes is not kept in the cache,
+  and the fetch is done again.
+- A change of the memory map (the fast RAM board configured or shut
+  up, MapROM switched) clears the instruction cache, and no fetch in
+  progress across the change is answered from the old map. The control
+  board of session A6 must signal the change (`map_chg`) no later than
+  the first clock in which the new map decodes.
 - When a later stage lets another bus master write the fast RAM, its
   writes must go the same way.
 
@@ -904,3 +924,6 @@ experience is.
 | O-11 | **Done (15 December 2026):** the files were removed from the copy and its `SOURCE.txt` lists them. `~/Devel/m68k-ref/base64_gateware-adapter/sim/` still holds two files of a 68k core (`TG68KdotC_Kernel.v`, `tg68.v`) and `rtl/` three CPU glue files. They were not opened. They should be removed from the copy |
 | O-12 | (Session A2.) The timing margin: the full top level sits at the 11.75 ns limit and the paths that decide it are inside the core (`docs/ADAPTER_ARCH.md` 9.3). A core timing session before the caches are built (recommended), a placement constraint for the core, or accept the limit and report each session's worst seed? **Answered (15 December 2026): a core timing session, done as A2b.** All of 16 seeds meet 11.75 ns in the full top level and the worst leaves 0.86 ns; bench c costs 0.144 clocks per instruction more (`docs/ADAPTER_ARCH.md` 9.4, `docs/ARCH.md` section 18) |
 | O-13 | (Session A3.) Interrupt settling (section 6): every write to INTENA or INTREQ and every CIA access is held 3 clocks of 7M (0.42 microseconds) longer, so that the core cannot take an interrupt again whose request it has just cleared. Is that cost acceptable as the default? The real delay from those writes to the IPL lines is not documented; A7 can measure it on the board (the parameter `IPL_SETTLE` goes down to 0), and if 1 or 2 clocks prove enough the default can drop. The alternative, no settling, risks a second, spurious pass through an interrupt handler on real hardware. **Answered (coordinator, session A4): keep 3 clocks of 7M as the default, as the parameter `IPL_SETTLE`; the owner's hardware test in A7 decides** |
+| O-14 | (Session A4.) SDRAM capture edge: make the rising edge the default on the strength of the calculation (12.4), or wait for the board? **Answered (coordinator, session A5): keep the parameter and the current default (falling edge); the memory-test bitstream of A7 must try both edges on the board, and the owner's result decides** |
+| O-15 | (Session A4.) A second core timing round (plan row A4b) before the caches? **Answered (coordinator, session A5): not then; the caches first, the timing round afterwards in the real context.** Session A5 measured the real context (`docs/ADAPTER_ARCH.md` 9.7): 15 of 16 seeds have 0.94 ns of margin or more, one has 0.21; the round is plan row A5b, for the owner to decide |
+| O-16 | (Session A5.) Speed against logic in the caches: bench c runs at 4.954 clocks per instruction from fast RAM. Two known steps would bring it to about 4.8: eight recent-line registers in the data cache (measured: 4.919) and a faster path for data reads over two long words. Each adds compare logic to the data port's request clock. Wanted now, after the first hardware results (A8), or not? |

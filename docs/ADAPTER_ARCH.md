@@ -5,11 +5,14 @@ adapter must do; this document says how it is organised, and gives the
 early measurements that show the organisation fits the FPGA, closes
 timing, and keeps the core's speed.
 
-The measurements come from a **skeleton** (`syn/adapter/b64_skel.v`): a
-first, unsimulated version of every block with roughly the right amount
-of logic and the right paths between registers. It exists to be
-synthesised. The real RTL is written in sessions A2 to A6 and may not
-copy the skeleton's bugs.
+The early measurements (sections 9.1 to 9.6) come from a **skeleton**
+(`syn/adapter/b64_skel.v`): a first, unsimulated version of every block
+with roughly the right amount of logic and the right paths between
+registers. It existed to be synthesised. The real RTL was written in
+sessions A2 to A5 without copying it, and since session A5 the skeleton
+is gone from the repository: what is synthesised is `b64_top.v` as it
+is simulated (section 9.7). Sections 5 and 6 end with what the real
+caches do differently from the plan above them.
 
 ## 1. Blocks
 
@@ -198,6 +201,48 @@ On bench c, 97% of the fetches are fast hits (section 9).
 configuration: the state machine writes all 1,024 tags invalid (1,024
 clocks, during which fetches wait). `cache_clre`: one tag.
 
+### 5.3 As built (session A5, `rtl/adapter/b64_icache.v`)
+
+- **The next-line register** is filled by a look-up that starts with
+  every acknowledge of a fetch from the cache and takes 4 clocks (tag
+  RAM, register, compare, register). It uses the tag RAM's read port
+  when no ordinary look-up needs it. Code that enters the next line
+  before the look-up is done waits for it: such a fetch takes 3 or 4
+  clocks.
+- **Line fills** start at the wanted long word and give each beat to
+  the core as it arrives if the core asks for exactly that address;
+  the fetch that follows a taken branch out of the line simply waits
+  for the fill to end.
+- **Strict mode** with the cache off (or frozen, on a miss): one long
+  word is read from the SDRAM for each fetch, 9 clocks or more.
+- **Writes.** The data cache hands every SDRAM write to the
+  instruction cache in three stages, one clock apart (the address
+  as the write buffer gets it, then twice registered), and the write's
+  own request clock is seen one clock later through a register. In
+  those four clocks no fetch from a line with the same four low index
+  bits is answered or looked up (comparing four bits keeps the path
+  short; the cost is a few held fetches). The second copy of the tags
+  is read with the data cache's own tag address; a match makes the tag
+  invalid in the third stage, and the recent-line and next-line
+  registers drop a line with the write's index at the first stage.
+- **A fill and a write that meet.** A fill whose line is written while
+  it runs is "poisoned": the beats already given to the core stand (the
+  fetch was asked for before the write), the tag is not written, and
+  the next fetch reads the line again. One case needed a register of
+  its own: a write asked for in the very clock in which the fill
+  writes its tag. The second copy is then read with the old tag, so
+  the line just written is remembered for one clock and the snoop is
+  told that it matched. (The first version looked at the data port's
+  request directly; that was the cache's worst path, the data address
+  from the core's adder into the acknowledge. The random test found
+  the hole that the register opened within 70,000 clocks.)
+- **Clears go first:** no hit is given in or after the clock of a
+  `cache_clr` or `cache_clre` pulse until the clear is done; a fetch in
+  progress waits, it is not repeated or dropped.
+- **A map change** (`map_chg`) empties the recent-line registers and
+  starts the full clear; a fetch in flight across it is taken again
+  under the new map.
+
 ## 6. The data cache
 
 Direct mapped, 1,024 lines of 4 long words.
@@ -238,6 +283,24 @@ Direct mapped, 1,024 lines of 4 long words.
   (the skeleton does not have this; it is a 12-bit comparator).
 - A write miss does not load the line. Measured on bench c, loading it
   gains 0.004 clocks per instruction, not worth the logic.
+
+### 6.1 As built (session A5, `rtl/adapter/b64_dcache.v`)
+
+- Read hit on a recent line: 3 clocks; other hit: 5 (the plan said 6);
+  a read over two long words: 6 when both are in recent lines,
+  otherwise the two halves are done one after the other, 9 to 13.
+- A write is pushed into the write buffer in the clock of its request
+  and acknowledged in the next (3 clocks over two long words). The
+  cache's bytes are written three clocks after the request, when the
+  tag has been compared. The pending-write comparator holds every
+  read while a write is in those three stages, and for two clocks more
+  a read whose long word has the same six low address bits as the
+  write's (a read over two long words: any).
+- A fill gives its acknowledge when the wanted long word has arrived
+  and goes on in the background; it starts only when the write buffer
+  is empty.
+- The four byte lanes are four memories of 4,096 x 8 (two block RAMs
+  each), written by lane.
 
 ## 7. SDRAM controller and write buffer
 
@@ -716,22 +779,114 @@ bench's stopwatch): eight long word writes to Chip RAM from one MOVEM
 in fast RAM hold the core for 52 clocks with the queue (most of that is
 the fetches around them) and 1,074 clocks without it.
 
+### 9.7 Session A5: the real caches
+
+The skeleton is gone. `syn/adapter/run.sh` synthesises `b64_top.v` with
+every real block: this is now both "the full top level" and "`b64_top`"
+of the earlier tables (the control board of session A6 is the one block
+of the first plan not in it).
+
+| | cells | flip-flops | block RAMs | DSPs | worst path per seed, ns | worst margin |
+|---|---|---|---|---|---|---|
+| `b64_top`, seeds 1 to 8 | 8,311 | 3,368 | 28 | 4 | 10.37 10.40 10.71 10.81 10.39 10.68 10.36 10.26 | 0.94 |
+| seeds 9 to 16 | | | | | 10.57 10.29 10.37 10.55 10.70 10.47 11.54 10.20 | 0.21 |
+
+- All 16 seeds meet 11.75 ns. Mean 10.54 ns (A4: 10.62). Fifteen seeds
+  are at 10.81 ns or better (margin 0.94 or more); **one, seed 15, is at
+  11.54 (margin 0.21)**. The goal of about 0.8 ns on every seed is
+  missed by that one seed.
+- **Where the worst paths are.** On no seed in the caches, the SDRAM
+  controller or the write buffer.
+  - 11 seeds: inside the core. The register file or the result
+    register into the multiplier's operand register (seeds 1, 2, 10,
+    16), the candidate registers of the early decode into the B
+    operand's register (7, 12), the stall and predecode logic (5, 9,
+    11, 15), a bit field register into the prefetch queue (14). Seed
+    15's path is the release of a fetch through the predecode into a
+    predecode register: 8.8 of its 11.5 ns are wires, one of them
+    2.7 ns long.
+  - 5 seeds (3, 4, 6, 8, 13; 10.26 to 10.81 ns): from the core's data
+    address through the adapter's decoder ("is this an access to the
+    interrupt registers or a CIA") and the gate that hides the
+    interrupt level during such an access (section 4, session A3) into
+    the core's interrupt sampling. Half adapter, half core; it has
+    0.94 ns of margin.
+- Block RAMs: 9 in the core, 8 instruction cache data, 8 data cache
+  data, 2 instruction tags (the second is the snoop's copy), 1 data
+  tags. 62 distributed RAM cells (the core's register file, the write
+  buffer, the Chip RAM queue).
+- Size: 8,311 cells, 34% of the device; 42 fewer than the full top
+  level with the skeleton's caches (8,353), 1,559 more than `b64_top`
+  without caches (6,752).
+
+**How the caches were kept off the list.** The first synthesis of the
+real caches (8,258 cells; 10.85 10.69 11.13 10.76 ns on seeds 1 to 4)
+had a cache or controller path as the worst on three seeds of four.
+Each was changed by structure and the random test run again:
+
+| Path that was the worst | Change |
+|---|---|
+| The core's data size and address, through the adder that finds a write's last byte, into "a write is on its way to this line" and on into the fetch acknowledge | Line and long word crossing written out as a table of size and the two low address bits; then the whole live term moved behind a register (5.3) |
+| The SDRAM address of a fetch into the poison flag, the tag write enable and the recent-line valid bits | The recent-line registers are dropped by line index from the state alone (fill, clear entry), not from the snoop's tag match |
+| The core's fetch address into the decision to take a request | A fast hit no longer blocks the take; the look-up that starts beside a fast hit is simply dropped |
+| The write buffer's pointers, through its memory and the open-row memory (which the tool had shared between two compares), into the row hit | The buffer's head entry is kept in a register; the four open rows are registers |
+| The Chip RAM queue's pointers through "empty" into the bus master's request | "Not empty" is a register |
+| The core's fetch address through the compare with the beat's address into the 32 bits of the bypass register | The register takes every beat; only the acknowledge depends on the address |
+
+One of these changes was wrong at first: with the live term behind a
+register, a write asked for in the clock in which a fill writes its tag
+was not seen, and the line stayed valid with old contents. The random
+test failed on every one of 16 seeds within 400,000 clocks; 5.3 has the
+repair.
+
+**bench c from fast RAM on the real RTL, with the caches** (D0 =
+`$61FEF797`, 7,381 instructions):
+
+| | clocks | clocks per instruction |
+|---|---|---|
+| Real RTL, second pass (warm caches) | 36,564 | **4.954** |
+| Real RTL, both caches emptied at the start of the timed pass | 37,394 | 5.066 |
+| Real RTL without caches (A4) | 71,974 | 9.75 |
+| Estimate (`tb_est`, the real controller's clocks) | 35,652 | 4.829 (cold 4.966) |
+| The core alone, reads in 2 clocks | 31,021 | 4.202 |
+| The incumbent in its real system | | 7.03 |
+
+In the timed pass the instruction cache gave 6,133 fast hits, 242
+ordinary hits and 14 line fills (12 lines were made invalid by writes: the
+stack and the code share lines in this test's layout); the fetches the core
+used, by clocks: 5,145 in 2, 424 in 3, 5 in 4, 196 in 5, 85 in 6, 12 in 7, 13 in 12 or more.
+Data reads: 1,054 in 3 clocks, 253 in 5, 77 in 6, 48 in 7, 214 in 9 to
+13. Writes: 791 in 2 clocks, 336 in 3.
+
+Where the 0.125 above the estimate goes: the 214 data reads over two
+long words whose lines are not both in the recent set (the two halves
+are then done one after the other: about 0.13); fetches that wait for
+the next-line look-up or for a write on its way (about 430 fetches at 3
+or 4 clocks: 0.06); against that, ordinary data hits are a clock
+faster than estimated. Two things were tried and measured: eight
+recent-line registers in the data cache give 4.919 (not kept: the
+compare is in the data port's request clock, the path the skeleton
+struggled with); nothing else was tuned. Both are in the plan's row
+A5b as options.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
-| R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback. Decided by the coordinator in session A5: the parameter and the falling-edge default stay; A7's memory-test bitstream tries both edges on the board and the owner's result decides (specification O-14) |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
 | R-7 | Kickstart 1.3 with a 68020 and 32-bit memory; software that probes addresses above 24 bits | Reads of unmapped addresses give zero without a bus error; tested with real Kickstarts only on the owner's board |
-| R-8 | The always-on data cache has no equivalent on a 68020 | It is coherent by construction (specification 13.4); the strict mode bit does not touch it. If a problem appears, a second mode bit can switch it off |
+| R-8 | The always-on data cache has no equivalent on a 68020 | It is coherent by construction (specification 13.4); the strict mode bit does not touch it. If a problem appears, a second mode bit can switch it off. Session A5: the random test compares every data read with a plain memory model (16 seeds of 20 million clocks without an error), and two must-fail runs show it notices a cache that is not updated or a read that does not wait for a pending write |
 | R-9 | No real Kickstart in simulation unless the owner provides one | The test ROM covers the bus; the first bitstreams are small tests before a full boot |
-| R-10 | The skeleton is not the design: its numbers can move. After session A4 only the caches and the control board are still skeleton | In size there is room: about 9,600 cells are free below the 18,000 where routing gets hard. In timing see R-3; the real SDRAM controller is on no seed's worst path, and the real caches (A5) must not be either |
+| R-10 | *(Closed in session A5.)* The skeleton was not the design, and its numbers could move | The skeleton is gone; what is synthesised is what is simulated, except the control board of A6. Size 8,311 cells: about 9,700 are free below the 18,000 where routing gets hard |
 | R-14 | An access that runs over the end of a fast RAM region is not split (specification section 10) | No memory list ends inside a long word; documented |
 | R-15 | The SDRAM controller and its write buffer have no reset. A write in the buffer when the Amiga is reset is still written (as a real memory would have taken it already). A glitch on the configuration (not a power cycle) cannot restart the power-up sequence | The FPGA configures once at power-up, and the SDRAM's power-up sequence follows 200 µs later; if the owner's board needs a re-initialisation after a warm reconfiguration, it is one state to add |
 | R-11 | Interrupt settling (specification section 6, open point O-13): the 3 clocks of 7M are chosen from the model, not measured. Too short on the real machine, and a handler could be entered twice for one request; too long only costs time | `IPL_SETTLE` is a parameter (0 to 3); A7 measures the real delay from a write to INTREQ or a CIA to the IPL lines; the must-fail runs show the bench notices a missing wait |
 | R-12 | The core runs on while a write is pending, so the order "write to the hardware, then the next instruction" holds only where the adapter makes it hold (the level hidden during interrupt-register accesses; everything else waits for the queue). Another access with a side effect the next instruction depends on within a few clocks would not be covered | None is known in an A500. If one appears, its address range is added to the same rule in `b64_ports.v` |
 | R-13 | While HALT is low the adapter keeps driving the address and data lines (a 68000 lets them go). A device that halts the processor in order to drive the bus without BR/BG would collide | Nothing in an A500 or the documented expansion bus does this; such a device must use bus arbitration |
+| R-16 | The fetch-after-write rule (specification 13.4) rests on timing between the two ports that only the random test exercises in full; the hole found in session A5 (section 5.3) was one clock wide | The random test runs in `make -C tb adapter` (7 runs, 130 million clocks) with one must-fail run per rule; 16 seeds of 20 million clocks were run on the final RTL. Any change to `b64_icache.v`, `b64_dcache.v` or `b64_ports.v` must be followed by more seeds than the regression's |
+| R-17 | `map_chg` must come no later than the first clock of a new memory map (specification 13.4); the control board that will switch MapROM does not exist yet | Session A6 builds it with this rule; the random test changes the map at random moments in which neither port has a request, and found that a fetch answered just after such a change came from the old map (repaired: the request is taken again under the new map) |
