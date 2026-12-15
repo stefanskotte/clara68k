@@ -90,3 +90,15 @@ $(B)/tb_wuae: tb_wuae.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/tools/ucode/ucode.py
 .PHONY: wuae
 wuae: $(B)/tb_wuae
 	python3 $(ROOT)/tools/wuae/wuae_run.py $(SET) -w $(WAITS)
+
+# Session A1: bench c on the core behind a latency model of the adapter's caches and SDRAM
+# (tb_est.cpp; the keys and their defaults are at the top of that file).  make est ARGS="cold=1"
+$(B)/tb_est: tb_est.cpp $(ROOT)/rtl/cr68020.v $(wildcard $(ROOT)/rtl/gen/*)
+	mkdir -p $(B)/est
+	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
+	  -Irtl --top-module cr68020 rtl/cr68020.v tb/tb_est.cpp --Mdir build/tb/est -o ../tb_est >/dev/null
+
+.PHONY: est
+est: $(B)/tb_est
+	$(MAKE) -C $(ROOT)/tools/bench $(ROOT)/build/bench/bench_c.bin
+	cd $(ROOT) && $(B)/tb_est build/bench/bench_c.bin $(ARGS)

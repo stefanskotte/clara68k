@@ -1,0 +1,83 @@
+# Third-party material
+
+What in this repository comes from other people's work, and what was
+looked at without being used. Started in session A1 (15 December 2026).
+Every session that reuses a file, or facts from one, adds to this
+document.
+
+The core (`rtl/cr68020.v`, `rtl/gen/`, `tools/ucode/`) has no third-party
+material: see `docs/REPORT.md` and `docs/LOG.md`.
+
+## 1. Files copied from elsewhere
+
+None so far.
+
+When a file is copied, it keeps its author's header and gets a row here:
+file, where it came from (repository, path, commit), author, licence,
+and what was changed.
+
+## 2. Facts and numbers taken from jbilander's Base64 gateware
+
+Source: jbilander's `base64_gateware`, in the copy without its CPU cores
+at `~/Devel/m68k-ref/base64_gateware-adapter` (its `SOURCE.txt` names
+commit `dac50c8`). The owner allowed its reuse on 15 December 2026. The
+copy has no licence file, and most of its files have no licence header
+(open point O-10 of `docs/ADAPTER_SPEC.md`).
+
+No source text was copied. These facts were:
+
+| Used in | Fact | From (file in the copy) |
+|---|---|---|
+| `syn/adapter/base64_revc.lpf` | The FPGA ball of every Base64 signal, the SDRAM, LED, SD and serial pins, and the I/O types. One ball was changed after the check against the board file (`docs/ADAPTER_SPEC.md` 2.3) | `fpga/base64_icesugarpro.lpf` |
+| `docs/ADAPTER_SPEC.md` 3 | One 12x clock; 7M sampled on the falling clock edge; a 12-step counter locked to it; the phase constant's measured value | `rtl/base64_fx68k/base64_top.sv` |
+| `docs/ADAPTER_SPEC.md` 4.4, 4.5, 6, 7 | Measured on hardware by its author: where DTACK is looked at; VMA asserted at E clock 1 and held half a clock past E's fall; RESET stretched to 132 clocks; power-up hold of about 394 ms; the IPL filter; the observation that the first start after power-up failed | the same |
+| `docs/ADAPTER_SPEC.md` 9, 10, 11 | Manufacturer number 5194 and product numbers 13 and 14 (assigned to the Base64); the type bytes; the smaller-size fallback of the RAM board; the SDRAM layout of the memory regions; the control register's offsets, identification word and key | `rtl/base64_fx68k/fastmem_zii.v`, `rtl/base64_fx68k/turbomem_zii.v` |
+| `docs/ADAPTER_SPEC.md` 12 | SDRAM address arrangement (row, bank, column); inverted SDRAM clock; CAS latency 2 at this clock on this board | `rtl/base64_fx68k/sdram_ctrl.v` |
+| `docs/ADAPTER_ARCH.md` 8.1 | The Amiga model's first timing values: DTACK 294 ns and read data 400 ns after AS | `sim/tb_base64.sv` |
+
+`fastmem_zii.v` credits a third project ("gottagofast") for its origin.
+Only what the table lists was taken from it, and the smaller-size
+fallback is the one design idea among those; the autoconfig logic of
+this repository is written from the Amiga Hardware Reference Manual.
+
+## 3. Hardware documentation
+
+| Used for | Source | Licence |
+|---|---|---|
+| Pin check: every 68000 socket signal followed to its FPGA ball | jbilander/Base64, `KiCad/Base64.kicad_pcb` (Rev C), in `~/Devel/base64/repo` | CC BY-SA (hardware design; no part of it is in this repository) |
+| Module pins | muselab iCESugar-Pro v1.3 schematic and README; Lattice's LFE5U-25F pin list | vendor documentation |
+| Parts | Datasheets: IS42S16160J (ISSI), SN74CBTD3861 (TI), ICS570B (Renesas/IDT), ECP5 family data sheet and technical notes (Lattice) | vendor documentation |
+| The bus | MC68000 User's Manual (Motorola/NXP M68000UM) | vendor documentation |
+| The Amiga | Amiga Hardware Reference Manual, 3rd edition; A500/A2000 Technical Reference Manual (Commodore) | Commodore documentation |
+
+All of these are under `~/Devel/m68k-docs/adapter/`, outside the
+repository. No text or figure from them is in the repository; behaviour
+is described in this project's own words and tables.
+
+## 4. Looked at, not used
+
+Read to learn how the board behaves, as `CLAUDE.md` allows. Nothing from
+these is in the repository.
+
+| File in the copy | Licence or origin | Note |
+|---|---|---|
+| `rtl/sdram.sv` | GPL v3 or later (header names another project's lineage) | A second SDRAM controller, not the one the Base64 build uses. A helper read it to report its licence and what it is; nothing was taken |
+| `rtl/base64_fx68k/sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v` | GPL-2.0-only, copyright Niklas Ekström | The SD card subsystem. Needed only for the later SD stage: open point O-3 |
+| `rtl/base64_fx68k/autoconfig_zii.v`, `sd_subsystem.v` | no licence header; adapted from another accelerator's gateware, by their own comments | Not used |
+| `rtl/base64_fx68k/sfsd.mem` | no licence; a driver ROM image from that other project | Not used |
+| `rtl/base64_fx68k/turbomem.mem` | no licence, no source | Not used; this project writes its own boot ROM |
+| `fw/libsoc/minfat.c`, the jtag capture files | GPL v3 or later | Not used |
+| `rtl/autoconfig/autoconfig.v` | header says it is another Amiga project's autoconfig logic | **A helper read its first 71 lines before stopping.** That project is on the forbidden list. Nothing from it was reported in detail or used; the autoconfig of this repository is specified from the Hardware Reference Manual. Recorded in `docs/LOG.md` |
+
+## 5. Not opened
+
+These are in the copy although they should not be (open point O-11):
+`sim/TG68KdotC_Kernel.v` and `sim/tg68.v` (a 68k CPU core),
+`rtl/tg68wrapper.sv`, `rtl/cpu_pkg.sv`, `rtl/cpu_probe.sv` (CPU glue).
+No session opened them.
+
+## 6. Test oracles
+
+Musashi (MIT) and WinUAE's cputest data (GPL) are used as black boxes
+for the core: `tests/README.md` and `tests/WINUAE.md`. Neither is part
+of the adapter.

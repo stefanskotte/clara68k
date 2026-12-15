@@ -1,5 +1,64 @@
 # Log (newest first)
 
+## 15 December 2026: A1, the adapter's specification and plan, with early measurements
+
+**Goal:** start phase 2. Gather the documentation (jbilander's gateware first), check the pins against the Rev C board file, write the adapter's specification and architecture, say what is reused, prove the risky parts early with a synthesised and placed skeleton of the whole top level (4 seeds) and a bench c estimate, plan the Amiga model and the test ROM, add the plan rows. An earlier A1 attempt had been stopped after 17 minutes when the allowed sources changed; it left documentation in `~/Devel/m68k-docs/adapter/` and an untracked `tb/tb_est.cpp`.
+
+**How the session ran.** Three helper agents read documentation in parallel and reported in their own words (the gateware's modules; the 68000 and Amiga manuals; the SDRAM, FPGA and module documents). The session's context was summarised once in the middle; the first half of this entry is written from that summary. No web access was used by this session: every document was already in `~/Devel/m68k-docs/adapter/` from the earlier attempt (which downloaded them; their URLs are not recorded here). Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched.
+
+**What was read**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md` (the S-polish and S-final entries), `docs/REPORT.md` (sections 1 to 4), `docs/INTERFACE.md` (all), `syn/run.sh`, `syn/pnr_top.v`, `syn/report.py`, `tb/Makefile`, `tools/bench/Makefile`, `tb/tb_est.cpp` (the earlier attempt's). `rtl/cr68020.v`: only a search for where `d_rdata` goes (lines 1358 to 1381).
+- **jbilander's gateware, the filtered copy** `~/Devel/m68k-ref/base64_gateware-adapter` (commit `dac50c8` by its `SOURCE.txt`).
+  - Read by the session itself: `README.md`, `SOURCE.txt`, `fpga/base64_icesugarpro.lpf`, `fpga/base64_icesugarpro_top.sv`, `fpga/icesugarpro_board_pkg.sv`, `prj/base64_fx68k/base64_fx68k.ldf`, `run_regression.sh`, and `rtl/base64_fx68k/base64_top.sv` in full (1,693 lines). That file is the board's top level and bus logic around the reference's own CPU. It contains the instance of that CPU (its port names are visible there, nothing of its inside) and a retiming mode its comments call "SF2000-style", after another accelerator. `CLAUDE.md` says this glue "tells you nothing about this core and need not be followed": it was not. What was taken from the file is listed in `docs/THIRD_PARTY.md` section 2: measured constants and the clocking idea. The first lines of every `rtl/base64_fx68k/*.v` were searched for licence text.
+  - Read by a helper: `rtl/base64_fx68k/sdram_ctrl.v`, `fastmem_zii.v`, `turbomem_zii.v`, `autoconfig_zii.v`, `sd_subsystem.v`, `sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`, the sizes of `turbomem.mem` and `sfsd.mem`, `rtl/sdram.sv`, the headers of `fw/libsoc/minfat.c` and of the jtag capture files, `sim/tb_base64.sv`, `.gitmodules`.
+  - **A slip, recorded:** the helper opened `rtl/autoconfig/autoconfig.v`, saw from its header that it is the autoconfig logic of another Amiga project on the forbidden list, and stopped after line 71. It reported only that fact. Nothing from the file is used; the autoconfig of the specification is from the Hardware Reference Manual.
+  - **Not opened by anyone:** `sim/TG68KdotC_Kernel.v` and `sim/tg68.v` (a 68k CPU core that is still in the "filtered" copy), `rtl/tg68wrapper.sv`, `rtl/cpu_pkg.sv`, `rtl/cpu_probe.sv`. The owner should remove them from the copy (open point O-11).
+  - Lineage noticed: `autoconfig_zii.v`, `sd_subsystem.v` and the SD files say they are adapted from another accelerator's gateware (SF2000, Niklas Ekström); `fastmem_zii.v` credits "gottagofast". These are jbilander's files in an allowed source, but they carry other projects' designs; this is one reason no source text is reused (specification, section 17). The copy has no licence file (O-10).
+- **The Base64 hardware** `~/Devel/base64/repo`: `README.md` (first 80 lines); `KiCad/Base64.kicad_pcb` read by a script for the net of every pad of the 68000 socket, the seven switches and the SODIMM socket.
+- **MC68000 User's Manual** (`M68000UM.pdf`), by a helper: section 5 (bus operation: read, write and read-modify-write cycles, the states, DTACK and wait states, bus arbitration pages 5-11 to 5-23, bus error, reset; PDF page = 46 + the page in the section), pages 3-8 and B-2 (E clock), section 10 pages 10-8 to 10-17 (the timing tables of the 8 MHz part; PDF page = printed + 140).
+- **Amiga Hardware Reference Manual, 3rd edition** (`Amiga_HRM_3rd.pdf` and its text), by a helper: page 196 (the processor and the chip bus), pages 217 to 220 (interrupt levels), page 314 (memory map), page 353 (CIA addresses), pages 431 to 436 (autoconfig registers). PDF page = printed + 15. **A500/A2000 Technical Reference Manual** (`A500_A2000_TechRef_1987.pdf`): pages 25 to 28 (autoconfig). Not found in these: the DiagArea layout, the A500 decoder's internals, 8520 timing. Session A6 must read the boot vector's rules elsewhere (Commodore's ROM Kernel manuals) and log it.
+- **IS42S16160J datasheet** (`IS42S16160J.pdf`), by a helper: pages 18 to 22 (AC and DC tables) and 25 to 51 (commands, mode register, initialisation, bursts, timing diagrams).
+- **SN74CBTD3861** and **ICS570B** datasheets (switch delays and enable times; the multiplier's input range, x12 setting and skew), by a helper.
+- **Lattice:** ECP5 family data sheet FPGA-DS-02012 (block RAM shapes, PLL input range, I/O levels, hot socketing, pin state during configuration, clock-to-output), TN1263 (clocks), TN-02032 (I/O), `LFE5U-25F-5BG256-Pinout.csv`; by a helper, pages not recorded. **muselab:** `iCESugar-Pro-v1.3-sch.pdf`, `icesugar-pro-README.md`, `iCESugar-pro-pinmap.png`, `SODIMM-200P.pdf`.
+- Example HDL in datasheets: none was used.
+- Oracles: none. Musashi and WinUAE were not touched.
+
+**What was produced**
+
+- `docs/ADAPTER_SPEC.md`: the board and its pin table, clocks and synchronisation, the 68000 bus cycles with their grid steps and the 68000's limits, E/VPA/VMA, the splitting of the core's accesses, arbitration, interrupts, reset and HALT, the memory map, autoconfig (two boards), fast RAM, MapROM, SDRAM, caches and cache control, the Chip RAM write queue, 13 decisions, the reuse table, 11 open points.
+- `docs/ADAPTER_ARCH.md`: blocks and planned files, clocking, how the two ports are served, the bus master, both caches, the SDRAM controller, the plan of the Amiga model and of the test ROM, the measurements, 10 risks.
+- `docs/THIRD_PARTY.md`: started. No file is copied from anywhere; the facts taken from the reference gateware are listed with their files.
+- `syn/adapter/base64_revc.lpf`: 118 pins. Generated once by a throw-away script from the reference constraint file's balls with this project's port names, then corrected by hand.
+- `syn/adapter/b64_skel.v`, `skel_rom.hex`, `run.sh`: the skeleton and its build. The skeleton is for measuring only and was never simulated.
+- `tb/tb_est.cpp` (kept from the earlier attempt and reworked) and the `est` target in `tb/Makefile`: the core in Verilator with a latency model of the adapter.
+- `docs/PLAN.md`: rows A1 to A12.
+
+**Results**
+
+- **Pin check.** All 66 bus and control pins of the reference constraint file were followed through the board file and the module's documents. 65 agree. The enable of the A8 to A17 switch is on SODIMM pin 44 = ball P12 by the board file; the reference file says M11, a ball the module does not bring out. This repository uses P12 and asks the owner (O-4).
+- **Reuse.** No source text. Pins, measured bus constants, autoconfig numbers, the SDRAM layout and the control register layout are taken as facts. The SD card files are GPL-2.0-only and are not needed before a later stage: **the question whether to reuse them is O-3 in the specification; none was copied.**
+- **Skeleton, size and timing** (yowasp-yosys `synth_ecp5 -abc9`, yowasp-nextpnr-ecp5, LFE5U-25F-6BG256C, the board's constraints, seeds 1 to 4). Seven runs:
+
+  | Run | Change | Cells | Worst path of seeds 1 to 4 (ns) |
+  |---|---|---|---|
+  | 1 | first skeleton | 8,310 | 14.98, 15.46, 14.72, 15.14 |
+  | 2 | tag compare result registered | 8,418 | 13.77, 14.58, 13.78, 13.87 |
+  | 3 | data cache as one memory, one 4-way choice per byte | 8,158 | 12.72, 13.31, 12.89, 13.09 |
+  | 4 | data read registered before the core | 8,249 | 12.30, 12.87, 12.51, 12.78 |
+  | 5 | own register after every RAM compare | 8,450 | 12.10, 12.10, 11.62, 12.14 |
+  | 6 | tag RAM outputs registered before the compare | 8,242 | 11.56, 11.13, 10.97, 11.83 |
+  | 7 | data address capture not waiting for the hit | 8,244 | 11.41, 11.67, 11.00, 10.80 |
+
+  Final: **8,244 cells** (TRELLIS_COMB; the core alone is 5,185), 3,299 flip-flops, 27 block RAMs, 4 DSPs. **All four seeds meet 11.75 ns; the slowest is 11.67 ns, margin 0.08 ns.** That margin is too thin to build on, and the architecture document says which paths are left (the fast-hit compare from the core's address register; paths inside the core, which have less room in a fuller FPGA) and how to shorten them. The lesson that cost six runs: a block RAM's output is 5.8 ns late in the clock on this device, and the core's interface document already said that `d_rdata` and the acknowledges must come from registers next to the core. The first skeleton ignored that.
+- Two failed starts before run 1: the data cache was first written as a two-dimensional array and Yosys built it from 134,240 flip-flops; and one place-and-route run read a stale netlist because an older synthesis was still writing the same file. Both fixed; neither result is in the table.
+- **bench c estimate** (`make -C tb est`; D0 = `$61FEF797`, 7,383 instructions): the core alone 4.058; with the latencies of run 7's structure **4.649** clocks per instruction (34,324 clocks); 4.742 with both caches empty at the start; 4.780 with slower misses and writes as well; 5.695 without the recent-line registers; 5.705 with 8-line caches. With the first skeleton's latencies, which did not close timing, it was 4.178: closing timing cost 0.47. An option worth 0.18 is described (recent data lines in distributed RAM). The requirement is under 7.0.
+- Not verified: anything in simulation or on hardware; that the pins' flip-flops are used for the bus and SDRAM signals; the SDRAM pin timing (the datasheet's worst case does not fit rising-edge capture: specification 12.4).
+
+**Open questions for the owner** (specification, section 18): O-1 cache policy (on by default with a strict-CACR mode bit, or CACR from the start); O-2 caching ROM and Chip RAM fetches later; **O-3 the GPL SD card files and the driver ROM without a licence: reuse or write new** (asked here as `CLAUDE.md` requires; nothing was copied); O-4 the P12 or M11 ball; O-5 the SDRAM's marking; O-6 `cfgin_n`; O-7 the 7 unused MB; O-8 compatibility with the existing `maprom` and `speed` utilities; O-9 a bus time-out; O-10 the licence terms of the reference gateware; O-11 the CPU core files still in the filtered copy.
+
+**Next:** A2, the Amiga model and the bus master's first part (`docs/PLAN.md`).
+
 ## 15 December 2026: S-polish, timing margin, the 68020's address error, cache control port
 
 **Goal:** a hardening session after S-final, four goals in the owner's order: (1) restructure the worst timing paths so that the worst of 4 seeds has a margin of at least about 0.8 ns (S-final: 0.28 ns), without hurting bench c; (2) DBcc with an expired counter and an odd branch target takes the address error, as the 68020 does; (3) the address error as the 68020 takes it (frame `$B` inside the transferring instruction), if it fits, and the bench's address-error-model allowance removed; (4) a way for the adapter to learn of CACR and CAAR writes. Every change keeps the regressions passing; size and timing re-measured on 4 seeds; documents, plan row, this entry.

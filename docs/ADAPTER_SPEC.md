@@ -1,0 +1,767 @@
+# The adapter: specification
+
+Session A1, 15 December 2026. This document says what the adapter must
+do: the board it runs on, the 68000 bus it must drive for the Amiga, the
+memories it serves, and the decisions taken on open points. How it is
+built is in `docs/ADAPTER_ARCH.md`. What is reused from other people's
+work is in section 17 and in `docs/THIRD_PARTY.md`.
+
+Numbers written as "nominal" or "to calibrate" are starting values. They
+are fixed in simulation first (session A2 onwards) and then on the
+owner's board. Nothing in this document has run on hardware.
+
+Terms: the **core** is `rtl/cr68020.v` with the ports of
+`docs/INTERFACE.md`. The **system clock** is 85.13 MHz (11.75 ns). **7M**
+is the Amiga's 7.09 MHz processor clock (PAL: 7.09379 MHz, a period of
+140.97 ns, 12 system clocks). A **7M clock** means one period of it. The
+**Amiga bus** is the 68000 socket's bus. The **reference gateware** is
+jbilander's own gateware for this board, in the filtered copy
+`~/Devel/m68k-ref/base64_gateware-adapter`.
+
+## 1. Scope
+
+The adapter is everything in the FPGA apart from the core:
+
+- the master of the Amiga's 68000 bus, in place of the removed 68000;
+- the SDRAM controller and the fast RAM in it, with autoconfig;
+- MapROM;
+- an instruction cache and a data cache in block RAM, in front of the
+  SDRAM;
+- the queue that lets Chip RAM writes finish without holding the core;
+- reset, interrupts, bus arbitration, HALT and BERR;
+- a small expansion board of its own with a boot ROM and a control
+  register.
+
+In the first plan (sessions A2 to A7) and specified here. Later stages,
+named but not specified here: the SD card, run-time clock switching, the
+owner's utilities, and serving the fast RAM to another bus master.
+
+Kickstart 1.3, 2.04, 3.1 and 3.2 must run, in an A500 and an A500+.
+
+## 2. The board
+
+### 2.1 Parts
+
+| Part | What it is | What it means for the adapter |
+|---|---|---|
+| Base64 Rev C (jbilander) | A board in the 68000 socket with a SODIMM-200 socket for the FPGA module | Every 68000 signal reaches the FPGA through a bus switch |
+| iCESugar-Pro v1.3 (muselab) | Module with the LFE5U-25F-6BG256C, the SDRAM, a 25 MHz oscillator (ball P6), a three-colour LED, an SD socket and a USB programmer (iCELink) | All FPGA banks are at 3.3 V. There is no user button. The LED lights when its pin is high |
+| IS42S16160J (ISSI) | SDRAM, 16 M x 16 bits (32 MB), 4 banks x 8,192 rows x 512 columns | Section 12. The module's own README names the older IS42S16160B: the marking on the owner's module should be read (open point O-5) |
+| 7 x SN74CBTD3861 | 10-bit FET bus switches with a level-shifting diode, one enable each | They join the 5 V bus to the 3.3 V FPGA pins in both directions, with 0.35 ns delay. Enable takes 2.6 to 10 ns, disable 1 to 6 ns. Two of them (U5, U6) are always on; five have their enable on an FPGA pin |
+| ICS570B | Zero-delay clock multiplier, set to x12 | 85.13 MHz on ball L1, locked to 7M with a fixed phase (skew within 300 ps of its own feedback) |
+| 74LVC1G17 | Schmitt buffer | A 3.3 V copy of 7M on ball C7, about 6 ns late |
+
+The ECP5's own PLLs cannot multiply 7M: their input must be at least
+8 MHz. The system clock therefore comes from the ICS570B. The two PLLs
+are free (section 12.4 names one possible use).
+
+### 2.2 Pin table
+
+`syn/adapter/base64_revc.lpf` holds these constraints. Port names are the
+adapter's. "Sw" says which switch enable connects the signal: "on" means
+a switch that is always enabled.
+
+| Port | Direction | Balls (in the order of the port column) | Sw | Signal |
+|---|---|---|---|---|
+| `clk_12x` | in | L1 |  | 85.13 MHz from the ICS570B |
+| `clk_7m` | in | C7 |  | 7M through the Schmitt buffer |
+| `cpu_d[15:8]` | both | C6, D6, C5, D5, C4, D4, C3, E4 | `cbt_oe_d8_15_n` | D15 - D8 |
+| `cpu_d[7:0]` | both | F4, F3, G4, G3, H3, J4, J3, K4 | `cbt_oe_d0_7_n` | D7 - D0 |
+| `cpu_a[23:18]` | out | D11, C11, D12, C12, D13, C13 | `cbt_oe_ctl_hi_n` | A23 - A18 |
+| `cpu_a[17:8]` | out | P11, N12, B3, A3, B4, A4, P13, N13, J14, J13 | `cbt_oe_a8_17_n` | A17 - A8 |
+| `cpu_a[7:1]` | out | A8, B8, A7, B7, A6, B6, A5 | `cbt_oe_a1_7_n` | A7 - A1 |
+| `cpu_as_n`, `cpu_uds_n`, `cpu_lds_n`, `cpu_rw` | out | C10, D10, C9, D9 | `cbt_oe_ctl_hi_n` | AS, UDS, LDS, R/W |
+| `cpu_fc[2:0]` | out | P14, M12, M13 | on | FC2 - FC0 |
+| `cpu_dtack_n`, `cpu_vpa_n`, `cpu_berr_n` | in | F13, G14, K13 | on | DTACK, VPA, BERR |
+| `cpu_e`, `cpu_vma_n` | out | G13, F14 | on | E, VMA |
+| `cpu_br_n`, `cpu_bgack_n` | in | E14, E12 | on | BR, BGACK |
+| `cpu_bg_n` | out | E13 | on | BG |
+| `cpu_ipl_n[2:0]` | in | K14, L13, L14 | on | IPL2 - IPL0 |
+| `cpu_reset_n`, `cpu_halt_n` | both, open drain | H14, H13 | on | RESET, HALT |
+| `cfgin_n`, `cfgout_n` | in, out | B1, B2 | on | autoconfig chain |
+| `cbt_oe_d8_15_n`, `cbt_oe_d0_7_n` | out | E3, K3 |  | switch enables, low = on |
+| `cbt_oe_ctl_hi_n`, `cbt_oe_a8_17_n`, `cbt_oe_a1_7_n` | out | C8, P12, B5 |  | switch enables, low = on |
+| `sdram_clk`, `sdram_cke`, `sdram_cs_n` | out | R15, L16, A14 |  | SDRAM |
+| `sdram_ras_n`, `sdram_cas_n`, `sdram_we_n` | out | B16, G16, A15 |  | SDRAM |
+| `sdram_ba[1:0]`, `sdram_dqm[1:0]` | out | B14, G15; T15, C16 |  | SDRAM |
+| `sdram_a[12:0]` | out | T14, R14, A13, K15, T13, R13, K16, R12, J15, J16, B12, B13, H15 |  | SDRAM |
+| `sdram_dq[15:0]` | both | L15, M15, M16, N14, N16, P15, P16, R16, B15, D16, C15, E16, D14, F15, E15, F16 |  | SDRAM |
+| `led_r`, `led_g`, `led_b` | out | B11, A11, A12 |  | LED, high = on |
+| `sd_clk`, `sd_cmd`, `sd_d[3:0]` | (later) | J12, H12, G12, F12, L12, K12 |  | SD socket |
+| `uart_tx`, `uart_rx` | (free) | B9, A9 |  | serial through the USB programmer |
+
+All bus pins are LVTTL33 with slow slew; inputs and bidirectional pins
+have the FPGA's pull-up on (the motherboard pulls the 5 V side up
+anyway). SDRAM pins are LVCMOS33, fast slew, 4 mA.
+
+### 2.3 How the table was checked, and one difference
+
+The balls come from the reference gateware's `fpga/base64_icesugarpro.lpf`.
+Each of the 66 bus and control pins was then followed through the Rev C
+KiCad board file (`~/Devel/base64/repo/KiCad/Base64.kicad_pcb`): from
+the 68000 socket pad to a switch pin, through the switch (channel n is
+pin n+1 on one side and pin 23-n on the other; the enable is pin 23), to
+the SODIMM pad, and from the SODIMM pad to the FPGA ball with the
+module's schematic and Lattice's pin list.
+
+65 agree. **One does not: the enable of the switch for A8 to A17.** The
+board file puts it on SODIMM pin 44, which the module connects to ball
+**P12** (pad name PR47D). The reference constraint file says M11 (PR47A),
+a ball the module does not bring out. This repository's file uses P12.
+If M11 is what the reference build really uses, that enable pin floats
+in it; the switch would then be held by whatever the pin floats to. Open
+point O-4 asks the owner which is right on the real board, because a
+wrong enable there means A8 to A17 never reach the Amiga.
+
+Two pad names differ between the KiCad symbol and Lattice's pin list
+(C12 and C13); the ball is what counts and it agrees.
+
+### 2.4 Electrical rules
+
+- The FPGA pins are not 5 V tolerant. The switches' diode limits the
+  level on the FPGA side to about 3.3 V; a high level driven by the FPGA
+  reaches the bus as about 3.3 V less the switch's drop and is pulled the
+  rest of the way by the motherboard's pull-ups or holds as a TTL high.
+- Open-drain lines of the 68000 bus (RESET, HALT, and the lines other
+  devices may also drive: DTACK, BERR, BR, BGACK, IPL) are never driven
+  high by the adapter. It drives low or leaves the pin floating.
+- While the FPGA is being configured its pins float with a weak
+  pull-down, and the two always-on switches connect them to the bus. The
+  motherboard's pull-ups win; nothing is driven.
+- Banks 2, 3, 6 and 7 of the ECP5 are not hot-socketable: the module is
+  fitted and removed with the Amiga off.
+
+## 3. Clocks and synchronisation
+
+- One clock domain: the 85.13 MHz from ball L1. No PLL in the first
+  plan. Everything in the adapter and the core runs from it.
+- The ICS570B locks the 85.13 MHz to 7M, so every 7M clock is exactly 12
+  system clocks and the phase between them is fixed. It is not known in
+  advance (it holds the Schmitt buffer's delay, the multiplier's skew
+  and the FPGA's clock delay), so the adapter finds it: it samples the
+  7M pin with the system clock, finds the rising edge, and runs a
+  counter 0 to 11 (the **grid**) locked to it.
+- Grid step 0 is defined as the system clock edge at which an output
+  register must change for the pin to change just after 7M's rising edge
+  at the socket. A constant (`PHASE_OFS`) sets it from the sampled edge.
+  The reference gateware measured 2 for its own definition of step 0, on
+  hardware; the adapter starts from the equivalent value and the owner's
+  board confirms it (session A7).
+- The 7M sample is taken on the falling edge of the system clock and
+  then passes two flip-flops. 7M's edges are locked close to a rising
+  system clock edge, and sampling there would sit on the edge. (The
+  reference gateware does the same and reports it stable.)
+- The grid resets itself only after the sampled edge has been found at
+  a different step several times in a row (a slip). A slip is counted
+  and shown on the red LED. If 7M stops, the adapter holds the core.
+- Everything from the bus is asynchronous to the grid in principle
+  (DTACK, VPA, BERR, BR, BGACK, IPL, RESET, HALT) and passes two
+  flip-flops. Read data is taken by the input flip-flops of the pins at a
+  chosen grid step.
+- All bus outputs come from the output flip-flops of the pins. The
+  ECP5's clock-to-pin delay without a PLL is about 7 ns; with the switch,
+  a pin changes about 7 to 9 ns after its grid step.
+
+## 4. The 68000 bus as the Amiga needs it
+
+The adapter drives the bus the way a 68000 at 7.09 MHz does, because the
+Amiga's address decoder and DTACK generator, the custom chips and the
+CIAs are built around that timing. The 68000's cycle has eight states,
+S0 to S7, each half a 7M clock (70.5 ns, 6 grid steps). S0 starts at 7M's
+rising edge.
+
+### 4.1 A read cycle
+
+| State | Grid step where it starts | What the adapter does | 68000 limit it must meet (8 MHz part) | Nominal result |
+|---|---|---|---|---|
+| S0 | 0 | Function code for the new cycle; R/W high. The address of the previous cycle is still held | function code valid within 62 ns of the edge | about 8 ns |
+| S1 | 6 | New address on A1 to A23 | address valid within 62 ns of the edge | about 8 ns |
+| S2 | 0 | AS low; UDS and LDS low as the access needs | strobes within 3 to 60 ns of the edge; address valid 30 ns before AS | about 8 ns; address 70 ns before AS |
+| S3 | 6 | nothing | | |
+| S4 | 0 | nothing. At the falling edge that ends S4, the 68000 looks at DTACK, BERR and VPA | DTACK 10 ns before that edge, else a wait | section 4.4 |
+| S5 | 6 | nothing | | |
+| S6 | 0 | nothing. At the falling edge that ends S6 the data is taken | data 10 ns before the edge; hold 0 ns after the strobes go high | pin flip-flops take D15 to D0 at the grid step that starts S7 |
+| S7 | 6 | AS, UDS, LDS high. The address stays | strobes high within 62 ns | about 8 ns |
+
+A cycle without waits is 4 clocks of 7M (48 system clocks, 564 ns). AS is
+low for 352 ns (the 68000's minimum is 270) and high for at least 211 ns
+between cycles (minimum 150).
+
+For a byte the adapter asserts one strobe: UDS for an even address (data
+on D15 to D8), LDS for an odd one (D7 to D0).
+
+### 4.2 A write cycle
+
+| State | Grid step | What the adapter does | 68000 limit | Nominal result |
+|---|---|---|---|---|
+| S0 | 0 | Function code; R/W still high | | |
+| S1 | 6 | Address | as for a read | |
+| S2 | 0 | AS low, R/W low | R/W low at least 20 ns after the address is valid | 70 ns |
+| S3 | 6 | Data driven on D15 to D0 (the data switches are on and the FPGA's data pins drive) | data valid within 62 ns of the edge | about 8 ns |
+| S4 | 0 | UDS and LDS low | data valid 40 ns before the strobes | about 70 ns |
+| S5, S6 | | nothing; DTACK is looked at as in a read | | |
+| S7 | 6 | AS, UDS, LDS high; data and address stay | | |
+| S0 of the next cycle | 0 | R/W high; data pins stop driving | data held 40 ns after the strobes | 70 ns |
+
+A byte write puts the byte on both halves of the data bus, as a 68000
+does.
+
+### 4.3 Wait states
+
+If none of DTACK, BERR and VPA is seen at the end of S4, the adapter
+waits one whole 7M clock and looks again, without limit. The Amiga uses
+this to hold the processor while the display hardware uses the chip bus:
+its DTACK simply comes later, and the cycle ends in step with the chip
+bus. The adapter needs no knowledge of the chip bus slots.
+
+There is no time-out in the first plan: a 68000 has none, and the A500
+answers every address. (A time-out that ends the cycle with a bus error
+is a possible addition if the owner wants one: open point O-9.)
+
+### 4.4 Where DTACK is looked at
+
+A 68000 accepts DTACK up to 10 ns before the falling edge that ends S4.
+The adapter sees it through two flip-flops, so the decision at that edge
+is made from the pin's state two system clocks earlier, 23.5 ns before
+the edge, plus the adapter's own output delay which makes its AS a few
+nanoseconds late against a real 68000's. Two constants place this:
+`DTACK_LAT` (how many system clocks before the nominal decision step the
+pin is sampled) and `PHASE_OFS`. The reference gateware, on hardware,
+settled on values equivalent to "the cycle's remaining states follow the
+sampled DTACK by a fixed number of steps", which is what this adapter
+does too. If the adapter is stricter than a 68000 by a few nanoseconds
+the cost is one extra 7M clock on a cycle that was on the limit, never a
+wrong result. If it were laxer, it could end a cycle a real 68000 would
+have stretched; so the starting values are on the strict side.
+
+The reference gateware's test bench models the Amiga with DTACK 294 ns
+after AS and read data valid 400 ns after AS, numbers its author marks
+as measured. The Amiga model of this project uses them as its first
+case (section 4.2 of `docs/ADAPTER_ARCH.md`).
+
+### 4.5 E, VPA and VMA
+
+The CIAs (`$BFxxxx`) are 6800-style peripherals. The 68000 gives them
+the E clock and the cycle goes like this:
+
+- **E** is 7M divided by 10: low for 6 clocks, high for 4. The adapter
+  generates it from the first 7M clock after configuration and never
+  stops or restarts it, also through resets, because the CIAs' timers
+  count it. Call the clocks of one E period 0 to 9, E high in 6 to 9.
+- The Amiga's decoder answers a CIA address with **VPA** instead of
+  DTACK. The adapter sees VPA where it looks for DTACK.
+- It then waits until E clock 1 (E is low, with 5 clocks to go before
+  it rises) and asserts **VMA**. If VPA came too late for that, it waits
+  for clock 1 of the next E period.
+- The cycle's data is transferred when E falls (the end of clock 9). The
+  adapter takes read data there, then ends the cycle like S7: AS and the
+  strobes go high.
+- **VMA stays low for half a 7M clock after E has fallen**, then goes
+  high. The reference gateware found on real boards that a CIA can lose
+  a write to its interrupt control register if VMA goes away with E;
+  this is one of its measured facts and is taken over as a requirement.
+
+A cycle to a CIA takes between 10 and 19 clocks of 7M depending on where
+in the E period it starts.
+
+### 4.6 How the core's accesses become cycles
+
+The Amiga bus is 16 bits wide. The core's ports are 32 bits wide and its
+data port takes any alignment (`docs/INTERFACE.md`). The bus master
+splits:
+
+| Core access | Address | 68000 cycles, in this order |
+|---|---|---|
+| instruction long | aligned | word at A, word at A+2 |
+| byte | any | one byte cycle |
+| word | even | one word cycle |
+| word | odd | byte at A, byte at A+1 |
+| long | even | word at A, word at A+2 |
+| long | odd | byte at A, word at A+1, byte at A+3 |
+| three bytes | even | word at A, byte at A+2 |
+| three bytes | odd | byte at A, word at A+1 |
+
+The cycles of one access follow each other without a gap. Bytes are
+placed in the core's right-justified data as the interface document
+says. If any cycle ends with BERR, the access ends with a bus error and
+the remaining cycles are not run.
+
+A real 68000 never issues a word at an odd address. The Amiga's hardware
+does not care: it sees correct byte cycles.
+
+### 4.7 Read-modify-write
+
+TAS and CAS hold `d_rmw` over a read and a write. On the Amiga bus the
+adapter runs them as an ordinary read cycle and an ordinary write cycle;
+AS goes high between them. The 68000's indivisible cycle is not
+reproduced (decision D-7): the Amiga's hardware does not support it, and
+its documentation tells programmers not to use TAS. In SDRAM the pair is
+indivisible by construction, since only the core reaches the SDRAM.
+
+### 4.8 Function codes
+
+FC2 to FC0 are driven from the core's function code for every cycle
+(for instruction fetches: 2 in user state, 6 in supervisor state). The
+Amiga's hardware decodes them only to recognise the interrupt
+acknowledge cycle (all three high).
+
+### 4.9 Bus error
+
+BERR is looked at where DTACK is. BERR low ends the cycle as S7 does and
+the access ends with `d_berr` or `i_berr`. BERR together with HALT (the
+68000's "run the cycle again") is not supported in the first plan: the
+adapter treats it as a bus error (decision D-8). Nothing in an A500
+drives BERR; an expansion device could.
+
+### 4.10 The data switches
+
+The two data switches are on only while the adapter runs a cycle on the
+Amiga bus (and while another master has the bus and the adapter must not
+load it: off). During the core's SDRAM and cache accesses they are off,
+so the FPGA's data pins and the Amiga's data bus do not see each other.
+The address and strobe switches are on whenever the adapter owns the
+bus.
+
+## 5. Bus arbitration
+
+Devices on the expansion connector take the bus with BR, BG and BGACK,
+as with a 68000. (The Amiga's own display and disk DMA does not: it
+holds DTACK back, section 4.3.)
+
+- BR low, seen through the synchroniser: the adapter finishes the cycle
+  it is in. Between the cycles of one split access (section 4.6) it may
+  give the bus away too; it must not give it away between the read and
+  the write of a read-modify-write.
+- It then drives BG low and at the same time stops driving the address,
+  data, AS, UDS, LDS, R/W, the function codes and VMA, and turns the
+  address, strobe and data switches off. E keeps running.
+- BG goes high again when BGACK has been seen low, or when BR goes high
+  without BGACK ever coming.
+- The adapter owns the bus again when BR and BGACK are both high and its
+  own BG has been high for one 7M clock. It starts its next cycle at the
+  next S0.
+- While the bus is away, the core keeps running from the caches and the
+  SDRAM. Only an access that needs the Amiga bus waits.
+- If BR is already low when the adapter leaves reset, it grants the bus
+  like at any other time. (The reference gateware has a "passive" mode
+  for a BR held low from power-up; that is for running beside another
+  processor and is not planned here.)
+
+Not in the first plan: answering the other master's cycles. A DMA device
+on the expansion connector (a hard disk controller that writes straight
+into memory) cannot reach the fast RAM in the SDRAM, because that RAM is
+not on the Amiga bus. Until the adapter serves such cycles (a later
+stage in the plan), such a controller must be told to use Chip RAM
+buffers, or a `MEMF_24BITDMA`-style mask in its driver. This is risk R-6.
+
+## 6. Interrupts
+
+- IPL2 to IPL0 are active low on the bus. The adapter synchronises them
+  and passes a level to the core only when two samples one 7M clock
+  apart agree (the three lines do not change at the same instant). The
+  core's `ipl` input is active high.
+- The core acknowledges with a data read with function code 7 at
+  `$FFFFFFF1` + 2 x level. The adapter runs it as the 68000's interrupt
+  acknowledge cycle: FC2 to FC0 high, the level on A3 to A1, all other
+  address lines high, R/W high, AS and LDS low. Chip RAM writes still in
+  the queue are finished first.
+- The A500 answers with VPA. The adapter then completes the cycle in
+  step with E, with VMA, as in section 4.5, and answers the core with
+  `d_ack` and `d_avec` (autovector).
+- If a device answers with DTACK instead, the vector number is the byte
+  on D7 to D0, passed to the core in `d_rdata`.
+- BERR ends it as a spurious interrupt: `d_berr`.
+- Writes to the interrupt registers of the custom chips and the CIAs are
+  never delayed (section 14), so that a handler's "clear the request"
+  write has reached the chip before the core can look at `ipl` again.
+
+## 7. Reset, HALT and power-up
+
+| Event | What the adapter does |
+|---|---|
+| FPGA configured (power-up, or a new bitstream) | Drives RESET and HALT low for about 400 ms (the 68000's manual asks for 100 ms; the reference gateware uses about 394 ms, and its number is kept). SDRAM initialisation runs in this time. Everything of the adapter is reset, MapROM off. Then it lets both lines go and waits until both are seen high before the core leaves reset |
+| RESET low from outside (Ctrl-Amiga-Amiga, the reset circuit) | The core is held in reset for as long as the line is low and at least 16 clocks of 7M. A cycle in progress is ended cleanly. The Chip RAM queue is emptied without writing. Autoconfig starts again. Kept: the SDRAM's contents (refresh never stops), MapROM state (section 11), the control register's mode bits, E |
+| The core's RESET instruction (`reset_out`, 124 system clocks) | The adapter stretches it and drives RESET (not HALT) low for 132 clocks of 7M (the 68000 gives 124; the reference gateware's 132 is kept). The core is **not** reset. The adapter's autoconfig starts again, as for every device on the bus. The adapter holds the core's bus accesses until the line is high again |
+| The core's `halted` (double bus fault) | Drives HALT low and lights the red LED, until a reset |
+| HALT low from outside, RESET high | The adapter starts no new cycle on the Amiga bus until HALT is high (the 68000 stops after the current cycle). The core runs on until it needs the bus |
+
+The adapter tells its own RESET (from the RESET instruction) from an
+outside one by knowing when it drives the line itself.
+
+The reference gateware's notes say that on the real board the first
+start after power-up failed and a second reset, issued automatically
+when the processor was seen halted, worked; the cause was not found.
+That work-around is not taken over. Session A7 has this as a named test:
+if this adapter shows the same, the cause is looked for first (the
+suspects are the reset release order and the SDRAM not being ready).
+
+## 8. Memory map
+
+What the adapter does with an address from the core. "Bus" means a cycle
+on the Amiga bus.
+
+| Address | What it is on an A500 | Adapter |
+|---|---|---|
+| `$00000000` - `$001FFFFF` | Chip RAM (and the ROM's image at the bottom after reset, while the overlay is on) | Bus. Writes go through the queue of section 14 |
+| `$00200000` - `$009FFFFF` | Zorro II memory space | The part the fast RAM board was configured to: SDRAM. The rest: bus |
+| `$00A00000` - `$00BFFFFF` | CIAs (`$BFD000`, `$BFE001` and their mirrors) | Bus (VPA cycles) |
+| `$00C00000` - `$00DFFFFF` | Trapdoor RAM, real-time clock, custom chips at `$DFF000` | Bus |
+| `$00E00000` - `$00E7FFFF` | Second ROM area on some machines | Bus, or the MapROM image if switched on (section 11) |
+| `$00E80000` - `$00E8FFFF` | Autoconfig | The adapter's own board while one is waiting to be configured; bus after that |
+| `$00E90000` - `$00EFFFFF` | Zorro II I/O space | The adapter's control board (64 KB, where it was configured to): internal. The rest: bus |
+| `$00F00000` - `$00F7FFFF` | Cartridge and diagnostic ROM space | Bus |
+| `$00F80000` - `$00FFFFFF` | Kickstart | Bus, or the MapROM image if switched on |
+| `$01000000` - `$07FFFFFF` | nothing | No cycle. Reads give zero, writes are dropped, the access ends at once (decision D-3) |
+| `$08000000` - `$08FFFFFF` | nothing | SDRAM, 16 MB, from power-up on |
+| `$09000000` - `$FFFFFFFF` | nothing | As `$01000000`: no cycle, reads give zero |
+| function code 7 | interrupt acknowledge only | Section 6 |
+
+The address bus of the socket has A23 to A1 only. The adapter never
+lets an address above `$00FFFFFF` out as a cycle, because the Amiga would
+decode its low 24 bits as something else.
+
+## 9. Autoconfig
+
+The adapter presents two Zorro II boards at `$E80000`, one after the
+other, in the way the Amiga Hardware Reference Manual describes: each
+register is a byte read as two nibbles on D15 to D12 at two successive
+even addresses, all registers but the first inverted; a write to the
+base-address register (`$48`, with `$4A` holding the low nibble for a
+board that takes it) configures the board; a write to `$4C` shuts it up.
+
+| | Board 1: fast RAM | Board 2: control and boot ROM |
+|---|---|---|
+| Type byte | Zorro II, add to the free memory list, no boot vector, size 8 MB (`$E0`) | Zorro II, boot vector valid, size 64 KB (`$D1`) |
+| Product | 13 | 14 |
+| Manufacturer | 5194 (`$144A`) | 5194 |
+| Boot vector | none | points into the board's ROM |
+| Space | the 8 MB memory space | the I/O space (`$E90000` on) |
+| If shut up | offers itself again as 4 MB, then 2 MB, then 1 MB, then gives up | stays away until the next reset |
+
+Manufacturer number 5194 with products 13 and 14 are the numbers
+assigned to the Base64 for exactly these two functions (they are in the
+reference gateware); the owner's existing tools look for them.
+
+- The chain: board 1 is offered first, then board 2. When both are
+  configured or shut up, accesses to `$E80000` go to the Amiga bus and
+  the adapter drives `cfgout_n` low, so that devices on the expansion
+  connector configure after it. `cfgin_n` is read: the adapter's boards
+  appear only while it is low (it is tied so on the board; O-6).
+- Autoconfig cycles for the adapter's own boards are answered inside the
+  FPGA and do not appear on the Amiga bus.
+- A reset from outside and the RESET instruction both put the two boards
+  back to "not configured".
+- Kickstart 1.3 configures an 8 MB board and calls a boot vector; so do
+  the later ones.
+
+### 9.1 Board 2: the control board
+
+64 KB. Its registers are laid out as the reference gateware lays them
+out, so that the owner's existing `maprom` and `speed` utilities can be
+made to work (open point O-8 asks how far that compatibility must go):
+
+| Offset | Access | What |
+|---|---|---|
+| `$0000` - `$1FFF` | read | Boot ROM, 8 KB, in one block RAM. A program of this project's own (section 9.2) |
+| `$F000` | read word | An identification word (`$544D`) and a version |
+| `$F008` | read and write byte | MapROM control. A write takes effect only with `$5A` in the upper byte of the written word. Bit 0: load (writes to the ROM addresses go to the image). Bit 1: active (reads of the ROM addresses come from the image) |
+| `$F00A` | read and write byte | Mode, new in this adapter, keyed the same way. Bit 0: caches follow CACR strictly (section 13.5). Other bits reserved |
+
+Writes are decoded only inside the board's configured 64 KB.
+
+### 9.2 The boot ROM
+
+A short program, written for this project in `fw/` (session A5), called
+by Kickstart through the boot vector when it configures board 2. It adds
+the 16 MB at `$08000000` to the system's free memory with exec's
+`AddMemList`, with a priority above the Zorro II RAM so that programs
+get it first. Nothing else in the first plan.
+
+The reference gateware carries a 454-byte image for the same purpose
+without its source. It is not used: this project writes its own.
+
+## 10. Fast RAM
+
+| Region | Size | Where in the SDRAM (byte address) | How the system finds it |
+|---|---|---|---|
+| Zorro II | 8 MB (or 4, 2, 1) | `$0000000` - `$07FFFFF` | Autoconfig, board 1 |
+| MapROM image of `$F80000` | 512 KB | `$0800000` - `$087FFFF` | Section 11 |
+| MapROM image of `$E00000` | 512 KB | `$0880000` - `$08FFFFF` | Section 11 |
+| unused | 7 MB | `$0900000` - `$0FFFFFF` | (open point O-7: it could be offered too) |
+| 32-bit | 16 MB | `$1000000` - `$1FFFFFF` | At `$08000000`, added by the boot ROM |
+
+The layout is the reference gateware's, so that an image loaded by an
+existing tool sits where this adapter expects it.
+
+All of it is served through the caches (section 13). Only the core
+reads and writes it.
+
+## 11. MapROM
+
+- With **load** on, a write to `$F80000` - `$FFFFFF` (and to `$E00000` -
+  `$E7FFFF`) goes to the image in the SDRAM and not to the Amiga bus.
+  A utility reads a Kickstart file and writes it there. A 256 KB
+  Kickstart is written twice, so that it appears at `$FC0000` too.
+- With **active** on, reads of those addresses come from the image.
+  Writes are dropped (unless load is on).
+- **Active survives a reset**, both the RESET instruction and a reset
+  from outside: this is the point of it. The utility sets active and
+  resets the machine; the new Kickstart starts from the image. **Load**
+  is cleared by any reset.
+- Power-up (and a new bitstream) clears both.
+- The overlay: after a reset the Amiga shows its ROM at address 0 until
+  the ROM switches that off, and the core reads its reset vectors from
+  address 0. With active on, the adapter gives the first two long words
+  after a reset (`$00000000` and `$00000004`) from the image, so that the
+  reset vectors are the new ROM's. All later accesses below `$200000`
+  go to the bus as always. (Kickstart's own start-up code runs at its
+  ROM address and turns the overlay off.) Decision D-5.
+- Whether the `$E00000` image is wanted is the utility's choice: a
+  second control bit is not planned; active covers both ranges only if
+  the utility loaded both. First plan: active covers `$F80000` only and
+  `$E00000` is a later addition (decision D-6).
+
+## 12. SDRAM
+
+### 12.1 The device (from its datasheet, speed grade -6)
+
+| Parameter | Value | In system clocks (11.75 ns) |
+|---|---|---|
+| Clock period at CAS latency 2 | 10 ns minimum | 85.13 MHz is allowed with latency 2 |
+| Access time from clock; output hold | 5.4 ns (latency 3 figure; latency 2 is a little longer); 2.5 ns | section 12.4 |
+| Input set-up; hold | 1.5 ns; 0.8 ns | |
+| Row to column delay | 18 ns | 2 |
+| Precharge time | 18 ns | 2 |
+| Row active time, minimum | 42 ns | 4 |
+| Row cycle, refresh cycle | 60 ns | 6 |
+| Activate to activate, other bank | 12 ns | 2 |
+| Last data in to precharge | 12 ns | 2 (0.25 ns to spare: use 2, never 1) |
+| Mode register set to next command | 2 clocks | 2 |
+| Refresh | 8,192 rows in 64 ms | one every 664 clocks at most |
+| After power-up | 100 µs of clock, then precharge all, at least 2 refreshes, mode register | the datasheet says 200 µs in one place: 200 µs is used |
+
+### 12.2 How it is used
+
+- CAS latency 2. Burst length 8 for reads, sequential, wrapping; single
+  location for writes (mode register `$223`).
+- A 16-bit word at byte address B of the SDRAM (section 10) is at row
+  B[24:12], bank B[11:10], column B[9:1].
+- One row may stay open in each bank. An access to an open row needs no
+  activate; another row in that bank needs precharge (2 clocks) and
+  activate (2 clocks) first.
+- A cache line is 16 bytes: 8 words, one burst, which never crosses a
+  row. The burst starts at the word the core is waiting for and wraps
+  inside the line.
+- A long word write is two write commands in successive clocks. Byte
+  writes use the two data mask lines.
+- Refresh: one auto-refresh every 640 system clocks. It closes all rows
+  (precharge all, 2 clocks; refresh, 6 clocks), so it costs about 8
+  clocks plus the re-opening of rows afterwards, about 1.5% of the time.
+  It waits for a burst in progress. It never stops, also while the Amiga
+  is in reset.
+
+### 12.3 Latency targets (system clocks, from the core's request to the acknowledge)
+
+| Access | Target | Used in the estimate |
+|---|---|---|
+| Instruction read, hit in a recently used line or the next line | 2 | 2 |
+| Instruction read, other hit | 5 | 5 |
+| Data read, hit in a recently used line | 3 | 3 |
+| Data read, other hit | 6 | 6 |
+| Read miss, instruction | first long word after about 11 (row open) to 15 (another row open in that bank); the other three long words of the line follow 2 clocks apart and can be used as they arrive | 13, then 2 per long word |
+| Read miss, data | as above plus the wait for writes to the same memory still in the buffer | 15 |
+| Data read over two long words | 3 more | 3 more |
+| Write | 2 (into the write buffer); the SDRAM write itself takes about 6 clocks per long word behind the core's back | 2; 6 |
+
+### 12.4 Pin timing
+
+The SDRAM's clock is the system clock inverted (an output DDR cell
+sending 0 then 1), so its rising edge is in the middle of the FPGA's
+clock period. Commands, addresses and write data leave the pins' output
+flip-flops at the FPGA's edge and are steady around the SDRAM's edge:
+about 5.9 ns less the FPGA's output delay before it, more than that
+after it.
+
+Read data appears up to about 6 ns after the SDRAM's edge, which is the
+FPGA's next rising edge, and holds for 2.5 ns after the following SDRAM
+edge. So data is valid at the pins from about 0 ns to about 8.4 ns after
+an FPGA rising edge: the rising edge itself is on the limit by the
+datasheet's worst case, and the **falling** edge (5.9 ns in) has margin
+on both sides. The input flip-flops of the data pins therefore capture
+on a selectable edge: falling by default, with one more rising-edge
+register behind them. The reference gateware captures on the rising
+edge in fabric registers and works on real boards, so typical parts are
+faster than the worst case; the adapter does not rely on that. Which
+edge is right, and whether the read data arrives in the clock the state
+machine expects, is settled by a memory test on the owner's board
+(session A7). If neither edge has margin, one of the free PLLs can make
+a shifted SDRAM clock from the 85.13 MHz.
+
+## 13. Caches and cache control
+
+### 13.1 What is cached
+
+Only memory in the SDRAM: the Zorro II fast RAM, the 32-bit fast RAM and
+the MapROM image. An SDRAM read takes 5 to 9 clocks without a cache and
+2 to 6 with one, 2 or 3 in the common case.
+
+Nothing on the Amiga bus is cached in the first plan: not Chip RAM (the
+custom chips and the disk DMA change it behind the core's back), not the
+real ROM (a cache for it would help only until MapROM is on, and needs
+the overlay and cartridges handled; open point O-2).
+
+### 13.2 Instruction cache
+
+- Direct mapped, 16 KB: 1,024 lines of 16 bytes (4 long words). Data in
+  8 block RAMs, tags (valid bit and the upper address bits of the
+  SDRAM address) in 1.
+- A miss reads the whole line in one burst. The long word the core
+  waits for arrives first and is given to the core directly.
+- Hits in one of the four most recently used lines, and in the line
+  that follows the last one fetched from, are answered in 2 clocks. Any
+  other hit takes 5. (`docs/ADAPTER_ARCH.md` section 5 says why.)
+
+### 13.3 Data cache
+
+- Direct mapped, 16 KB: 1,024 lines of 16 bytes. Data in 8 block RAMs,
+  written by byte. An access inside one long word is one read; an
+  access that crosses a long word boundary is done as two (3 clocks
+  more).
+- A hit in one of the four most recently used lines takes 3 clocks, any
+  other hit 6. (One clock more than the instruction cache: the read data
+  passes a register before the core. `docs/ADAPTER_ARCH.md` section 6.)
+- Read miss: fills the line, as the instruction cache does.
+- Write: if the line is in the cache, the cache is updated in the same
+  clock; in every case the write goes into a write buffer of 8 long
+  words and is acknowledged in 2 clocks. A write miss does not load the
+  line.
+- The 68020 has no data cache. This one is invisible to software: see
+  13.4.
+
+### 13.4 Coherence
+
+- The SDRAM is written only by the core, through the adapter. So the
+  data cache can never be stale: every write updates it.
+- A data write also marks the matching instruction cache line invalid
+  if that line is in the instruction cache. Self-modifying code and
+  loaders therefore work even without the cache flushes a 68020 needs.
+  This costs a second copy of the instruction tags (1 block RAM).
+- A line fill waits until the write buffer holds nothing for that line
+  (first plan: until it is empty).
+- When a later stage lets another bus master write the fast RAM, its
+  writes must go the same way.
+
+### 13.5 Cache control from the core
+
+The core's cache port shows the 68020's CACR and CAAR
+(`docs/INTERFACE.md`). The 68020 defines an instruction cache only.
+
+| Core output | Adapter's action |
+|---|---|
+| `cache_clr` (clear the cache) | All instruction cache lines invalid, always |
+| `cache_clre` with `cache_caar` (clear one entry) | The instruction cache line for that address invalid, always |
+| `cache_en` (enable) | In strict mode: with enable off, instruction fetches go to the SDRAM each time and no line is filled. In default mode: ignored, the cache is always on |
+| `cache_frz` (freeze) | In strict mode: hits are served, misses do not replace lines. In default mode: ignored |
+
+**Default mode** is what the adapter starts in: both caches on from
+power-up, whatever CACR says. The reasons: Kickstart 1.3 does not know
+CACR and would run with no cache at all; and section 13.4 makes the
+caches safe without the program's cooperation. **Strict mode** (a bit
+in the control board, section 9.1) makes the instruction cache behave as
+the 68020's CACR says, for a program that measures or depends on it.
+The data cache is not affected by either. Decision D-4, open point O-1.
+
+## 14. Chip RAM writes
+
+- A write to `$000000` - `$1FFFFF` that needs the Amiga bus is put in a
+  queue of 8 entries (address, data, size) and acknowledged to the core
+  in 2 clocks. The bus master runs the queued writes in order.
+- If the queue is full the core waits for one entry.
+- **Every other access to the Amiga bus waits until the queue is
+  empty**: all reads, writes to the custom chips, the CIAs and anything
+  else, and the interrupt acknowledge. So the order of everything the
+  Amiga's hardware sees is the program's order.
+- Writes outside Chip RAM are never queued. A write to a custom chip or
+  CIA register has side effects (clearing an interrupt, starting DMA)
+  that the program expects to have happened when the instruction ends.
+- A queued write cannot report a bus error. Nothing in the A500 gives
+  one for Chip RAM.
+- While the overlay is on, writes to the bottom of this range go where
+  the Amiga sends them, as they would without the queue.
+- A reset from outside empties the queue. The RESET instruction waits
+  for it to drain first.
+
+SDRAM and cache accesses do not wait for the queue: the core can work in
+fast RAM while Chip RAM writes drain. This is what "Chip RAM writes
+should not hold the CPU up" means here: a burst of up to 8 long word
+writes costs the core 2 clocks each instead of about 100.
+
+## 15. LEDs, serial port, SD socket
+
+- Green: blinks with E divided down (the adapter is alive and 7M is
+  there). Red: the core is halted, or the grid slipped. Blue: the core
+  is out of reset.
+- The module's serial pins (through its USB programmer) are free. A
+  debug output may be added during bring-up.
+- The SD socket's six pins are in the constraint file and not driven in
+  the first plan. The SD card is a later stage (section 17 and open
+  point O-3).
+
+## 16. Decisions
+
+| # | Point | Decision | Why |
+|---|---|---|---|
+| D-1 | Clocking | One clock, 85.13 MHz from the board's multiplier; the 7M grid by counting; no PLL | Simple timing analysis; the multiplier already gives a locked clock |
+| D-2 | Who splits misaligned and wide accesses | The adapter (the bus master for the Amiga bus, the data cache for the SDRAM) | The core's interface says so |
+| D-3 | Addresses outside the 24-bit space and the 16 MB at `$08000000` | No cycle; reads give zero; no bus error | The socket has no A24 to A31. A bus error would crash programs that probe; aliasing into the 24-bit space would be worse |
+| D-4 | Cache policy | Caches cover the SDRAM only, are always coherent, on by default; CACR is obeyed for clearing always, and for enable and freeze in strict mode | Section 13.5 |
+| D-5 | Reset vectors with MapROM active | The first two long word reads after reset come from the image | The overlay at address 0 shows the real ROM |
+| D-6 | The `$E00000` image | Space reserved; not built in the first plan | The four Kickstarts named fit in 512 KB |
+| D-7 | TAS and CAS on the Amiga bus | Two ordinary cycles | The Amiga does not support the indivisible cycle |
+| D-8 | BERR with HALT (retry) | Treated as a bus error | Nothing in an A500 uses it |
+| D-9 | Interrupt acknowledge | A real cycle on the Amiga bus | Vectored devices on the expansion connector need it; the requirement names it |
+| D-10 | Which writes are queued | Chip RAM only (`$000000` - `$1FFFFF`) | Registers have side effects; the trapdoor RAM range is shared with register mirrors |
+| D-11 | Control board registers | Laid out as the reference gateware's, plus a mode register | The owner's existing utilities |
+| D-12 | Reused code | None from the reference gateware as source text; its pin constraints, measured parameters, numbers and register layout are used as facts | Section 17 |
+| D-13 | The reference's automatic second reset at power-up | Not taken over; tested for in A7 | The cause should be known first |
+
+## 17. What is reused from jbilander's design, and what is new
+
+| Part of the adapter | Reused from the reference gateware | New |
+|---|---|---|
+| Pin constraints | The balls of `fpga/base64_icesugarpro.lpf`, checked against the KiCad board file, one corrected | Port names, grouping, I/O attributes reviewed |
+| Top level, clocks | The idea of one 12x clock with a counted 7M grid sampled on the falling edge; the phase constant as a starting value (`rtl/base64_fx68k/base64_top.sv`) | All RTL |
+| Amiga bus master | Measured parameters: where DTACK is looked at, VMA held past E's fall, the 132-clock RESET, the 394 ms power-up hold, the two-sample IPL filter (same file) | All RTL: the state machine, the splitting of the core's accesses, interrupt acknowledge, arbitration. The reference's bus logic is glue for its own CPU and is not followed |
+| SDRAM controller | The address arrangement (row, bank, column), the inverted clock, CAS latency 2 as known to work on this board (`rtl/base64_fx68k/sdram_ctrl.v`) | All RTL: bursts, write buffer, refresh scheme |
+| Autoconfig | Manufacturer and product numbers, type bytes, the smaller-size fallback (`fastmem_zii.v`, `turbomem_zii.v`) | All RTL, from the Hardware Reference Manual's register description |
+| Fast RAM and MapROM | The SDRAM layout, the control register's place and key (`fastmem_zii.v`, `turbomem_zii.v`) | All RTL; the reset vector rule; the mode register |
+| Boot ROM | Nothing (`turbomem.mem` has no source) | Own program |
+| Caches, Chip RAM queue | Nothing | All |
+| Test bench | The Amiga model's two timing numbers (`sim/tb_base64.sv`). The bench itself needs the reference's CPU and is not used | Own model (`docs/ADAPTER_ARCH.md` section 8) |
+| SD card (later) | To be decided: the reference's SD subsystem is other people's GPL code and a driver ROM without a licence (open point O-3) | |
+
+Why no source text is reused, although the owner allows it: the
+reference's modules for this board are either glue around its own CPU,
+or carry other projects' lineage (its autoconfig and SD parts are
+adapted from another accelerator's gateware, its fast RAM module credits
+a third project, one SDRAM file and the SD files are GPL), or have no
+licence statement at all. Writing these parts new, from the manuals and
+from the facts above, keeps this repository's licence in its owner's
+hands. The cost is small: the reused facts are where the hardware
+experience is.
+
+## 18. Open points for the owner
+
+| # | Question |
+|---|---|
+| O-1 | Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
+| O-2 | Should instruction fetches from the real ROM (and perhaps Chip RAM) be cached later? It speeds up a machine without MapROM, at the price of rules for the overlay, cartridges and self-modifying code in Chip RAM |
+| O-3 | SD card stage: the reference's SD files (`sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`) are GPL-2.0-only and its driver ROM `sfsd.mem` has no licence. Reuse them (the bitstream is then GPL), or write the SD interface and driver new? None is needed before that stage |
+| O-4 | The A8 to A17 switch enable: ball P12 by the Rev C board file, M11 in the reference constraints. Which does the real board use? |
+| O-5 | The SDRAM's marking on the module (IS42S16160J or B, and the speed grade) |
+| O-6 | Is `cfgin_n` tied low on the board, or does something drive it? |
+| O-7 | 7 MB of the SDRAM are unused. Offer them (for example the 32-bit region as 23 MB)? |
+| O-8 | How compatible must the control board be with the existing `maprom` and `speed` utilities: same registers (planned), or are new utilities acceptable? |
+| O-9 | A bus time-out that ends a dead cycle with a bus error: wanted? |
+| O-10 | The reference copy has no licence file. The owner's note says its author opened it for all; a line saying under which terms would complete `docs/THIRD_PARTY.md` |
+| O-11 | `~/Devel/m68k-ref/base64_gateware-adapter/sim/` still holds two files of a 68k core (`TG68KdotC_Kernel.v`, `tg68.v`) and `rtl/` three CPU glue files. They were not opened. They should be removed from the copy |

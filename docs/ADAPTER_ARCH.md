@@ -1,0 +1,453 @@
+# The adapter: architecture
+
+Session A1, 15 December 2026. `docs/ADAPTER_SPEC.md` says what the
+adapter must do; this document says how it is organised, and gives the
+early measurements that show the organisation fits the FPGA, closes
+timing, and keeps the core's speed.
+
+The measurements come from a **skeleton** (`syn/adapter/b64_skel.v`): a
+first, unsimulated version of every block with roughly the right amount
+of logic and the right paths between registers. It exists to be
+synthesised. The real RTL is written in sessions A2 to A6 and may not
+copy the skeleton's bugs.
+
+## 1. Blocks
+
+```
+                 +--------------------------------------------------+
+   85.13 MHz --->|  one clock domain                                |
+                 |                                                  |
+                 |  +--------+  I port   +---------+               |
+                 |  |        |---------->| I cache |--+            |
+                 |  | cr68020|           +---------+  | fill       |
+                 |  |  core  |  D port   +---------+  v            |
+                 |  |        |---------->| D cache |->+--------+   |      SDRAM
+                 |  +--------+     |     +---------+  | SDRAM  |<--+----> 32 MB
+                 |   ^ ipl  |      |     +---------+  | ctrl   |   |
+                 |   | reset|      +---->| write   |->+--------+   |
+                 |   |      |      |     | buffer  |               |
+                 |   |      |      |     +---------+               |
+                 |   |      |      |     +---------+   +--------+  |
+                 |   |      |      +---->| Chip RAM|-->| Amiga  |<-+----> 68000 socket
+                 |   |      |      |     | queue   |   | bus    |  |      (bus switches)
+                 |   |      |      +------------------>| master |  |
+                 |   |      |      |  (I port too)     +--------+  |
+                 |   |      |      |     +---------+       |       |
+                 |   |      |      +---->| autoconf|   grid, E,    |
+                 |   |      |            | control |   reset, IPL, |
+                 |   +------+------------| boot ROM|   arbitration |
+                 |                       +---------+               |
+                 +--------------------------------------------------+
+```
+
+| Block | File (planned) | What it does | Session |
+|---|---|---|---|
+| Top level | `rtl/adapter/b64_top.v` | Pins, the SDRAM clock output cell, wiring | A2 on |
+| Decoder | `rtl/adapter/b64_decode.v` | Says for an address which of SDRAM, Amiga bus, own boards or nothing answers (the map of the specification, section 8) | A2 |
+| Amiga bus master | `rtl/adapter/b64_bus.v` | The grid, E, the 68000 cycle state machine, the splitting of accesses, interrupt acknowledge, arbitration, reset and HALT, the IPL filter | A2, A3 |
+| Chip RAM queue | in `b64_bus.v` | 8 writes waiting for the bus | A3 |
+| SDRAM controller | `rtl/adapter/b64_sdram.v` | Initialisation, open rows, burst reads, writes, refresh | A4 |
+| Write buffer | in `b64_sdram.v` | 8 long word writes waiting for the SDRAM | A4 |
+| Instruction cache | `rtl/adapter/b64_icache.v` | Section 5 | A5 |
+| Data cache | `rtl/adapter/b64_dcache.v` | Section 6 | A5 |
+| Own boards | `rtl/adapter/b64_zorro.v` | Autoconfig of the two boards, the control registers, MapROM state, the boot ROM | A4 (RAM board), A6 |
+| Boot ROM | `fw/bootrom.s` | The program of section 9.2 of the specification | A6 |
+
+## 2. Clocking
+
+One clock: the board's 85.13 MHz. The 7M clock is never used as a clock;
+it is a data input that the grid counter follows (specification,
+section 3). Everything on the Amiga side happens at chosen steps of the
+grid, in the pins' own flip-flops. This is why timing can close "by
+structure": there is one clock, no clock crossing, and the slow 68000 bus
+gives every path on that side many system clocks.
+
+The paths that must make 11.75 ns are therefore all between the core's
+two ports and the caches, and inside the SDRAM controller.
+
+## 3. Serving the core's two ports
+
+The core's rules (`docs/INTERFACE.md`): a request stays up until it is
+acknowledged; the fastest answer is in the clock after the request (a
+"2-clock" access); the acknowledge must come from a register, or from a
+register through at most one LUT.
+
+Each port has a small state machine and the decoder's answer for the
+port's address:
+
+| Where the address belongs | Instruction port | Data port |
+|---|---|---|
+| SDRAM | instruction cache; a miss asks the SDRAM controller for a line | data cache for reads; writes go to the write buffer and, on a hit, to the cache |
+| Amiga bus, Chip RAM write | (does not occur) | Chip RAM queue |
+| Amiga bus, anything else | asks the bus master for two word cycles | waits for the queue to be empty, then asks the bus master |
+| Own boards | (not decoded: instruction fetches from the boot ROM go the same way as data, through the board's read port) | answered inside, 3 clocks |
+| Nothing | zero, 3 clocks | zero, 3 clocks |
+
+Shared resources and who goes first:
+
+- **The SDRAM controller** takes one read (a line fill) at a time. The
+  data port's fill goes before the instruction port's when both wait.
+  Writes from the buffer are done when no fill is waiting, except that a
+  fill for a line with a write still in the buffer lets the buffer drain
+  first.
+- **The bus master** takes one access at a time: first the queue's
+  writes, then the data port, then the instruction port. (The data port
+  first, because the core's instruction is waiting on it; the
+  instruction port only reads ahead.)
+
+An instruction fetch that the core gives up (the address changes before
+the acknowledge) is finished quietly on the Amiga bus if its first cycle
+has started, and its result dropped.
+
+## 4. The Amiga bus master
+
+A state machine that moves only on grid steps 0 and 6 (the two edges of
+7M). Its states are the 68000's: S0 to S7 with the wait loop after S4,
+the three extra states of an E-clock cycle (wait for E clock 1, VMA
+low until E falls, VMA held half a clock), "bus granted away", and
+"held" (HALT, reset).
+
+One access from a port is up to three cycles (specification, 4.6). A
+small counter walks through them; the address and the data lanes for
+each come from the access's address and size.
+
+All outputs are registers in the pins. The data pins' input registers
+load at the grid step that starts S7 (and where E falls, for an E-clock
+cycle). DTACK, VPA, BERR, BR, BGACK, the IPL lines, RESET and HALT pass
+two flip-flops each.
+
+### 4.1 What decides how long a cycle takes
+
+| Cycle | 7M clocks | System clocks |
+|---|---|---|
+| Any cycle with DTACK in time | 4 | 48 |
+| Each time DTACK is late (Chip RAM during display DMA, for example) | +1 | +12 |
+| CIA | 10 to 19 | 120 to 228 |
+| Waiting for the next S0 when a request arrives | 0 to 1 | 0 to 11 |
+
+A long word fetch from the real ROM is two cycles: about 100 system
+clocks. This is why code must run from SDRAM (MapROM, fast RAM) for the
+core's speed to show, and why the first plan does not try to make the
+Amiga bus itself faster.
+
+### 4.2 Chip RAM write queue
+
+8 entries of address (21 bits), data (32) and size and offset. A write
+is acknowledged in 2 clocks if there is room. The bus master empties it
+in order. The data port's state machine does not start any other Amiga
+bus access while the queue holds something.
+
+## 5. The instruction cache
+
+Direct mapped, 1,024 lines of 4 long words, indexed by the SDRAM address.
+
+- **Data:** 4,096 x 32 bits. Eight block RAMs in their 4,096 x 4 shape,
+  so one read address reaches all of them and there is no multiplexer
+  after them. The output goes straight to the core's `i_rdata`
+  (through one 2-way choice, below).
+- **Tags:** 1,024 x 12 bits (a valid bit and the 11 address bits above
+  the index) in one block RAM, and a second copy that the data port
+  reads to find out whether a write hits a cached instruction line.
+
+### 5.1 Why there are two kinds of hit
+
+A block RAM gives its output in the clock after the address, and on this
+FPGA that output is late in the clock: 5.8 ns after the edge, by the
+tool's timing data, before any routing. What can follow it in the same
+clock was found by measurement, in four steps (section 9.1):
+
+- A tag compare that leads on into a state machine: 14.7 to 15.5 ns.
+- A tag compare into a register through shared logic: 12.3 ns.
+- A tag compare into a register of its own, nothing else: 11.6 to
+  12.1 ns. A 12-bit equality is 4 to 6 LUT levels as the tools build it.
+- The RAM's output into a register, the compare in the next clock: fits.
+
+So the rule of this design is: **a block RAM's output goes into a
+register and nowhere else** (for data, through at most one 4-way
+choice). An acknowledge decided from a tag RAM therefore comes late, and
+the common case must not need the tag RAM at all:
+
+- **Fast hit, 2 clocks.** Four registers hold the addresses of the four
+  lines used most recently. They are compared with the core's address in
+  the request's own clock (the address comes early in the clock), and
+  the acknowledge register is set from that. The data RAM is read in
+  the same clock regardless; its output is right if the line is in the
+  cache, which the registers guarantee. A fifth register holds "the
+  line after the one last fetched from", looked up in the tag RAM ahead
+  of time, so that straight-line code crossing into the next line is
+  also a fast hit.
+- **Ordinary hit, 5 clocks.** The tag RAM's output is registered, then
+  compared into a second register; the acknowledge follows from that.
+  The line then enters the recent set.
+- **Miss.** The line is read from the SDRAM in one burst that starts at
+  the long word wanted. That long word goes to the core directly (the
+  2-way choice above) while the burst continues into the data RAM. The
+  tag is written when the burst is complete.
+
+Any change of a tag (a fill, an invalidation by a data write, a clear)
+removes that line from the recent set and the next-line register.
+
+On bench c, 97% of the fetches are fast hits (section 9).
+
+### 5.2 Clearing
+
+`cache_clr`, a change of the MapROM state or of the fast RAM's
+configuration: the state machine writes all 1,024 tags invalid (1,024
+clocks, during which fetches wait). `cache_clre`: one tag.
+
+## 6. The data cache
+
+Direct mapped, 1,024 lines of 4 long words.
+
+- **Data:** 4,096 x 32 bits in eight block RAMs of 4,096 x 4, two per
+  byte, so that bytes can be written separately and no multiplexer
+  follows the RAMs.
+- **The read path: one 4-way choice per byte, then a register.** The
+  RAM gives the long word that holds the access. Which of its bytes
+  goes to which byte of the right-justified `d_rdata` (or none: zero) is
+  worked out from the address and size ahead of time and registered.
+  The chosen bytes go into a register, and that register drives
+  `d_rdata` (through one 2-way choice with the register for everything
+  else: Amiga bus data, the own boards, an access over two long words).
+  The register is needed because the core puts a multiplexer level
+  (size and sign extension) between `d_rdata` and its own register:
+  the RAM's late output, a byte choice and the core's level together
+  measured 12.7 to 13.3 ns; with a general byte shifter and two RAM
+  halves (to read a long word at any offset at once, the first idea)
+  13.8 to 14.6 ns.
+- **So a data read hit takes 3 clocks at best** (fast hit; 6 for an
+  ordinary hit), one more than the instruction side, whose RAM drives
+  registers in the core directly. Section 9.2 gives the cost and names
+  the way to win the clock back.
+- **Tags:** 1,024 x 12 in one block RAM.
+- **Fast and ordinary hits** are told apart as in the instruction
+  cache, with four recent-line registers (no next-line register).
+- A read that crosses a long word boundary (a misaligned word or long
+  word) is done as two reads of the RAM and put together in the
+  register: 3 clocks more. On bench c 246 of 3,292 data reads do this.
+- **Writes:** acknowledged in 2 clocks when the write buffer has room
+  (one entry per long word touched; a write over two long words takes
+  two entries and one clock more). The cache is updated two clocks
+  later if the line is present: the recent registers say so at once,
+  the tag RAM three clocks later. A read of the same long word in those
+  clocks must see the new data: the real design compares the
+  pending write's address with the read's and holds the read one clock
+  (the skeleton does not have this; it is a 12-bit comparator).
+- A write miss does not load the line. Measured on bench c, loading it
+  gains 0.004 clocks per instruction, not worth the logic.
+
+## 7. SDRAM controller and write buffer
+
+A state machine with these sequences (system clocks; CAS latency 2):
+
+| Operation | Sequence | Clocks until the first data, row open / row to be opened / another row open in that bank |
+|---|---|---|
+| Line read | [precharge, 2] [activate, 2] read; 8 words arrive from 3 clocks after the read command, one per clock | 4 / 6 / 8 to the first word; the first long word is complete one clock later |
+| Long word write | [precharge, 2] [activate, 2] write, write | 2 / 4 / 6 |
+| Refresh | precharge all, 2; refresh, 6 | 8, every 640 clocks |
+| Initialisation | 200 µs wait, precharge all, 2 refreshes, mode register | once |
+
+A register per bank holds the open row and a valid bit. The row's
+minimum open time (4 clocks) and the write recovery time (2 clocks) are
+counted before a precharge.
+
+Read data path: pin flip-flops (falling or rising edge, a parameter),
+one more register, then two words are put together into a long word.
+The long word goes to the cache RAM's write port and, for the first one,
+to the port's direct register.
+
+The write buffer is a first-in first-out memory of 8 entries (SDRAM
+address 23 bits, 4 byte enables, 32 data bits) in distributed RAM.
+
+Added to the cache side's own clocks, the specification's targets
+follow: an instruction miss gives its long word after about 13 clocks
+with the row to be opened; a data miss after about 15.
+
+## 8. Simulation: the Amiga model and the test ROM
+
+All of it is new, in `tb/adapter/`, with Verilator as for the core. The
+reference gateware's test bench is not reused (it is built around its
+own CPU); two of its timing numbers are.
+
+### 8.1 The model of the Amiga side (`tb/adapter/amiga_model.*`)
+
+A C++ model driven by the adapter's pins, clocked at the system clock
+so that it can check timing in system clock steps.
+
+| Part | Behaviour, and where it is from |
+|---|---|
+| 7M | Derived from the bench's clock with a settable phase, so that the grid's locking and every `PHASE_OFS` can be tested |
+| Bus switches | The model sees the bus only through the five enables; a driven pin with its switch off is invisible, two drivers at once are an error |
+| Bus checker | Checks every cycle against the 68000 manual's rules as the specification's section 4 lists them: address stable before AS and until after it, strobe order, R/W, write data before the strobes and held after, AS high time, function codes. Counts cycles by kind. This checker is the main test of the bus master |
+| Address decoder and DTACK | Chip RAM, ROM and custom chip addresses get DTACK at a settable delay after AS (first value 294 ns, the reference bench's figure); CIA addresses get VPA; settable extra wait clocks to stand for display DMA, also random |
+| Chip RAM | 512 KB to 2 MB array. Read data valid a settable time after AS (first value 400 ns) and invalid (random) before, so that a wrong latch step shows |
+| ROM | An array loaded from a file, at `$F80000`, mirrored as a 256 KB ROM would be when the file is that size; shown at address 0 while the overlay is on |
+| CIAs | Two register sets with VPA cycles checked against E and VMA (address and VMA before E rises, data taken when E falls, VMA held). Enough behaviour for the tests: the overlay bit of CIA-A's port, one timer counting E, an interrupt flag register that clears when read |
+| Custom chips | A few registers at `$DFF000`: interrupt enable and request (with the level they raise on the IPL lines), a readable beam counter, a serial data register that prints (the test ROM's console) |
+| Interrupts | IPL lines from the model's interrupt request and enable registers; the three lines can be set to change a little apart. Interrupt acknowledge cycles are answered with VPA, or with DTACK and a vector for one test |
+| Another bus master | A scripted device: BR, wait for BG and for the adapter's cycle to end, BGACK, a few read and write cycles of its own to Chip RAM, release. The checker verifies the adapter drives nothing meanwhile |
+| Reset | RESET and HALT as open-drain lines with pull-ups; the model can pull RESET (a keyboard reset) and sees the adapter's own |
+| Expansion device | One autoconfig board behind `cfgout_n`, to check the chain |
+| SDRAM | A model of the IS42S16160J's commands and timing rules, written from its datasheet: it stores data, and reports any command that breaks a rule of the specification's table 12.1 |
+
+### 8.2 The test ROM (`tb/adapter/rom/`)
+
+A ROM image of this project's own, assembled with `m68k-elf-as`, never a
+Kickstart. It has reset vectors and runs tests that print "pass" or
+"fail" lines through the model's console register; the bench compares
+the log with an expected file, as the core's directed tests do.
+
+1. Start-up as a Kickstart does it: runs from the ROM while the overlay
+   shows it at address 0, turns the overlay off through the CIA, tests
+   Chip RAM.
+2. Bus: byte, word and long word reads and writes at even and odd
+   addresses in Chip RAM; CIA register reads and writes; a custom
+   register write followed at once by a read.
+3. The queue: a burst of Chip RAM writes followed by a read of the
+   same; a Chip RAM write followed by a register write (order checked
+   by the model).
+4. Autoconfig: reads both boards' registers nibble by nibble, checks
+   them, assigns addresses, then finds the model's own board behind
+   them; shut-up and the smaller sizes.
+5. Fast RAM: pattern tests across rows and banks, misaligned accesses
+   across long words and cache lines, write then read at once,
+   self-modifying code (write an instruction, run it) with and without a
+   cache clear.
+6. Interrupts: each level through the model's registers, the
+   acknowledge cycle, a handler that clears the request, a level 7.
+7. MapROM: copy the ROM to the image, switch on, RESET, check that the
+   code now runs from SDRAM (the model sees no ROM cycles) and that the
+   vectors came from the image; a reset from outside; power-up clears
+   it.
+8. Arbitration: the scripted master takes the bus while the ROM runs a
+   loop in fast RAM (which must go on) and one in Chip RAM (which must
+   wait).
+9. The boot ROM: a stand-in for Kickstart's call of the boot vector,
+   with a stub `AddMemList` that checks its arguments.
+10. bench c from fast RAM, for the clocks per instruction on the real
+    adapter RTL.
+
+The core's own regressions (`make -C tb ref` and the others) stay as
+they are; the adapter gets `make -C tb adapter`.
+
+When a real Kickstart is to be tried in simulation, the owner gives a
+path outside the repository; the bench takes the ROM file by argument.
+
+## 9. Measurements
+
+### 9.1 Size and timing of the skeleton
+
+`syn/adapter/run.sh`: yowasp-yosys `synth_ecp5 -abc9`, then
+yowasp-nextpnr-ecp5 for the LFE5U-25F-6BG256C with
+`syn/adapter/base64_revc.lpf` (all 118 pins placed), seeds 1 to 4,
+target 85.13 MHz.
+
+Seven runs were made; each changed the structure after reading the
+worst path of the one before. Cells are nextpnr's TRELLIS_COMB count
+(LUT4, carry and distributed RAM cells), the measure of the 24,288.
+
+| Run | What changed | Cells | Worst path, seeds 1 to 4 (ns) | Worst path runs from, to |
+|---|---|---|---|---|
+| 1 | first skeleton: tag compare feeds the state machines; data RAM in two halves with a byte shifter | 8,310 | 14.98, 15.46, 14.72, 15.14 | tag RAM, through compare and hit, to the SDRAM request and the cache write address |
+| 2 | tag compare result registered | 8,418 | 13.77, 14.58, 13.78, 13.87 | data RAM, through the shifter and the core's size and sign level, to the core's data register |
+| 3 | data cache as one memory, one 4-way choice per byte | 8,158 | 12.72, 13.31, 12.89, 13.09 | the same, shorter |
+| 4 | data read registered before `d_rdata` (shared register) | 8,249 | 12.30, 12.87, 12.51, 12.78 | data RAM to that register through its other sources; tag RAM to the next-line flag |
+| 5 | a register of its own after every RAM compare and for the RAM's data | 8,450 | 12.10, 12.10, 11.62, 12.14 | tag RAM, 12-bit compare, register |
+| 6 | tag RAM outputs registered before the compare | 8,242 | 11.56, 11.13, 10.97, 11.83 | inside the core (two seeds); write buffer to SDRAM state; the core's data address through the recent-line compare |
+| **7** | the data address register no longer waits for the hit decision | **8,244** | **11.41, 11.67, 11.00, 10.80** | the core's data address through the recent-line compare to the data port's state; inside the core |
+
+**Result of run 7: 8,244 cells (34% of the device), 3,299 flip-flops,
+27 block RAMs of 56 (8 in the core, 8 instruction cache data, 8 data
+cache data, 2 instruction tags, 1 data tags, 1 boot ROM), 4 DSPs, 66
+distributed RAM cells. All four seeds meet 11.75 ns; the slowest is
+11.67 ns, a margin of 0.08 ns.**
+
+The core alone is 5,185 LUT4 with a worst path of 10.93 ns, so the
+adapter's skeleton is about 3,060 cells. The owner's existing build
+uses about 15,500 cells; routing gets hard above about 18,000.
+
+What the margin says. The block RAM paths, which were the structural
+problem, are gone from the list. What is left at 11.0 to 11.7 ns is
+(a) the fast-hit decision: the core's address register, four 28-bit
+compares, and the port's state, all in the request's clock, and (b)
+paths inside the core, which had 0.82 ns of margin when the core was
+alone in the FPGA and have less with 3,000 more cells around it. 0.08 ns
+is not a margin to build on. Sessions A2 to A6 must win some back, and
+the ways are known: compare only the address bits that can differ (the
+upper bits of an SDRAM address are fixed), take the compare out of the
+data port's next-state logic as run 7 began to do, and keep the adapter's
+registers that talk to the core few and near it. Size and timing are
+re-measured in every session; a session that ends below about 0.3 ns
+says so in its log.
+
+Not verified in this run: that the bus and SDRAM pins use the pins' own
+flip-flops (the constraint file and the skeleton ask for it, the
+tool's report was not checked for it), and the pin-to-pin delays.
+
+
+What the skeleton holds: the core; the bus master with grid, E, reset,
+IPL filter, splitting and tristate pins; the Chip RAM queue; the SDRAM
+controller with open rows, bursts, refresh and initialisation; the
+write buffer; both caches with tags, recent-line registers, next-line
+look-ahead and the snoop copy; autoconfig for two boards, the control
+register and a boot ROM block RAM. What it lacks: the arbitration state
+(a few flip-flops), the SD card (later stage), the pending-write
+comparator of section 6, and everything simulation will show to be
+missing. The real design should be expected to grow by some hundreds of
+LUTs.
+
+What it is not: correct. It has never been simulated, and at least one
+error is known (the SDRAM read data is taken one clock off).
+
+### 9.2 bench c estimate
+
+`make -C tb est`: the real core in Verilator, with a model of the
+adapter that decides only how long each access takes (`tb/tb_est.cpp`;
+its header lists the parameters). The program runs in the 32-bit fast
+RAM at `$08010000`, as it will on the board. Result checked: D0 =
+`$61FEF797`, 7,383 instructions in the timed pass.
+
+| Case | Clocks | Clocks per instruction |
+|---|---|---|
+| The core alone, every access 2 clocks (its own figure) | 29,958 | 4.058 |
+| **The adapter as run 7 has it** (instruction: fast hit 2, ordinary hit 5, miss 13; data: fast hit 3, ordinary hit 6, miss 15, a read over two long words 3 more; write 2, SDRAM write 6, open rows, 8-entry write buffer) | 34,324 | **4.649** |
+| The same, both caches empty at the start of the timed pass | 35,010 | 4.742 |
+| The same, cold, misses 2 clocks slower and SDRAM writes 2 clocks slower | 35,294 | 4.780 |
+| Without the recent-line registers and next-line look-ahead (every hit ordinary) | 42,049 | 5.695 |
+| Caches of 8 lines each (to see what misses cost: 668 instruction and 262 data misses) | 42,123 | 5.705 |
+| If fast data hits took 2 clocks (the improvement below) | 33,013 | 4.471 |
+| The first skeleton's figures (ordinary hit 3, misses 11 and 13, data hit 2, any read in one access): 15 ns, did not close timing | 30,844 | 4.178 |
+
+In the planned case 6,431 of 6,646 instruction fetches and 3,626 of
+3,970 data read hits are fast hits; there are 4 instruction misses and
+no data miss in the timed pass, and the write buffer is full once.
+
+The estimate moved from 4.178 to 4.649 as the skeleton was made to
+close timing: each register added after a block RAM is a clock on some
+path. Every case is still far below the 7.0 of the requirement and the
+incumbent's 7.03.
+
+The one clock that costs most is the data read's (3 instead of 2). It
+can be won back for the common case by keeping the four recent data
+lines (16 long words) in distributed RAM as well, whose output is
+early in the clock: one 16 x 32 memory, 8 cells, written whenever the
+block RAM is. That is worth 0.18 clocks per instruction on bench c and
+is left as an option for session A5, after the plain design works. Two cautions: bench c is 1,302 bytes of code and fits any cache,
+so it says little about misses (the 8-line row is there for that); and
+these are latencies the RTL must still reach. Session A5 measures the
+real figure.
+
+## 10. Risks
+
+| # | Risk | What is done about it |
+|---|---|---|
+| R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
+| R-2 | SDRAM pin timing at 85.13 MHz is on the limit by the datasheet for rising-edge capture | Capture edge selectable; a memory test bitstream first; a PLL-shifted SDRAM clock as the fallback (specification 12.4) |
+| R-3 | Timing: the skeleton closes with 0.08 ns to spare on its slowest seed | Section 9.1 names the paths and the ways to shorten them; the rule "a block RAM's output goes into a register and nowhere else" is kept in the real RTL; size and timing are re-measured in every session |
+| R-4 | The A8 to A17 switch enable ball (specification 2.3) | Owner's answer before the first bitstream |
+| R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
+| R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
+| R-7 | Kickstart 1.3 with a 68020 and 32-bit memory; software that probes addresses above 24 bits | Reads of unmapped addresses give zero without a bus error; tested with real Kickstarts only on the owner's board |
+| R-8 | The always-on data cache has no equivalent on a 68020 | It is coherent by construction (specification 13.4); the strict mode bit does not touch it. If a problem appears, a second mode bit can switch it off |
+| R-9 | No real Kickstart in simulation unless the owner provides one | The test ROM covers the bus; the first bitstreams are small tests before a full boot |
+| R-10 | The skeleton is not the design: its numbers can move | In size there is room: about 9,700 cells are free below the 18,000 where routing gets hard. In timing there is none yet (R-3) |
