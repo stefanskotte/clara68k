@@ -266,6 +266,37 @@ Added to the cache side's own clocks, the specification's targets
 follow: an instruction miss gives its long word after about 13 clocks
 with the row to be opened; a data miss after about 15.
 
+As built in session A4 (`rtl/adapter/b64_sdram.v`; the clocks count from
+the one in which the controller first sees the request):
+
+| Operation | Sequence | Clocks |
+|---|---|---|
+| Read of n long words (1 to 4) | take the request and compare its row with the bank's open row, into registers; choose the command; [precharge, 2] [activate, 2]; read; a burst stop for fewer than 4 long words | the first long word is offered in clock 6 with the row open, 8 with the bank closed, 10 with another row open; each further one 2 clocks later; the controller is free 2 clocks after the last |
+| Long word write (from the write buffer) | the same start; write, write; one clock of recovery | 5 with the row open, 7, 9 |
+| Refresh | [precharge all, 2 (only if a row is open)]; refresh, 4 clocks until the next command (6 until the next activate, by the start sequence) | every 640 clocks |
+
+- The row comparison was first made in the clock that chooses the
+  command. That path (write buffer or read address, the open-row
+  memory, a 13-bit comparison, the command choice, the address pins'
+  flip-flops at the edge of the chip) was the worst path of the whole
+  design on one seed of eight (11.29 ns). The comparison now happens one
+  clock earlier, in the clock in which the request is taken, at no cost
+  in clocks: the request was already taken into a register in that
+  clock.
+- Every pin of the SDRAM has its flip-flop in the pin's cell (commands,
+  addresses, data out); the data-out enable is one flip-flop for the 16
+  pins. Read data: a flip-flop per pin at the falling edge (or none),
+  then one at the rising edge; a long word is the previous word's
+  register and this one.
+- The write buffer is 8 entries of 59 bits in distributed RAM, in the
+  controller. `wb_room` is a register: "at most 6 entries used", so a
+  port may push in two successive clocks after seeing it high.
+
+Without caches (session A4) `b64_ports.v` adds to this: one clock to
+take the core's request and choose the port, one to pass the data and
+the acknowledge through the port's registers. A read is 9 clocks from
+the core's request to its acknowledge with the row open; a write 2.
+
 ## 8. Simulation: the Amiga model and the test ROM
 
 All of it is new, in `tb/adapter/`, with Verilator as for the core. The
@@ -609,20 +640,98 @@ level alone (`DESIGN=top`: `b64_top.v` with the core, no SDRAM yet):
   place and route failed. It now removes the old reports first and says
   "FAILED" with the tool's message.
 
+### 9.6 Session A4: SDRAM and fast RAM without caches
+
+The full top level is now the real grid, reset, bus master, SDRAM
+controller with its write buffer, fast RAM board and decoder, with the
+skeleton only for the caches and the control board (it still has no
+Chip RAM queue). `DESIGN=top` is `b64_top.v` as simulated: every SDRAM
+access goes to the controller.
+
+| | cells | flip-flops | block RAMs | DSPs | worst path per seed, ns | worst margin |
+|---|---|---|---|---|---|---|
+| Full top level, seeds 1 to 8 | 8,353 | 3,383 | 28 | 4 | 10.36 10.61 10.49 11.11 10.62 10.31 10.82 10.11 | 0.64 |
+| Full top level, seeds 9 to 16 | | | | | 10.55 10.72 10.69 10.87 10.70 10.64 10.43 10.86 | 0.88 |
+| `b64_top` alone, seeds 1 to 4 | 6,752 | 2,472 | 9 | 4 | 10.39 10.74 10.39 10.70 | 1.01 |
+
+- All 16 seeds meet 11.75 ns. Mean 10.62 ns (A3: 10.69), worst 11.11
+  (A3: 11.20). The goal of about 0.8 ns is held on 15 seeds of 16 and
+  missed on one (0.64).
+- **Where the worst paths are:** in 14 seeds of 16 inside the core, in 2
+  the skeleton's data cache read. None is in the SDRAM controller, the
+  write buffer, the autoconfig logic, the decoder or the bus master. In
+  the core two cones take turns: from the bit field registers or the
+  second operand's select through the stall logic to the prefetch
+  queue's registers (6 seeds), and from the second operand's select and
+  the register file through the shift count's decoding into the
+  multiplier's operand register (5 seeds); three seeds have other core
+  paths (the register number selects, the predecode register).
+- Two paths of the adapter were the worst before they were changed, and
+  both were changed by structure, not by seeds:
+  - the SDRAM controller's row comparison (section 7): 11.29 ns on one
+    seed; moved one clock earlier, no clocks lost;
+  - the bus master cleared its 32 read-data flip-flops in the clock in
+    which it decides to start an access, a decision that depends on
+    reset, HALT and arbitration signals from all over the chip. In
+    `b64_top` alone one seed missed timing with it (12.52 ns, two wires
+    of 3.9 and 3.2 ns). The register is now cleared between accesses,
+    from the state machine's own registers.
+  After the first, before the second: 10.27 10.24 10.48 10.77 11.04
+  10.36 11.63 10.78 on seeds 1 to 8 (worst margin 0.12, a core path).
+- **The margin was not brought to 0.8 ns on every seed.** What is left
+  is in the core, and the two cones above are not small changes: the
+  second one needs a register between the second operand and the
+  shifter's count decoding, which costs one clock in every shift and
+  multiply and needs the whole core regression with the WinUAE sets.
+  This is a core timing session of its own (like A2b), proposed as row
+  A4b of the plan.
+- Size: `b64_top` grew by 1,024 cells (5,728 to 6,752): the controller
+  with its buffer, the autoconfig board, and (not measured apart, but
+  by the look of the logic the larger part) the ports' way to the SDRAM
+  without caches: byte lanes and shifts for accesses over two long
+  words, the second channel for fetches. That last part is replaced
+  when the caches come (A5). The full top level grew by 217 cells (8,136 to
+  8,353).
+
+**bench c from fast RAM on the real RTL, without caches** (the test ROM
+copies it to `$08010000`, stack at `$08030000`; the bench counts the
+second pass): D0 = `$61FEF797`, **7,381 instructions in 71,974 clocks:
+9.75 clocks per instruction** (9.746 to 9.751 over the runs;
+`tb_core.cpp` counts 7,383 instructions for the same pass: the two
+spans differ by two instructions at their ends). Every fetch and every data read is an SDRAM
+read of 9 clocks or more. This is the figure the caches of A5 must
+bring under 7.0.
+
+**The estimate with caches** (`make -C tb est`), with the real
+controller's clocks instead of the skeleton's (`miss=14 dmiss=16
+wtime=7 wopen=5`: one clock more per miss for the registered row
+comparison, and 5 clocks, not 3, for a buffered write into an open
+row): **4.829 clocks per instruction** (35,652 clocks; 4.793 with A1's
+figures), 4.966 with both caches empty at the start. Nearly all of the
+difference is the write buffer, which is found full 247 times in the
+pass instead of once.
+
+**Chip RAM writes from fast RAM** (the queue's benefit, measured by the
+bench's stopwatch): eight long word writes to Chip RAM from one MOVEM
+in fast RAM hold the core for 52 clocks with the queue (most of that is
+the fetches around them) and 1,074 clocks without it.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
-| R-2 | SDRAM pin timing at 85.13 MHz is on the limit by the datasheet for rising-edge capture | Capture edge selectable; a memory test bitstream first; a PLL-shifted SDRAM clock as the fallback (specification 12.4) |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
 | R-7 | Kickstart 1.3 with a 68020 and 32-bit memory; software that probes addresses above 24 bits | Reads of unmapped addresses give zero without a bus error; tested with real Kickstarts only on the owner's board |
 | R-8 | The always-on data cache has no equivalent on a 68020 | It is coherent by construction (specification 13.4); the strict mode bit does not touch it. If a problem appears, a second mode bit can switch it off |
 | R-9 | No real Kickstart in simulation unless the owner provides one | The test ROM covers the bus; the first bitstreams are small tests before a full boot |
-| R-10 | The skeleton is not the design: its numbers can move | In size there is room: about 9,900 cells are free below the 18,000 where routing gets hard. In timing there is 0.86 ns on the worst of 16 seeds (R-3), which the real caches and SDRAM controller must not use up |
+| R-10 | The skeleton is not the design: its numbers can move. After session A4 only the caches and the control board are still skeleton | In size there is room: about 9,600 cells are free below the 18,000 where routing gets hard. In timing see R-3; the real SDRAM controller is on no seed's worst path, and the real caches (A5) must not be either |
+| R-14 | An access that runs over the end of a fast RAM region is not split (specification section 10) | No memory list ends inside a long word; documented |
+| R-15 | The SDRAM controller and its write buffer have no reset. A write in the buffer when the Amiga is reset is still written (as a real memory would have taken it already). A glitch on the configuration (not a power cycle) cannot restart the power-up sequence | The FPGA configures once at power-up, and the SDRAM's power-up sequence follows 200 µs later; if the owner's board needs a re-initialisation after a warm reconfiguration, it is one state to add |
 | R-11 | Interrupt settling (specification section 6, open point O-13): the 3 clocks of 7M are chosen from the model, not measured. Too short on the real machine, and a handler could be entered twice for one request; too long only costs time | `IPL_SETTLE` is a parameter (0 to 3); A7 measures the real delay from a write to INTREQ or a CIA to the IPL lines; the must-fail runs show the bench notices a missing wait |
 | R-12 | The core runs on while a write is pending, so the order "write to the hardware, then the next instruction" holds only where the adapter makes it hold (the level hidden during interrupt-register accesses; everything else waits for the queue). Another access with a side effect the next instruction depends on within a few clocks would not be covered | None is known in an A500. If one appears, its address range is added to the same rule in `b64_ports.v` |
 | R-13 | While HALT is low the adapter keeps driving the address and data lines (a 68000 lets them go). A device that halts the processor in order to drive the bus without BR/BG would collide | Nothing in an A500 or the documented expansion bus does this; such a device must use bus arbitration |

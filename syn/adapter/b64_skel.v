@@ -15,109 +15,11 @@
 `default_nettype none
 
 // ----------------------------------------------------------------------------
-// SDRAM controller: IS42S16160, 85.13 MHz, CAS latency 2, read burst of 8
-// words (one 16-byte cache line, wrapping), single-location writes, one open
-// row per bank, refresh every 640 clocks.
+// The SDRAM controller with its write buffer is the real one since session A4
+// (rtl/adapter/b64_sdram.v), and so are the fast RAM board's autoconfig
+// (b64_zorro.v) and the address decoder (b64_decode.v).  What is left of the
+// skeleton is the caches and the control board, which sessions A5 and A6 write.
 // ----------------------------------------------------------------------------
-module sk_sdram (
-    input  wire        clk, rst,
-    output reg         ready,
-    // line read: 4 long words, starting with the one at rd_addr
-    input  wire        rd_req,
-    input  wire [22:0] rd_addr,          // long-word address in the SDRAM
-    output reg         rd_beat,          // rd_data holds the next long word
-    output reg  [1:0]  rd_idx,           // which long word of the line
-    output reg  [31:0] rd_data,
-    output reg         rd_done,
-    // long-word write with byte enables
-    input  wire        wr_req,
-    input  wire [22:0] wr_addr,
-    input  wire [31:0] wr_data,
-    input  wire [3:0]  wr_be,
-    output reg         wr_done,
-    // pins
-    output reg  [12:0] sdram_a,
-    output reg  [1:0]  sdram_ba,
-    inout  wire [15:0] sdram_dq,
-    output reg  [1:0]  sdram_dqm,
-    output wire        sdram_cke,
-    output wire        sdram_cs_n,
-    output reg         sdram_ras_n, sdram_cas_n, sdram_we_n
-);
-    localparam [2:0] C_NOP = 3'b111, C_ACT = 3'b011, C_RD = 3'b101, C_WR = 3'b100,
-                     C_PRE = 3'b010, C_REF = 3'b001, C_MRS = 3'b000;
-    localparam [3:0] S_INIT = 0, S_IDLE = 1, S_PRE = 2, S_ACT = 3, S_RD = 4, S_RDW = 5,
-                     S_WR0 = 6, S_WR1 = 7, S_WRR = 8, S_REF = 9, S_PALL = 10, S_SEL = 11;
-    reg  [3:0]  st;
-    reg  [14:0] init_cnt;
-    reg  [3:0]  t;                        // wait counter
-    reg  [9:0]  ref_cnt; reg ref_due;
-    reg  [12:0] open_row [0:3]; reg [3:0] row_open;
-    reg         cur_we;
-    reg  [22:0] cur_a; reg [31:0] cur_d; reg [3:0] cur_be;
-    reg  [15:0] dq_o; reg dq_oe;
-    (* syn_useioff *) reg [15:0] dq_i;
-    reg  [15:0] dq_hi;
-    reg  [3:0]  beat;
-    reg  [2:0]  init_step;
-    assign sdram_cke = 1'b1;
-    assign sdram_cs_n = 1'b0;
-    assign sdram_dq = dq_oe ? dq_o : 16'bz;
-    // word address = {row[12:0], bank[1:0], col[8:0]}, long address = word address >> 1
-    wire [22:0] sel_a   = wr_req ? wr_addr : rd_addr;
-    wire [1:0]  sel_bnk = sel_a[9:8];
-    wire        cur_hit = row_open[cur_a[9:8]] && open_row[cur_a[9:8]] == cur_a[22:10];
-    task cmd(input [2:0] c); begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= c; end endtask
-    always @(posedge clk) begin
-        cmd(C_NOP); rd_beat <= 1'b0; rd_done <= 1'b0; wr_done <= 1'b0;
-        dq_i <= sdram_dq; dq_oe <= 1'b0; sdram_dqm <= 2'b00;
-        if (t != 0) t <= t - 4'd1;
-        ref_cnt <= ref_cnt + 10'd1;
-        if (ref_cnt == 10'd640) begin ref_cnt <= 0; ref_due <= 1'b1; end
-        case (st)
-        S_INIT: begin
-            init_cnt <= init_cnt + 15'd1;
-            if (init_cnt == 15'd17100) begin cmd(C_PRE); sdram_a[10] <= 1'b1; end          // 200 us
-            if (init_cnt[14:4] == 11'd1069 && init_cnt[3:0] == 4'd8) begin init_step <= init_step + 3'd1; end
-            if (init_cnt == 15'd17108 || init_cnt == 15'd17116) cmd(C_REF);
-            if (init_cnt == 15'd17124) begin cmd(C_MRS); sdram_ba <= 2'b00; sdram_a <= 13'b000_1_00_010_0_011; end
-            if (init_cnt == 15'd17128) begin st <= S_IDLE; ready <= 1'b1; end
-        end
-        S_IDLE: if (t == 0) begin
-            if (ref_due && (row_open != 0)) begin cmd(C_PRE); sdram_a[10] <= 1'b1; row_open <= 0; t <= 4'd1; st <= S_PALL; end
-            else if (ref_due) begin cmd(C_REF); ref_due <= 1'b0; t <= 4'd5; st <= S_REF; end
-            else if (wr_req || rd_req) begin
-                cur_we <= wr_req; cur_a <= sel_a; cur_d <= wr_data; cur_be <= wr_be;
-                sdram_ba <= sel_bnk; st <= S_SEL;
-            end
-        end
-        // (A2b) the request is taken into cur_a first and the open-row compare starts from that
-        // register: the write buffer's read, the compare and the command were one path before
-        S_SEL: begin
-            if (cur_hit) st <= cur_we ? S_WR0 : S_RD;
-            else if (row_open[cur_a[9:8]]) begin cmd(C_PRE); sdram_a[10] <= 1'b0; row_open[cur_a[9:8]] <= 1'b0; t <= 4'd1; st <= S_PRE; end
-            else begin cmd(C_ACT); sdram_a <= cur_a[22:10]; open_row[cur_a[9:8]] <= cur_a[22:10]; row_open[cur_a[9:8]] <= 1'b1; t <= 4'd1; st <= S_ACT; end
-        end
-        S_PALL: if (t == 0) begin cmd(C_REF); ref_due <= 1'b0; t <= 4'd5; st <= S_REF; end
-        S_REF:  if (t == 0) st <= S_IDLE;
-        S_PRE:  if (t == 0) begin cmd(C_ACT); sdram_a <= cur_a[22:10]; open_row[cur_a[9:8]] <= cur_a[22:10]; row_open[cur_a[9:8]] <= 1'b1; t <= 4'd1; st <= S_ACT; end
-        S_ACT:  if (t == 0) st <= cur_we ? S_WR0 : S_RD;
-        S_RD: begin cmd(C_RD); sdram_a <= {4'b0000, cur_a[7:0], 1'b0}; beat <= 4'd0; t <= 4'd2; st <= S_RDW; end
-        S_RDW: if (t == 0) begin
-            // dq_i holds word `beat` of the burst in this clock
-            beat <= beat + 4'd1;
-            if (!beat[0]) dq_hi <= dq_i;
-            else begin rd_data <= {dq_hi, dq_i}; rd_idx <= cur_a[1:0] + beat[2:1]; rd_beat <= 1'b1; end
-            if (beat == 4'd7) begin rd_done <= 1'b1; t <= 4'd0; st <= S_IDLE; end
-        end
-        S_WR0: begin cmd(C_WR); sdram_a <= {4'b0000, cur_a[7:0], 1'b0}; dq_o <= cur_d[31:16]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[3:2]; st <= S_WR1; end
-        S_WR1: begin cmd(C_WR); sdram_a <= {4'b0000, cur_a[7:0], 1'b1}; dq_o <= cur_d[15:0];  dq_oe <= 1'b1; sdram_dqm <= ~cur_be[1:0]; wr_done <= 1'b1; t <= 4'd1; st <= S_WRR; end
-        S_WRR: if (t == 0) st <= S_IDLE;
-        default: st <= S_IDLE;
-        endcase
-        if (rst) begin st <= S_INIT; init_cnt <= 0; ready <= 1'b0; row_open <= 0; ref_due <= 1'b0; t <= 0; init_step <= 0; end
-    end
-endmodule
 
 // ----------------------------------------------------------------------------
 // The Amiga side.  Since session A2 this is the real RTL: rtl/adapter/b64_grid.v,
@@ -256,21 +158,23 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     // ------------------------------------------------ configuration (Zorro II)
     // board 1: fast RAM, 8 MB at $200000 (the size fallback is not in the skeleton);
     // board 2: 64 KB, the DiagArea ROM and the control registers.
-    reg        z_cfg1, z_cfg2, maprom_on, maprom_load, cache_force;
+    reg        z_cfg2, maprom_on, maprom_load, cache_force;
+    wire       z_cfg1, zo_cfgout_n, z2_on;           // board 1 is b64_zorro.v; z_cfg1: it is configured or has given up
+    wire [3:0] z2_base, z2_mbs;
+    wire [15:0] zo_rd_w;
+    reg        zo_wr;
+    assign     z_cfg1 = ~zo_cfgout_n;
     reg [31:0] d_wa_q;                               // the data port's registered address (see the data port)
     reg [7:0]  z_base2;
-    reg [7:0]  z_slots;                              // 1 MB slots owned at $200000 + n MB
     wire       z_sel   = d_wa_q[31:16] == 16'h00E8 && !cfgin_s[1] && !(z_cfg1 && z_cfg2);   // (decoded from the registered address)
     reg  [1:0] cfgin_s;
     assign cfgout_n = ~(z_cfg1 & z_cfg2);
     reg  [3:0] z_nib;
     always @(*) begin
-        case ({z_cfg1, d_wa_q[6:1]})
-        7'h00: z_nib = 4'hE;  7'h01: z_nib = 4'h0;  7'h02: z_nib = 4'hF;  7'h03: z_nib = 4'h2;
-        7'h04: z_nib = 4'h7;  7'h08: z_nib = 4'hE;  7'h09: z_nib = 4'hB;  7'h0A: z_nib = 4'hB;  7'h0B: z_nib = 4'h5;
+        case ({1'b1, d_wa_q[6:1]})
         7'h40: z_nib = 4'hD;  7'h41: z_nib = 4'h1;  7'h42: z_nib = 4'hF;  7'h43: z_nib = 4'h1;
         7'h44: z_nib = 4'h3;  7'h48: z_nib = 4'hE;  7'h49: z_nib = 4'hB;  7'h4A: z_nib = 4'hB;  7'h4B: z_nib = 4'h5;
-        7'h56: z_nib = 4'hD;  7'h20, 7'h21, 7'h60, 7'h61: z_nib = 4'h0;
+        7'h56: z_nib = 4'hD;  7'h60, 7'h61: z_nib = 4'h0;
         default: z_nib = 4'hF;
         endcase
     end
@@ -281,42 +185,43 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     always @(posedge clk) diag_q <= diag_rom[d_addr[10:1]];
 
     // ------------------------------------------------------- address classes
-    // SDRAM-backed: the 16 MB at $08000000, the Zorro II slots, the MapROM image
-    function sd_ok(input [31:0] a, input wr);
-        sd_ok = (a[31:24] == 8'h08) ||
-                (a[31:24] == 8'h00 && a[23:20] >= 4'h2 && a[23:20] <= 4'h9 && z_slots[a[22:20] - 3'd2]) ||
-                (a[31:19] == 13'h001F && (wr ? maprom_load : maprom_on));
-    endfunction
-    // long-word address in the SDRAM
-    function [22:0] sd_la(input [31:0] a);
-        sd_la = a[27] ? {1'b1, a[23:2]} : (a[23:19] == 5'h1F) ? {6'b010000, a[18:2]} : {2'b00, a[22:20] - 3'd2, a[19:2]};
-    endfunction
+    // SDRAM-backed: the 16 MB at $08000000, the fast RAM board, the MapROM image (the real decoder)
     wire [31:0] i_a   = {i_addr, 2'b00};
-    wire        i_sd  = sd_ok(i_a, 1'b0);
-    wire        d_sd  = sd_ok(d_addr, d_we) && d_fc != 3'b111;
+    wire        i_sd, d_sd;
+    b64_decode u_idec (.addr(i_a), .we(1'b0), .fc({i_super, 2'b10}), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs),
+        .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0), .maprom_load(maprom_load), .maprom_on(maprom_on), .sel_sdram(i_sd));
+    b64_decode u_ddec (.addr(d_addr), .we(d_we), .fc(d_fc), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs),
+        .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0), .maprom_load(maprom_load), .maprom_on(maprom_on), .sel_sdram(d_sd));
+    // long-word address in the SDRAM (as the decoder's sd_addr, for the registered addresses used here)
+    function [22:0] sd_la(input [31:0] a);
+        reg [3:0] o;
+        begin
+            o = a[23:20] - z2_base;
+            sd_la = a[27] ? {1'b1, a[23:2]} : (a[23:19] == 5'h1F) ? {6'b010000, a[18:2]} : {2'b00, o[2:0], a[19:2]};
+        end
+    endfunction
     wire        d_x4  = ({1'b0, d_addr[1:0]} + {1'b0, d_size == 2'd3 ? 2'd2 : d_size == 2'd2 ? 2'd3 : d_size}) > 3'd3;   // crosses a long word
     wire        d_xl  = d_x4 && d_addr[3:2] == 2'b11;                                                                   // ... and a cache line
 
     // ---------------------------------------------------------------- SDRAM
-    wire        sd_ready, sd_rd_beat, sd_rd_done, sd_wr_done;
+    wire        sd_ready, sd_rd_beat, sd_rd_done, wb_room, wb_idle, sd_dq_oe;
     wire [1:0]  sd_rd_idx;
     wire [31:0] sd_rd_data;
+    wire [15:0] sd_dq_o;
     reg         sd_rd_req; reg [22:0] sd_rd_addr; reg sd_rd_for_i;
-    // write buffer: 8 long-word writes
-    reg  [59:0] wb [0:7]; reg [3:0] wb_wp, wb_rp;
-    wire        wb_empty = wb_wp == wb_rp, wb_full = (wb_wp ^ wb_rp) == 4'b1000;
-    wire [59:0] wb_head = wb[wb_rp[2:0]];
     reg         wb_push; reg [59:0] wb_din;
-    always @(posedge clk) begin
-        if (wb_push) begin wb[wb_wp[2:0]] <= wb_din; wb_wp <= wb_wp + 4'd1; end
-        if (sd_wr_done) wb_rp <= wb_rp + 4'd1;
-        if (slave_rst) begin wb_wp <= 0; wb_rp <= 0; end
-    end
-    sk_sdram u_sdram (.clk(clk), .rst(slave_rst), .ready(sd_ready),
-        .rd_req(sd_rd_req && wb_empty), .rd_addr(sd_rd_addr), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx), .rd_data(sd_rd_data), .rd_done(sd_rd_done),
-        .wr_req(!wb_empty && !sd_wr_done), .wr_addr(wb_head[58:36]), .wr_data(wb_head[31:0]), .wr_be(wb_head[35:32]), .wr_done(sd_wr_done),
-        .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dq(sdram_dq), .sdram_dqm(sdram_dqm), .sdram_cke(sdram_cke),
-        .sdram_cs_n(sdram_cs_n), .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n));
+    wire        wb_full = !wb_room;
+    b64_sdram u_sdram (.clk(clk), .ready(sd_ready),
+        .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(2'd3), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx), .rd_data(sd_rd_data), .rd_done(sd_rd_done),
+        .wb_push(wb_push), .wb_din(wb_din[58:0]), .wb_room(wb_room), .wb_idle(wb_idle),
+        .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm), .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n),
+        .sdram_we_n(sdram_we_n), .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+        .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_i(sdram_dq), .fault(3'b000));
+    assign sdram_dq = sd_dq_oe ? sd_dq_o : 16'bz;
+    b64_zorro u_zorro (.clk(clk), .amiga_rst(slave_rst), .cfgin_n(cfgin_n), .cfgout_n(zo_cfgout_n),
+        .rd_a(d_wa_q[7:1]), .rd_w(zo_rd_w), .wr(zo_wr), .wr_a(d_wa_q[7:1]),
+        .wr_nib(d_size == 2'd0 ? d_wdata[7:4] : d_size == 2'd1 ? d_wdata[15:12] : d_wdata[31:28]),
+        .acfg_on(), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs));
 
     // ----------------------------------------------------------- Amiga bus
     reg         ab_req; reg [23:0] ab_addr; reg [1:0] ab_size; reg ab_we; reg [31:0] ab_wdata; reg [2:0] ab_fc; reg ab_for;   // ab_for: 0 I, 1 D, (queue uses 1)
@@ -499,7 +404,7 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     end
     reg         z_flush;
     task d_side; begin
-        d_ack <= 1'b0; d_berr <= 1'b0; d_avec <= 1'b0; db_sel <= 1'b0; wb_push <= 1'b0; cq_push <= 1'b0;
+        d_ack <= 1'b0; d_berr <= 1'b0; d_avec <= 1'b0; db_sel <= 1'b0; wb_push <= 1'b0; cq_push <= 1'b0; zo_wr <= 1'b0;
         dc_we <= 0; dt_we <= 1'b0; z_flush <= 1'b0; d_pk <= 1'b0;
         d_pick_sel <= d_pk;
         if (d_pk) d_ack <= 1'b1;
@@ -584,14 +489,15 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
             d_ack <= !ab_berr; d_berr <= ab_berr; d_avec <= ab_avec; dst <= D_IDLE;
         end
         D_INT: begin
-            db_data <= z_sel ? {4{z_nib ^ {4{d_wa_q[6:1] != 6'h00 && d_wa_q[6:1] != 6'h01 && d_wa_q[6:1] < 6'h20}}, 4'hF}} :
+            db_data <= z_sel ? (z_cfg1 ? {4{z_nib ^ {4{d_wa_q[6:1] != 6'h00 && d_wa_q[6:1] != 6'h01 && d_wa_q[6:1] < 6'h20}}, 4'hF}} : {2{zo_rd_w}}) :
                        d_wa_q[15:12] == 4'hF ? {4{14'd0, maprom_on, maprom_load}} : {diag_q, diag_q};
             db_sel <= 1'b1; d_ack <= 1'b1; dst <= D_IDLE;
+            if (dq_we && z_sel && !z_cfg1) zo_wr <= 1'b1;         // board 1: b64_zorro.v
             if (dq_we && z_sel && d_wa_q[6:1] == 6'h24) begin
-                if (!z_cfg1) begin z_cfg1 <= 1'b1; z_slots <= 8'hFF; z_flush <= 1'b1; end
+                if (!z_cfg1) z_flush <= 1'b1;
                 else begin z_cfg2 <= 1'b1; z_base2 <= d_wdata[7:0]; end
             end
-            if (dq_we && z_sel && d_wa_q[6:1] == 6'h26) begin if (!z_cfg1) z_cfg1 <= 1'b1; else z_cfg2 <= 1'b1; end
+            if (dq_we && z_sel && d_wa_q[6:1] == 6'h26 && z_cfg1) z_cfg2 <= 1'b1;
             if (dq_we && z_io && d_wa_q[15:12] == 4'hF && d_wdata[15:8] == 8'h5A) begin {cache_force, maprom_on, maprom_load} <= d_wdata[2:0]; z_flush <= 1'b1; end
         end
         // a read over two long words: two reads of the RAM (the real design checks the second line's tag too)
@@ -617,12 +523,12 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
             integer k;
             for (k = 0; k < 4; k = k + 1) if (dm_la[k][9:0] == dt_wa && dst != D_FILL) dm_v[k] <= 1'b0;
         end
-        if (slave_rst) begin z_cfg1 <= 1'b0; z_cfg2 <= 1'b0; z_slots <= 0; end
+        if (slave_rst) z_cfg2 <= 1'b0;
         if (core_rst) begin
             dst <= D_IDLE; d_wpend <= 1'b0; d_seen <= 1'b0; ab_req <= 1'b0; ab_q <= 1'b0; cq_wp <= 0; cq_rp <= 0; dm_v <= 0;
             maprom_load <= 1'b0;
         end
     end endtask
-    assign led_g = cache_en | cache_frz | cache_clre | cache_force | (^cache_caar) | (^dbg_pc) | dbg_insn | uart_rx | tick_r | ab_idle;
+    assign led_g = cache_en | cache_frz | cache_clre | cache_force | (^cache_caar) | (^dbg_pc) | dbg_insn | uart_rx | tick_r | ab_idle | wb_idle;
 endmodule
 `default_nettype wire

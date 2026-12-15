@@ -131,7 +131,14 @@ module b64_sdram #(
     assign rd_data = {hi_r, dq_p};
 
     wire [1:0]  cur_b   = cur_a[9:8];
-    wire        cur_hit = row_open[cur_b] && open_row[cur_b] == cur_a[22:10];
+    // Is the row open?  Compared in the clock in which the request is taken (from the write
+    // buffer's head or the read address), into registers: the next clock's choice of command,
+    // which ends in the pins' flip-flops, starts from them.
+    reg         cur_hit, cur_bopen;
+    wire [1:0]  w_b     = wb_head[45:44];
+    wire        w_hit   = open_row[w_b] == wb_head[58:46];
+    wire [1:0]  r_b     = rd_addr[9:8];
+    wire        r_hit   = open_row[r_b] == rd_addr[22:10];
     // a read is taken only when every write before it is in the memory
     wire        rd_go   = rd_req && ((wb_empty && !wb_push) || fault[2]);
 
@@ -164,9 +171,11 @@ module b64_sdram #(
                 end
             end else if (!wb_empty && !(fault[2] && rd_req)) begin
                 cur_we <= 1'b1; cur_a <= wb_head[58:36]; cur_be <= wb_head[35:32]; cur_d <= wb_head[31:0];
+                cur_hit <= row_open[w_b] && w_hit; cur_bopen <= row_open[w_b];
                 wb_rp <= wb_rp + 4'd1; st <= S_SEL;
             end else if (rd_go) begin
                 cur_a <= rd_addr; cur_n <= rd_n; st <= S_SEL;
+                cur_hit <= row_open[r_b] && r_hit; cur_bopen <= row_open[r_b];
             end
         end
 
@@ -175,7 +184,7 @@ module b64_sdram #(
             sdram_ba <= cur_b;
             if (cur_hit) begin
                 start;
-            end else if (row_open[cur_b]) begin
+            end else if (cur_bopen) begin
                 {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b0;
                 row_open[cur_b] <= 1'b0; t <= fault[0] ? 3'd0 : 3'd1; st <= S_PRE;
             end else begin

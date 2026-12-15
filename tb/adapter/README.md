@@ -2,12 +2,15 @@
 
 `make -C tb adapter` builds and runs everything here. Started in session
 A2 (15 December 2026); session A3 added interrupts, the CIA timers, the
-second bus master, HALT and BERR from outside, and the fault register.
+second bus master, HALT and BERR from outside, and the fault register;
+session A4 added the SDRAM model, an expansion board behind the adapter
+in the autoconfig chain, the marks and the bench c measurement.
 
 | File | What it is |
 |---|---|
 | `tb_adapter.cpp` | The bench: `rtl/adapter/b64_top.v` (the real top level, with its pins) in Verilator, and the model of the Amiga side. Its header lists the settings |
 | `amiga_model.h` | The model of the Amiga side and the bus checker |
+| `sdram_model.h` | The model of the SDRAM and its rule checks |
 | `rom/rom.s`, `rom/rom.ld` | The test ROM, a program of this project's own at `$F80000` |
 | `rom/rom.exp` | The text the test ROM must print |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
@@ -33,6 +36,36 @@ kept in nanoseconds:
 With these values the adapter's grid constant `PHASE_OFS` is 3. The real
 board's value is found on hardware (session A7).
 
+## The SDRAM model (`sdram_model.h`)
+
+Written from the IS42S16160J datasheet (speed grade -6); its header lists
+every rule. It decodes the command at each rising edge of the SDRAM's
+clock, keeps the four banks' open rows, the mode register and the
+memory (random contents at power-up), and objects when a rule is broken:
+the power-up sequence (100 µs, precharge all, two refreshes, mode
+register); activate into a bank that is open; read or write without an
+open row or sooner than tRCD after the activate; tRP, tRAS (minimum and
+maximum), tRC, tRRD, write recovery before a precharge, tMRD; refresh
+with a bank open; 8,192 refreshes in every 64 ms; a read or write that
+is cut by anything but a burst stop, a new read or a precharge; data
+driven by the adapter while the SDRAM drives; a mode other than the one
+the specification names. A message is `CHECK [time, SDRAM]: ...` and
+counts as a checker error.
+
+Read data is on the pins from tAC (5.4 ns, setting `tac`) after the
+clock edge until tOH (2.5 ns) after the next one, and random in
+between, so a capture outside the valid window reads wrong data. The
+bench looks at the pins where the adapter's registers do: at each
+rising edge of the system clock and half a period later.
+
+The SDRAM's clock edge is half a system clock after the adapter's edge
+plus `sdd` ns: the delay of the clock on its way out of the FPGA plus
+that of the data on its way in (first value 0). With the falling-edge
+capture (the default build) the test passes up to `sdd=6` and fails at
+7; the build `tb_adapter_re` (rising-edge capture, `SD_RD_EDGE=1`)
+passes from 4 to 9 and fails at 2. The calculation is in the
+specification, section 12.4.
+
 ## The model
 
 | Part | Behaviour |
@@ -47,6 +80,7 @@ board's value is found on hardware (session A7).
 | Custom chips | `INTENA`/`INTENAR` and `INTREQ`/`INTREQR` with their set/clear bit, a beam counter that moves, and the serial data register `$DFF030`, whose low byte is the console |
 | Interrupts | The level is the highest enabled request of `INTENA`/`INTREQ` (master enable bit 14), or a level the test ROM forces. The three IPL lines follow `ipl` ns later (first value 100), each line `iplskew` ns later still, at random or (`iplfix=1`) line 0 first and line 2 last. The acknowledge cycle is answered with VPA (autovector), with DTACK and a vector number on D7-D0, or with BERR, as the test ROM sets it |
 | Second bus master | A device as the 68000's manual describes one: BR low, waits for BG and for AS and DTACK high, BGACK low, BR high, its cycles (4 clocks of 7M each, not modelled pin by pin), BGACK high. Started by the test ROM (it writes `$A500`+n to `$034010`+2n), or at random moments through the whole run (`brrand=N`: about every N clocks of 7M; it then counts up the word at `$034000`). One random request in eight is withdrawn without BGACK. `brearly=1` makes it take the bus without waiting for BG (a must-fail run) |
+| Expansion board | A board of the model's own behind the adapter in the autoconfig chain: it answers at `$E80000` while the adapter's `cfgout_n` is low and it is neither configured nor shut up (type `$C1`, product `$42`, manufacturer `$07DB`). Configured, it reads `$B64A` at its base and has a writable word at base+2. A cycle on the bus to `$E8xxxx` while `cfgout_n` is high is an error (the adapter's own registers must not appear on the bus) |
 | RESET, HALT | Open drain with pull-ups. A low RESET resets the CIAs and custom chip registers and makes the second master let go. The model can pull RESET (and HALT) itself, HALT alone, and HALT together with BERR |
 | The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word |
 
@@ -143,7 +177,34 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   whole ROM: about every 6, 20 and 90 clocks of 7M, with wait clocks and
   with a slow DTACK. One run that must fail: a master that takes the bus
   without BG.
+- The SDRAM's loop delay (`sdd`) at 2, 4 and 6 ns and a slow access
+  time (6 ns) with the falling-edge build, 4, 6 and 9 ns with the
+  rising-edge build; one run each that must fail because the delay is
+  outside the edge's window (7 ns falling, 2 ns rising).
 - Runs with the fault register (next section), which must fail.
+
+Every passing run also needs the SDRAM model silent, and runs 87 ms of
+simulated time, more than the 64 ms in which 8,192 refreshes must
+happen.
+
+## Marks, the stopwatch and bench c
+
+The test ROM writes to `$09000010` and above, where nothing is: such a
+write makes no bus cycle and does not wait for the Chip RAM queue. The
+bench sees it on the core's data port:
+
+| Address | Meaning |
+|---|---|
+| `$09000010`, `$09000014` | Before and after eight Chip RAM writes (one MOVEM) from code in fast RAM. The bench reports the clocks between the two; more than 150 is an error (not in runs with a random second master, where the queue may be full for long) |
+| `$09000018`, `$0900001C` | The same eight writes, then 20 loops of work in fast RAM: reported only |
+| `$09000020` | Written by a loop in fast RAM; the bench counts those it sees while another master has the bus (BGACK low), and the ROM reads the count at `$F00034` |
+
+bench c (`bench/bench_c.c`, `build/bench/bench_c.bin`) is part of the
+test ROM, which copies it to `$08010000` and calls it twice with the
+stack at `$08030000`. The bench counts instructions and clocks from the
+second time the instruction at `$08010000` runs until the instruction
+at `$08000200` (the one after the second call), and prints clocks per
+instruction with every run. The ROM checks the result, `$61FEF797`.
 
 ## The fault register
 
@@ -161,6 +222,11 @@ the constant zero and costs nothing.
 | 3 | 8 | The bus is given away while the core's `d_rmw` is high | checker: grant inside a read-modify-write |
 | 4 | 16 | Reads, register writes and fetches go to the bus before the queued Chip RAM writes | the test ROM (a read sees old data) |
 | 5 | 32 | HALT from outside is not obeyed | checker: a cycle started while HALT was low |
+| 8 | 256 | The SDRAM's precharge time is one clock, not two | SDRAM model: activate too soon after the precharge |
+| 9 | 512 | Refresh at half the rate | SDRAM model: fewer than 8,192 refreshes in 64 ms |
+| 10 | 1024 | SDRAM reads do not wait for the write buffer | the test ROM (code in fast RAM reads back what it has just written) |
+| 11 | 2048 | Chip RAM writes are not queued | the bench's stopwatch (eight writes from fast RAM: 1,074 clocks, against 52) |
+| 12 | 4096 | Fast RAM accesses wait while another master has the bus | the test ROM (the loop in fast RAM made no round while the bus was away) |
 
 ## What the test ROM does
 
@@ -178,11 +244,22 @@ CIA timers on levels 2 and 6, a request taken away just before the mask
 is lowered), bus arbitration (a grant with eight cycles of the other
 master while a loop in Chip RAM waits, a withdrawn request, TAS and CAS
 under random requests), HALT alone, BERR with HALT, BERR in the second
-cycle of an access, the RESET instruction with writes still in the
+cycle of an access, autoconfig (the fast RAM board's registers nibble by
+nibble, shut up three times down to 1 MB and once more so that it gives
+up, the model's board found behind it and configured, the RESET
+instruction, the board configured as 4 MB at `$400000`, RESET again and
+8 MB at `$200000`, where the first long word still holds what was
+written through the 4 MB board), fast RAM in both regions (long words
+across rows and banks, a block, every size and alignment across long
+words and 16-byte lines, bit fields, TAS and CAS, the stack, code
+copied there and run at two alignments with eight writes and a read
+right behind them), a loop in fast RAM while the second master has the
+bus for 16 cycles, eight Chip RAM writes from code in fast RAM, bench c
+in fast RAM, the RESET instruction with writes still in the
 queue (the model measures the pulse), a reset from outside while the
 bus is busy, and one with HALT as well.
 
-## Not modelled, not tested (after session A3)
+## Not modelled, not tested (after session A4)
 
 - Signal rise times: the open-drain lines change at once.
 - The switches' enable and disable times (2.6 to 10 ns, 1 to 6 ns).
@@ -194,6 +271,12 @@ bus is busy, and one with HALT as well.
   lines: the model's is a setting (100 ns, 280 ns in one run).
 - An interrupt acknowledge with writes still in the queue is not a test
   of its own (it takes the same way as every other bus access).
-- A loop in fast RAM that goes on while the bus is granted (test ROM
-  item 8's other half): there is no fast RAM before session A4.
-- SDRAM, caches, autoconfig: sessions A4 to A6.
+- The SDRAM's input set-up and hold times at its pins (commands,
+  addresses, write data): the model takes what the pins hold at its
+  clock edge. By construction they change half a period away from it.
+- The SDRAM model's memory outside what the test ROM touches; a memory
+  test over all 32 MB is a hardware test (A7).
+- A fast RAM access that runs over the end of a region (specification
+  section 10).
+- The control board (board 2), the boot ROM, MapROM, the caches:
+  sessions A5 and A6.

@@ -3,18 +3,19 @@
 # LFE5U-25F-6BG256C with the Base64 Rev C pin constraints, four seeds in
 # parallel.  Run from the repository root:
 #   syn/adapter/run.sh [seeds...]            the full top level: the real RTL of rtl/adapter that
-#                                            exists (grid, reset, bus master) with the skeleton of
-#                                            what does not yet (SDRAM, caches, own boards);
+#                                            exists (grid, reset, bus master, SDRAM controller,
+#                                            fast RAM board, decoder) with the skeleton of what
+#                                            does not yet (caches, control board);
 #                                            results in build/syn_adapter/
-#   DESIGN=top syn/adapter/run.sh [seeds...] rtl/adapter/b64_top.v as it is (session A2: no SDRAM,
-#                                            no caches); results in build/syn_adapter_top/
+#   DESIGN=top syn/adapter/run.sh [seeds...] rtl/adapter/b64_top.v as it is (session A4: SDRAM and
+#                                            fast RAM, no caches); results in build/syn_adapter_top/
 #   PATHS=1 ...                              also print the worst path of every seed
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
-REAL="rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v"
+REAL="rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v"
 if [ "${DESIGN:-skel}" = top ]; then
   OUT=${OUT:-build/syn_adapter_top}; TOP=b64_top
-  SRC="rtl/cr68020.v $REAL rtl/adapter/b64_decode.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v"
+  SRC="rtl/cr68020.v $REAL rtl/adapter/b64_ports.v rtl/adapter/b64_top.v"
 else
   OUT=${OUT:-build/syn_adapter}; TOP=b64_skel_top
   SRC="rtl/cr68020.v $REAL syn/adapter/b64_skel.v"

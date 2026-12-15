@@ -191,6 +191,10 @@ module b64_bus #(
         done <= 1'b0;
         cap  <= 1'b0;
         if (cap && !we) rdata <= two ? {rdata[15:0], d_in} : {rdata[23:0], odd ? d_in[7:0] : d_in[15:8]};
+        // rdata is zero when an access starts: cleared between accesses, from this state machine's
+        // own registers only (the decision to start comes from far away and must not reach 32
+        // flip-flops).  With `done` the data stays one clock, for the ports.
+        if (st == B_IDLE && pos == 2'd0 && !done) rdata <= 32'd0;
         if (abort && st != B_IDLE) kill <= 1'b1;
         if (!en) own <= 1'b0;
         else if (arb == A_OWN) own <= 1'b1;
@@ -212,7 +216,6 @@ module b64_bus #(
             else if (give) begin arb <= A_GRANT; bg_n <= 1'b0; own <= 1'b0; end
             else if (go) begin
                 fc_o <= fc; dsw_on <= 1'b1; bfault <= 1'b0; viae <= 1'b0;
-                if (pos == 2'd0) rdata <= 32'd0;
                 st <= B_S0;
             end
         end

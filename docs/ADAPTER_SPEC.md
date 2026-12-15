@@ -513,6 +513,17 @@ reference gateware); the owner's existing tools look for them.
 - Kickstart 1.3 configures an 8 MB board and calls a boot vector; so do
   the later ones.
 
+As built in session A4 (`rtl/adapter/b64_zorro.v`): board 1 only; board 2
+is session A6's, and until then the chain goes on after board 1
+(`cfgout_n` goes low when board 1 is configured or has given up).
+Bytes and words can be read and written; the nibble of a write is taken
+from D15 to D12 of the cycle it would have been; the low-nibble register
+`$4A` is accepted and ignored (a Zorro II memory board's base is A23 to
+A20). The second word of a long word read is `$FFFF`. The registers
+answer the data port only: a fetch from `$E80000` goes to the Amiga
+bus. A configured board 1 is fast RAM only where it lies inside
+`$200000`-`$9FFFFF`.
+
 ### 9.1 Board 2: the control board
 
 64 KB. Its registers are laid out as the reference gateware lays them
@@ -552,8 +563,21 @@ without its source. It is not used: this project writes its own.
 The layout is the reference gateware's, so that an image loaded by an
 existing tool sits where this adapter expects it.
 
-All of it is served through the caches (section 13). Only the core
-reads and writes it.
+All of it is served through the caches (section 13); in session A4,
+before the caches exist, every access goes to the SDRAM controller.
+Only the core reads and writes it.
+
+Fast RAM does not wait for the Amiga bus: the core goes on in fast RAM
+while Chip RAM writes wait in their queue and while the bus is granted
+to another master.
+
+A limit, as built: an access that starts in the last three bytes of a
+region and runs over its end (a long word at `$9FFFFE` with an 8 MB
+board at `$200000`, or at `$08FFFFFE`) is not split between the SDRAM
+and what lies behind the region; it goes on in the SDRAM's next long
+word (the MapROM image's first one, or the Zorro II board's first one).
+No program has a reason to do this: the memory list never holds a
+block that ends in the middle of a long word at the region's end.
 
 ## 11. MapROM
 
@@ -587,7 +611,7 @@ reads and writes it.
 | Parameter | Value | In system clocks (11.75 ns) |
 |---|---|---|
 | Clock period at CAS latency 2 | 10 ns minimum | 85.13 MHz is allowed with latency 2 |
-| Access time from clock; output hold | 5.4 ns (latency 3 figure; latency 2 is a little longer); 2.5 ns | section 12.4 |
+| Access time from clock; output hold | 5.4 ns at latency 2 and 3; 2.5 ns | section 12.4 |
 | Input set-up; hold | 1.5 ns; 0.8 ns | |
 | Row to column delay | 18 ns | 2 |
 | Precharge time | 18 ns | 2 |
@@ -619,6 +643,29 @@ reads and writes it.
   It waits for a burst in progress. It never stops, also while the Amiga
   is in reset.
 
+As built in session A4 (`rtl/adapter/b64_sdram.v`):
+
+- A read is 1 to 4 long words (2 to 8 words of the burst); a read of
+  fewer than 4 is ended by a burst stop command, timed so that the last
+  wanted word is the last one driven. Without caches the ports read one
+  long word, or two for an access that crosses into the next long word
+  of the same line.
+- The write buffer (8 entries) is in the controller. A read is started
+  only when the buffer is empty and no write is in progress, so a read
+  sees every write before it; the buffer has no reset and is always
+  written out, also when the core is reset.
+- A request is registered before the row comparison (one clock), as
+  session A2b's measurements asked for. From the core's request to the
+  acknowledge, without caches: a read with the row open 9 clocks, with
+  the bank closed 11, with another row open in that bank 13; a write 2
+  (3 over two long words).
+- The precharge before a refresh is "precharge all" only if a row is
+  open. Refresh waits for the access in progress, never longer than a
+  4 long word read. Measured over the regression: the longest gap
+  between two refreshes is 7.64 µs (the rule allows 7.81 on average).
+- The controller has no reset: the power-up sequence runs once, 200 µs
+  after configuration, and refresh never stops.
+
 ### 12.3 Latency targets (system clocks, from the core's request to the acknowledge)
 
 | Access | Target | Used in the estimate |
@@ -641,20 +688,40 @@ flip-flops at the FPGA's edge and are steady around the SDRAM's edge:
 about 5.9 ns less the FPGA's output delay before it, more than that
 after it.
 
-Read data appears up to about 6 ns after the SDRAM's edge, which is the
-FPGA's next rising edge, and holds for 2.5 ns after the following SDRAM
-edge. So data is valid at the pins from about 0 ns to about 8.4 ns after
-an FPGA rising edge: the rising edge itself is on the limit by the
-datasheet's worst case, and the **falling** edge (5.9 ns in) has margin
-on both sides. The input flip-flops of the data pins therefore capture
-on a selectable edge: falling by default, with one more rising-edge
-register behind them. The reference gateware captures on the rising
-edge in fabric registers and works on real boards, so typical parts are
-faster than the worst case; the adapter does not rely on that. Which
-edge is right, and whether the read data arrives in the clock the state
-machine expects, is settled by a memory test on the owner's board
-(session A7). If neither edge has margin, one of the free PLLs can make
-a shifted SDRAM clock from the 85.13 MHz.
+Read data, calculated again in session A4 with the delays the first
+version left out. Let L be the delay of the SDRAM's clock on its way
+out of the FPGA (from the internal clock edge to the SDRAM's pin) plus
+the delay of the data on its way in (from the FPGA's pin to the
+capturing flip-flop). A word that the SDRAM starts to drive at its edge
+in system clock k is valid at the capturing flip-flop from 11.27 ns + L
+after the FPGA's edge k (half a period, L, 5.4 ns access time) until
+20.12 ns + L (one and a half periods, L, 2.5 ns hold).
+
+| Capture | At | Works for L |
+|---|---|---|
+| Falling edge of clock k+1 (then a rising-edge register) | 17.62 ns | up to 6.35 ns |
+| Rising edge of clock k+2 | 23.50 ns | from 3.38 ns up to 12.2 ns |
+
+Both give the word to the state machine in the same clock, so the edge
+is one parameter (`RD_EDGE` of `b64_sdram.v`, `SD_RD_EDGE` of the top
+level) and nothing else changes. The simulation agrees: with the
+datasheet's worst-case times the falling-edge build passes with L up to
+6 ns and fails at 7; the rising-edge build passes from 4 to 9 ns and
+fails at 2.
+
+L is not known for the board: an output cell's clock-to-pin delay is a
+few nanoseconds and the input path adds one or two, so L is probably
+between 4 and 6.5 ns. That is inside the rising edge's window with
+0.6 to 3 ns to spare against the worst-case hold time, and near the
+upper end of the falling edge's window (0 to 2.3 ns to spare against
+the worst-case access time). The first version of this section,
+with L taken as zero, preferred the falling edge; with L counted
+**the rising edge looks like the safer first choice**, which also fits
+the fact that the reference gateware captures on the rising edge and
+works on real boards. The default stays the falling edge until the
+memory test on the owner's board (session A7, both edges) has decided;
+it is one parameter. If neither edge has margin, one of the free PLLs
+can make a shifted SDRAM clock from the 85.13 MHz.
 
 ## 13. Caches and cache control
 
@@ -836,4 +903,4 @@ experience is.
 | O-10 | **Answered** with the owner's statement, recorded in `docs/THIRD_PARTY.md`: "it's his design this will run on in the end, and he opened it for all". The GPL files keep their own terms. The reference copy has no licence file. The owner's note says its author opened it for all; a line saying under which terms would complete `docs/THIRD_PARTY.md` |
 | O-11 | **Done (15 December 2026):** the files were removed from the copy and its `SOURCE.txt` lists them. `~/Devel/m68k-ref/base64_gateware-adapter/sim/` still holds two files of a 68k core (`TG68KdotC_Kernel.v`, `tg68.v`) and `rtl/` three CPU glue files. They were not opened. They should be removed from the copy |
 | O-12 | (Session A2.) The timing margin: the full top level sits at the 11.75 ns limit and the paths that decide it are inside the core (`docs/ADAPTER_ARCH.md` 9.3). A core timing session before the caches are built (recommended), a placement constraint for the core, or accept the limit and report each session's worst seed? **Answered (15 December 2026): a core timing session, done as A2b.** All of 16 seeds meet 11.75 ns in the full top level and the worst leaves 0.86 ns; bench c costs 0.144 clocks per instruction more (`docs/ADAPTER_ARCH.md` 9.4, `docs/ARCH.md` section 18) |
-| O-13 | (Session A3.) Interrupt settling (section 6): every write to INTENA or INTREQ and every CIA access is held 3 clocks of 7M (0.42 microseconds) longer, so that the core cannot take an interrupt again whose request it has just cleared. Is that cost acceptable as the default? The real delay from those writes to the IPL lines is not documented; A7 can measure it on the board (the parameter `IPL_SETTLE` goes down to 0), and if 1 or 2 clocks prove enough the default can drop. The alternative, no settling, risks a second, spurious pass through an interrupt handler on real hardware |
+| O-13 | (Session A3.) Interrupt settling (section 6): every write to INTENA or INTREQ and every CIA access is held 3 clocks of 7M (0.42 microseconds) longer, so that the core cannot take an interrupt again whose request it has just cleared. Is that cost acceptable as the default? The real delay from those writes to the IPL lines is not documented; A7 can measure it on the board (the parameter `IPL_SETTLE` goes down to 0), and if 1 or 2 clocks prove enough the default can drop. The alternative, no settling, risks a second, spurious pass through an interrupt handler on real hardware. **Answered (coordinator, session A4): keep 3 clocks of 7M as the default, as the parameter `IPL_SETTLE`; the owner's hardware test in A7 decides** |
