@@ -83,6 +83,13 @@ echo "~%line_fill_kept_after_a_write_to_its_line n=3000000 seed=5 fault=65536 ex
 echo "~%hits_not_held_during_a_write n=3000000 seed=5 fault=131072 expect=fail" >> $L
 echo "~%cache_clre_ignored n=3000000 seed=5 fault=262144 expect=fail" >> $L
 echo "~%writes_do_not_update_the_data_cache n=3000000 seed=5 fault=524288 expect=fail" >> $L
+# the caches' rules, where the test ROM itself notices (its cache cases, checks $19xx)
+echo "%rom_writes_do_not_reach_the_instruction_cache phase=0 fault=64 expect=romfail" >> $L
+echo "%rom_cache_clr_ignored phase=0 fault=8192 expect=romfail" >> $L
+echo "%rom_strict_mode_ignored phase=0 fault=16384 expect=romfail" >> $L
+echo "%rom_hits_not_held_during_a_write phase=0 fault=131072 expect=romfail" >> $L
+echo "%rom_cache_clre_ignored phase=0 fault=262144 expect=romfail" >> $L
+echo "%rom_writes_do_not_update_the_data_cache phase=0 fault=524288 expect=romfail" >> $L
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter

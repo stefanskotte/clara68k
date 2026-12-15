@@ -46,6 +46,8 @@
 //                          reports the clocks between them, and more than 150 is an error
 //   $09000018, $0900001C   the same eight writes and then work in fast RAM: only reported
 //   $09000020              another master must have the bus now; counted for $F00034
+//   $09000024              bit 0 of the data: the adapter's strict mode bit (b64_top.v, until the
+//                          control board of session A6 has it)
 // bench c: the clocks and instructions from the second time an instruction
 // runs at $08010000 to the next instruction at $08000200 (the span tb_core.cpp
 // measures), reported with the run's summary.
@@ -54,6 +56,7 @@
 #include "verilated.h"
 #include "amiga_model.h"
 #include "sdram_model.h"
+#include <algorithm>
 #include <deque>
 #include <map>
 
@@ -103,6 +106,8 @@ int main(int argc, char **argv) {
     };
     long mark[16] = {0}, q_clk = -1, q_clk2 = -1, bc_calls = 0, bc_start = -1, bc_end = -1, bc_insn = 0;
     bool bc_on = false, d_was = false;
+    long bc_ev[10] = {0};
+    long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     const double P = m.period7 / 12.0;
 
@@ -144,8 +149,21 @@ int main(int argc, char **argv) {
                 if (n == 5) { q_clk = k - mark[4]; if (q_clk > 150 && !m.br_rand) m.bench_err(te, "eight Chip RAM writes from fast RAM held the core (more than 150 clocks)"); }
                 if (n == 7) q_clk2 = k - mark[6];
                 if (n == 8 && m.bus_away()) m.n_away++;
+                if (n == 9) r->b64_top__DOT__mode_strict = r->b64_top__DOT__d_wdata & 1;
             }
             d_was = d_now;
+            for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) m.cev[e]++;
+            {   // how long the core's accesses take (clocks from the request to the acknowledge), in the timed pass
+                bool ir = r->b64_top__DOT__i_req; uint32_t ia = r->b64_top__DOT__i_addr;
+                if (ir && (!h_ir || ia != h_ia)) h_i0 = k;
+                if (ir && r->b64_top__DOT__i_ack && k > h_i0) { if (bc_on) h_i[std::min(k - h_i0 + 1, 15L)]++; h_i0 = k + 1; }
+                h_ir = ir; h_ia = ia;
+                bool dr = r->b64_top__DOT__d_req;
+                if (dr && !h_dr) h_d0 = k;
+                if (dr && r->b64_top__DOT__d_ack && bc_on) (r->b64_top__DOT__d_we ? h_w : h_d)[std::min(k - h_d0 + 1, 15L)]++;
+                h_dr = dr;
+            }
+            if (bc_on) for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) bc_ev[e]++;
             if (r->b64_top__DOT__core__DOT__dbg_insn) {
                 uint32_t pc = r->b64_top__DOT__core__DOT__dbg_pc;
                 if (bc_on) { if (pc == 0x08000200u) { bc_on = false; bc_end = k; } else bc_insn++; }
@@ -188,6 +206,20 @@ int main(int argc, char **argv) {
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
     if (bc_end > 0) fprintf(stderr, "bench c from fast RAM: instructions=%ld clocks=%ld cpi=%.3f\n", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);
+    if (bc_end > 0) fprintf(stderr, "  in that pass: instruction cache %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away; "
+                            "data cache %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",
+                            bc_ev[0], bc_ev[1], bc_ev[2], bc_ev[3], bc_ev[4], bc_ev[5], bc_ev[6], bc_ev[7], bc_ev[8], bc_ev[9]);
+    if (bc_end > 0) {
+        const char *nm[3] = {"fetches", "data reads", "data writes"}; long *h[3] = {h_i, h_d, h_w};
+        for (int j = 0; j < 3; j++) {
+            fprintf(stderr, "  %s by clocks:", nm[j]);
+            for (int c = 2; c < 16; c++) if (h[j][c]) fprintf(stderr, " %d%s: %ld", c, c == 15 ? "+" : "", h[j][c]);
+            fprintf(stderr, "\n");
+        }
+    }
+    fprintf(stderr, "caches, whole run: instruction %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away; "
+                    "data %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",
+            m.cev[0], m.cev[1], m.cev[2], m.cev[3], m.cev[4], m.cev[5], m.cev[6], m.cev[7], m.cev[8], m.cev[9]);
     m.errors += sd.errors;
     fprintf(stderr, "phase %d, waits %d+0..%d, DTACK %.0f ns, data %.0f ns: %ld clocks; ", m.phase, m.wait_base, m.wait_rand, m.t_dtack, m.t_data, k);
     m.summary(stderr);

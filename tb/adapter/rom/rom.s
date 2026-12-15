@@ -856,6 +856,24 @@ irq1:   moveq   #0,%d7
         lea     s_away(%pc),%a0
         bsr     puts
 
+        | ---- the caches (docs/ADAPTER_SPEC.md section 13): the code at `ccode`, run in the 32-bit
+        |      region and in the Zorro II board
+        lea     FAST32+0x70000,%a1
+        bsr     ccopy
+        jsr     FAST32+0x70000
+        tst.w   %d0
+        beq.s   1f
+        bra     fail
+1:      lea     0x270000,%a1
+        bsr     ccopy
+        jsr     0x270000
+        tst.w   %d0
+        beq.s   1f
+        add.w   #0x100,%d0
+        bra     fail
+1:      lea     s_cache(%pc),%a0
+        bsr     puts
+
         | ---- bench c (bench/bench_c.c) in fast RAM, stack in fast RAM: twice, the bench times the
         |      second pass
         lea     bcbin(%pc),%a0
@@ -1245,6 +1263,246 @@ qcode:  move.w  #249,%d1
         move.l  %d0,0x0900001C
         rts
 qcend:
+ccopy:  lea     ccode(%pc),%a0
+        move.w  #(ccend-ccode)/2-1,%d0
+2:      move.w  (%a0)+,(%a1)+
+        dbra    %d0,2b
+        rts
+        | (copied to fast RAM, at an address that is a multiple of 16) the cache cases.  Returns
+        | D0 = 0, or the number of the check that failed.  The bench's registers used here:
+        |   $F00040 r  instruction cache: 2-clock hits        $F00042 r  ordinary hits
+        |   $F00044 r  line fills started                     $F00046 r  long words read past the cache
+        |   $09000024 w  (a mark) bit 0: the strict mode bit of the adapter
+        .macro  CK cc, id
+        b\cc\().s 8f
+        move.w  #\id,%d0
+        rts
+8:
+        .endm
+        .balign 16
+ccode:  lea     ccode(%pc),%a2
+        | 1. self-modifying code without a cache clear: a routine is called, changed by a word and
+        |    by a byte write, and called again.  One routine shares its line with this loop, one
+        |    is alone in a line, one lies across two lines and is changed by one long word write
+        lea     cpa(%pc),%a0
+        bsr     csmc
+        CK      eq, 0x1901
+        lea     cpb(%pc),%a0
+        bsr     csmc
+        CK      eq, 0x1902
+        lea     cpc(%pc),%a0
+        moveq   #15,%d3
+1:      move.w  %d3,%d1
+        or.w    #0x7000,%d1
+        swap    %d1
+        move.w  #0x4E75,%d1             | moveq #n,%d0 ; rts
+        move.l  %d1,(%a0)
+        jsr     (%a0)
+        cmp.b   %d3,%d0
+        CK      eq, 0x1903
+        dbra    %d3,1b
+        | 2. four routines 16 KB apart share one line of the cache
+        moveq   #3,%d3
+1:      bsr     caddr
+        move.w  %d3,%d1
+        or.w    #0x7000,%d1
+        swap    %d1
+        move.w  #0x4E75,%d1
+        move.l  %d1,(%a0)
+        dbra    %d3,1b
+        moveq   #11,%d2
+1:      moveq   #3,%d3
+        and.w   %d2,%d3
+        bsr     caddr
+        jsr     (%a0)
+        cmp.b   %d3,%d0
+        CK      eq, 0x1904
+        dbra    %d2,1b
+        | 3. a write and reads of its bytes at once: in lines that are in the data cache, and in
+        |    lines that are not
+        lea     0x1000(%a2),%a3
+        moveq   #19,%d3
+1:      move.l  (%a3,%d3.w),%d0
+        move.l  #0xC0DE0000,%d1
+        add.w   %d3,%d1
+        move.l  %d1,(%a3,%d3.w)
+        cmp.l   (%a3,%d3.w),%d1
+        CK      eq, 0x1905
+        not.w   %d1
+        move.w  %d1,1(%a3,%d3.w)
+        cmp.w   1(%a3,%d3.w),%d1
+        CK      eq, 0x1906
+        move.b  %d3,3(%a3,%d3.w)
+        cmp.b   3(%a3,%d3.w),%d3
+        CK      eq, 0x1907
+        lea     0x2000(%a2),%a0
+        move.w  %d3,%d0
+        lsl.w   #6,%d0
+        move.l  %d1,2(%a0,%d0.w)
+        cmp.l   2(%a0,%d0.w),%d1
+        CK      eq, 0x1908
+        dbra    %d3,1b
+        | 4. the cache clears of CACR, seen in the count of line fills while `cwork` runs
+        bsr     cmeas
+        bsr     cmeas
+        tst.w   %d4                     | everything is in the cache: no fill
+        CK      eq, 0x1911
+        tst.w   %d6
+        CK      ne, 0x1912
+        moveq   #8,%d0
+        movec   %d0,%cacr               | clear the cache
+        bsr     cmeas
+        cmp.w   #6,%d4                  | the six lines of cwork at least
+        CK      cc, 0x1913
+        bsr     cmeas
+        tst.w   %d4
+        CK      eq, 0x1914
+        lea     cwork+40(%pc),%a0
+        move.l  %a0,%d0
+        movec   %d0,%caar
+        moveq   #4,%d0
+        movec   %d0,%cacr               | clear one entry: the third line of cwork
+        bsr     cmeas
+        cmp.w   #1,%d4
+        CK      eq, 0x1915
+        bsr     cmeas
+        tst.w   %d4
+        CK      eq, 0x1916
+        | 5. strict mode: the instruction cache does what CACR says
+        moveq   #1,%d0
+        move.l  %d0,0x09000024
+        moveq   #8,%d0
+        movec   %d0,%cacr               | cleared, and off
+        bsr     cmeas
+        bsr     cmeas
+        tst.w   %d4                     | no fill, no hit: every long word comes from the SDRAM
+        CK      eq, 0x1921
+        tst.w   %d6
+        CK      eq, 0x1922
+        cmp.w   #20,%d5
+        CK      cc, 0x1923
+        moveq   #1,%d0
+        movec   %d0,%cacr               | on
+        bsr     cmeas
+        cmp.w   #6,%d4
+        CK      cc, 0x1924
+        bsr     cmeas
+        tst.w   %d4
+        CK      eq, 0x1925
+        tst.w   %d5
+        CK      eq, 0x1926
+        tst.w   %d6
+        CK      ne, 0x1927
+        moveq   #0xB,%d0
+        movec   %d0,%cacr               | cleared, on and frozen: misses fill nothing
+        bsr     cmeas
+        bsr     cmeas
+        tst.w   %d4
+        CK      eq, 0x1928
+        tst.w   %d6
+        CK      eq, 0x1929
+        cmp.w   #20,%d5
+        CK      cc, 0x192A
+        moveq   #1,%d0
+        movec   %d0,%cacr               | not frozen: the lines are filled
+        bsr     cmeas
+        cmp.w   #6,%d4
+        CK      cc, 0x192B
+        moveq   #3,%d0
+        movec   %d0,%cacr               | frozen with the lines in the cache: hits
+        bsr     cmeas
+        tst.w   %d4
+        CK      eq, 0x192C
+        tst.w   %d5
+        CK      eq, 0x192D
+        tst.w   %d6
+        CK      ne, 0x192E
+        moveq   #0,%d0
+        movec   %d0,%cacr               | off: no hits, but the lines stay
+        bsr     cmeas
+        tst.w   %d6
+        CK      eq, 0x192F
+        tst.w   %d4
+        CK      eq, 0x1930
+        moveq   #1,%d0
+        movec   %d0,%cacr
+        bsr     cmeas
+        tst.w   %d4
+        CK      eq, 0x1931
+        tst.w   %d5
+        CK      eq, 0x1932
+        moveq   #0,%d0
+        movec   %d0,%cacr               | CACR as after a reset, and the default mode: the cache
+        move.l  %d0,0x09000024          | is on whatever CACR says
+        bsr     cmeas
+        bsr     cmeas
+        tst.w   %d4
+        CK      eq, 0x1933
+        tst.w   %d5
+        CK      eq, 0x1934
+        tst.w   %d6
+        CK      ne, 0x1935
+        moveq   #0,%d0
+        rts
+        | A0 = the routine; Z if it returned what was written into it, 32 times
+csmc:   moveq   #15,%d3
+1:      move.w  %d3,%d1
+        or.w    #0x7000,%d1             | moveq #n,%d0
+        move.w  %d1,(%a0)
+        jsr     (%a0)
+        cmp.b   %d3,%d0
+        bne.s   2f
+        addq.b  #1,1(%a0)               | moveq #n+1,%d0
+        jsr     (%a0)
+        subq.b  #1,%d0
+        cmp.b   %d3,%d0
+        bne.s   2f
+        dbra    %d3,1b
+        moveq   #0,%d0
+2:      rts
+cpa:    moveq   #0x55,%d0
+        rts
+        | A0 = ccode + $4100 + D3 * 16 KB
+caddr:  move.l  %d3,%d0
+        moveq   #14,%d1
+        lsl.l   %d1,%d0
+        lea     0x4100(%a2),%a0
+        add.l   %d0,%a0
+        rts
+        .balign 16
+        .fill   24,2,0x4E71
+cpb:    moveq   #0x55,%d0
+        rts
+        .balign 16
+        .fill   7,2,0x4E71
+cpc:    moveq   #0x55,%d0               | the last word of a line
+        rts                             | the first word of the next
+        | 80 bytes of code in five lines, and the RTS at the start of a sixth (what the core
+        | fetches ahead of it is in that line too)
+        .balign 16
+cwork:  .fill   40,2,0x4E71
+        rts
+        | D4 = line fills, D5 = long words read past the cache, D6 = hits, while cwork ran
+        .balign 16
+cmeas:  move.w  BENCH+0x44,%d4
+        move.w  BENCH+0x46,%d5
+        move.w  BENCH+0x40,%d6
+        add.w   BENCH+0x42,%d6
+        bsr     cwork
+        move.w  BENCH+0x44,%d0
+        sub.w   %d4,%d0
+        move.w  %d0,%d4
+        move.w  BENCH+0x46,%d0
+        sub.w   %d5,%d0
+        move.w  %d0,%d5
+        move.w  BENCH+0x40,%d0
+        add.w   BENCH+0x42,%d0
+        sub.w   %d6,%d0
+        move.w  %d0,%d6
+        .balignw 16,0x4E71
+        rts
+        .balignw 16,0x4E71
+ccend:
         | (copied to $080001F4) bench c twice; the bench stops its count at the NOP
 bstub:  jsr     BCLOAD
         jsr     BCLOAD
@@ -1316,6 +1574,7 @@ s_halt: .asciz  "HALT and BERR from outside: the bus stops, arbitration goes on,
 s_acfg: .asciz  "autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the chain, RESET, 4 MB, 8 MB: ok\n"
 s_fast: .asciz  "fast RAM in both regions: rows and banks, every alignment, TAS and CAS, stack, code: ok\n"
 s_away: .asciz  "fast RAM while another master has the bus, Chip RAM writes from fast RAM: ok\n"
+s_cache: .asciz "caches: self-modifying code, one line shared by four, read after write, CACR clear and clear entry, strict mode: ok\n"
 s_bc:   .asciz  "bench c in fast RAM: ok\n"
 s_reset: .asciz "RESET instruction: ok, clocks of 7M low: "
 s_st1:  .asciz  "asking for a reset from outside\n"
