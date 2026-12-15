@@ -1,0 +1,111 @@
+// cache_rt: the caches without the core, for the random test (tb_cache_rt.cpp).
+//
+// Written from scratch for this project.  The two ports of b64_ports.v are
+// driven by the bench as the core would drive them; behind them are the real
+// decoders, the real SDRAM controller (b64_sdram.v) with the bench's model of
+// the SDRAM at its pins, and a stand-in for the bus master: every access to
+// the Amiga bus ends after 3 clocks, and a read gives a number made from the
+// address ($A5000000 + the address; a fetch's address is its long word's).
+//
+// The fast RAM board is configured at $200000 (8 MB).  `mapon` puts the image
+// of $F80000-$FFFFFF into the SDRAM (reads and writes); with it low the region
+// is on the Amiga bus.  The bench changes it together with `map_chg`.
+`default_nettype none
+
+module cache_rt (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        i_req,
+    input  wire [31:2] i_addr,
+    output wire        i_ack,
+    output wire [31:0] i_rdata,
+    output wire        i_berr,
+    input  wire        d_req,
+    input  wire        d_we,
+    input  wire [31:0] d_addr,
+    input  wire [1:0]  d_size,
+    input  wire [31:0] d_wdata,
+    output wire        d_ack,
+    output wire [31:0] d_rdata,
+    output wire        d_berr,
+    input  wire        strict, cache_en, cache_frz, cache_clr, cache_clre,
+    input  wire [31:0] cache_caar,
+    input  wire        mapon, map_chg,
+    input  wire [23:0] fault,
+    output wire [9:0]  ev,
+    output wire        ready, wb_idle,
+    output wire [12:0] sdram_a,
+    output wire [1:0]  sdram_ba,
+    output wire [1:0]  sdram_dqm,
+    output wire        sdram_ras_n, sdram_cas_n, sdram_we_n, sdram_cke, sdram_cs_n,
+    output wire [15:0] dq_o,
+    output wire        dq_oe,
+    input  wire [15:0] dq_i
+);
+    wire        i_bus, i_sd, d_bus, d_sd, d_chipq, d_avec;
+    wire [22:0] i_sda, d_sda;
+    b64_decode u_idec (
+        .addr({i_addr, 2'b00}), .we(1'b0), .fc(3'b110),
+        .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .maprom_load(mapon), .maprom_on(mapon),
+        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
+    b64_decode u_ddec (
+        .addr(d_addr), .we(d_we), .fc(3'b101),
+        .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .maprom_load(mapon), .maprom_on(mapon),
+        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
+
+    wire        sd_rd_req, sd_rd_beat, sd_rd_done, wb_push, wb_room;
+    wire [22:0] sd_rd_addr;
+    wire [1:0]  sd_rd_n, sd_rd_idx;
+    wire [31:0] sd_rd_data;
+    wire [58:0] wb_din;
+    b64_sdram u_sdram (
+        .clk(clk), .ready(ready),
+        .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
+        .rd_data(sd_rd_data), .rd_done(sd_rd_done),
+        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room), .wb_idle(wb_idle),
+        .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
+        .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
+        .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+        .dq_o(dq_o), .dq_oe(dq_oe), .dq_i(dq_i), .fault(fault[10:8]));
+
+    // the stand-in for the bus master
+    wire        ab_req, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr;
+    wire [23:0] ab_addr;
+    wire [1:0]  ab_size;
+    wire [31:0] ab_wdata;
+    wire [2:0]  ab_fc;
+    wire [3:0]  ac_wr_nib;
+    reg         ab_done = 1'b0;
+    reg  [1:0]  ab_cnt = 2'd0;
+    reg  [31:0] ab_rdata;
+    always @(posedge clk) begin
+        ab_done <= 1'b0;
+        if (!ab_req || ab_done) ab_cnt <= 2'd0;
+        else begin
+            ab_cnt <= ab_cnt + 2'd1;
+            if (ab_cnt == 2'd2) begin ab_done <= 1'b1; ab_rdata <= {8'hA5, ab_addr}; end
+        end
+    end
+
+    b64_ports u_ports (
+        .clk(clk), .rst(rst),
+        .i_req(i_req), .i_addr(i_addr), .i_super(1'b1), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
+        .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(3'b101), .d_rmw(1'b0),
+        .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(1'b0), .d_chipq(d_chipq),
+        .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(1'b0),
+        .hold_new(1'b0), .quiet(quiet),
+        .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
+        .cache_caar(cache_caar), .map_chg(map_chg), .fault(fault), .ev(ev), .own(1'b1),
+        .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
+        .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
+        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
+        .ac_rd_w(16'hFFFF), .ac_wr(ac_wr), .ac_wr_nib(ac_wr_nib),
+        .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
+        .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate),
+        .ab_done(ab_done), .ab_berr(1'b0), .ab_avec(1'b0), .ab_rdata(ab_rdata));
+    wire _unused = &{1'b0, d_avec, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr, ab_size, ab_wdata, ab_fc, ac_wr_nib, 1'b0};
+endmodule
+`default_nettype wire

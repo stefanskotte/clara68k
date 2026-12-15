@@ -88,6 +88,7 @@ module b64_ports (
     input  wire [31:0] cache_caar,
     input  wire        map_chg,
     input  wire [23:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
+    output wire [9:0]  ev,               // test bench only: cache events, one clock each (see the end of this file)
     input  wire        own,              // the adapter owns the Amiga bus (used by a fault bit only)
     // the SDRAM controller
     output reg         sd_rd_req,
@@ -277,7 +278,12 @@ module b64_ports (
             sd_rd_req <= 1'b0; ac_wr <= 1'b0; d_ack <= 1'b0;
         end
     end
-    wire _unused = &{1'b0, dc_busy, dc_ev_fast, dc_ev_hit, dc_ev_fill, dc_ev_upd, ic_ev_fast, ic_ev_hit, ic_ev_fill,
-                     ic_ev_one, ic_ev_inv, ic_ev_poi, fault, 1'b0};
+    // cache events for the benches.  Instruction cache: [0] a 2-clock hit, [1] an ordinary hit,
+    // [2] a line fill starts, [3] one long word is read past the cache, [4] a write marks a line
+    // invalid, [5] a fill is thrown away because its line was written.  Data cache: [6] a 3-clock
+    // read hit, [7] an ordinary read hit (first line), [8] a line fill starts, [9] a write updates a line.
+    assign ev = {dc_ev_upd, dc_ev_fill, dc_ev_hit, dc_ev_fast, ic_ev_poi, ic_ev_inv, ic_ev_one, ic_ev_fill,
+                 ic_ev_hit, ic_ev_fast};
+    wire _unused = &{1'b0, dc_busy, fault, 1'b0};
 endmodule
 `default_nettype wire

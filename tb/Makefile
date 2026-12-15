@@ -140,6 +140,13 @@ $(A)/tb_adapter_re: $(A)/tb_adapter
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_re -o ../tb_adapter_re >/dev/null
 
+# the caches without the core: random accesses at both ports against a plain memory model
+CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v tb/adapter/cache_rt.v
+$(A)/tb_cache_rt: adapter/tb_cache_rt.cpp adapter/sdram_model.h $(addprefix $(ROOT)/,$(CRTL))
+	mkdir -p $(A)/obj_crt
+	cd $(ROOT) && verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING \
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/adapter/obj_crt -o ../tb_cache_rt >/dev/null
+
 $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
 	mkdir -p $(A)/obj_dec
 	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
@@ -155,6 +162,6 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/rom.bin
+adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh

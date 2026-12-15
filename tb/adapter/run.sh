@@ -9,6 +9,7 @@
 # build with the fault register (fault=N breaks one rule of the adapter; the
 # bits are listed in tb/adapter/README.md).  Runs marked "+" use the build that
 # takes the SDRAM's read data at the rising edge; "+!" must fail there.
+# Runs marked "~" are the random test of the caches (tb_cache_rt.cpp).
 A=build/adapter
 L=$A/runs.txt
 : > $L
@@ -67,19 +68,41 @@ echo "%sdram_reads_overtake_buffered_writes phase=0 fault=1024 expect=romfail" >
 # another master has the bus (the test ROM notices)
 echo "%chip_ram_writes_not_queued phase=0 fault=2048 expect=fail" >> $L
 echo "%fast_ram_waits_for_the_amiga_bus phase=0 fault=4096 expect=romfail" >> $L
+# The caches without the core ("~": tb_cache_rt, no test ROM): random accesses at both ports,
+# every answer compared with a plain memory model.  "~%" must fail: one rule of the caches is
+# taken away (fault=N) and the comparison, or a rule about the cache's events, must notice.
+for sd in 1 2 3 4; do echo "~random_accesses_seed_$sd n=20000000 seed=$sd" >> $L; done
+echo "~random_accesses_program_like_seed_5 n=20000000 seed=5 mix=1" >> $L
+echo "~random_accesses_program_like_seed_6 n=20000000 seed=6 mix=1" >> $L
+echo "~random_accesses_no_control_events n=10000000 seed=7 quiet=1" >> $L
+echo "~%writes_do_not_reach_the_instruction_cache n=3000000 seed=5 fault=64 expect=fail" >> $L
+echo "~%reads_do_not_wait_for_pending_writes n=3000000 seed=5 fault=128 expect=fail" >> $L
+echo "~%cache_clr_ignored n=3000000 seed=5 fault=8192 expect=fail" >> $L
+echo "~%strict_mode_ignored n=3000000 seed=5 fault=16384 expect=fail" >> $L
+echo "~%line_fill_kept_after_a_write_to_its_line n=3000000 seed=5 fault=65536 expect=fail" >> $L
+echo "~%hits_not_held_during_a_write n=3000000 seed=5 fault=131072 expect=fail" >> $L
+echo "~%cache_clre_ignored n=3000000 seed=5 fault=262144 expect=fail" >> $L
+echo "~%writes_do_not_update_the_data_cache n=3000000 seed=5 fault=524288 expect=fail" >> $L
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter
   name=$0; bin=$A/tb_adapter; must=pass
   case $name in
+    ~%*) must=fail; bin=$A/tb_cache_rt ;;
+    ~*) bin=$A/tb_cache_rt ;;
     !*) must=fail ;;
     @*) must=fail; bin=$A/tb_adapter_ofs ;;
     %*) must=fail; bin=$A/tb_adapter_flt ;;
     +!*) must=fail; bin=$A/tb_adapter_re ;;
     +*) bin=$A/tb_adapter_re ;;
   esac
-  f=$A/run_$(echo $name | tr -d "!@%+")
-  if $bin $A/rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi
+  f=$A/run_$(echo $name | tr -d "!@%+~")
+  case $name in
+    ~*) if $bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi
+        if [ $must = pass ] && [ $st = 0 ]; then echo "pass  $name: $(grep "random test" $f.err | sed "s/ (.*//; s/.*clocks: //"), $(tail -1 $f.err | sed "s/.*; //")"; exit 0; fi
+        if [ $must = pass ]; then echo "FAIL  $name"; grep -m3 CHECK $f.err; exit 0; fi ;;
+    *)  if $bin $A/rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi ;;
+  esac
   if [ $must = pass ]; then
     if [ $st = 0 ] && cmp -s tb/adapter/rom/rom.exp $f.out; then echo "pass  $name: $(tail -1 $f.err | sed "s/.*clocks; //")"
     else echo "FAIL  $name"; tail -4 $f.err; fi

@@ -158,6 +158,7 @@ module b64_top #(
     // (and, from session A6 on, with the MapROM state): the instruction cache's address
     // registers are emptied.
     reg         map_chg = 1'b0;
+    wire [9:0]  cache_ev;                 // for the bench only
     always @(posedge clk) map_chg <= amiga_rst | ac_wr;
 
     // ---------------------------------------------------------------- ports
@@ -173,7 +174,7 @@ module b64_top #(
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
         .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq),
         .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(d_acfg),
-        .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault), .own(own),
+        .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault), .ev(cache_ev), .own(own),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
@@ -230,6 +231,6 @@ module b64_top #(
     assign led_r = halted | slipped;
     assign led_b = ~core_rst;
 
-    wire _unused = &{1'b0, dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
+    wire _unused = &{1'b0, cache_ev, dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire
