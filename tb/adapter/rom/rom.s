@@ -10,6 +10,11 @@
 |   $F00004 w  the test is over, with this result (0 = pass)
 |   $F00008 r  length of the last RESET pulse the adapter drove, in clocks of 7M
 |   $F0000C r  1 once the adapter has driven HALT low after power-up
+|   $F00010 w  how the next interrupt acknowledge is answered: 0 VPA, 1 DTACK and a vector, 2 BERR
+|   $F00010 r  the level of the last acknowledge cycle (high byte) and how many there were (low byte)
+|   $F00012 w  the vector number for answer 1
+|   $F00014 w  ask for this interrupt level directly (the model has no other source of level 7)
+|   $F00018 r  edges of E so far (low 16 bits)
 |   $F10000    answers with BERR
 |
 | Three passes, told apart by a word the ROM leaves in Chip RAM:
@@ -21,6 +26,8 @@
         .equ    SERDAT, 0x030
         .equ    INTENAR,0x01C
         .equ    INTENA, 0x09A
+        .equ    INTREQ, 0x09C
+        .equ    INTREQR,0x01E
         .equ    CIAA,   0xBFE001
         .equ    CIAB,   0xBFD000
         .equ    BENCH,  0xF00000
@@ -44,7 +51,7 @@
         .text
 rom:    .long   STACK                   | initial stack pointer (used only once the overlay is off)
         .long   start
-        .ascii  "cr68020 adapter test ROM A2"
+        .ascii  "cr68020 adapter test ROM A3"
         .even
 
 start:  move.w  #0x2700,%sr
@@ -276,6 +283,198 @@ ram9:   lea     s_ram(%pc),%a0
         lea     s_berr(%pc),%a0
         bsr     puts
 
+        | ---- 6. interrupts.  D7 counts handler entries, D6 is the level (or vector) of the last one,
+        |      D5 the levels in the order they came, D4 a CIA's interrupt data as the handler read it
+        lea     hspur(%pc),%a0
+        move.l  %a0,0x60                | vector 24: spurious interrupt
+        lea     h1(%pc),%a0
+        lea     0x64,%a1                | vectors 25 to 31: the autovectors
+        moveq   #6,%d0
+1:      move.l  %a0,(%a1)+
+        addq.l  #4,%a0
+        dbra    %d0,1b
+        lea     hvec(%pc),%a0
+        move.l  %a0,0x104               | vector $41
+        move.w  #0x7FFF,INTENA(%a5)
+        move.w  #0x7FFF,INTREQ(%a5)
+        move.w  #0xC000+0x28A9,INTENA(%a5)      | master enable and one source of each level
+        moveq   #0,%d5
+        | each level from the request register: taken, acknowledged at that level, cleared by the handler
+        lea     lvlbit(%pc),%a2
+        moveq   #1,%d3
+irq1:   moveq   #0,%d7
+        move.w  #0x2000,%sr
+        move.w  (%a2)+,%d0
+        or.w    #0x8000,%d0
+        move.w  %d0,INTREQ(%a5)
+        bsr     irqwait
+        move.w  #0x2700,%sr
+        cmp.l   #1,%d7
+        OK      0x0C01
+        cmp.b   %d6,%d3
+        OK      0x0C02
+        move.w  BENCH+0x10,%d0          | the model saw the acknowledge cycle for this level
+        lsr.w   #8,%d0
+        cmp.b   %d0,%d3
+        OK      0x0C03
+        move.w  INTREQR(%a5),%d0
+        and.w   #0x3FFF,%d0
+        OK      0x0C04
+        addq.l  #1,%d3
+        cmp.b   #7,%d3
+        bne.s   irq1
+        cmp.l   #0x123456,%d5
+        OK      0x0C05
+        | the mask: level 2 waits behind mask 3, level 4 goes first, then level 2
+        moveq   #0,%d5
+        moveq   #0,%d7
+        move.w  #0x2300,%sr
+        move.w  #0x8008,INTREQ(%a5)
+        moveq   #20,%d0
+1:      dbra    %d0,1b
+        tst.l   %d7
+        OK      0x0C10
+        move.w  #0x8080,INTREQ(%a5)
+        bsr     irqwait
+        cmp.l   #1,%d7
+        OK      0x0C11
+        cmp.l   #4,%d5
+        OK      0x0C12
+        moveq   #0,%d7
+        move.w  #0x2000,%sr
+        bsr     irqwait
+        move.w  #0x2700,%sr
+        cmp.l   #0x42,%d5
+        OK      0x0C13
+        | level 7 is taken whatever the mask
+        moveq   #0,%d7
+        move.w  #7,BENCH+0x14
+        bsr     irqwait
+        cmp.l   #1,%d7
+        OK      0x0C18
+        cmp.b   #7,%d6
+        OK      0x0C19
+        | an acknowledge answered with DTACK: the vector number comes from the data bus
+        move.w  #0x41,BENCH+0x12
+        move.w  #1,BENCH+0x10
+        moveq   #0,%d7
+        move.w  #0x2000,%sr
+        move.w  #0x8800,INTREQ(%a5)     | level 5
+        bsr     irqwait
+        move.w  #0x2700,%sr
+        move.w  #0,BENCH+0x10
+        cmp.l   #1,%d7
+        OK      0x0C20
+        cmp.b   #0x41,%d6
+        OK      0x0C21
+        | an acknowledge answered with BERR: the spurious interrupt
+        move.w  #2,BENCH+0x10
+        moveq   #0,%d7
+        move.w  #0x2000,%sr
+        move.w  #0x8020,INTREQ(%a5)     | level 3
+        bsr     irqwait
+        move.w  #0x2700,%sr
+        move.w  #0,BENCH+0x10
+        cmp.l   #1,%d7
+        OK      0x0C28
+        cmp.b   #0x18,%d6
+        OK      0x0C29
+        | CIA-A, timer A, one shot of 31 clocks of E: level 2 through the PORTS line
+        move.b  #0x7F,CIAA+0xD00        | no interrupt source enabled
+        move.b  CIAA+0xD00,%d0          | and none left over
+        move.b  #0x81,CIAA+0xD00        | timer A's enabled
+        move.b  #30,CIAA+0x400          | the latch's low byte
+        move.b  #0x08,CIAA+0xE00        | one-shot mode, counting E
+        moveq   #0,%d7
+        moveq   #0,%d4
+        move.w  BENCH+0x18,%d3
+        move.w  #0x2000,%sr
+        move.b  #0,CIAA+0x500           | the high byte: loads the timer and starts it
+        bsr     irqwait
+        move.w  #0x2700,%sr
+        move.w  BENCH+0x18,%d0
+        sub.w   %d3,%d0                 | edges of E from before the start to after the handler
+        cmp.l   #1,%d7
+        OK      0x0C30
+        cmp.b   #2,%d6
+        OK      0x0C31
+        cmp.b   #0x81,%d4               | the handler read: timer A, and the chip's request bit
+        OK      0x0C32
+        cmp.w   #62,%d0                 | not before 31 clocks of E
+        bcc.s   1f
+        move.w  #0x0C33,%d0
+        bra     fail
+1:      cmp.w   #400,%d0                | (every bus access of the handler is an edge or two of E)
+        bls.s   1f
+        move.w  #0x0C34,%d0
+        bra     fail
+1:      btst    #0,CIAA+0xE00           | a one-shot timer stops itself
+        OK      0x0C35
+        cmp.b   #30,CIAA+0x400          | and holds the latch's value again
+        OK      0x0C36
+        tst.b   CIAA+0xD00              | reading cleared the interrupt data
+        OK      0x0C37
+        | CIA-B, timer B, continuous: level 6 through the EXTER line, twice
+        move.b  #0x7F,CIAB+0xD00
+        move.b  CIAB+0xD00,%d0
+        move.b  #0x82,CIAB+0xD00
+        move.b  #200,CIAB+0x600         | (long enough for the handler to end before the next one)
+        move.b  #0,CIAB+0x700           | the timer is stopped: it takes the latch
+        moveq   #0,%d7
+        moveq   #0,%d4
+        move.w  #0x2000,%sr
+        move.b  #0x01,CIAB+0xF00        | start, continuous
+        move.l  #40000,%d0
+1:      cmp.l   #2,%d7
+        bcc.s   2f
+        subq.l  #1,%d0
+        bne.s   1b
+2:      move.b  #0x00,CIAB+0xF00        | stop
+        move.w  #0x2700,%sr
+        move.b  #0x7F,CIAB+0xD00
+        move.b  CIAB+0xD00,%d0
+        cmp.l   #2,%d7
+        OK      0x0C38
+        cmp.b   #6,%d6
+        OK      0x0C39
+        cmp.b   #0x82,%d4
+        OK      0x0C3A
+        | the handler clears the request and lowers the mask in its next instruction, both already
+        | fetched: the level the core then sees must be the level after the clearing, as it is for
+        | a 68000 (no second entry)
+        lea     hsetw(%pc),%a0
+        move.l  %a0,0x6C                | level 3: cleared by a write to the request register
+        lea     hsetr(%pc),%a0
+        move.l  %a0,0x68                | level 2: cleared by reading the CIA's interrupt data
+        move.w  #0x2000,%d3
+        moveq   #0x70,%d1
+        lea     INTREQ(%a5),%a1
+        moveq   #0,%d7
+        move.w  %d3,%sr
+        move.w  #0x8020,INTREQ(%a5)
+        bsr     irqwait
+        moveq   #20,%d0
+1:      dbra    %d0,1b
+        move.w  #0x2700,%sr
+        cmp.l   #1,%d7
+        OK      0x0C40
+        lea     CIAA+0xD00,%a1
+        move.b  #0x81,(%a1)
+        move.b  #2,CIAA+0x400
+        moveq   #0,%d7
+        move.w  %d3,%sr
+        move.b  #0,CIAA+0x500
+        bsr     irqwait
+        moveq   #20,%d0
+1:      dbra    %d0,1b
+        move.w  #0x2700,%sr
+        cmp.l   #1,%d7
+        OK      0x0C41
+        move.b  #0x7F,CIAA+0xD00
+        move.w  #0x7FFF,INTENA(%a5)
+        lea     s_irq(%pc),%a0
+        bsr     puts
+
         | ---- the RESET instruction: the Amiga is reset, the core is not
         move.l  #0x600DCAFE,%d4
         reset
@@ -341,6 +540,63 @@ buserr: move.l  #0xBE,%d5
         move.l  %a3,%sp                 | forget the frame
         jmp     (%a2)
 
+        | ---- interrupt handlers
+h1:     moveq   #1,%d6
+        bra.s   hcom
+        moveq   #2,%d6
+        bra.s   hcom
+        moveq   #3,%d6
+        bra.s   hcom
+        moveq   #4,%d6
+        bra.s   hcom
+        moveq   #5,%d6
+        bra.s   hcom
+        moveq   #6,%d6
+        bra.s   hcom
+        moveq   #7,%d6
+        nop
+hcom:   addq.l  #1,%d7
+        lsl.l   #4,%d5
+        or.b    %d6,%d5
+        cmp.b   #2,%d6
+        bne.s   1f
+        move.b  CIAA+0xD00,%d4          | reading a CIA's interrupt data takes its request away
+1:      cmp.b   #6,%d6
+        bne.s   2f
+        move.b  CIAB+0xD00,%d4
+2:      cmp.b   #7,%d6
+        bne.s   3f
+        move.w  #0,BENCH+0x14
+3:      move.w  lvlclr-2(%pc,%d6.w*2),INTREQ(%a5)       | clear this level's request bits
+        rte
+lvlclr: .word   0x0007, 0x0008, 0x0070, 0x0780, 0x1800, 0x2000, 0x0000
+lvlbit: .word   0x0001, 0x0008, 0x0020, 0x0080, 0x0800, 0x2000
+hsetw:  addq.l  #1,%d7
+        move.w  %d1,(%a1)
+        move.w  %d3,%sr
+        nop
+        rte
+hsetr:  addq.l  #1,%d7
+        move.b  (%a1),%d4
+        move.w  %d3,%sr
+        nop
+        rte
+hvec:   moveq   #0x41,%d6
+        addq.l  #1,%d7
+        move.w  #0x0800,INTREQ(%a5)
+        rte
+hspur:  moveq   #0x18,%d6
+        addq.l  #1,%d7
+        move.w  #0x0070,INTREQ(%a5)
+        rte
+        | wait until a handler has run (D7 not zero), with a limit
+irqwait: move.l #40000,%d0
+1:      tst.l   %d7
+        bne.s   2f
+        subq.l  #1,%d0
+        bne.s   1b
+2:      rts
+
         | ---- failure: "FAIL nnnn", result 1.  Uses no stack
 fail:   lea     CUSTOM,%a5
         PUTC    'F'
@@ -393,6 +649,7 @@ s_cust: .asciz  "custom chip register write, then read: ok\n"
 s_none: .asciz  "above the 24-bit space: zero, no cycle: ok\n"
 s_trap: .asciz  "exception through Chip RAM: ok\n"
 s_berr: .asciz  "bus error, read and write: ok\n"
+s_irq:  .asciz  "interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok\n"
 s_reset: .asciz "RESET instruction: ok, clocks of 7M low: "
 s_st1:  .asciz  "asking for a reset from outside\n"
 s_warm1: .asciz "warm start 1 (RESET): ok\n"

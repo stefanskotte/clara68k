@@ -7,6 +7,7 @@ custom chip register write, then read: ok
 above the 24-bit space: zero, no cycle: ok
 exception through Chip RAM: ok
 bus error, read and write: ok
+interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok
 RESET instruction: ok, clocks of 7M low: 0084
 asking for a reset from outside
 warm start 1 (RESET): ok

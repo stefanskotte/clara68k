@@ -3,8 +3,10 @@
 # Each line of the list is one run of the test ROM: a name and the bench's
 # settings.  A run passes when the bench ends with status 0 and the console
 # text equals tb/adapter/rom/rom.exp.  Runs marked "!" must fail in the bus
-# checker (they test the checker).  Runs marked "@" use the build whose grid
-# constant is wrong.
+# checker (they test the checker).  Runs marked "@" must fail too and use the
+# build whose grid constant is wrong.  Runs marked "%" must fail and use the
+# build with the fault register (fault=N breaks one rule of the adapter; the
+# bits are listed in tb/adapter/README.md).
 A=build/adapter
 L=$A/runs.txt
 : > $L
@@ -24,6 +26,13 @@ echo "7M_skew_minus_2ns phase=10 skew=-2 waits=2" >> $L
 echo "!data_valid_too_late_for_a_68000 phase=1 dtack=100 data=420 expect=fail max=3000000" >> $L
 echo "!outputs_70ns_late phase=2 tco=70 expect=fail max=3000000" >> $L
 echo "@grid_one_clock_early phase=0 expect=fail max=3000000" >> $L
+# interrupts: the three IPL lines change up to 120 ns apart; slow lines
+echo "ipl_lines_60ns_apart phase=5 iplskew=60 waits=1 seed=5" >> $L
+echo "ipl_lines_120ns_apart phase=2 iplskew=120 seed=9" >> $L
+echo "ipl_lines_follow_after_280ns phase=8 ipl=280 iplskew=20 seed=3" >> $L
+echo "%no_ipl_filter phase=2 iplskew=120 seed=9 fault=1 expect=fail" >> $L
+echo "%no_settling_after_interrupt_register_writes phase=0 fault=2 expect=fail" >> $L
+echo "%interrupt_level_not_hidden_during_the_clearing_write phase=0 fault=4 expect=fail" >> $L
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter
@@ -31,8 +40,9 @@ xargs < $L -P 8 -L 1 sh -c '
   case $name in
     !*) must=fail ;;
     @*) must=fail; bin=$A/tb_adapter_ofs ;;
+    %*) must=fail; bin=$A/tb_adapter_flt ;;
   esac
-  f=$A/run_$(echo $name | tr -d "!@")
+  f=$A/run_$(echo $name | tr -d "!@%")
   if $bin $A/rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi
   if [ $must = pass ]; then
     if [ $st = 0 ] && cmp -s tb/adapter/rom/rom.exp $f.out; then echo "pass  $name: $(tail -1 $f.err | sed "s/.*clocks; //")"

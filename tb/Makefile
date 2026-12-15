@@ -107,7 +107,8 @@ est: $(B)/tb_est
 # Phase 2, the adapter (tb/adapter/README.md):  make adapter
 #   the decoder against the memory map, then the test ROM on the adapter's top level with the
 #   model of the Amiga side: all 12 phases of 7M, with and without random wait clocks, other
-#   DTACK timings, and two runs that must make the bus checker report errors.
+#   DTACK timings, interrupt line timings, and runs that must fail: the model misbehaves, or the
+#   adapter is built with one of its rules broken, and a check must notice.
 A     := $(ROOT)/build/adapter
 ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
@@ -126,6 +127,13 @@ $(A)/tb_adapter_ofs: $(A)/tb_adapter
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ofs -o ../tb_adapter_ofs >/dev/null
 
+# the same top level with the bench's fault register (b64_top.v, B64_FAULTS): runs that break one
+# rule of the adapter each, which a check of the regression must notice
+$(A)/tb_adapter_flt: $(A)/tb_adapter
+	mkdir -p $(A)/obj_flt
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DB64_FAULTS" -DB64_FAULTS -GPWRUP_BIT=$(APWR) --top-module b64_top $(ARTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_flt -o ../tb_adapter_flt >/dev/null
+
 $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
 	mkdir -p $(A)/obj_dec
 	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
@@ -138,6 +146,6 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_decode $(A)/rom.bin
+adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_decode $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh

@@ -15,7 +15,8 @@
 module b64_top #(
     parameter integer PWRUP_BIT = 25,    // power-up hold: 2^25 clocks, 394 ms
     parameter [3:0]   PHASE_OFS = 4'd3,
-    parameter [3:0]   DTACK_LAT = 4'd3
+    parameter [3:0]   DTACK_LAT = 4'd3,
+    parameter [1:0]   IPL_SETTLE = 2'd3  // b64_bus.v
 ) (
     input  wire        clk_12x, clk_7m,
     inout  wire [23:1] cpu_a,
@@ -43,6 +44,15 @@ module b64_top #(
     input  wire        uart_rx
 );
     wire clk = clk_12x;
+
+    // Test bench only.  A build with B64_FAULTS defined has a register the bench can set; each bit
+    // breaks one rule of the adapter, so that the regression can show that its checks notice
+    // (tb/adapter/README.md lists the bits).  In every other build it is the constant zero.
+`ifdef B64_FAULTS
+    reg  [7:0] tb_fault = 8'd0;
+`else
+    wire [7:0] tb_fault = 8'd0;
+`endif
 
     // ------------------------------------------------------ not used yet
     // the SDRAM's clock is the system clock inverted (specification 12.4); the device is deselected
@@ -82,6 +92,11 @@ module b64_top #(
     wire [1:0]  d_size;
     wire [2:0]  d_fc;
     wire        i_ack, i_berr, d_ack, d_berr, d_avec;
+    wire [2:0]  ipl;
+    wire        ipl_gate;
+    // no interrupt is shown while an access that can take a request away is in progress (b64_ports.v).
+    // Level 7 is passed on: the core takes it on its edge, and a gap would make a second edge.
+    wire [2:0]  ipl_core = (ipl_gate && ipl != 3'd7 && !tb_fault[2]) ? 3'd0 : ipl;
     // The core is synthesized as a unit of its own (measured in session A2: flattened into the
     // adapter, its logic came out up to two levels deeper).
     (* keep_hierarchy *) cr68020 core (
@@ -89,7 +104,7 @@ module b64_top #(
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
-        .ipl(3'd0), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
+        .ipl(ipl_core), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar));
 
@@ -107,7 +122,7 @@ module b64_top #(
         .sel_bus(d_bus), .sel_sdram(), .sel_own(), .sel_acfg(), .sel_iack(d_iack), .sel_none(), .chipq(), .sd_addr());
 
     // ---------------------------------------------------------------- ports
-    wire        ab_req, ab_we, ab_done, ab_berr;
+    wire        ab_req, ab_we, ab_done, ab_berr, ab_iack, ab_avec, ab_stl;
     wire [23:0] ab_addr;
     wire [1:0]  ab_size;
     wire [31:0] ab_wdata, ab_rdata;
@@ -119,7 +134,7 @@ module b64_top #(
         .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
         .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
-        .ab_done(ab_done), .ab_berr(ab_berr), .ab_rdata(ab_rdata));
+        .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 
     // ----------------------------------------------------------- bus master
     wire [23:1] a_q;
@@ -128,13 +143,14 @@ module b64_top #(
     wire [2:0]  fc_q;
     reg         hold_q = 1'b1;
     always @(posedge clk) hold_q <= bus_hold | ~locked;
-    b64_bus u_bus (
+    b64_bus #(.IPL_SETTLE(IPL_SETTLE)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
-        .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc),
-        .done(ab_done), .berr(ab_berr), .rdata(ab_rdata), .hold(hold_q), .abort(core_rst), .idle(bus_idle),
+        .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
+        .done(ab_done), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .abort(core_rst), .idle(bus_idle),
         .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
-        .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on));
+        .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
+        .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(tb_fault));
 
     // the adapter drives the bus from the end of the power-up hold on (bus arbitration: session A3)
     reg drv = 1'b0, dsw_n = 1'b1, asw_n = 1'b1;
@@ -163,6 +179,6 @@ module b64_top #(
     assign led_b = ~core_rst;
 
     wire _unused = &{1'b0, d_rmw, dbg_insn, dbg_pc, cache_en, cache_frz, cache_clr, cache_clre, cache_caar,
-                     cpu_br_n, cpu_bgack_n, cpu_ipl_n, uart_rx, amiga_rst, ri_active, 1'b0};
+                     cpu_br_n, cpu_bgack_n, uart_rx, amiga_rst, ri_active, 1'b0};
 endmodule
 `default_nettype wire

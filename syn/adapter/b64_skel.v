@@ -121,9 +121,9 @@ endmodule
 
 // ----------------------------------------------------------------------------
 // The Amiga side.  Since session A2 this is the real RTL: rtl/adapter/b64_grid.v,
-// b64_reset.v and b64_bus.v, wired as in rtl/adapter/b64_top.v.  What session A3
-// adds to the real RTL is still a stand-in here, of about the right size: the
-// interrupt level's synchroniser, bus arbitration, the autovector answer.
+// b64_reset.v and b64_bus.v, wired as in rtl/adapter/b64_top.v (since session A3
+// with the bus master's interrupt level filter and acknowledge cycle).  Bus
+// arbitration is still a stand-in here.
 // ----------------------------------------------------------------------------
 module sk_amiga #(parameter integer PWRUP_BIT = 25) (
     input  wire        clk, clk_7m,
@@ -135,10 +135,10 @@ module sk_amiga #(parameter integer PWRUP_BIT = 25) (
     input  wire [2:0]  fc,
     input  wire        lock,             // d_rmw: no bus grant
     output wire        done, berr,
-    output reg         avec,
+    output wire        avec,
     output wire [31:0] rdata,
     output wire        idle,
-    output reg  [2:0]  ipl,
+    output wire [2:0]  ipl,
     output wire        core_rst,
     output wire        slave_rst,
     input  wire        core_reset_out, core_halted,
@@ -168,18 +168,15 @@ module sk_amiga #(parameter integer PWRUP_BIT = 25) (
     assign slave_rst = amiga_rst;
     assign cpu_reset_n = reset_drv ? 1'b0 : 1'bz;
     assign cpu_halt_n  = halt_drv  ? 1'b0 : 1'bz;
-    // stand-ins for session A3: interrupt level, arbitration, autovector
-    reg [2:0] s_ipl_a, s_ipl_b, ipl_g; reg [1:0] s_br, s_bgack; reg bg_n = 1'b1, owned = 1'b1;
+    // stand-in for session A3: arbitration
+    reg [1:0] s_br, s_bgack; reg bg_n = 1'b1, owned = 1'b1;
     always @(posedge clk) begin
-        s_ipl_a <= cpu_ipl_n; s_ipl_b <= s_ipl_a;
         s_br <= {s_br[0], cpu_br_n}; s_bgack <= {s_bgack[0], cpu_bgack_n};
         if (tick_r) begin
-            ipl_g <= s_ipl_b; if (ipl_g == s_ipl_b) ipl <= ~ipl_g;
             if (owned && bg_n && !s_br[1] && !lock && idle && !req) bg_n <= 1'b0;
             if (!bg_n && !s_bgack[1]) owned <= 1'b0;
             if (!bg_n && s_br[1] && s_bgack[1]) begin bg_n <= 1'b1; owned <= 1'b1; end
         end
-        avec <= (fc == 3'b111) && !we && req;
         if (core_rst) begin bg_n <= 1'b1; owned <= 1'b1; end
     end
     assign cpu_bg_n = bg_n;
@@ -189,10 +186,13 @@ module sk_amiga #(parameter integer PWRUP_BIT = 25) (
     b64_bus u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(req), .addr(addr), .size(size), .we(we), .wdata(wdata), .fc(fc),
-        .done(done), .berr(berr), .rdata(rdata), .hold(hold_q), .abort(core_rst), .idle(idle),
+        .iack(fc == 3'b111 && !we && size == 2'd0 && addr[23:4] == 20'hFFFFF),
+        .stl(addr[23:21] == 3'b101 || (we && addr[23:16] == 8'hDF && addr[8:3] == 6'b010011)),
+        .done(done), .berr(berr), .avec(avec), .rdata(rdata), .hold(hold_q), .abort(core_rst), .idle(idle),
         .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
-        .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on));
+        .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
+        .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(8'd0));
     assign cpu_a     = drv ? a_q   : 23'bz;
     assign cpu_as_n  = drv ? as_q  : 1'bz;
     assign cpu_uds_n = drv ? uds_q : 1'bz;

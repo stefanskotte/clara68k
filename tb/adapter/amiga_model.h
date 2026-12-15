@@ -17,8 +17,11 @@
 //
 // Session A2 parts: 7M, bus switches, the checker, decoder with DTACK and wait
 // clocks, Chip RAM, ROM with overlay, the console, E and VPA/VMA cycles with
-// plain CIA registers, reset in both directions.  Session A3 adds CIA timers,
-// interrupts, the second bus master.
+// plain CIA registers, reset in both directions.  Session A3 adds the CIAs'
+// timers and interrupt registers, the interrupt lines with the acknowledge
+// cycle, the second bus master.  The CIA and interrupt register behaviour is
+// from the Amiga Hardware Reference Manual (the 8520 appendix and the chapter
+// on the interrupt registers), in this project's own words.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -59,6 +62,8 @@ public:
     double t_vpa = 60.0;         // VPA low after AS low
     int    wait_base = 0;        // extra clocks of 7M before DTACK and the data, every cycle
     int    wait_rand = 0;        // ... plus 0..wait_rand at random
+    double t_ipl = 100.0;        // the IPL lines follow a change of the requests after this time ...
+    int    ipl_skew = 0;         // ... plus 0..ipl_skew ns at random, each line for itself
     uint32_t chip_size = 0x80000;
     bool   verbose = false;
     int    max_errors = 20;
@@ -67,7 +72,7 @@ public:
     // ---- results
     int errors = 0;
     long n_read = 0, n_write = 0, n_byte = 0, n_word = 0, n_cia = 0, n_wait = 0, n_late = 0, n_unmapped = 0,
-         n_berr = 0, n_abort = 0, n_e = 0;
+         n_berr = 0, n_abort = 0, n_e = 0, n_iack = 0, n_avec = 0, n_spur = 0;
     std::string console;
     bool finished = false; int exit_code = -1;
     int  boots = 0;              // times the RESET line went high
@@ -107,7 +112,9 @@ public:
         in.dtack_n = !(dtack_low && t >= t_dtack_at);
         in.vpa_n   = !(vpa_low && t >= t_vpa_at);
         in.berr_n  = !(berr_low && t >= t_dtack_at);
-        in.br_n = true; in.bgack_n = true; in.ipl_n = 7;
+        in.br_n = true; in.bgack_n = true;
+        for (int i = 0; i < 3; i++) if (ipl_line[i] != ipl_next[i] && t >= ipl_at[i]) ipl_line[i] = ipl_next[i];
+        in.ipl_n = 7 & ~(ipl_line[0] | ipl_line[1] << 1 | ipl_line[2] << 2);
         in.reset_n = !(cur.reset_low || pull_reset);
         in.halt_n  = !(cur.halt_low || pull_halt);
         // the data pins: the adapter's own level where it drives, the Amiga's through a switch that
@@ -194,8 +201,10 @@ public:
                 e_high_with_vma = vma_l && s_as;
                 if (e_high_with_vma) cia_read_setup(t);
             } else {                                       // E falls: the transfer of a VPA cycle
-                if (vma_l && s_as && cyc_kind == K_CIA && e_high_with_vma) cia_transfer(t);
+                cia_tick();                                  // the timers count E
+                if (vma_l && s_as && cyc_vpa && e_high_with_vma) { e_xfer_t = t; if (cyc_kind == K_CIA) cia_transfer(t); }
                 e_high_with_vma = false;
+                irq_update(t);
             }
         }
         // ---- VMA
@@ -208,7 +217,7 @@ public:
                 t_vma_fall = t;
             } else {
                 if (e_xfer_t > 0 && t - e_xfer_t < 60.0 - EPS) err(t, "VMA high %.1f ns after E fell (the adapter must hold it half a clock)", t - e_xfer_t);
-                if (cyc_kind == K_CIA && s_as) err(t, "VMA went high before the end of the cycle");
+                if (cyc_vpa && s_as) err(t, "VMA went high before the end of the cycle");
             }
             s_vma = vma_l;
         }
@@ -266,8 +275,10 @@ public:
 
     void summary(FILE *f) const {
         fprintf(f, "cycles: %ld read, %ld write (%ld byte, %ld word), %ld CIA, %ld bus error, %ld ended by reset; "
-                   "%ld wait clocks, %ld recognised a clock late; %ld to unmapped addresses; E edges %ld; resets seen %d; checker errors %d\n",
-                n_read, n_write, n_byte, n_word, n_cia, n_berr, n_abort, n_wait, n_late, n_unmapped, n_e, boots, errors);
+                   "%ld wait clocks, %ld recognised a clock late; %ld to unmapped addresses; E edges %ld; resets seen %d; "
+                   "interrupt acknowledges %ld (%ld autovector, %ld spurious); checker errors %d\n",
+                n_read, n_write, n_byte, n_word, n_cia, n_berr, n_abort, n_wait, n_late, n_unmapped, n_e, boots,
+                n_iack, n_avec, n_spur, errors);
     }
 
 private:
@@ -284,19 +295,80 @@ private:
            t_ds_fall = -1e9, t_ds_rise = -1e9, t_e = -1, t_vma_fall = -1e9, e_xfer_t = -1, t_reset_fall = 0;
     bool in_reset_hold = true, reset_by_adapter = false, e_high_with_vma = false;
     // the cycle in progress
-    enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED };
+    enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED, K_IACK };
     int cyc_kind = K_NONE; uint32_t cyc_a = 0; bool cyc_uds = false, cyc_lds = false, cyc_done = false, cyc_aborted = false;
+    bool cyc_vpa = false, cyc_berr = false;              // how this cycle is answered
     bool dtack_low = false, vpa_low = false, berr_low = false;
     double t_dtack_at = 0, t_vpa_at = 0, t_valid = 0, t_drive_from = 0, t_drive_to = -1, t_release = -1;
     bool rd_active = false; uint16_t rd_value = 0; int cyc_waits = 0;
     // devices
     uint8_t cia[2][16];
+    uint16_t cia_t[2][2], cia_latch[2][2];               // timers A and B and their latches
+    uint8_t  cia_icr[2], cia_mask[2], cia_icr_read[2];   // interrupt data and mask; the data bits a read in progress has shown
     uint16_t intena = 0, intreq = 0;
+    // interrupts: the level the requests ask for, and the three lines that follow it
+    int  ipl_goal = 0, force_ipl = 0;
+    bool ipl_line[3] = {false, false, false}, ipl_next[3] = {false, false, false}; double ipl_at[3] = {0, 0, 0};
+    int  iack_mode = 0, iack_vector = 0x40, last_iack = 0;   // how the next acknowledge is answered: 0 VPA, 1 DTACK and a vector, 2 BERR
     bool ovl() const { return !(cia[0][2] & 1) || (cia[0][0] & 1); }      // CIA-A port A bit 0, pulled up while it is an input
     // the reset the model pulls
     bool pull_reset = false, pull_halt = false, pull_with_halt = false; double pull_at = 0, pull_until = 0; int pull_len = 0;
 
-    void reset_chips() { memset(cia, 0, sizeof cia); intena = 0; intreq = 0; }
+    void reset_chips() {
+        memset(cia, 0, sizeof cia); intena = 0; intreq = 0;
+        for (int n = 0; n < 2; n++) { cia_t[n][0] = cia_t[n][1] = cia_latch[n][0] = cia_latch[n][1] = 0xFFFF; cia_icr[n] = cia_mask[n] = cia_icr_read[n] = 0; }
+        force_ipl = 0; iack_mode = 0;
+        irq_update(now);
+    }
+
+    // ---------------------------------------------------------- interrupts
+    bool cia_irq(int n) const { return (cia_icr[n] & cia_mask[n] & 0x1F) != 0; }
+    // INTREQR: the request bits, with the two external lines the CIAs pull (PORTS and EXTER)
+    uint16_t intreq_now() const { return intreq | (cia_irq(0) ? 0x0008 : 0) | (cia_irq(1) ? 0x2000 : 0); }
+    int level_now() const {
+        int l = 0;
+        if (intena & 0x4000) {
+            uint16_t a = intena & intreq_now() & 0x3FFF;
+            l = (a & 0x2000) ? 6 : (a & 0x1800) ? 5 : (a & 0x0780) ? 4 : (a & 0x0070) ? 3 : (a & 0x0008) ? 2 : (a & 0x0007) ? 1 : 0;
+        }
+        return l > force_ipl ? l : force_ipl;
+    }
+    void irq_update(double t) {
+        int l = level_now();
+        if (l == ipl_goal) return;
+        ipl_goal = l;
+        for (int i = 0; i < 3; i++) {
+            ipl_next[i] = l >> i & 1;
+            ipl_at[i] = t + t_ipl + (ipl_skew ? (double)(rnd() % (uint32_t)(ipl_skew + 1)) : 0.0);
+        }
+    }
+    // one E clock for the timers: a running timer that is at zero underflows, sets its interrupt
+    // bit and takes the latch again; in one-shot mode it stops
+    void cia_tick() {
+        for (int n = 0; n < 2; n++) for (int k = 0; k < 2; k++) {
+            uint8_t &cr = cia[n][0xE + k];
+            if (!(cr & 1) || (cr & (k ? 0x60 : 0x20))) continue;          // stopped, or not counting E
+            if (cia_t[n][k] == 0) { cia_icr[n] |= 1 << k; cia_t[n][k] = cia_latch[n][k]; if (cr & 8) cr &= ~1; }
+            else cia_t[n][k]--;
+        }
+    }
+    void cia_wr(int n, int reg, uint8_t v) {
+        switch (reg) {
+        case 4: case 6: { int k = (reg - 4) / 2; cia_latch[n][k] = (cia_latch[n][k] & 0xFF00) | v; break; }
+        case 5: case 7: {
+            int k = (reg - 5) / 2; uint8_t &cr = cia[n][0xE + k];
+            cia_latch[n][k] = (cia_latch[n][k] & 0x00FF) | (v << 8);
+            if (!(cr & 1)) cia_t[n][k] = cia_latch[n][k];                 // a stopped timer takes the latch
+            if (cr & 8) { cia_t[n][k] = cia_latch[n][k]; cr |= 1; }       // one-shot: load and start
+            break; }
+        case 0xD: if (v & 0x80) cia_mask[n] |= v & 0x1F; else cia_mask[n] &= ~v; break;
+        case 0xE: case 0xF:
+            cia[n][reg] = v & ~0x10;
+            if (v & 0x10) cia_t[n][reg - 0xE] = cia_latch[n][reg - 0xE];  // force load
+            break;
+        default: cia[n][reg] = v; break;
+        }
+    }
 
     template <typename... A> void err(double t, const char *fmt, A... a) {
         errors++;
@@ -333,13 +405,23 @@ private:
         else if (t - t_fc < 90.0 - EPS) err(t, "function code valid only %.1f ns before AS (minimum 90)", t - t_fc);
         if (t - t_as_rise < 150.0 - EPS) err(t, "AS was high for only %.1f ns (minimum 150)", t - t_as_rise);
         t_as_fall = t; s_write = !rw;
-        if (p.fc == 7) err(t, "an interrupt acknowledge cycle (not expected before session A3)");
-        cyc_kind = kind_of(p.a);
+        cyc_kind = (p.fc_en && p.fc == 7) ? K_IACK : kind_of(p.a);
         cyc_waits = wait_base + (wait_rand ? (int)(rnd() % (uint32_t)(wait_rand + 1)) : 0);
-        dtack_low = vpa_low = berr_low = false; t_release = -1;
+        dtack_low = vpa_low = berr_low = false; t_release = -1; cyc_vpa = cyc_berr = false;
         double w = cyc_waits * period7;
-        if (cyc_kind == K_CIA) { vpa_low = true; t_vpa_at = t + t_vpa; n_cia++; }
-        else if (cyc_kind == K_BERR) { berr_low = true; t_dtack_at = t + t_dtack + w; n_berr++; }
+        if (cyc_kind == K_IACK) {
+            // the 68000's interrupt acknowledge: the level on A3-A1, every other address line high, a read
+            int lvl = (p.a >> 1) & 7;
+            n_iack++; last_iack = lvl;
+            if ((p.a & 0xFFFFF0) != 0xFFFFF0) err(t, "interrupt acknowledge: A23-A4 are not all high");
+            if (!rw) err(t, "interrupt acknowledge: R/W is low");
+            if (lvl != ipl_goal) err(t, "interrupt acknowledge for level %d while the lines ask for level %d", lvl, ipl_goal);
+            if (iack_mode == 0) { cyc_vpa = true; n_avec++; }
+            else if (iack_mode == 2) { cyc_berr = true; n_spur++; }
+        } else if (cyc_kind == K_CIA) { cyc_vpa = true; n_cia++; }
+        else if (cyc_kind == K_BERR) { cyc_berr = true; n_berr++; }
+        if (cyc_vpa) { vpa_low = true; t_vpa_at = t + t_vpa; }
+        else if (cyc_berr) { berr_low = true; t_dtack_at = t + t_dtack + w; }
         else { dtack_low = true; t_dtack_at = t + t_dtack + w; }
         if (cyc_kind == K_UNMAPPED) { n_unmapped++; if (verbose) fprintf(stderr, "[%.0f] unmapped address $%06X\n", t, p.a); }
         t_valid = t + t_data + w;
@@ -352,7 +434,8 @@ private:
         if (uds && lds) n_word++; else n_byte++;
         if (!s_write) {
             if (std::fabs(t - t_as_fall) > EPS) err(t, "read: the data strobes must fall with AS");
-            if (cyc_kind != K_CIA) { rd_value = read16(cyc_a); rd_active = true; t_drive_from = t + 40.0; }
+            if (cyc_kind == K_IACK && !(uds && lds)) err(t, "interrupt acknowledge: a 68000 asserts both data strobes");
+            if (!cyc_vpa) { rd_value = read16(cyc_a); rd_active = true; t_drive_from = t + 40.0; }
         } else {
             double dt = t - rise_before(t);
             if (dt < 3.0 - EPS || dt > 60.0) err(t, "write: the data strobes fell %.1f ns after 7M's rising edge (3 to 60)", dt);
@@ -370,7 +453,7 @@ private:
         if (dt < -EPS || dt > 62.0) err(t, "the strobes went high %.1f ns after 7M's falling edge (0 to 62)", dt);
         if (rst_now || (t_reset_fall > t_as_fall)) { cyc_aborted = true; n_abort++; return; }
         double f = fall_before(t);                         // the start of S7
-        if (cyc_kind == K_CIA) {
+        if (cyc_vpa) {
             if (e_xfer_t < 0) err(t, "a cycle answered with VPA ended without a transfer at E's falling edge");
             else if (std::fabs(t - e_xfer_t) > 70.0) err(t, "the strobes went high %.1f ns from E's falling edge (within 70)", t - e_xfer_t);
             return;
@@ -390,18 +473,18 @@ private:
     void ds_rise(double t, const AdapterPins &o) {
         check_end(t);
         double w = t - t_ds_fall;
-        if (!cyc_aborted && cyc_kind != K_CIA) {
+        if (!cyc_aborted && !cyc_vpa) {
             if (!s_write && w < 270.0 - EPS) err(t, "read: data strobe low for only %.1f ns (minimum 270)", w);
             if (s_write && w < 140.0 - EPS) err(t, "write: data strobe low for only %.1f ns (minimum 140)", w);
         }
         if (s_write) {
-            if (!cyc_aborted && cyc_kind != K_CIA && cyc_kind != K_BERR) {
+            if (!cyc_aborted && !cyc_vpa && !cyc_berr) {
                 if (o.d_en != 0xFFFF) err(t, "write: the data bus was not driven to the end of the strobes");
                 write16(cyc_a, o.d, cyc_uds, cyc_lds);
             }
             s_write_hold = true;
         } else if (rd_active) {
-            if (!cyc_aborted && t_valid > fall_before(t) - 10.0 + EPS && cyc_kind != K_BERR)
+            if (!cyc_aborted && t_valid > fall_before(t) - 10.0 + EPS && !cyc_berr)
                 err(t, "read: the cycle ended %.1f ns before the data was valid", t_valid - (fall_before(t) - 10.0));
             rd_active = false; t_drive_to = t + 15.0;      // the Amiga holds the data a little
         }
@@ -410,22 +493,24 @@ private:
 
     void as_rise(double t) {
         t_as_rise = t; t_release = t + 30.0; cyc_done = true;
-        if (cyc_kind == K_CIA && vpa_low) t_release = t + 60.0;
+        if (cyc_vpa && vpa_low) t_release = t + 60.0;
+        irq_update(t);
     }
 
     // ------------------------------------------------------- VPA cycles
     void cia_transfer(double t) {
-        e_xfer_t = t;
-        int which = (cyc_a & 0x1000) ? 1 : 0;              // CIA-A answers when A12 is low, CIA-B when A13 is low
-        bool sel_a = !(cyc_a & 0x1000), sel_b = !(cyc_a & 0x2000);
+        bool sel_a = !(cyc_a & 0x1000), sel_b = !(cyc_a & 0x2000);   // CIA-A answers when A12 is low, CIA-B when A13 is low
         int reg = (cyc_a >> 8) & 15;
         if (s_write) {
             if (cur.d_en != 0xFFFF || !cur.sw_d_hi || !cur.sw_d_lo) { err(t, "CIA write: the data bus is not driven when E falls"); return; }
             if (t - t_dout < 100.0) err(t, "CIA write: data valid only %.1f ns before E fell", t - t_dout);
-            if (sel_a && cyc_lds) cia[0][reg] = cur.d & 0xFF;
-            if (sel_b && cyc_uds) cia[1][reg] = cur.d >> 8;
+            if (sel_a && cyc_lds) cia_wr(0, reg, cur.d & 0xFF);
+            if (sel_b && cyc_uds) cia_wr(1, reg, cur.d >> 8);
+        } else if (reg == 0xD) {
+            // reading the interrupt data clears what was read
+            if (sel_a) cia_icr[0] &= ~cia_icr_read[0];
+            if (sel_b) cia_icr[1] &= ~cia_icr_read[1];
         }
-        (void)which;
     }
     // at E's rising edge: a CIA that is read drives its data while E is high
     void cia_read_setup(double t) {
@@ -439,6 +524,12 @@ private:
     }
     uint8_t cia_rd(int n, int reg) {
         uint8_t v = cia[n][reg];
+        switch (reg) {
+        case 4: case 6: return cia_t[n][(reg - 4) / 2] & 0xFF;
+        case 5: case 7: return cia_t[n][(reg - 5) / 2] >> 8;
+        case 0xD: cia_icr_read[n] = cia_icr[n]; return cia_icr[n] | (cia_irq(n) ? 0x80 : 0);
+        default: break;
+        }
         if (reg == 0 || reg == 1) {                        // a port: outputs read back, inputs are pulled high
             uint8_t ddr = cia[n][reg + 2];
             v = (v & ddr) | (~ddr & 0xFF);
@@ -455,7 +546,7 @@ private:
         case K_CUSTOM:
             switch (a & 0x1FE) {
             case 0x01C: return intena;
-            case 0x01E: return intreq;
+            case 0x01E: return intreq_now();
             case 0x006: return (uint16_t)((long)(now / 280.0) & 0xFFFF);   // a beam counter that moves
             default: return 0xFFFF;
             }
@@ -465,8 +556,11 @@ private:
             case 0x8: return (uint16_t)ri_len;
             case 0xA: return errors > 0xFFFF ? 0xFFFF : errors;
             case 0xC: return halted_seen;
+            case 0x10: return (uint16_t)((last_iack << 8) | (n_iack & 0xFF));
+            case 0x18: return (uint16_t)(n_e & 0xFFFF);
             default: return 0;
             }
+        case K_IACK: return (uint16_t)((rnd() << 8) | (iack_vector & 0xFF));
         default: return (uint16_t)rnd();
         }
     }
@@ -489,6 +583,9 @@ private:
             case 0x2:                                        // pull RESET (bit 15: and HALT) for v[7:0] clocks of 7M, 40 clocks from now
                 pull_len = (v & 0xFF) ? (v & 0xFF) : 1; pull_with_halt = v >> 15; pull_at = now + 40 * period7; break;
             case 0x4: finished = true; exit_code = v; break;
+            case 0x10: iack_mode = v & 3; break;
+            case 0x12: iack_vector = v & 0xFF; break;
+            case 0x14: force_ipl = v & 7; break;
             default: break;
             }
             break;

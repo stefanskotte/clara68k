@@ -14,6 +14,10 @@
 //     max=N         give up after N system clocks                    (default 40,000,000)
 //     expect=fail   the run is expected to end with checker errors (a test of the checker)
 //     tco=ns        the adapter's output delay at the socket           (default 8)
+//     ipl=ns        the IPL lines follow the requests after this time  (default 100)
+//     iplskew=ns    ... plus 0..iplskew at random, each line for itself (default 0)
+//     fault=N       (only in the build with B64_FAULTS) break a rule of the adapter:
+//                   the bits are listed in tb/adapter/README.md
 //     trace=1       print every instruction's address;  v=1  model messages
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
@@ -62,6 +66,7 @@ int main(int argc, char **argv) {
     long pwrup = (long)num("pwrup", 1024), max_clk = (long)num("max", 40e6);
     bool expect_fail = kv.count("expect") && kv["expect"] == "fail", trace = num("trace", 0) != 0;
     TCO = num("tco", 8.0);
+    m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0);
     m.init((uint32_t)num("seed", 1));
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     const double P = m.period7 / 12.0;
@@ -70,6 +75,12 @@ int main(int argc, char **argv) {
     top->clk_12x = 0; top->clk_7m = 0; top->cfgin_n = 0; top->uart_rx = 1; top->cpu_br_n = 1; top->cpu_bgack_n = 1;
     top->cpu_ipl_n = 7; top->cpu_dtack_n = 1; top->cpu_vpa_n = 1; top->cpu_berr_n = 1; top->cpu_reset_n = 0; top->cpu_halt_n = 0;
     top->eval();
+#ifdef B64_FAULTS
+    top->rootp->b64_top__DOT__tb_fault = (int)num("fault", 0);     // (after the first evaluation, which runs the initial values)
+    top->eval();
+#else
+    if (kv.count("fault")) { fprintf(stderr, "fault= needs the build with B64_FAULTS\n"); return 2; }
+#endif
     m.power_up(read_pins(top));
     long k = 0, hold_clk = -1, sdclk_bad = 0;
     bool blue = false;

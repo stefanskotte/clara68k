@@ -34,12 +34,32 @@
 // clocks before step 6: the pin is looked at DTACK_LAT system clocks before
 // the edge that ends S4.
 //
+// Interrupts (session A3, specification section 6):
+//  - The three IPL lines pass two flip-flops and are looked at once per clock
+//    of 7M.  A level goes to the core only when two looks in a row agree,
+//    because the lines do not change at the same instant.
+//  - `iack`: the access is the interrupt acknowledge.  It is a read cycle
+//    with function code 7 and the address the core gives ($FFFFF1 + 2 x
+//    level: the level on A3-A1, all other lines high).  Both data strobes are
+//    asserted, as a 68000 does it; the vector number is the byte on D7-D0.
+//    `avec` with `done` says the cycle was answered with VPA (autovector);
+//    it then ran in step with E, with VMA, like every VPA cycle.
+//  - Settling: after an access marked `stl` (b64_ports.v: a write to the
+//    custom chips' interrupt registers, any CIA access), `done` waits
+//    IPL_SETTLE more clocks of 7M.  Such an access can take an interrupt
+//    request away; a 68000 is slow enough that the IPL lines have followed
+//    before it looks at them again, and this core is not.  With the wait, the
+//    level this module shows when the access ends is the level after the
+//    access.  (b64_top.v hides the level from the core during the access.)
+//
 // All pin outputs are registers written from registers, for the pins' own
 // flip-flops.  `abort` (reset) ends a cycle in progress with the strobes
 // going high at step 6 and reports nothing.
 `default_nettype none
 
-module b64_bus (
+module b64_bus #(
+    parameter [1:0] IPL_SETTLE = 2'd3    // clocks of 7M (0 to 3; see above)
+) (
     input  wire        clk,
     input  wire        tick_r, tick_f, tick_s,
     input  wire        e_vma, e_end,
@@ -50,8 +70,11 @@ module b64_bus (
     input  wire        we,
     input  wire [31:0] wdata,            // right-justified
     input  wire [2:0]  fc,
+    input  wire        iack,             // the access is the interrupt acknowledge (a byte read)
+    input  wire        stl,              // let the IPL lines settle before `done`
     output reg         done,             // one clock
     output reg         berr,             // with done
+    output reg         avec,             // with done: the cycle was answered with VPA
     output reg  [31:0] rdata,            // with done, right-justified
     input  wire        hold,             // start no access
     input  wire        abort,            // reset: end the cycle, drop the access
@@ -64,18 +87,24 @@ module b64_bus (
     (* syn_useioff *) output reg         as_n_o, uds_n_o, lds_n_o, rw_o, vma_n_o,
     (* syn_useioff *) output reg  [2:0]  fc_o,
     input  wire        dtack_n_i, vpa_n_i, berr_n_i,
-    output reg         dsw_on            // the data bus switches are on
+    output reg         dsw_on,           // the data bus switches are on
+    // interrupts
+    input  wire [2:0]  ipl_n_i,          // pins
+    output reg  [2:0]  ipl,              // to the core: the level, active high
+    input  wire [7:0]  fault             // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
 );
     localparam [3:0] B_IDLE = 4'd0, B_S0 = 4'd1, B_S1 = 4'd2, B_S2 = 4'd3, B_S3 = 4'd4, B_S4 = 4'd5,
-                     B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10;
+                     B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10, B_ST = 4'd11;
     reg [3:0] st = B_IDLE;
     reg [1:0] pos = 2'd0;                // bytes of the access already done
     reg       kill = 1'b0;               // the access was aborted
-    reg       fault = 1'b0;              // this cycle ended with BERR
+    reg       bfault = 1'b0;             // this cycle ended with BERR
     reg       cap = 1'b0;                // the data pins' flip-flops hold this cycle's read data
+    reg       viae = 1'b0;               // this cycle was answered with VPA
+    reg [1:0] stc = 2'd0;                // clocks of 7M left to let the IPL lines settle
     initial begin
         as_n_o = 1'b1; uds_n_o = 1'b1; lds_n_o = 1'b1; rw_o = 1'b1; vma_n_o = 1'b1; d_oe = 1'b0; dsw_on = 1'b0;
-        fc_o = 3'b000; done = 1'b0; berr = 1'b0;
+        fc_o = 3'b000; done = 1'b0; berr = 1'b0; avec = 1'b0; ipl = 3'd0;
     end
 
     // synchronisers and the capture
@@ -100,10 +129,22 @@ module b64_bus (
     wire [1:0]  sh     = left[1:0] - 2'd1;
     wire [7:0]  wb0    = wdata[{sh, 3'b000} +: 8];
     wire [7:0]  wb1    = wdata[{sh - 2'd1, 3'b000} +: 8];
-    wire        uds_n  = odd;
+    wire        uds_n  = odd && !iack;
     wire        lds_n  = !(odd || two);
     wire        go     = req && !done && !hold && !abort;
     assign idle = (st == B_IDLE) && (pos == 2'd0);
+    wire        settle = stl && IPL_SETTLE != 2'd0 && !fault[1];
+
+    // the interrupt level
+    reg [2:0] s_ipl_a = 3'b111, s_ipl_b = 3'b111, ipl_g = 3'b111;
+    always @(posedge clk) begin
+        s_ipl_a <= ipl_n_i; s_ipl_b <= s_ipl_a;
+        if (tick_r) begin
+            ipl_g <= s_ipl_b;
+            if (ipl_g == s_ipl_b) ipl <= ~s_ipl_b;
+        end
+        if (fault[0]) ipl <= ~s_ipl_b;
+    end
 
     always @(posedge clk) begin
         done <= 1'b0;
@@ -114,7 +155,7 @@ module b64_bus (
         B_IDLE: if (tick_r) begin
             if (abort) pos <= 2'd0;
             else if (go) begin
-                fc_o <= fc; dsw_on <= 1'b1; fault <= 1'b0;
+                fc_o <= fc; dsw_on <= 1'b1; bfault <= 1'b0; viae <= 1'b0;
                 if (pos == 2'd0) rdata <= 32'd0;
                 st <= B_S0;
             end
@@ -135,9 +176,9 @@ module b64_bus (
         end
         B_S4: if (tick_f) begin
             if (kill || abort)  st <= B_S5;
-            else if (c_berr)    begin fault <= 1'b1; st <= B_S5; end
+            else if (c_berr)    begin bfault <= 1'b1; st <= B_S5; end
             else if (c_dtack)   st <= B_S5;
-            else if (c_vpa)     st <= B_VW;
+            else if (c_vpa)     begin viae <= 1'b1; st <= B_VW; end
         end
         B_S5: if (tick_r) st <= B_S6;
         B_S6: if (tick_f) begin
@@ -152,11 +193,19 @@ module b64_bus (
         B_S7: if (tick_r) begin
             rw_o <= 1'b1; d_oe <= 1'b0; vma_n_o <= 1'b1;
             if (kill || abort) begin kill <= 1'b0; pos <= 2'd0; dsw_on <= 1'b0; st <= B_IDLE; end
-            else if (fault || last) begin
-                done <= 1'b1; berr <= fault; pos <= 2'd0; dsw_on <= 1'b0; st <= B_IDLE;
+            else if (bfault || last) begin
+                dsw_on <= 1'b0;
+                if (settle && !bfault) begin stc <= IPL_SETTLE - 2'd1; st <= B_ST; end
+                else begin done <= 1'b1; berr <= bfault; avec <= viae; pos <= 2'd0; st <= B_IDLE; end
             end else begin
                 pos <= pos + step; st <= B_S0;             // the next cycle of this access: this edge is its S0
             end
+        end
+        // the IPL lines settle (the bus is idle and could be given away here: session A3, arbitration)
+        B_ST: if (tick_r) begin
+            if (abort) begin pos <= 2'd0; st <= B_IDLE; end
+            else if (stc == 2'd0) begin done <= 1'b1; berr <= 1'b0; avec <= viae; pos <= 2'd0; st <= B_IDLE; end
+            else stc <= stc - 2'd1;
         end
         default: st <= B_IDLE;
         endcase
