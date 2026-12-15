@@ -15,6 +15,14 @@
 |   $F00012 w  the vector number for answer 1
 |   $F00014 w  ask for this interrupt level directly (the model has no other source of level 7)
 |   $F00018 r  edges of E so far (low 16 bits)
+|   $F00020 w  the second bus master takes the bus: bits 7-0 cycles, bits 14-8 clocks of 7M from
+|              now, bit 15 it withdraws its request without BGACK.  Its cycle n writes $A500+n
+|              to $34010+2n
+|   $F00020 r  times the second master has had the bus
+|   $F00022 w  1: watch the read-modify-write pairs at $34200 (the bus must not be granted inside one)
+|   $F00024 w  the second master asks at random, about every 2n clocks of 7M (0: stop); each of
+|              its cycles then adds 1 to the word at $34000
+|   $F00026 r  requests the second master has withdrawn
 |   $F10000    answers with BERR
 |
 | Three passes, told apart by a word the ROM leaves in Chip RAM:
@@ -475,6 +483,86 @@ irq1:   moveq   #0,%d7
         lea     s_irq(%pc),%a0
         bsr     puts
 
+        | ---- 8. bus arbitration: another master takes the bus with BR, BG and BGACK
+        lea     0x34000,%a3
+        moveq   #23,%d0
+1:      clr.w   (%a3)+                  | its counter and its data
+        dbra    %d0,1b
+        lea     0x34000,%a3
+        clr.l   0x100(%a3)
+        move.w  BENCH+0x20,%d3
+        move.w  #0x0308,BENCH+0x20      | 8 cycles, 4 clocks from now
+        moveq   #0,%d1
+1:      addq.l  #1,0x100(%a3)           | a loop in Chip RAM: it stops while the bus is away
+        addq.l  #1,%d1
+        move.w  BENCH+0x20,%d0
+        cmp.w   %d0,%d3
+        bne.s   2f
+        cmp.l   #2000,%d1
+        bne.s   1b
+2:      cmp.w   %d0,%d3                 | the master has had the bus
+        bne.s   1f
+        move.w  #0x0D01,%d0
+        bra     fail
+1:      cmp.l   0x100(%a3),%d1          | the loop lost nothing
+        OK      0x0D02
+        lea     0x10(%a3),%a0           | what the master wrote is in Chip RAM
+        move.w  #0xA500,%d0
+3:      cmp.w   (%a0)+,%d0
+        OK      0x0D03
+        addq.w  #1,%d0
+        cmp.w   #0xA508,%d0
+        bne.s   3b
+        tst.w   (%a0)                   | and no more than that
+        OK      0x0D04
+        | a request that goes away again without BGACK
+        move.w  BENCH+0x26,%d3
+        move.w  #0x8201,BENCH+0x20
+        move.l  #2000,%d1
+1:      move.w  BENCH+0x26,%d0
+        cmp.w   %d0,%d3
+        bne.s   2f
+        subq.l  #1,%d1
+        bne.s   1b
+        move.w  #0x0D05,%d0
+        bra     fail
+2:      cmp.l   #0x11111111,0x0         | the bus works as before
+        OK      0x0D06
+        | requests at random moments while TAS and CAS run: never a grant between a read and its write
+        lea     0x200(%a3),%a0
+        moveq   #0,%d2
+        move.w  %d2,(%a0)
+        move.w  BENCH+0x20,%d3
+        move.w  #1,BENCH+0x22
+        move.w  #6,BENCH+0x24
+        moveq   #79,%d1
+3:      tas     (%a0)
+        OK      0x0D10                  | it was zero
+        move.b  %d2,(%a0)
+        dbra    %d1,3b
+        moveq   #39,%d1
+        moveq   #0,%d0
+        move.w  #0x1234,%d4
+3:      cas.w   %d0,%d4,(%a0)           | 0 becomes $1234
+        OK      0x0D11
+        cas.w   %d4,%d0,(%a0)           | and 0 again
+        OK      0x0D12
+        dbra    %d1,3b
+        move.w  #0,BENCH+0x24
+        move.w  #0,BENCH+0x22
+        move.w  BENCH+0x20,%d0
+        sub.w   %d3,%d0
+        cmp.w   #20,%d0                 | the master had the bus many times meanwhile
+        bcc.s   1f
+        move.w  #0x0D13,%d0
+        bra     fail
+1:      tst.w   (%a3)                   | and its writes are in Chip RAM
+        bne.s   1f
+        move.w  #0x0D14,%d0
+        bra     fail
+1:      lea     s_arb(%pc),%a0
+        bsr     puts
+
         | ---- the RESET instruction: the Amiga is reset, the core is not
         move.l  #0x600DCAFE,%d4
         reset
@@ -650,6 +738,7 @@ s_none: .asciz  "above the 24-bit space: zero, no cycle: ok\n"
 s_trap: .asciz  "exception through Chip RAM: ok\n"
 s_berr: .asciz  "bus error, read and write: ok\n"
 s_irq:  .asciz  "interrupts: six levels, mask, level 7, vector, spurious, CIA timers, settled level: ok\n"
+s_arb:  .asciz  "bus arbitration: grant, withdrawn request, no grant inside TAS and CAS: ok\n"
 s_reset: .asciz "RESET instruction: ok, clocks of 7M low: "
 s_st1:  .asciz  "asking for a reset from outside\n"
 s_warm1: .asciz "warm start 1 (RESET): ok\n"

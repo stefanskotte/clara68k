@@ -5,11 +5,10 @@
 // port names are those of syn/adapter/base64_revc.lpf; the pins and their
 // balls are described in docs/ADAPTER_SPEC.md section 2.
 //
-// Session A2: the core, the grid and E, reset, the decoder, the port logic
-// and the Amiga bus master.  The core runs from the Amiga's ROM and Chip RAM.
-// Not yet here: the SDRAM (its pins idle), the caches, the adapter's own
-// boards, interrupts (the core sees level 0), bus arbitration (BG stays
-// high), the Chip RAM write queue.
+// Sessions A2 and A3: the core, the grid and E, reset, the decoder, the port
+// logic and the Amiga bus master with interrupts, bus arbitration and the Chip
+// RAM write queue.  The core runs from the Amiga's ROM and Chip RAM.  Not yet
+// here: the SDRAM (its pins idle), the caches, the adapter's own boards.
 `default_nettype none
 
 module b64_top #(
@@ -61,7 +60,6 @@ module b64_top #(
     assign sdram_ras_n = 1'b1; assign sdram_cas_n = 1'b1; assign sdram_we_n = 1'b1;
     assign sdram_a = 13'd0; assign sdram_ba = 2'd0; assign sdram_dqm = 2'b11; assign sdram_dq = 16'bz;
     assign sd_clk = 1'b0; assign sd_cmd = 1'bz; assign sd_d = 4'bzzzz; assign uart_tx = 1'b1;
-    assign cpu_bg_n = 1'b1;
     reg [1:0] cfg_s = 2'b11;
     always @(posedge clk) cfg_s <= {cfg_s[0], cfgin_n};
     assign cfgout_n = cfg_s[1];          // no boards of the adapter's own yet: the chain passes through
@@ -74,13 +72,13 @@ module b64_top #(
     assign cpu_e = e_q;
 
     // ---------------------------------------------------------------- reset
-    wire reset_drv, halt_drv, pwr_ok, core_rst, amiga_rst, bus_hold, ri_active, bus_idle;
+    wire reset_drv, halt_drv, pwr_ok, core_rst, amiga_rst, bus_hold, halt_hold, ri_active, bus_idle;
     wire reset_out, halted;
     b64_reset #(.PWRUP_BIT(PWRUP_BIT)) u_reset (
         .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
         .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(reset_out), .core_halted(halted),
         .bus_idle(bus_idle), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
-        .bus_hold(bus_hold), .ri_active(ri_active));
+        .bus_hold(bus_hold), .halt_hold(halt_hold), .ri_active(ri_active));
     assign cpu_reset_n = reset_drv ? 1'b0 : 1'bz;
     assign cpu_halt_n  = halt_drv  ? 1'b0 : 1'bz;
 
@@ -139,26 +137,28 @@ module b64_top #(
     // ----------------------------------------------------------- bus master
     wire [23:1] a_q;
     wire [15:0] d_q;
-    wire        d_oe, as_q, uds_q, lds_q, rw_q, vma_q, dsw_on;
+    wire        d_oe, as_q, uds_q, lds_q, rw_q, vma_q, dsw_on, own, bg_q;
     wire [2:0]  fc_q;
     reg         hold_q = 1'b1;
     always @(posedge clk) hold_q <= bus_hold | ~locked;
     b64_bus #(.IPL_SETTLE(IPL_SETTLE)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
-        .done(ab_done), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .abort(core_rst), .idle(bus_idle),
+        .done(ab_done), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
+        .abort(core_rst), .idle(bus_idle),
         .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
         .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
+        .br_n_i(cpu_br_n), .bgack_n_i(cpu_bgack_n), .bg_n_o(bg_q), .own(own),
         .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(tb_fault));
 
-    // the adapter drives the bus from the end of the power-up hold on (bus arbitration: session A3)
-    reg drv = 1'b0, dsw_n = 1'b1, asw_n = 1'b1;
-    always @(posedge clk) begin
-        drv   <= pwr_ok;
-        asw_n <= ~pwr_ok;
-        dsw_n <= ~(pwr_ok & dsw_on);
-    end
+    // The adapter drives the bus while it owns it: from the end of the power-up hold on, and not
+    // while the bus is granted to another master.  `own` falls in the clock in which BG goes low:
+    // the pins stop driving and the address and strobe switches go off together with it.
+    assign cpu_bg_n = bg_q;
+    wire drv = own, asw_n = ~own;
+    reg  dsw_n = 1'b1;
+    always @(posedge clk) dsw_n <= ~(own & dsw_on);
     assign cpu_a     = drv ? a_q   : 23'bz;
     assign cpu_as_n  = drv ? as_q  : 1'bz;
     assign cpu_uds_n = drv ? uds_q : 1'bz;
@@ -178,7 +178,7 @@ module b64_top #(
     assign led_r = halted | slipped;
     assign led_b = ~core_rst;
 
-    wire _unused = &{1'b0, d_rmw, dbg_insn, dbg_pc, cache_en, cache_frz, cache_clr, cache_clre, cache_caar,
-                     cpu_br_n, cpu_bgack_n, uart_rx, amiga_rst, ri_active, 1'b0};
+    wire _unused = &{1'b0, dbg_insn, dbg_pc, cache_en, cache_frz, cache_clr, cache_clre, cache_caar,
+                     uart_rx, amiga_rst, ri_active, 1'b0};
 endmodule
 `default_nettype wire

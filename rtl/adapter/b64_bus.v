@@ -52,6 +52,22 @@
 //    level this module shows when the access ends is the level after the
 //    access.  (b64_top.v hides the level from the core during the access.)
 //
+// Bus arbitration (session A3, specification section 5).  BR and BGACK pass
+// two flip-flops and are looked at once per clock of 7M, at grid step 0:
+//  - BR low while this module owns the bus and no cycle runs: BG goes low,
+//    and in the same clock `own` falls: the top level stops driving every
+//    bus pin and turns the switches off.  The bus is given away between
+//    accesses and between the cycles of one access, but not while `lock` is
+//    high (the core's d_rmw: between the read and the write of TAS and CAS).
+//  - BG goes high when BGACK is seen low, or when BR has gone high without it.
+//  - When BGACK is high again: BR low gives BG again; otherwise, after one
+//    more clock in which both are high, `own` rises and cycles can start.
+//  - Arbitration goes on during a reset of the core and while HALT is low.
+//
+// HALT from outside (`halt`): no access starts and, between the cycles of one
+// access, no cycle starts, until it is high again.  (A 68000 also takes its
+// address and data lines away while halted; this module keeps driving them.)
+//
 // All pin outputs are registers written from registers, for the pins' own
 // flip-flops.  `abort` (reset) ends a cycle in progress with the strobes
 // going high at step 6 and reports nothing.
@@ -77,6 +93,9 @@ module b64_bus #(
     output reg         avec,             // with done: the cycle was answered with VPA
     output reg  [31:0] rdata,            // with done, right-justified
     input  wire        hold,             // start no access
+    input  wire        halt,             // HALT is low: start no cycle
+    input  wire        lock,             // do not give the bus away
+    input  wire        en,               // the power-up hold is over
     input  wire        abort,            // reset: end the cycle, drop the access
     output wire        idle,
     // pins
@@ -88,6 +107,10 @@ module b64_bus #(
     (* syn_useioff *) output reg  [2:0]  fc_o,
     input  wire        dtack_n_i, vpa_n_i, berr_n_i,
     output reg         dsw_on,           // the data bus switches are on
+    // arbitration
+    input  wire        br_n_i, bgack_n_i,
+    (* syn_useioff *) output reg         bg_n_o,
+    output reg         own,              // this module owns the bus: drive the pins, address and strobe switches on
     // interrupts
     input  wire [2:0]  ipl_n_i,          // pins
     output reg  [2:0]  ipl,              // to the core: the level, active high
@@ -104,7 +127,7 @@ module b64_bus #(
     reg [1:0] stc = 2'd0;                // clocks of 7M left to let the IPL lines settle
     initial begin
         as_n_o = 1'b1; uds_n_o = 1'b1; lds_n_o = 1'b1; rw_o = 1'b1; vma_n_o = 1'b1; d_oe = 1'b0; dsw_on = 1'b0;
-        fc_o = 3'b000; done = 1'b0; berr = 1'b0; avec = 1'b0; ipl = 3'd0;
+        fc_o = 3'b000; done = 1'b0; berr = 1'b0; avec = 1'b0; ipl = 3'd0; bg_n_o = 1'b1; own = 1'b0;
     end
 
     // synchronisers and the capture
@@ -131,7 +154,15 @@ module b64_bus #(
     wire [7:0]  wb1    = wdata[{sh - 2'd1, 3'b000} +: 8];
     wire        uds_n  = odd && !iack;
     wire        lds_n  = !(odd || two);
-    wire        go     = req && !done && !hold && !abort;
+    wire        go     = req && !done && !abort && !halt && (pos != 2'd0 || !hold);   // (a started access is not held)
+
+    // arbitration
+    localparam [1:0] A_OWN = 2'd0, A_GRANT = 2'd1, A_AWAY = 2'd2, A_BACK = 2'd3;
+    reg [1:0] arb = A_OWN;
+    reg [1:0] s_br = 2'b11, s_bgack = 2'b11;
+    always @(posedge clk) begin s_br <= {s_br[0], br_n_i}; s_bgack <= {s_bgack[0], bgack_n_i}; end
+    wire      br_low = ~s_br[1], bgack_low = ~s_bgack[1];
+    wire      give = br_low && en && own && !(lock && !fault[3]);
     assign idle = (st == B_IDLE) && (pos == 2'd0);
     wire        settle = stl && IPL_SETTLE != 2'd0 && !fault[1];
 
@@ -151,9 +182,24 @@ module b64_bus #(
         cap  <= 1'b0;
         if (cap && !we) rdata <= two ? {rdata[15:0], d_in} : {rdata[23:0], odd ? d_in[7:0] : d_in[15:8]};
         if (abort && st != B_IDLE) kill <= 1'b1;
+        if (!en) own <= 1'b0;
+        else if (arb == A_OWN) own <= 1'b1;
+        if (tick_r) case (arb)
+        A_GRANT: if (bgack_low || !br_low) begin bg_n_o <= 1'b1; arb <= A_AWAY; end
+        A_AWAY:  if (!bgack_low) begin
+            if (br_low) begin bg_n_o <= 1'b0; arb <= A_GRANT; end
+            else arb <= A_BACK;
+        end
+        A_BACK:  if (br_low) begin bg_n_o <= 1'b0; arb <= A_GRANT; end
+                 else if (bgack_low) arb <= A_AWAY;
+                 else arb <= A_OWN;
+        default: ;                                   // A_OWN: given away below, when no cycle runs
+        endcase
         case (st)
         B_IDLE: if (tick_r) begin
             if (abort) pos <= 2'd0;
+            if (arb != A_OWN || !own) ;              // the bus is away
+            else if (give) begin arb <= A_GRANT; bg_n_o <= 1'b0; own <= 1'b0; end
             else if (go) begin
                 fc_o <= fc; dsw_on <= 1'b1; bfault <= 1'b0; viae <= 1'b0;
                 if (pos == 2'd0) rdata <= 32'd0;
@@ -197,6 +243,8 @@ module b64_bus #(
                 dsw_on <= 1'b0;
                 if (settle && !bfault) begin stc <= IPL_SETTLE - 2'd1; st <= B_ST; end
                 else begin done <= 1'b1; berr <= bfault; avec <= viae; pos <= 2'd0; st <= B_IDLE; end
+            end else if (give || halt) begin
+                pos <= pos + step; dsw_on <= 1'b0; st <= B_IDLE;   // between two cycles: the bus can be given away, HALT holds
             end else begin
                 pos <= pos + step; st <= B_S0;             // the next cycle of this access: this edge is its S0
             end

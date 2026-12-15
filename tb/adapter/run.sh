@@ -30,9 +30,17 @@ echo "@grid_one_clock_early phase=0 expect=fail max=3000000" >> $L
 echo "ipl_lines_60ns_apart phase=5 iplskew=60 waits=1 seed=5" >> $L
 echo "ipl_lines_120ns_apart phase=2 iplskew=120 seed=9" >> $L
 echo "ipl_lines_follow_after_280ns phase=8 ipl=280 iplskew=20 seed=3" >> $L
-echo "%no_ipl_filter phase=2 iplskew=120 seed=9 fault=1 expect=fail" >> $L
+echo "ipl_lines_one_after_the_other_60ns_steps phase=6 iplskew=120 iplfix=1" >> $L
+echo "%no_ipl_filter phase=6 iplskew=120 iplfix=1 fault=1 expect=fail" >> $L
 echo "%no_settling_after_interrupt_register_writes phase=0 fault=2 expect=fail" >> $L
 echo "%interrupt_level_not_hidden_during_the_clearing_write phase=0 fault=4 expect=fail" >> $L
+# bus arbitration: a second master asks for the bus at random moments through the whole ROM
+echo "second_master_every_20_clocks phase=1 brrand=20 seed=11" >> $L
+echo "second_master_every_20_clocks_random_waits phase=7 brrand=20 waits=2 seed=12" >> $L
+echo "second_master_every_6_clocks phase=4 brrand=6 waits=1 seed=13" >> $L
+echo "second_master_every_90_clocks_slow_dtack phase=10 brrand=90 dtack=300 data=400 seed=14" >> $L
+echo "%bus_given_away_inside_a_read_modify_write phase=0 fault=8 expect=fail" >> $L
+echo "!second_master_takes_the_bus_without_BG phase=3 brearly=1 brrand=20 expect=fail max=3000000" >> $L
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter

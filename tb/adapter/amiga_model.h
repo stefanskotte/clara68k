@@ -63,7 +63,10 @@ public:
     int    wait_base = 0;        // extra clocks of 7M before DTACK and the data, every cycle
     int    wait_rand = 0;        // ... plus 0..wait_rand at random
     double t_ipl = 100.0;        // the IPL lines follow a change of the requests after this time ...
+    bool   ipl_fix = false;      // the skew is not random: line 0 first, line 1 half of ipl_skew later, line 2 last
     int    ipl_skew = 0;         // ... plus 0..ipl_skew ns at random, each line for itself
+    int    br_rand = 0;          // the second master asks for the bus at random, about every 2 x br_rand clocks of 7M
+    bool   br_early = false;     // a faulty second master: it takes the bus on BR, without waiting for BG
     uint32_t chip_size = 0x80000;
     bool   verbose = false;
     int    max_errors = 20;
@@ -72,7 +75,8 @@ public:
     // ---- results
     int errors = 0;
     long n_read = 0, n_write = 0, n_byte = 0, n_word = 0, n_cia = 0, n_wait = 0, n_late = 0, n_unmapped = 0,
-         n_berr = 0, n_abort = 0, n_e = 0, n_iack = 0, n_avec = 0, n_spur = 0;
+         n_berr = 0, n_abort = 0, n_e = 0, n_iack = 0, n_avec = 0, n_spur = 0,
+         n_grant = 0, n_noack = 0, n_mcyc = 0, n_rmw = 0;
     std::string console;
     bool finished = false; int exit_code = -1;
     int  boots = 0;              // times the RESET line went high
@@ -112,7 +116,7 @@ public:
         in.dtack_n = !(dtack_low && t >= t_dtack_at);
         in.vpa_n   = !(vpa_low && t >= t_vpa_at);
         in.berr_n  = !(berr_low && t >= t_dtack_at);
-        in.br_n = true; in.bgack_n = true;
+        in.br_n = !br_low; in.bgack_n = !bgack_low;
         for (int i = 0; i < 3; i++) if (ipl_line[i] != ipl_next[i] && t >= ipl_at[i]) ipl_line[i] = ipl_next[i];
         in.ipl_n = 7 & ~(ipl_line[0] | ipl_line[1] << 1 | ipl_line[2] << 2);
         in.reset_n = !(cur.reset_low || pull_reset);
@@ -149,6 +153,18 @@ public:
         bool rw    = !(p.ctl_en && p.sw_ctl) || p.rw;
         bool a_vis = p.a_en && p.sw_ctl && p.sw_a_hi && p.sw_a_lo;
         bool vma_l = p.vma_en && !p.vma_n;
+        // ---- arbitration: nothing is driven and every switch is off while the bus is granted
+        if (!p.bg_n || bgack_low) {
+            if (p.a_en || p.ctl_en || p.fc_en || p.vma_en || p.d_en || p.sw_ctl || p.sw_a_hi || p.sw_a_lo || p.sw_d_hi || p.sw_d_lo)
+                err(t, "the adapter drives the bus or has a switch on while the bus is granted (BG %s, BGACK %s)",
+                    p.bg_n ? "high" : "low", bgack_low ? "low" : "high");
+        }
+        if (!p.bg_n && o.bg_n) {
+            if (!br_low) err(t, "BG went low without BR");
+            if (s_as) err(t, "BG went low during a cycle");
+            if (rmw_win && rmw_open) err(t, "the bus was granted between the read and the write of a read-modify-write");
+            t_bg_fall = t;
+        }
         // a strobe driven low behind a switch that is off is a cycle the Amiga cannot see
         if (p.ctl_en && !p.sw_ctl && (!p.as_n || !p.uds_n || !p.lds_n)) err(t, "a strobe is low with its bus switch off");
         if (in_reset_hold && p.reset_low) {
@@ -254,6 +270,7 @@ public:
     // called once per system clock by the bench
     void tick(double t) {
         run_to(t);
+        master(t);
         if (pull_at > 0 && t >= pull_at) {
             AdapterPins p = cur; pull_reset = true; pull_halt = pull_with_halt; pull_until = t + pull_len * period7; pull_at = 0;
             pins(t, p);
@@ -276,9 +293,10 @@ public:
     void summary(FILE *f) const {
         fprintf(f, "cycles: %ld read, %ld write (%ld byte, %ld word), %ld CIA, %ld bus error, %ld ended by reset; "
                    "%ld wait clocks, %ld recognised a clock late; %ld to unmapped addresses; E edges %ld; resets seen %d; "
-                   "interrupt acknowledges %ld (%ld autovector, %ld spurious); checker errors %d\n",
+                   "interrupt acknowledges %ld (%ld autovector, %ld spurious); bus granted %ld times (%ld cycles of the other master), "
+                   "%ld requests withdrawn; read-modify-write pairs watched %ld; checker errors %d\n",
                 n_read, n_write, n_byte, n_word, n_cia, n_berr, n_abort, n_wait, n_late, n_unmapped, n_e, boots,
-                n_iack, n_avec, n_spur, errors);
+                n_iack, n_avec, n_spur, n_grant, n_mcyc, n_noack, n_rmw, errors);
     }
 
 private:
@@ -309,6 +327,14 @@ private:
     // interrupts: the level the requests ask for, and the three lines that follow it
     int  ipl_goal = 0, force_ipl = 0;
     bool ipl_line[3] = {false, false, false}, ipl_next[3] = {false, false, false}; double ipl_at[3] = {0, 0, 0};
+    // the second bus master
+    enum { M_IDLE, M_REQ, M_OWN, M_DROP };
+    static constexpr uint32_t M_COUNT = 0x34000, M_DATA = 0x34010, RMW_ADDR = 0x34200;
+    int    mst = M_IDLE, m_cycles = 0, m_i = 0, br_rom = 0;
+    bool   br_low = false, bgack_low = false, m_noack = false, m_script = false, m_late = false, m_slow = false;
+    double m_at = 0, m_t0 = 0, t_br_fall = 0, t_bg_fall = 0, t_bgack_fall = 0;
+    double sc_at = 0; int sc_cycles = 1; bool sc_noack = false;      // the test ROM's own request
+    bool   rmw_win = false, rmw_open = false;
     int  iack_mode = 0, iack_vector = 0x40, last_iack = 0;   // how the next acknowledge is answered: 0 VPA, 1 DTACK and a vector, 2 BERR
     bool ovl() const { return !(cia[0][2] & 1) || (cia[0][0] & 1); }      // CIA-A port A bit 0, pulled up while it is an input
     // the reset the model pulls
@@ -319,6 +345,61 @@ private:
         for (int n = 0; n < 2; n++) { cia_t[n][0] = cia_t[n][1] = cia_latch[n][0] = cia_latch[n][1] = 0xFFFF; cia_icr[n] = cia_mask[n] = cia_icr_read[n] = 0; }
         force_ipl = 0; iack_mode = 0;
         irq_update(now);
+        // a device on the bus lets go of it when it is reset
+        mst = M_IDLE; br_low = bgack_low = false; m_at = 0; sc_at = 0; br_rom = 0; rmw_win = rmw_open = false;
+    }
+
+    // ---------------------------------------------------- the second master
+    // A device as the 68000's manual describes one: it pulls BR, waits for BG and for AS and DTACK
+    // to be high, pulls BGACK, lets go of BR, runs its cycles (4 clocks of 7M each; they are not
+    // modelled pin by pin: nothing of the adapter may answer or drive), and lets go of BGACK.
+    // One request in eight (of the random ones) is withdrawn without BGACK.
+    void master(double t) {
+        if (s_reset) return;
+        int every = br_rom ? br_rom : br_rand;
+        switch (mst) {
+        case M_IDLE:
+            if (sc_at > 0) {                                 // the test ROM's request goes first
+                if (t < sc_at) break;
+                sc_at = 0; m_at = 0; m_cycles = sc_cycles; m_noack = sc_noack; m_script = true;
+            } else {
+                if (!every) { m_at = 0; break; }
+                if (m_at == 0) {
+                    m_at = t + (1 + rnd() % (uint32_t)(2 * every)) * period7 + (double)(rnd() % 141);
+                    m_cycles = 1 + rnd() % 3; m_noack = rnd() % 8 == 0; m_script = false;
+                }
+                if (t < m_at) break;
+                m_at = 0;
+            }
+            {
+                br_low = true; t_br_fall = t; m_late = m_slow = false; mst = M_REQ;
+                if (br_early) { bgack_low = true; t_bgack_fall = t; m_t0 = t; m_i = 0; mst = M_OWN; }
+            }
+            break;
+        case M_REQ:
+            if (cur.bg_n) {
+                if (!m_late && t - t_br_fall > 100 * period7) { m_late = true; err(t, "BG did not come within 100 clocks of 7M after BR"); }
+            } else if (m_noack) {
+                if (t - t_bg_fall > 1.5 * period7) { br_low = false; n_noack++; m_t0 = t; mst = M_DROP; }
+            } else if (!s_as && !dtack_low && t - t_bg_fall > 20.0) {
+                bgack_low = true; t_bgack_fall = t; m_t0 = t; m_i = 0; mst = M_OWN;
+            }
+            break;
+        case M_OWN:
+            if (br_low && t - m_t0 > period7) br_low = false;
+            if (!cur.bg_n && !m_slow && t - t_bgack_fall > 4 * period7 && !br_early) { m_slow = true; err(t, "BG still low 4 clocks of 7M after BGACK"); }
+            if (t - m_t0 >= (m_i + 1) * 4 * period7) {
+                if (m_script) { chip[M_DATA + 2 * m_i] = 0xA5; chip[M_DATA + 2 * m_i + 1] = m_i; }
+                else { uint16_t c = ((chip[M_COUNT] << 8) | chip[M_COUNT + 1]) + 1; chip[M_COUNT] = c >> 8; chip[M_COUNT + 1] = c; }
+                n_mcyc++;
+                if (++m_i >= m_cycles) { bgack_low = false; br_low = false; n_grant++; m_t0 = t; mst = M_DROP; }
+            }
+            break;
+        case M_DROP:
+            if (!cur.bg_n && !m_slow && t - m_t0 > 4 * period7) { m_slow = true; err(t, "BG still low 4 clocks of 7M after BR went high"); }
+            if (t - m_t0 > 2 * period7 && cur.bg_n) mst = M_IDLE;
+            break;
+        }
     }
 
     // ---------------------------------------------------------- interrupts
@@ -339,7 +420,7 @@ private:
         ipl_goal = l;
         for (int i = 0; i < 3; i++) {
             ipl_next[i] = l >> i & 1;
-            ipl_at[i] = t + t_ipl + (ipl_skew ? (double)(rnd() % (uint32_t)(ipl_skew + 1)) : 0.0);
+            ipl_at[i] = t + t_ipl + (ipl_fix ? i * ipl_skew / 2.0 : ipl_skew ? (double)(rnd() % (uint32_t)(ipl_skew + 1)) : 0.0);
         }
     }
     // one E clock for the timers: a running timer that is at zero underflows, sets its interrupt
@@ -472,6 +553,10 @@ private:
 
     void ds_rise(double t, const AdapterPins &o) {
         check_end(t);
+        // the test ROM's read-modify-write test: only TAS and CAS touch this address while it runs
+        if (rmw_win && !cyc_aborted && (cyc_a & 0xFFFFFE) == RMW_ADDR) {
+            if (!s_write) { rmw_open = true; n_rmw++; } else rmw_open = false;
+        }
         double w = t - t_ds_fall;
         if (!cyc_aborted && !cyc_vpa) {
             if (!s_write && w < 270.0 - EPS) err(t, "read: data strobe low for only %.1f ns (minimum 270)", w);
@@ -558,6 +643,8 @@ private:
             case 0xC: return halted_seen;
             case 0x10: return (uint16_t)((last_iack << 8) | (n_iack & 0xFF));
             case 0x18: return (uint16_t)(n_e & 0xFFFF);
+            case 0x20: return (uint16_t)(n_grant & 0xFFFF);
+            case 0x26: return (uint16_t)(n_noack & 0xFFFF);
             default: return 0;
             }
         case K_IACK: return (uint16_t)((rnd() << 8) | (iack_vector & 0xFF));
@@ -586,6 +673,11 @@ private:
             case 0x10: iack_mode = v & 3; break;
             case 0x12: iack_vector = v & 0xFF; break;
             case 0x14: force_ipl = v & 7; break;
+            case 0x20:                                       // the second master: v[7:0] cycles, after v[14:8] clocks; bit 15: withdraw the request
+                sc_cycles = (v & 0xFF) ? (v & 0xFF) : 1; sc_noack = v >> 15;
+                sc_at = now + (1 + ((v >> 8) & 0x7F)) * period7; break;
+            case 0x22: rmw_win = v & 1; rmw_open = false; break;
+            case 0x24: br_rom = v & 0xFF; break;
             default: break;
             }
             break;

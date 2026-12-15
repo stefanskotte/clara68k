@@ -16,6 +16,9 @@
 //     tco=ns        the adapter's output delay at the socket           (default 8)
 //     ipl=ns        the IPL lines follow the requests after this time  (default 100)
 //     iplskew=ns    ... plus 0..iplskew at random, each line for itself (default 0)
+//     iplfix=1      the skew is fixed: line 0 first, line 1 iplskew/2 later, line 2 iplskew later
+//     brrand=N      a second bus master asks for the bus at random, about every 2N clocks of 7M (default 0: only when the ROM says)
+//     brearly=1     that master is faulty: it takes the bus without waiting for BG
 //     fault=N       (only in the build with B64_FAULTS) break a rule of the adapter:
 //                   the bits are listed in tb/adapter/README.md
 //     trace=1       print every instruction's address;  v=1  model messages
@@ -66,7 +69,8 @@ int main(int argc, char **argv) {
     long pwrup = (long)num("pwrup", 1024), max_clk = (long)num("max", 40e6);
     bool expect_fail = kv.count("expect") && kv["expect"] == "fail", trace = num("trace", 0) != 0;
     TCO = num("tco", 8.0);
-    m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0);
+    m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
+    m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
     m.init((uint32_t)num("seed", 1));
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     const double P = m.period7 / 12.0;

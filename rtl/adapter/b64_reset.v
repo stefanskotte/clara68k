@@ -34,6 +34,7 @@ module b64_reset #(
     output reg  core_rst,                // reset of the core and of everything that serves its ports
     output reg  amiga_rst,               // the RESET line is low, whoever drives it (autoconfig starts again)
     output reg  bus_hold,                // start no bus access
+    output reg  halt_hold,               // HALT is low (whoever drives it): start no bus cycle
     output wire ri_active                // a RESET instruction's pulse is pending or running
 );
     reg [PWRUP_BIT:0] pwrup = 0;
@@ -52,7 +53,7 @@ module b64_reset #(
     wire      ext_low = rst_low & pwr_ok & ~ri_drv & ~ri_rel;
 
     reg [4:0] rc = 5'd16;                // clocks of 7M the core stays in reset after the lines are high
-    initial begin reset_drv = 1'b1; halt_drv = 1'b1; core_rst = 1'b1; amiga_rst = 1'b1; bus_hold = 1'b1; end
+    initial begin reset_drv = 1'b1; halt_drv = 1'b1; core_rst = 1'b1; amiga_rst = 1'b1; bus_hold = 1'b1; halt_hold = 1'b1; end
 
     always @(posedge clk) begin
         ro_q <= core_reset_out;
@@ -73,6 +74,7 @@ module b64_reset #(
         core_rst  <= !pwr_ok || ext_low || rc != 5'd0;
         amiga_rst <= !pwr_ok || rst_low;
         bus_hold  <= ri_pend || halt_low || !pwr_ok;
+        halt_hold <= halt_low;
         reset_drv <= !pwr_ok || ri_drv;
         halt_drv  <= !pwr_ok || core_halted;
         if (core_rst) begin ri_pend <= 1'b0; ri_drv <= 1'b0; ri_rel <= 1'b0; end

@@ -122,8 +122,8 @@ endmodule
 // ----------------------------------------------------------------------------
 // The Amiga side.  Since session A2 this is the real RTL: rtl/adapter/b64_grid.v,
 // b64_reset.v and b64_bus.v, wired as in rtl/adapter/b64_top.v (since session A3
-// with the bus master's interrupt level filter and acknowledge cycle).  Bus
-// arbitration is still a stand-in here.
+// with the bus master's interrupt level filter, acknowledge cycle and bus
+// arbitration).
 // ----------------------------------------------------------------------------
 module sk_amiga #(parameter integer PWRUP_BIT = 25) (
     input  wire        clk, clk_7m,
@@ -159,39 +159,29 @@ module sk_amiga #(parameter integer PWRUP_BIT = 25) (
     b64_grid u_grid (.clk(clk), .clk_7m(clk_7m), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s),
         .locked(locked), .slipped(slipped), .e_o(e_q), .e_vma(e_vma), .e_end(e_end));
     assign cpu_e = e_q; assign tick_r_o = tick_r;
-    wire reset_drv, halt_drv, pwr_ok, amiga_rst, bus_hold, ri_active;
+    wire reset_drv, halt_drv, pwr_ok, amiga_rst, bus_hold, halt_hold, ri_active, own;
     b64_reset #(.PWRUP_BIT(PWRUP_BIT)) u_reset (
         .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
         .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(core_reset_out), .core_halted(core_halted),
         .bus_idle(idle), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
-        .bus_hold(bus_hold), .ri_active(ri_active));
+        .bus_hold(bus_hold), .halt_hold(halt_hold), .ri_active(ri_active));
     assign slave_rst = amiga_rst;
     assign cpu_reset_n = reset_drv ? 1'b0 : 1'bz;
     assign cpu_halt_n  = halt_drv  ? 1'b0 : 1'bz;
-    // stand-in for session A3: arbitration
-    reg [1:0] s_br, s_bgack; reg bg_n = 1'b1, owned = 1'b1;
-    always @(posedge clk) begin
-        s_br <= {s_br[0], cpu_br_n}; s_bgack <= {s_bgack[0], cpu_bgack_n};
-        if (tick_r) begin
-            if (owned && bg_n && !s_br[1] && !lock && idle && !req) bg_n <= 1'b0;
-            if (!bg_n && !s_bgack[1]) owned <= 1'b0;
-            if (!bg_n && s_br[1] && s_bgack[1]) begin bg_n <= 1'b1; owned <= 1'b1; end
-        end
-        if (core_rst) begin bg_n <= 1'b1; owned <= 1'b1; end
-    end
-    assign cpu_bg_n = bg_n;
     wire [23:1] a_q; wire [15:0] d_q; wire d_oe, as_q, uds_q, lds_q, rw_q, vma_q; wire [2:0] fc_q;
-    reg hold_q = 1'b1, drv = 1'b0;
-    always @(posedge clk) begin hold_q <= bus_hold | ~locked | ~bg_n | ~owned; drv <= pwr_ok & owned; bus_enable <= pwr_ok & owned; end
+    reg hold_q = 1'b1; wire drv = own;
+    always @(posedge clk) begin hold_q <= bus_hold | ~locked; bus_enable <= own; end
     b64_bus u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(req), .addr(addr), .size(size), .we(we), .wdata(wdata), .fc(fc),
         .iack(fc == 3'b111 && !we && size == 2'd0 && addr[23:4] == 20'hFFFFF),
         .stl(addr[23:21] == 3'b101 || (we && addr[23:16] == 8'hDF && addr[8:3] == 6'b010011)),
-        .done(done), .berr(berr), .avec(avec), .rdata(rdata), .hold(hold_q), .abort(core_rst), .idle(idle),
+        .done(done), .berr(berr), .avec(avec), .rdata(rdata), .hold(hold_q), .halt(halt_hold), .lock(lock), .en(pwr_ok),
+        .abort(core_rst), .idle(idle),
         .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
         .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
+        .br_n_i(cpu_br_n), .bgack_n_i(cpu_bgack_n), .bg_n_o(cpu_bg_n), .own(own),
         .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(8'd0));
     assign cpu_a     = drv ? a_q   : 23'bz;
     assign cpu_as_n  = drv ? as_q  : 1'bz;
