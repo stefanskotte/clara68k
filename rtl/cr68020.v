@@ -332,42 +332,24 @@ module cr68020 (
     wire       wa_is_sp = (wa_i == 5'd16) | (wa_i == 5'd17) | (wa_i == 5'd28);
     wire [4:0] bitn;          // bit number for the one-hot source
     reg  [31:0] onehot;       // 1 << bit number, from the B operand of the word before
-    // The immediate and special-source operand is chosen while the word is
-    // loaded and held in CQ, so that the execute clock starts from a register.
-    //   irx: opcode, w0/w1w: the next two words of the stream
-    function [31:0] immval(input [3:0] src, input [15:0] irx, input [15:0] w0, input [15:0] w1w,
-                           input [5:0] kk, input [1:0] sz2, input wasp);
+    // (A2b) The B operand's immediate and special sources.  Which one a word uses is decoded
+    // when the word is loaded (the B select bm, below).  The sources that depend on the opcode
+    // alone are worked out then too and held in CQ; the others are read where they are in the
+    // operand clock: the stream words, the special sources (xstat), XS, the one-hot register,
+    // the undo values, the operand size and the word's k field.
+    function [31:0] constv(input [3:0] src, input [15:0] irx);
         case (src)
-            IMM_Q16S:  immval = {{16{w0[15]}}, w0};
-            IMM_Q32:   immval = {w0, w1w};
-            IMM_IR8S:  immval = {{24{irx[7]}}, irx[7:0]};
-            // (the displacement of a brief extension word; a full-format word has none here)
-            IMM_Q8S:   immval = w0[8] ? 32'd0 : {{24{w0[7]}}, w0[7:0]};
-            IMM_QUICK: immval = {28'd0, irx[11:9] == 3'd0, irx[11:9]};
-            IMM_SIZE:  immval = {29'd0, (sz2 == 2'd0) ? (wasp ? 3'd2 : 3'd1) : (sz2 == 2'd1) ? 3'd2 : 3'd4};
-            IMM_K:     immval = {26'd0, kk};
-            IMM_ONEHOT:immval = onehot;
-            // (A2b: brd_w and brd_l are set with the opcode register, so they say the same as its low byte)
-            IMM_BRD:   immval = brd_w ? {{16{w0[15]}}, w0} : brd_l ? {w0, w1w} : {{24{irx[7]}}, irx[7:0]};
-            IMM_Q16Z:  immval = {16'd0, w0};
+            // (BRD: the opcode's own 8-bit displacement; with $00 or $FF there the select is a stream word)
+            IMM_IR8S, IMM_BRD: constv = {{24{irx[7]}}, irx[7:0]};
+            IMM_QUICK: constv = {28'd0, irx[11:9] == 3'd0, irx[11:9]};
             // (all ones; the ALU clock turns it into the condition, see ccimm_r)
-            IMM_CC:    immval = 32'hFFFFFFFF;
-            IMM_C80:   immval = 32'h00000080;
-            IMM_C2000: immval = 32'h00002000;
-            IMM_UNDO0: immval = undov(ul0);
-            IMM_UNDO1: immval = undov(ul1);
-            default:   immval = 32'd0;
+            IMM_CC:    constv = 32'hFFFFFFFF;
+            IMM_C80:   constv = 32'h00000080;
+            IMM_C2000: constv = 32'h00002000;
+            default:   constv = 32'd0;
         endcase
     endfunction
-    // are the stream words that the immediate needs there?
-    function immok(input [3:0] src, input [15:0] irx, input v0, input v1);
-        case (src)
-            IMM_Q16S, IMM_Q8S, IMM_Q16Z: immok = v0;
-            IMM_Q32:   immok = v0 & v1;
-            IMM_BRD:   immok = brd_w ? v0 : brd_l ? (v0 & v1) : 1'b1;
-            default:   immok = 1'b1;
-        endcase
-    endfunction
+    reg  [31:0] cq_r;
 
     reg  [7:0]  vec;          // exception vector number
     reg  [7:0]  rst_cnt;      // clocks left of the RESET instruction's pulse
@@ -427,33 +409,35 @@ module cr68020 (
         endcase
     end
     // B mux select, decoded when the word is loaded
-    localparam [2:0] BM_RFB = 3'd0, BM_S16 = 3'd1, BM_S8 = 3'd2, BM_DIN = 3'd3, BM_CQ = 3'd4, BM_RES = 3'd5;
-    reg  [2:0]  bm;
-    function [2:0] bmx(input [2:0] bsel, input [3:0] src);
+    localparam [3:0] BM_RFB = 4'd0, BM_S16 = 4'd1, BM_S8 = 4'd2, BM_DIN = 4'd3, BM_CQ = 4'd4, BM_RES = 4'd5,
+                     BM_XST = 4'd6, BM_XS = 4'd7, BM_Q16S = 4'd8, BM_Q32 = 4'd9, BM_Q8S = 4'd10, BM_Q16Z = 4'd11,
+                     BM_OH = 4'd12, BM_UNDO = 4'd13, BM_SIZE = 4'd14, BM_K = 4'd15;
+    reg  [3:0]  bm;
+    // (bw, bl: the opcode's 8-bit displacement is $00 / $FF)
+    function [3:0] bmx(input [2:0] bsel, input [3:0] src, input bw, input bl);
         case (bsel)
             BSEL_RFB:     bmx = BM_RFB;
             BSEL_RFB_S16: bmx = BM_S16;
             BSEL_RFB_S8:  bmx = BM_S8;
             BSEL_DIN:     bmx = BM_DIN;
-            BSEL_XBUS:    bmx = (src <= XBUS_DREM) ? BM_RES : BM_CQ;
-            default:      bmx = BM_CQ;
+            BSEL_XBUS:    bmx = (src <= XBUS_DREM) ? BM_RES : BM_XST;
+            BSEL_XS:      bmx = BM_XS;
+            default:
+                case (src)
+                    IMM_Q16S:   bmx = BM_Q16S;
+                    IMM_Q32:    bmx = BM_Q32;
+                    IMM_Q8S:    bmx = BM_Q8S;
+                    IMM_Q16Z:   bmx = BM_Q16Z;
+                    IMM_BRD:    bmx = bw ? BM_Q16S : bl ? BM_Q32 : BM_CQ;
+                    IMM_SIZE:   bmx = BM_SIZE;
+                    IMM_K:      bmx = BM_K;
+                    IMM_ONEHOT: bmx = BM_OH;
+                    IMM_UNDO0, IMM_UNDO1: bmx = BM_UNDO;
+                    default:    bmx = BM_CQ;
+                endcase
         endcase
     endfunction
     wire        is_res  = (bm == BM_RES);
-    wire        uses_cq = (bm == BM_CQ);
-    // the value CQ takes for a word of the current instruction (flow words, refresh)
-    function [31:0] cval(input [71:0] wd, input wasp);
-        reg [1:0] z;
-        begin
-            z = (wd[F_SZ +: 2] == SZ_ISZ) ? isz : wd[F_SZ +: 2];
-            cval = (wd[F_BSEL +: 3] == BSEL_XBUS) ? xstat(wd[F_SRC +: 4], wd[F_K +: 6])
-                 : (wd[F_BSEL +: 3] == BSEL_XS) ? xs
-                 : immval(wd[F_SRC +: 4], ir, ird, qw0, wd[F_K +: 6], z, wasp);
-        end
-    endfunction
-    function cvok(input [71:0] wd);
-        cvok = (wd[F_BSEL +: 3] != BSEL_IMM) | immok(wd[F_SRC +: 4], ir, ird_v, qv0);
-    endfunction
     // does the word adjust A7 (a byte on the stack is a word)?
     function wasp_f(input [3:0] code, input [15:0] irx);
         wasp_f = (code == RA_SP) | ((code == RA_RY_A || code == RA_RY_EA) & (irx[2:0] == 3'd7))
@@ -480,7 +464,19 @@ module cr68020 (
             BM_S8:   opb_s = {{24{rfb_q[7]}}, rfb_q[7:0]};
             BM_DIN:  opb_s = din;
             BM_RES:  opb_s = resq;
-            default: opb_s = cq_f;
+            BM_CQ:   opb_s = cq_r;
+            BM_XST:  opb_s = xstat(u_src, u_k);
+            BM_XS:   opb_s = xs;
+            // the stream words: ird is the next one, qw0 the one after it
+            BM_Q16S: opb_s = {{16{ird[15]}}, ird};
+            BM_Q32:  opb_s = {ird, qw0};
+            // (the displacement of a brief extension word; a full-format word has none here)
+            BM_Q8S:  opb_s = ird[8] ? 32'd0 : {{24{ird[7]}}, ird[7:0]};
+            BM_Q16Z: opb_s = {16'd0, ird};
+            BM_OH:   opb_s = onehot;
+            BM_UNDO: opb_s = undov(u_src[0] ? ul1 : ul0);
+            BM_SIZE: opb_s = {29'd0, (szr == 2'd0) ? (wa_is_sp ? 3'd2 : 3'd1) : (szr == 2'd1) ? 3'd2 : 3'd4};
+            default: opb_s = {26'd0, u_k};
         endcase
     end
     // The Scc value: the B operand is all ones and is inverted here when the
@@ -572,9 +568,6 @@ module cr68020 (
     wire use_mul  = is_res & (u_src <= XBUS_SHRES);
     wire use_div  = is_res & (u_src > XBUS_SHRES);
     wire start_mul = (u_sp == SP_MULU) | (u_sp == SP_MULS) | (u_sp == SP_SHIFT);
-    // immediate and special-source operand of the word in execute
-    wire [31:0] cq_f  = cval(uw, wa_is_sp);
-    wire        cq_fv = cvok(uw);
     reg         ex;               // 0: operand clock, 1: ALU clock
     reg         idle;             // the word in uw is the idle word (waits for the next opcode)
     reg         cc_q;             // condition of the opcode, tested in the operand clock
@@ -694,17 +687,18 @@ module cr68020 (
     // bits from the row class ROM (rtl/gen/prom.hex, the generator says what they are), read when
     // the word entered the queue, so they are as early as a register here.  Everything that steers
     // the decode comes from rc and the word.  The fields of the row's own first word that only pass
-    // through (register codes, source, stream words, B select, dispatch code) are table logic on the
-    // word, one choice away from the result.
-    function [51:0] pdec(input [15:0] w, input [17:0] rc);
+    // through (register codes, source, stream words, B select, dispatch code) are a small table
+    // (pre_tup) on six of the class bits: the rows have fewer than 64 different first words.
+    function [52:0] pdec(input [15:0] w, input [17:0] rc);
         reg [4:0] pre;
         reg [3:0] m, asrc, osrc, fsrc, fra, frb, fwa;
-        reg [9:0] row;
+        reg [36:0] t;
+        reg [3:0] obm;
         reg       has, ad, simple, index, auto, adsub, immf, sub, alt, bw, bl, s0o, s1o, nw0, nw1, nbus;
         reg       memm, earm, immt, mmld, anq, tcc, ear, ovr;
         reg [1:0] cn, cno;
         begin
-            row = w[15:6];
+            t = pre_tup(rc[17:12]);
             pre = rc[4:0];
             ear = rc[5];
             m = mclass(w[5:0]);
@@ -734,62 +728,69 @@ module cr68020 (
             alt = ((rc[8] & (m == 4'd1)) | (rc[9] & (m == 4'd0)) | (rc[10] & (m == 4'd11))
                 | (rc[11] & (w[5:0] != 6'o65)) | tcc) & ~anq;
             osrc = (sub | adsub) ? asrc : (immf | immt) ? ((pre[1:0] == 2'd2) ? IMM_Q32 : IMM_Q16S) : IMM_ZERO;
-            fsrc = ovr ? osrc : pre_src(row);
-            fwa = sub ? RA_RY_A : immt ? RA_T0 : pre_wa(row);
-            frb = sub ? RA_IRD_R : pre_rb(row);
-            fra = (sub | adsub) ? RA_RY_A : pre_ra(row);
+            fsrc = ovr ? osrc : t[15:12];
+            fwa = sub ? RA_RY_A : immt ? RA_T0 : t[11:8];
+            frb = sub ? RA_IRD_R : t[7:4];
+            fra = (sub | adsub) ? RA_RY_A : t[3:0];
             // stream words and units the first word needs
             cno = (sub | adsub) ? ((m == 4'd8) ? 2'd2 : (m == 4'd2 || m == 4'd3 || m == 4'd4) ? 2'd0 : 2'd1)
                 : (immf | immt) ? ((pre[1:0] == 2'd2) ? 2'd2 : 2'd1) : 2'd1;
-            cn = ovr ? cno : pre_cons(row);
+            cn = ovr ? cno : t[17:16];
             bw = (w[7:0] == 8'h00); bl = (w[7:0] == 8'hFF);
             s0o = ~mmld & ((osrc == IMM_Q16S) | (osrc == IMM_Q8S) | (osrc == IMM_Q32));
             s1o = ~mmld & (osrc == IMM_Q32);
-            // (the row's own word: rc[12] it needs the stream head, rc[13] the word after it too,
-            // rc[14] as its 8-bit displacement says)
-            nw0 = ovr ? ((cno != 2'd0) | s0o | (has & index)) : (rc[12] | (rc[14] & (bw | bl)));
-            nw1 = ovr ? ((cno == 2'd2) | s1o) : (rc[13] | (rc[14] & bl));
+            // (the row's own word: t[26] it needs the stream head, t[27] the word after it too,
+            // t[28] as its 8-bit displacement says)
+            nw0 = ovr ? ((cno != 2'd0) | s0o | (has & index)) : (t[26] | (t[28] & (bw | bl)));
+            nw1 = ovr ? ((cno == 2'd2) | s1o) : (t[27] | (t[28] & bl));
+            // the B select of a built-in word or operand (as bmx gives it for osrc)
+            obm = (sub | adsub) ? ((m == 4'd2) ? BM_CQ : (m == 4'd3 || m == 4'd4) ? BM_SIZE : (m == 4'd8) ? BM_Q32
+                                   : index ? BM_Q8S : BM_Q16S)
+                : (immf | immt) ? ((pre[1:0] == 2'd2) ? BM_Q32 : BM_Q16S) : BM_CQ;
             // (a first word that loads MAR or starts an access waits for a free data port)
-            nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : rc[15];
-            // [48:46]: the B mux select of the first word, so that it does not wait for the entry ROM
-            // [51:49]: the dispatch code of the row's first word
-            pdec = { pre_disp(row),
-                     ovr ? BM_CQ : pre_bm(row),
+            nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : t[29];
+            // [49:46]: the B mux select of the first word, so that it does not wait for the entry ROM
+            // [52:50]: the dispatch code of the row's first word
+            pdec = { t[25:23],
+                     ovr ? obm : t[22] ? (bw ? BM_Q16S : bl ? BM_Q32 : BM_CQ) : t[21:18],
                      (w == 16'h4E72) | (({w[15:12], w[10], w[8:0]} == 14'h03C) & (w[9] | ~w[11])),   // STOP; ORI, ANDI, EORI to CCR
                  (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
                      anq, mmld, immt, earm,
-                     1'b0, rc[16] & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
+                     1'b0, t[30] & ~(sub | immt | mmld), nbus, 1'b0, nw1, nw0,
                      sub, alt, pre_privx(w),
-                     rc[17] & ~ovr,   // [29]: Scc value
+                     t[31] & ~ovr,    // [29]: Scc value
                      fsrc, fwa, frb, fra,
                      has & index, immf, adsub, auto, pre[1:0], pre[4:2], m };
         end
     endfunction
-    // The row class ROM: two block RAMs, one per pair of queue slots, each read through its two
-    // ports with the row of a slot's word as the address, in every clock.  A block RAM output is
-    // late in the clock (5.8 ns), so it is registered: the class of a word is there two clocks
-    // after the word entered the queue, and holds until its pair is fetched again.  The class of
-    // the word in IRD is read from its slot (spc[2:1]).  A word that went through the queue without
-    // waiting (the first after a redirect, or when the queue is empty) waits one clock for its
-    // class (rok); every other word has it when it enters IRD, as before.  The pair may be fetched
-    // again while the word waits in IRD, so pd is taken once (pdw).
-    (* ram_style = "block" *) reg [17:0] proma [0:1023];
-    (* ram_style = "block" *) reg [17:0] promb [0:1023];
-    initial $readmemh("rtl/gen/prom.hex", proma);
-    initial $readmemh("rtl/gen/prom.hex", promb);
-    reg  [17:0] pa0, pa1, pa2, pa3, pr0, pr1, pr2, pr3;
+    // The row class ROM: one block RAM, read through its two ports with the rows of the two
+    // words of the pair that was fetched last, in the clock after the fetch.  A block RAM output
+    // is late in the clock (5.8 ns), so it is registered, then copied to the pair's class
+    // registers: the class of a word is there two clocks after the word entered the queue, and
+    // holds until its pair is fetched again.  The class of the word in IRD is read from its
+    // slot (spc[2:1]).  A word that went through the queue without waiting (the first after a
+    // redirect, or when the queue is empty) waits one clock for its class (rok); every other
+    // word has it when it enters IRD, as before.  The pair may be fetched again while the word
+    // waits in IRD, so pd is taken once (pdw).
+    (* ram_style = "block" *) reg [17:0] prom [0:1023];
+    initial $readmemh("rtl/gen/prom.hex", prom);
+    reg  [17:0] pa0, pa1, pr0, pr1, pr2, pr3;
+    reg  [1:0]  pfa, pfb;     // a pair was filled one clock ago, two clocks ago: its classes are not there yet
+    wire [9:0]  pra0 = pfa[1] ? q2[15:6] : q0[15:6];
+    wire [9:0]  pra1 = pfa[1] ? q3[15:6] : q1[15:6];
     always @(posedge clk) begin
-        pa0 <= proma[q0[15:6]]; pa1 <= proma[q1[15:6]];
-        pa2 <= promb[q2[15:6]]; pa3 <= promb[q3[15:6]];
-        pr0 <= pa0; pr1 <= pa1; pr2 <= pa2; pr3 <= pa3;
+        pa0 <= prom[pra0]; pa1 <= prom[pra1];
+        if (pfb[0]) begin pr0 <= pa0; pr1 <= pa1; end
+        if (pfb[1]) begin pr2 <= pa0; pr3 <= pa1; end
     end
     wire [17:0] rcs = (spc[2:1] == 2'd0) ? pr0 : (spc[2:1] == 2'd1) ? pr1 : (spc[2:1] == 2'd2) ? pr2 : pr3;
-    reg  [1:0]  pfa, pfb;     // a pair was filled one clock ago, two clocks ago: its classes are not there yet
     wire        rok = spc[2] ? ~(pfa[1] | pfb[1]) : ~(pfa[0] | pfb[0]);
     reg         pdw;          // the early decode of the word in IRD has not been taken yet
-    reg  [51:0] pd;
-    wire [51:0] pd_n = pdec(ird, rcs);
+    reg  [52:0] pd;
+    wire [52:0] pd_n = pdec(ird, rcs);
     reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
+    wire [36:0] ptn = pre_tup(rcs[17:12]);
+    wire [4:0]  pvc_n = ptn[36:32];
     wire [3:0] mc_d = pd[3:0];
     wire [2:0] pre_eak = pd[6:4];
     wire [1:0] pre_isz = pd[8:7];
@@ -1047,11 +1048,11 @@ module cr68020 (
                 ra_i <= rfpick(cand_d, w1_ra, 6'd0);
                 rb_i <= rfpick(cand_d, w1_rb, 6'd0);
                 wa_i <= rfpick(cand_d, w1_wa, 6'd0);
-                bm   <= pd[48:46];
+                bm   <= pd[49:46]; cq_r <= constv(pd[28:25], ird);
                 need <= pd[38:33];
                 {sh_opb_r, sh_left_r, sh_type_r, sh_cnt_r} <= shctl(SP_NONE, 6'd0, ird);
                 ccimm_r <= pd[29]; amisc_r <= 1'b0;
-                dterm <= dispt(pd[51:49], mc_d, ird); dabs <= 1'b0;
+                dterm <= dispt(pd[52:50], mc_d, ird); dabs <= 1'b0;
                 eargo <= use_ear | use_earm;
                 // A full-format extension word behind the opcode: the built-in step
                 // has put the base in MAR and the scaled index in XS, and the flow
@@ -1072,7 +1073,7 @@ module cr68020 (
                 ra_i <= rfpick(cand_f, xq[F_RA +: 4], xq[F_K +: 6]);
                 rb_i <= rfpick(cand_f, xq[F_RB +: 4], xq[F_K +: 6]);
                 wa_i <= rfpick(cand_f, xq[F_WA +: 4], xq[F_K +: 6]);
-                bm   <= bmx(xq[F_BSEL +: 3], xq[F_SRC +: 4]);
+                bm   <= bmx(xq[F_BSEL +: 3], xq[F_SRC +: 4], brd_w, brd_l); cq_r <= constv(xq[F_SRC +: 4], ir);
                 need <= fneed(xq);
                 {sh_opb_r, sh_left_r, sh_type_r, sh_cnt_r} <= shctl(xq[F_SP +: 5], xq[F_K +: 6], ir);
                 ccimm_r <= (xq[F_BSEL +: 3] == BSEL_IMM) & (xq[F_SRC +: 4] == IMM_CC);
@@ -1095,7 +1096,7 @@ module cr68020 (
                     exf <= 1'b1;
                 end else if (first & auto2) begin
                     // indexed mode, step 1 done: step 2 runs while the flow word is fetched
-                    uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_CQ; ccimm_r <= 1'b0; amisc_r <= 1'b0;
+                    uw <= aw2; av <= 1'b1; first <= 1'b0; bm <= BM_XS; ccimm_r <= 1'b0; amisc_r <= 1'b0;
                     cons_r <= 2'd0; kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
                     need <= 6'b001000;      // MAR changes: the data port must be free
                 end else if (auto2) begin
@@ -1208,7 +1209,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (hrst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 52'd0; pc0 <= 1'b0; pdv <= 1'b0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 53'd0; pc0 <= 1'b0; pdv <= 1'b0;
             dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; ipc0 <= 1'b0; evx <= 1'b0; aej <= 1'b0; pdw <= 1'b1; pfa <= 2'd0; pfb <= 2'd0;
         end else if (redir) begin
             aej <= r0[0] & ~exf;
@@ -1233,7 +1234,8 @@ module cr68020 (
             // the early decode of the word in IRD is ready one clock after the word
             pdw <= ird_load | (pdw & ~rok);
             if (pdw & rok) pd <= pd_n;
-            pvc <= pre_vclass(ird[15:6]); pdv <= ird_v & ~ird_load & (~pdw | rok);
+            if (pdw & rok) pvc <= pvc_n;
+            pdv <= ird_v & ~ird_load & (~pdw | rok);
             dok <= dok_n;
             // (only after a fetch fault, where a clock does not matter: from the registered decode)
             istarve <= fbad & ((~ird_v & ~rv[0]) | (ird_v & ~ird_load & pdv & pd[12] & ~rv[1]));

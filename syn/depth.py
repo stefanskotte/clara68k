@@ -2,7 +2,7 @@
 """Estimate the register-to-register path lengths of a synthesized ECP5 netlist (the JSON that
 yosys writes) before place and route, and list the longest per end point.
 
-  syn/depth.py build/syn/pnr_top.json [module] [-n 40] [-p name]
+  syn/depth.py build/syn/pnr_top.json [module] [-n 40] [-p name] [-abc]
 
 The estimate is a count of logic levels turned into nanoseconds with one fixed cost per cell
 type (routing included, taken from typical placed results of this design).  It is not a timing
@@ -17,12 +17,24 @@ ROUTED = ('LUT4', 'TRELLIS_DPR16X4')   # cells whose inputs are routed nets (a w
 CARRY_IN = 1.25            # entering a carry chain from a data input
 START = {'TRELLIS_FF': 0.5, 'DP16KD': 5.8, 'MULT18X18D': 3.5, 'TRELLIS_DPR16X4': 0.0, 'PORT': 0.0}
 
+# -abc: the delays the mapper (abc9) works with instead: the cells' own pin delays from the yosys
+# Lattice library, 0.3 ns of wire in front of every LUT input (also the select of a wide mux),
+# nothing for a register file read, every flip-flop, block RAM and multiplier output at time 0.
+# This is the scale on which the mapper decides which paths it may make longer to save LUTs.
+ABC = False
+ABCCOST = {('LUT4', 'A'): .441, ('LUT4', 'B'): .575, ('LUT4', 'C'): .679, ('LUT4', 'D'): .679,
+           ('PFUMX', 'ALUT'): .098, ('PFUMX', 'BLUT'): .098, ('PFUMX', 'C0'): .451,
+           ('L6MUX21', 'D0'): .140, ('L6MUX21', 'D1'): .141, ('L6MUX21', 'SD'): .448,
+           ('CCU2C', 'CIN', 'COUT'): .043, ('CCU2C', 'CIN', 'S'): .273,
+           ('CCU2C', 'D', 'COUT'): .516, ('CCU2C', 'D', 'S'): .630}
+
 def main():
     args = sys.argv[1:]
     n = 40; pat = None; pos = []
     while args:
         a = args.pop(0)
         if a == '-n': n = int(args.pop(0))
+        elif a == '-abc': global ABC; ABC = True
         elif a == '-p': pat = args.pop(0)
         else: pos.append(a)
     j = json.load(open(pos[0]))
@@ -60,7 +72,7 @@ def main():
                 if not p.startswith('RAD') and p != 'WCK':
                     for b in bs: ends.append(('%s.%s' % (cn, p), b))
         else:
-            st = START.get(t, 0.5)
+            st = 0.0 if ABC else START.get(t, 0.5)
             for p, bs in outs.items():
                 for b in bs: arr[b] = st; prev[b] = ('%s %s.%s' % (t, cn, p), None)
             for p, bs in ins.items():
@@ -78,7 +90,11 @@ def main():
         for p, bs in ins.items():
             for x in bs:
                 a = at(x)
-                if t == 'CCU2C':
+                if ABC:
+                    k = (t, p[:3] if t == 'TRELLIS_DPR16X4' else p)
+                    if t == 'CCU2C': k = (t, 'CIN' if p == 'CIN' else 'D', 'COUT' if b in outs.get('COUT', []) else 'S')
+                    a += ABCCOST.get(k, 0.0)
+                elif t == 'CCU2C':
                     is_out_cout = b in outs.get('COUT', [])
                     a += COST['CCU2C'] if p == 'CIN' else CARRY_IN
                 else:
