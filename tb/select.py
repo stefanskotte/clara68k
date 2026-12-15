@@ -74,15 +74,22 @@ def in_s4b(rec, all_modes=False, s4d=False):
         pass
     elif not ((b in S4A or b in S4B) and (all_modes or all(m in MODES_68000 for m in modes))):
         return False
+    return not odd_traced(rec)
+
+
+def odd_traced(rec):
     # A traced jump whose target is odd (a scaled index can make one) is an
     # address error on the real processor; the reference stacks the odd
     # address in the trace frame instead.  tests/FORMAT.md says records
-    # never jump to an odd address, so these few are left out.
+    # never jump to an odd address, so these few are left out.  (S4e ran
+    # them, because the core then took the trace exception first; since
+    # S-polish the core takes the address error inside the jump, as the
+    # 68020 does, and WinUAE's AE set tests that with and without trace.)
     if rec["E"] == "9":
         for d in rec.get("W", []):
             if len(d) >= 16 and d[12:16] == "2024" and int(d[4:12], 16) & 1:
-                return False
-    return True
+                return True
+    return False
 
 
 def in_s4a(rec):
@@ -119,7 +126,7 @@ def main():
     tally = {}
     n = 0
     for rec, lines in records(path):
-        if scope == "all" or (scope == "s4b" and in_s4b(rec)) or (scope == "s4c" and in_s4b(rec, True)) or (scope == "s4d" and in_s4b(rec, True, True)) or (scope == "s4a" and in_s4a(rec)):
+        if (scope == "all" and not odd_traced(rec)) or (scope == "s4b" and in_s4b(rec)) or (scope == "s4c" and in_s4b(rec, True)) or (scope == "s4d" and in_s4b(rec, True, True)) or (scope == "s4a" and in_s4a(rec)):
             n += 1
             if count:
                 b = base_name(rec["name"])[0]

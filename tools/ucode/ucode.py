@@ -688,7 +688,10 @@ def build():
     w('db0', wa='T0', we=1, ra='RY_D', bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W',
       cond='CC', next=('db1', 'db_skip'))
     w('db_skip', cons='C1', last=1)
-    w('db1', wa='RY_D', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='W', cond='HC', next=('db_skip', 'db_br'))
+    w('db1', wa='RY_D', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='W', cond='HC', next=('db_x', 'db_br'))
+    # the counter has expired: no branch, but an odd target is still an address error on the 68020
+    # (REDIR_CC in a flow word redirects when the displacement is odd; S-polish)
+    w('db_x', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR_CC', cons='C1', last=1)
     w('db_br', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR', last=1)
     w('sccm', bsel='IMM', src='CC', fn='PASSB', dsel='RES', bus='WRITE', sz='B', last=1)
 

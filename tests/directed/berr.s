@@ -224,7 +224,9 @@ t8:     trap    #0
         clr.b   FAULTI
         MARK    0x111
 
-| ---- 12: address error: JMP and RTS to an odd address; an untaken branch to one
+| ---- 12: address error: JMP and RTS to an odd address; an untaken branch to one.
+| (S-polish: as on the 68020 the frame is the long one and is made inside the instruction;
+| the stacked PC is the JMP's address plus 2, and the RTS's own address.)
         MARK    12
         move.w  #1,hmode
         move.l  #t12a+1,hbase
@@ -354,17 +356,23 @@ phase2: MARK    16
         tst.l   R
         MARK    0xBAD
 
-| ---- 22: a bus error while RTE loads a bus fault frame: halt.  The short frame of an
-| address error lies across the start of the region, which then begins to fault.
+| ---- 22: a bus error while RTE loads a bus fault frame: halt.  The short frame of a
+| write fault taken at a boundary lies across the start of the region, which then begins
+| to fault.  (Until S-polish an address error made the short frame; it now has the long
+| one, as on the 68020.  The divide is long and uses no bus, so the write's fault arrives
+| during it and is taken at the boundary behind it, whatever the wait states.)
 phase3: MARK    22
         move.l  #3,PHASE
         move.l  %a6,LOGP
         move.b  #1,ONHALT
         move.w  #6,hmode
         lea     R+0x14,%sp
-        move.l  #t22+1,hbase
-        lea     t22,%a0
-        jmp     1(%a0)
+        move.l  #t22,hbase
+        move.l  #0xBEEF,%d1
+        moveq   #7,%d2
+        move.b  #0x81,FAULTD
+        move.w  %d1,R+0x200
+        divu.w  #1,%d2
 t22:    MARK    0xBAD
 
 finish: MARK    0x999

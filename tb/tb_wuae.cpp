@@ -278,9 +278,9 @@ static ExcExp last_exc;
 // ---- statistics -----------------------------------------------------------------
 enum { F_REG, F_SR, F_PC, F_MEM, F_EXC, F_FRAME, F_FMTAB, F_TRACE, F_TIMEOUT, F_HALT, F_STOP, F_OOB, F_N };
 static const char *FN[F_N] = {"reg", "sr", "pc", "mem", "exc", "frame", "frame-a/b", "trace", "timeout", "halted", "stopped", "outside"};
-static long n_rounds = 0, n_run = 0, n_fail = 0, n_skip = 0, n_undef = 0, n_aemodel = 0, n_tests = 0, n_cat[F_N], n_expexc[64], n_trace = 0;
+static long n_rounds = 0, n_run = 0, n_fail = 0, n_skip = 0, n_undef = 0, n_tests = 0, n_cat[F_N], n_expexc[64], n_trace = 0;
 static unsigned long long n_clocks = 0;
-static int show = 5; static bool strict_undef = false, strict_ae = false;
+static int show = 5; static bool strict_undef = false;
 
 static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const Out &o, int extra_pc, int ipl, bool ran) {
     std::vector<MemW> mw;
@@ -339,15 +339,6 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
     n_run++; n_clocks += o.clocks; n_expexc[exc]++;
     if ((e.extra & 0x3F) == 9 || exc == 9) n_trace++;
     std::string why; char buf[400]; unsigned cat = 0; bool undef_only = false;
-    // The address error of a jump to an odd address.  The data has it inside the jumping
-    // instruction (long frame $B, a stacked PC that depends on the instruction, no return
-    // address written, no trace exception).  The core takes it at the next instruction
-    // boundary (docs/SPEC.md D-28: short frame $A, stacked PC = the odd address, the
-    // instruction complete, a trace exception first).  Rounds that differ in exactly that
-    // are counted on their own ("address-error-model"); everything else in them is compared.
-    bool ae = !strict_ae && exc == 3 && o.vec == 3 && (e.fw >> 12) == 11 && (o.fw >> 12) == 10
-              && ((o.fw ^ e.fw) & 0x0FFF) == 0 && (o.pc & 1);
-    bool ae_used = false;
     auto F = [&](int c) { cat |= 1u << c; };
     if (o.vec == -1) { F(F_TIMEOUT); why += " timeout"; }
     else if (o.vec == -2) { F(F_HALT); why += " halted"; }
@@ -362,9 +353,16 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
         int want_vec = (exc < 2 || trace_only) ? 4 : exc;
         if (o.vec != want_vec) { F(F_EXC); snprintf(buf, sizeof buf, " exception=%d(exp %d) frame %04x %08x %04x", o.vec, exc, o.sr, o.pc, o.fw); why += buf; }
         if (trace_only && o.tracecnt == 0) { F(F_TRACE); why += " no-trace-exception"; }
+        // Odd vectors with trace.  The data's generator records the trace exception and goes on to
+        // the ILLEGAL, whose odd vector then gives the address error (stacked PC $10).  A processor
+        // cannot do that: the trace exception's own vector is odd, so the address error comes
+        // there (stacked PC $24, 4 x vector 9) with the trace frame (format $2, vector offset
+        // $024) under the address error's 92-byte frame.  That is what is accepted here, and the
+        // trace frame's SR and PC are compared with the data's.
+        bool odd_tr = exc_vectors && exc == 3 && (e.extra & 0x3F) == 9 && e.pc == 0x10 && o.vec == 3
+                      && o.pc == 0x24 && o.tracecnt == 0 && rdn(o.fsp + 92 + 6, 2) == 0x2024;
         // the frame that describes the result: the first trace frame for a trace alone
-        bool ae_tr = ae && o.tracecnt && !(e.extra & 0x3F);     // (the core's trace frame holds the SR then)
-        u32 fsr = (trace_only || ae_tr) ? o.tsr : o.sr, fpc = trace_only ? o.tpc : o.pc, ffw = trace_only ? o.tfw : o.fw, fad = trace_only ? o.taddr : o.faddr;
+        u32 fsr = trace_only ? o.tsr : o.sr, fpc = trace_only ? o.tpc : o.pc, ffw = trace_only ? o.tfw : o.fw, fad = trace_only ? o.taddr : o.faddr;
         if (!(trace_only && o.tracecnt == 0)) {
             u32 undef = last.sr >> 16, d = (fsr ^ last.sr) & 0xFFFF;
             if (d & ~undef) { F(F_SR); snprintf(buf, sizeof buf, " sr=%04x(exp %04x)", fsr, last.sr & 0xFFFF); why += buf; }
@@ -372,23 +370,17 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
             if (exc < 2) {
                 if (o.vec == 4 && fpc != last.pc + extra_pc) { F(F_PC); snprintf(buf, sizeof buf, " pc=%08x(exp %08x)", fpc, last.pc + extra_pc); why += buf; }
             } else if (o.vec == want_vec) {
-                if (ae) ae_used = true;
-                else if (fpc != e.pc) { F(F_FRAME); snprintf(buf, sizeof buf, " frame-pc=%08x(exp %08x)", fpc, e.pc); why += buf; }
-                if (ae) ;
-                else if (ffw != e.fw) {
+                if (fpc != (odd_tr ? 0x24u : e.pc)) { F(F_FRAME); snprintf(buf, sizeof buf, " frame-pc=%08x(exp %08x)", fpc, e.pc); why += buf; }
+                if (ffw != e.fw) {
                     bool ab = ((ffw ^ e.fw) & 0x0FFF) == 0 && (ffw >> 12) >= 10 && (e.fw >> 12) >= 10;
                     F(ab ? F_FMTAB : F_FRAME); snprintf(buf, sizeof buf, " frame-word=%04x(exp %04x)", ffw, e.fw); why += buf;
                 } else if ((e.fw >> 12) == 2 && fad != e.addr) { F(F_FRAME); snprintf(buf, sizeof buf, " frame-addr=%08x(exp %08x)", fad, e.addr); why += buf; }
             }
         }
         if (!(o.hsr & 0x2000)) { F(F_SR); why += " handler-not-supervisor"; }
-        // with odd vectors the trace handler never runs: look for the trace frame above the
-        // address error's frame (format $2, vector offset $024)
+        // with odd vectors the trace handler never runs: the trace frame is the one found above
         Out o2 = o;
-        // (when the data has the address error in place of the trace exception itself, that frame is expected)
-        if (ae && exc_vectors && e.g2w1 != 9 && o.tracecnt == 0 && rdn(o.fsp + 32 + 6, 2) == 0x2024) {
-            o2.tracecnt = 1; o2.tsr = rdn(o.fsp + 32, 2); o2.tpc = rdn(o.fsp + 34, 4);
-        }
+        if (odd_tr) { o2.tracecnt = 1; o2.tsr = rdn(o.fsp + 92, 2); o2.tpc = rdn(o.fsp + 94, 4); }
         // trace exceptions besides the one that ended the round
         if (exc && !trace_only) {
             if ((e.extra & 0x3F) == 9) {
@@ -401,8 +393,7 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
                     u32 h = rdn(BENCH + 4 * exc, 4);
                     if (!(o2.tsr & 0x2000) || ((o2.tsr ^ o.sr) & 0x1FFF) || o2.tpc != h) { F(F_TRACE); snprintf(buf, sizeof buf, " stacked-trace=%04x %08x(exp %04x %08x)", o2.tsr, o2.tpc, (o.sr & 0x3FFF) | 0x2000, h); why += buf; }
                 }
-            } else if (o2.tracecnt && ae && o2.tpc == o.pc && (start.sr & 0xC000)) ae_used = true;
-            else if (o2.tracecnt) { F(F_TRACE); snprintf(buf, sizeof buf, " unexpected-trace=%04x %08x", o2.tsr, o2.tpc); why += buf; }
+            } else if (o2.tracecnt) { F(F_TRACE); snprintf(buf, sizeof buf, " unexpected-trace=%04x %08x", o2.tsr, o2.tpc); why += buf; }
         } else if (!exc && o2.tracecnt) { F(F_TRACE); snprintf(buf, sizeof buf, " unexpected-trace=%04x %08x", o2.tsr, o2.tpc); why += buf; }
         // memory: the data lists the writes latest first, each with the value before it
         int shown = 0;
@@ -418,13 +409,11 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
             // (a byte the data lists a write for was compared above; the data's "value before" is the
             // generator's memory, which can hold end words of an earlier test where the bench's does not)
             for (auto &m : mw) if (u.a - m.addr < (u32)m.size) first = false;
-            if (first && now != u.old && ae && start.r[15] - u.a - 1 < 4) ae_used = true;      // the return address
-            else if (first && now != u.old) { F(F_MEM); if (shown++ < 4) { snprintf(buf, sizeof buf, " [%08x]=%02x(exp unchanged %02x)", u.a, now, u.old); why += buf; } }
+            if (first && now != u.old) { F(F_MEM); if (shown++ < 4) { snprintf(buf, sizeof buf, " [%08x]=%02x(exp unchanged %02x)", u.a, now, u.old); why += buf; } }
         }
         if (oob) { F(F_OOB); why += " access-outside-test-memory"; }
     }
     if (undef_only && !cat) { n_undef++; if (strict_undef) F(F_SR); }
-    if (ae_used && !cat) n_aemodel++;
     if (cat) {
         n_fail++;
         for (int c = 0; c < F_N; c++) if (cat & (1u << c)) n_cat[c]++;
@@ -524,7 +513,6 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) only = atol(argv[++i]);
         else if (!strcmp(argv[i], "-v")) verbose = true;
         else if (!strcmp(argv[i], "-u")) strict_undef = true;
-        else if (!strcmp(argv[i], "-a")) strict_ae = true;
     }
     // every file is a row of chunks: $AF 'M' 'R' 'G', a length, the chunk; length 0 ends the file
     std::vector<std::vector<u8>> chunks;
@@ -577,8 +565,8 @@ int main(int argc, char **argv) {
         if (maxrun >= 0 && n_run >= maxrun) break;
     }
     if (dump) return 0;
-    printf("SUM %s tests %ld rounds %ld run %ld pass %ld fail %ld undefined-ccr %ld address-error-model %ld generator-skipped %ld traced %ld clocks/round %.1f waits %d |",
-           ins.c_str(), n_tests, n_rounds, n_run, n_run - n_fail, n_fail, n_undef, n_aemodel, n_skip, n_trace, n_run ? (double)n_clocks / n_run : 0.0, waits);
+    printf("SUM %s tests %ld rounds %ld run %ld pass %ld fail %ld undefined-ccr %ld generator-skipped %ld traced %ld clocks/round %.1f waits %d |",
+           ins.c_str(), n_tests, n_rounds, n_run, n_run - n_fail, n_fail, n_undef, n_skip, n_trace, n_run ? (double)n_clocks / n_run : 0.0, waits);
     for (int c = 0; c < F_N; c++) if (n_cat[c]) printf(" %s=%ld", FN[c], n_cat[c]);
     printf(" | exc");
     for (int c = 0; c < 64; c++) if (n_expexc[c]) printf(" %d:%ld", c, n_expexc[c]);

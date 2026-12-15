@@ -46,7 +46,7 @@ def main():
 
     with ThreadPoolExecutor(jobs) as ex:
         res = dict(ex.map(run, ins))
-    tot = {"rounds": 0, "run": 0, "pass": 0, "fail": 0, "undefined-ccr": 0, "address-error-model": 0, "generator-skipped": 0, "traced": 0}
+    tot = {"rounds": 0, "run": 0, "pass": 0, "fail": 0, "undefined-ccr": 0, "generator-skipped": 0, "traced": 0}
     cats, bad, lines = {}, [], []
     for d in sorted(res):
         l = res[d]; lines.append(l)

@@ -148,6 +148,9 @@ module cr68020 (
     reg  [3:0]  rv;
     reg  [31:1] spc;          // address of the stream head word (IRD)
     reg         pc0;          // bit 0 of the PC: set by a transfer to an odd address (nothing is fetched then)
+    reg         aej;          // ... by the instruction in execute: it starts no more bus cycles (JSR, BSR: no return address)
+    reg  [31:1] ipn;          // what a JMP or RTR to an odd address stacks: the opcode's address plus 2 (plus 6: indexed JMP)
+    reg         disp_q;       // the clock after a dispatch: the stream pointer is at the word behind the opcode
     reg  [15:0] ird;
     reg         ird_v;
     reg  [31:2] fpc;          // next long word to fetch
@@ -382,7 +385,7 @@ module cr68020 (
             XBUS_IPC:    xstat = {ipc, ipc0};
             XBUS_VECA:   xstat = {22'd0, vec, 2'b00};
             // (k = 10: a bus fault frame, $A at a boundary and $B inside an instruction)
-            XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, fmid} : kk[3:0], 2'b00, vec, 2'b00};
+            XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, fmid | f_ae} : kk[3:0], 2'b00, vec, 2'b00};
             XBUS_BCD:    xstat = {24'd0, bcd_res};
             XBUS_CTL:    xstat = (ew[1:0] == 2'd0) ? {29'd0, sfc} : (ew[1:0] == 2'd1) ? {29'd0, dfc}
                                  : {30'd0, cacr};
@@ -603,7 +606,10 @@ module cr68020 (
     // Whether the word redirects, and whether it ends the instruction, is
     // decided in its operand clock and registered (rdq, fin_q), so that the
     // ALU clock's dispatch decision starts from flip-flops.
-    wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & cc_true));
+    // (REDIR_CC in a flow word, S-polish: DBcc with an expired counter.  It does not branch, but the
+    // 68020 has already asked for the target: with an odd displacement the word redirects, and the
+    // address error of the odd target follows.)
+    wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & (first ? cc_true : ird[0])));
     wire       redir  = av & ex & rdq;
     wire [31:1] spc_p1 = spc + 31'd1;
     wire [31:1] spc_p2 = spc + 31'd2;
@@ -622,6 +628,8 @@ module cr68020 (
     reg        exf;          // exception processing: its reads are data space whatever the opcode's mode
     reg  [2:0] ipl_r, ipl_s, ilv_p;
     reg        avec_r, iberr_r;
+    wire       ae_tgt = (ir[15:6] == 10'b0100_1110_10) | ((ir[15:12] == 4'h5) & (ir[7:3] == 5'b11001));   // JSR, DBcc
+    wire       ae_p2  = (ir[15:6] == 10'b0100_1110_11) | (ir == 16'h4E77);                                 // JMP, RTR
     wire       w_last = u_last & ~w1_alt;
     wire       end_i  = act & fin_q;                 // the instruction ends in this clock
     wire       evt_take = end_i & (tp | irq_p);
@@ -864,7 +872,7 @@ module cr68020 (
             COND_EW15:    cond_t = ew[15];
             // CAS2: the two compare registers are the same one (ew: second extension word, iw: first)
             COND_DCSAME:  cond_t = (ew[2:0] == iw[2:0]);
-            default:      cond_t = fmid;                     // (COND_FMID)
+            default:      cond_t = fmid | f_ae;              // (COND_FMID: the long frame)
         endcase
     end
     // (a forced flow address, exception or trace or interrupt, is taken as it is)
@@ -1036,10 +1044,13 @@ module cr68020 (
             // a bit-field instruction: the size of its memory access follows from offset and width
             if ((ir[15:11] == 5'b11101) & (ir[7:6] == 2'b11) & ~first) isz <= bf_plan;
             // trace and stop state changed by the word in its ALU clock
-            if (redir & t0q) tp <= 1'b1;                 // a change of flow with T0 set
+            // a change of flow with T0 set; a transfer to an odd address ends in the address error,
+            // which is part of the instruction: no trace exception follows it
+            if (redir) begin if (r0[0]) tp <= 1'b0; else if (t0q) tp <= 1'b1; end
             if (run) begin
                 case (u_sp)
                     SP_VECK: begin stopped <= 1'b0; exf <= 1'b1; if (u_k[5]) begin tp <= 1'b0; t0q <= 1'b0; end end
+                    SP_VECTRAP: exf <= 1'b1;
                     SP_SETI: begin stopped <= 1'b0; tp <= 1'b0; t0q <= 1'b0; end
                     SP_STOP: stopped <= 1'b1;
                     default: ;
@@ -1069,7 +1080,8 @@ module cr68020 (
                 ipl_s <= ipl_r;
                 if ((ipl_r == 3'd7) & (ipl_s != 3'd7)) nmi_p <= 1'b1;
             end
-            irq_p <= (ipl_s > sr_i) | nmi_p;
+            // (not between a transfer to an odd address and its address error)
+            irq_p <= ((ipl_s > sr_i) | nmi_p) & ~pc0 & ~(redir & r0[0]);
             ilv_p <= nmi_p ? 3'd7 : ipl_s;
             if (run & (u_sp == SP_SETI) & (ilv == 3'd7)) nmi_p <= 1'b0;
         end
@@ -1108,12 +1120,14 @@ module cr68020 (
     wire [3:0] rv_t1 = rvnext(rv & 4'b1101, 2'd1, frel - 2'd1);
     wire [3:0] rv_t2 = rvnext(rv & 4'b1001, 2'd2, frel - 2'd2);
     wire [1:0] nrel = {fpc[2] ^ fok, 1'b0} - spc[2:1];   // pair the next fetch would fill
+    always @(posedge clk) disp_q <= disp_now & ~hrst;
     always @(posedge clk) begin
         if (hrst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
             spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 52'd0; pc0 <= 1'b0;
-            dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; ipc0 <= 1'b0; evx <= 1'b0;
+            dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; ipc0 <= 1'b0; evx <= 1'b0; aej <= 1'b0;
         end else if (redir) begin
+            aej <= r0[0] & ~exf;
             rpc <= spc;             // the stream words were taken in the operand clock
             spc <= r0[31:1]; fpc <= r0[31:2]; fskip <= r0[1]; pc0 <= r0[0];
             rv <= 4'd0; ird_v <= 1'b0; freq <= ~r0[0]; farm <= 1'b0; fen <= ~r0[0];
@@ -1138,6 +1152,19 @@ module cr68020 (
             spc <= (take == 2'd2) ? spc_p2 : (take == 2'd1) ? spc_p1 : spc;
             // (an exception between instructions, and a fault at a boundary, belong to the next one;
             // a stopped processor stays with its STOP)
+            // (a JMP with an indexed mode stacks the address two words further: the 68020's prefetch
+            // has gone on by then.  The data has the brief format only; the full format is taken to do the same.)
+            if (disp_q) ipn <= ((ir[15:6] == 10'b0100_1110_11) & ((mc == 4'd6) | (mc == 4'd10))) ? spc_p2 : spc;
+            if (flt_r) aej <= 1'b0;
+            // The address error of an odd target stacks what the 68020 stacks (WinUAE's cputest data):
+            // the odd target for JSR and DBcc, the instruction's address plus 2 for JMP and RTR, the
+            // instruction's address for the other transfers (Bcc, BSR, RTS, RTD, RTE), and for an odd
+            // exception vector the vector offset (four times the vector number, without VBR).
+            if (flt_r & ~df_p & pc0) begin
+                if (exf) begin ipc <= {22'd0, vec, 1'b0}; ipc0 <= 1'b0; end
+                else if (ae_tgt) begin ipc <= spc; ipc0 <= pc0; end
+                else if (ae_p2) ipc <= ipn;
+            end else
             if (disp_now | (flt_r & ((~fmid & ~stopped) | evx))) begin ipc <= spc; ipc0 <= pc0; end
             if (disp_now) evx <= 1'b0; else if (evt_take) evx <= 1'b1;
         end
@@ -1305,7 +1332,7 @@ module cr68020 (
     wire wr_busy = (d_req & d_we & ~dacc) | (bus_go & (u_bus == BUS_WRITE));
     initial begin avec_r = 1'b0; iberr_r = 1'b0; end
     reg fc_prog, fc_cpu;
-    wire bus_go = run & (u_bus != BUS_NONE);
+    wire bus_go = run & (u_bus != BUS_NONE) & ~aej;
     wire is_tas = (ir[15:6] == 10'b0100_1010_11);
     wire dacc = d_req & d_arm & (d_ack | d_berr);
     wire dfault = d_berr & (d_fc != 3'd7);      // (on an interrupt acknowledge it means: spurious)
