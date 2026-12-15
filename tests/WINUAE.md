@@ -194,8 +194,18 @@ final exception stacks.
 - The trace vector points to `NOP; RTE`. The bench counts the trace
   exceptions, keeps the first one's frame, and the core returns, as the
   original runner's trace handler does.
-- Interrupt rounds: the level is on `ipl` from the start of the round;
-  the acknowledge cycle is answered with an autovector request.
+- Interrupt rounds: the round's byte is the number of the Amiga
+  interrupt request bit the original runner sets (bits 0 to 2 are level
+  1, 3 level 2, 4 to 6 level 3, 7 to 10 level 4, 11 and 12 level 5, 13
+  and 14 level 6; 15 requests nothing). The bench puts that level on
+  `ipl` from the start of the round and answers the acknowledge cycle
+  with an autovector request.
+- Sets with odd vectors (ODDEXC, ODDIRQ): the header gives one odd
+  address, and every vector from 4 up holds it, as in the original
+  runner. Vectors 2 and 3 keep their stubs.
+- The core's "double fault" flag, which reset sets, is cleared when the
+  registers are loaded: the bench stands in for the first instruction
+  of the reset handler.
 - Memory outside the low memory, the test memory (plus 1 KB) and the
   bench region does not exist: an access there fails the round.
 - With `WAITS=3` both ports answer after 0 to 3 extra clocks, chosen at
@@ -219,8 +229,59 @@ Everything the original runner compares, and more:
 Not compared, because the data does not hold it: the bus fault frames
 after the format word, function codes, the order of bus cycles, timing.
 
-A difference between frame formats `$A` and `$B` alone is counted in its
-own class ("frame-a/b").
+### The address error rounds
+
+The data has the 68020's address error for a transfer to an odd address
+inside the transferring instruction: frame `$B`, a stacked PC that
+depends on the instruction, no return address written by JSR and BSR,
+no trace exception. The core takes it at the next instruction boundary
+(`docs/SPEC.md` D-28): frame `$A`, the odd address as the stacked PC,
+the instruction complete, and a trace exception first when one is due.
+The manual allows either frame and defines none of the rest.
+
+So that these rounds still check something, the bench recognises that
+one difference and counts the round as **"address-error-model"** when
+nothing else differs: the registers, the SR in the frame (for a traced
+round the trace frame's SR), the memory apart from the four bytes of
+the return address, and vector 3 itself are compared as always. Such a
+round counts as passed in the totals, and the class has its own column.
+With `-a` the bench compares these rounds strictly and they all fail.
+
+With odd vectors the trace handler cannot run; the bench then finds a
+trace frame on the stack above the address error's frame.
+
+## Results (S-final, 15 December 2026)
+
+`pass` is the number of rounds without a failure. Two classes inside it
+are counted separately and explained above: "undefined-ccr" (DIV, CHK
+and CHK2 flags the manual leaves undefined, where the core's value is
+not the 68020's) and "address-error-model".
+
+| Set | Instruction directories | Rounds | Pass | Fail | of the passes: undefined flags | of the passes: address error model |
+|---|---|---|---|---|---|---|
+| BASIC | 179 | 20,643,656 | 20,643,656 | 0 | 315,800 | 0 |
+| EXTSRC | 6 | 17,722 | 17,722 | 0 | 0 | 0 |
+| EXTDST | 6 | 30,136 | 30,136 | 0 | 0 | 0 |
+| IRQ | 29 | 293,711 | 293,711 | 0 | 0 | 0 |
+| AE | 12 | 759,920 | 727,920 | 32,000 | 0 | 727,920 |
+| ODDSTK | 4 | 14,560 | 14,560 | 0 | 0 | 14,560 |
+| ODDEXC | 16 | 643,712 | 643,712 | 0 | 140,208 | 643,712 |
+| ODDIRQ | 4 | 1,024 | 1,024 | 0 | 0 | 1,024 |
+| **all** | | **22,404,441** | **22,372,441** | **32,000** | **456,008** | **1,387,216** |
+
+The sixteen runs (eight sets, with 0 waits and with 0 to 3 random waits) were made on one build of the final core. The figures with wait states are the same as without in every column, so the table is given once.
+
+The rounds that fail, and why they were left:
+
+- AE, DBcc.W, 32,000 rounds: a DBcc whose counter expires, so that it
+  falls through, with an odd branch target. The data has an address
+  error; the core takes none, because nothing is fetched from the odd
+  address (the manual: an address error occurs when the processor
+  attempts to prefetch from an odd address).
+
+Before the core was changed, the first BASIC run had 65,296 failing
+rounds in 15 instruction directories. `tests/README.md` ("What WinUAE's
+cputest settled") lists each one with its judgement.
 
 ## Checking the reader by hand
 

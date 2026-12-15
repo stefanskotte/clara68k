@@ -1,5 +1,10 @@
 # Plan: WinUAE cputest as the final check
 
+**Status (15 December 2026): done in session S-final.** The owner
+generated the data on this Mac outside the repository and chose the
+host-side reader. What was built, how the data is read, and the results
+are in `tests/WINUAE.md`; this file is kept as the plan it was.
+
 Session S2 studied WinUAE's cputest (`~/Devel/m68k-ref/WinUAE`, GPL) by
 reading its documentation and source. Nothing was built and no WinUAE
 code is in this repository. This is the plan for the final session.

@@ -11,6 +11,13 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After S-final** (WinUAE's cputest as the independent check; details in
+section 16): 4,943 LUT4 (3,861 LUT4 cells when synthesized without wide
+LUTs), 1,716 flip-flops, 8 block RAMs, 4 DSPs; worst path 11.47 ns on
+the worst of 4 seeds (the others 10.98, 10.79, 11.21 ns). Bench c: 4.058
+clocks per instruction, unchanged. The reference passes (33,999
+records). The flow ROM holds 967 of its 1,024 words.
+
 **After S4e** (bus error, address error, frames `$A` and `$B`, RTE of
 them, the halted state; details in section 15): 4,874 LUT4 (3,819 LUT4
 cells when synthesized without wide LUTs), 1,717 flip-flops, 8 block
@@ -1274,3 +1281,49 @@ bench c: 4.058 clocks per instruction, D0 = `$61FEF797`, unchanged.
 - A fault in the reset vectors' reads, or an odd reset PC, halts. This
   follows from `bfm` but no test reaches it (the bench cannot make the
   reset vectors fault).
+
+## 16. State after S-final
+
+S-final added no structure. It ran WinUAE's cputest data on the core
+(`tests/WINUAE.md`) and changed the core where the data, the manual and
+`docs/SPEC.md` said so. The changes, with where they are:
+
+| Change | Where |
+|---|---|
+| ABCD, SBCD, NBCD clear V; C and X of a subtraction also take the borrow of the low-digit correction | `FL_BCD` in the flag logic; `bcd_c` beside the decimal adjust |
+| T0 tracing: NOP is no change of flow; ORI, ANDI and EORI to CCR are | bit 45 of the early decode |
+| No trace exception after a format error | `rte_bad` uses `NOTRACE` |
+| cpSAVE and cpRESTORE with an allowed mode are privileged | `PRIV_WORDS` in `tools/ucode/ucode.py` (the generated `pre_privx`) |
+| LINK stores the register as it was before the instruction (matters for A7) | the entry word of LINK lowers SP and starts the write; the second word copies SP |
+| 64-bit multiply writes the low half first, so Dh = Dl keeps the high half; N comes from the second write | `ml64`, `ml64b`; the "Z only" flag state of S4d is gone, `FL_ZS` is sticky Z with N |
+| PACK and UNPK step by 1 on the two-byte side, A7 too | a constant 1 in place of the size source in those words |
+| BFFFO adds the whole offset for a data register | the two words that masked the offset are gone |
+| The address error of an odd exception vector keeps the SR that the exception's processing left | the SR restore of an abandoned exception excludes the address error |
+| Reset clears VBR | one more word in the reset flow (`rst1b`) |
+
+The last one was a bug that no oracle run could show (every bench
+loads VBR after reset); it was found while the reset section of
+`docs/INTERFACE.md` was written, and `berr.s` now checks it on its
+three halts.
+
+What was **not** changed is the address error model of section 15 and
+SPEC D-28 (frame `$A` at the instruction boundary). WinUAE's data shows
+the 68020 taking it inside the transferring instruction with frame
+`$B`; the manual allows both. `docs/REPORT.md` lists the differences.
+
+Size and timing (`syn/run.sh`, seeds 1 to 4, LFE5U-25F-6, 85.13 MHz):
+
+| state | LUT4 | without wide LUTs | seeds 1 to 4 (ns) |
+|---|---|---|---|
+| S4e (for comparison) | 4,874 | 3,819 | worst 10.84; the others 10.69, 10.78, 10.73 |
+| after the BASIC fixes | 4,821 | 3,818 | 11.30, 10.74, 10.85, 10.92 |
+| final | 4,943 | 3,861 | 10.98, 10.79, 11.47, 11.21 |
+
+Seeds 5 to 8, run once for the spread and not to choose one, gave
+10.87, 11.16, 11.02 and 10.59 ns. All eight meet 11.75 ns. The worst
+path of the slowest seed runs from the address register through the
+data port's request logic to the "data valid" flip-flop: 8 LUT levels,
+9.0 ns of its 11.5 ns in routing, three nets of 1.6 to 2.2 ns. It is a
+placement effect on logic that S4e built, not logic this session added;
+nothing was restructured. The margin is 0.28 ns where S4e had 0.91 ns,
+so the next change to the core should look at that path first.
