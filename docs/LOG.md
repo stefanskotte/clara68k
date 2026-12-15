@@ -1,5 +1,54 @@
 # Log (newest first)
 
+## 15 December 2026: A3, the bus master's second part
+
+**Goal:** row A3 of `docs/PLAN.md`, in testable increments: the CIA model's timers, interrupts (IPL filter, the acknowledge cycle with autovector, vector and spurious), bus arbitration with a second master (also during a drain of the Chip RAM write queue and around a read-modify-write), HALT and BERR from outside, the Chip RAM write queue with its ordering rule; must-fail runs for each new rule; at the end the full top level on 8 seeds and `b64_top` on 4. The owner also asked to mark A2 done with a pointer to A2b: the row already says so (A2b's document commit wrote it), and nothing was changed there.
+
+**How the session ran.** One session, no helper agents. Its context was summarised once; this entry is written from the summary, the files and the outputs kept in `build/`.
+
+**What was read**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md` (the A2b, A2 and A1 entries), `docs/ADAPTER_SPEC.md`, `docs/ADAPTER_ARCH.md`, `docs/THIRD_PARTY.md`, `docs/INTERFACE.md`, `tb/Makefile`, `tb/adapter/` (all of it), `rtl/adapter/` (all of it), `syn/adapter/run.sh` and `b64_skel.v`. `rtl/cr68020.v`: only the lines that sample `ipl` (about 1150 to 1210), to see when the core looks at the level. The core was not changed.
+- **MC68000 User's Manual**, from the text copy made in A1 (`~/Devel/m68k-docs/adapter/txt/M68000UM.txt`): the interrupt acknowledge cycle (about lines 3195 to 3275: pages 5-9 and 5-10 with the figure of the cycle and its note that both data strobes are asserted), the spurious interrupt (6.3.4, about lines 5700 to 5716), bus arbitration (5.2 to 5.3, about lines 3505 to 3600), and the halt state (5.4.3, about lines 4374 to 4378: arbitration goes on while halted, the address and data lines are let go). No text or figure was copied.
+- **Amiga Hardware Reference Manual**, 3rd edition, from the text copy made in A1 (`~/Devel/m68k-docs/adapter/Amiga_HRM_3rd_ocr.txt`): the 8520's timers (one-shot and continuous, force load, the latch; printed page 342, about lines 21975 to 22050), its interrupt control register (pages 346 and 347, about lines 22177 to 22275), control register A's bits (about lines 22300 to 22345), and INTENA and INTREQ with the set/clear bit, the master enable and the EXTER bit (pages 217 and 218, about lines 13094 to 13180). No text was copied; the model's behaviour is described in `tb/adapter/README.md` in this project's words.
+- **Nothing else.** No web access. No Kickstart. The copy of jbilander's gateware was not opened. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in the session apart from the rule in `CLAUDE.md`. No other 68k core or accelerator gateware was looked at or searched for.
+- **Oracles:** Musashi was run as a black box by the core's regression; its source was not read. WinUAE was not touched.
+
+**What was produced** (four commits for the increments, one for the last changes to the RTL and the documents)
+
+- `rtl/adapter/b64_bus.v`: the IPL filter (two looks one clock of 7M apart), the interrupt acknowledge as a 68000 cycle (function code 7, both data strobes; VPA gives the autovector in step with E, DTACK a vector number, BERR the spurious interrupt), settling (`IPL_SETTLE`, 3 clocks of 7M after an access that can take a request away), bus arbitration (BR, BG, BGACK; the bus is given away between cycles only, not while the core's `d_rmw` is high; a withdrawn request; arbitration goes on during reset and HALT), HALT from outside.
+- `rtl/adapter/b64_ports.v`: the interrupt acknowledge as an access of the bus master, the marking of accesses that need settling, and the **Chip RAM write queue** (8 entries in distributed RAM; order: queue, data port, fetches).
+- `rtl/adapter/b64_top.v`, `b64_reset.v`: the level is hidden from the core while an access that can take a request away is in progress; the wiring; the RESET instruction's pulse waits for the queue; the switch enables from a register; a fault register that exists only in the bench's build with `B64_FAULTS`.
+- `syn/adapter/b64_skel.v`: the stand-ins for interrupts and arbitration removed, the real bus master wired. `syn/adapter/run.sh`: reports a failed place and route instead of an older run's numbers.
+- `tb/adapter/`: the model's CIA timers and interrupt registers, the IPL lines with delay and skew, the acknowledge cycle with its checks, the second bus master (scripted and random) with its checks, HALT alone and with BERR, a snapshot register for the queue's ordering test; the test ROM's sections 3 (queue), 6 (interrupts), 8 (arbitration) and HALT/BERR; `run.sh` with 15 new runs; `README.md`.
+- Documents: `docs/ADAPTER_SPEC.md` (sections 5, 6, 7 and 14 as built; the acknowledge cycle's strobes corrected; open point O-13), `docs/ADAPTER_ARCH.md` (9.5, risks R-3 and R-11 to R-13), `docs/REPORT.md` (the clock figures), `docs/PLAN.md` (row A3), this entry.
+
+**Results**
+
+- `make -C tb adapter`: **70 of 70 runs** (55 before the session). 61 must pass: the test ROM's 18 log lines equal `rom.exp` and the checker is silent, on all 12 phases of 7M with and without random wait clocks, over the DTACK sweep, with the IPL lines up to 120 ns apart and 280 ns slow, and with a second master asking for the bus about every 6, 20 and 90 clocks of 7M through the whole ROM (the busiest run: 38,841 grants, 5,563 withdrawn requests, no checker message). 9 must fail and do: the three of A2; the IPL filter taken away; no settling; the level not hidden; a grant inside a read-modify-write; a second master that takes the bus without BG; other accesses overtaking queued writes (the test ROM notices: a read sees old data); HALT not obeyed.
+- The queue in the first run: 3,223 queued writes, 8 waiting at most (the test fills it with 15 long words from one MOVEM), about 2,100 clocks spent waiting for room.
+- The core's regression after every increment and at the end: reference 33,936 of 33,936 with waits 0 and 0 to 3; opcode map 131,072 words, 0 differences; `berr.s` 173, `exc.s` 292, `exc2.s` 58 lines equal; bench c D0 = `$61FEF797`, 4.202 clocks per instruction. The core's source did not change.
+- **Size and timing** (`docs/ADAPTER_ARCH.md` 9.5). Full top level: 8,136 cells, 3,418 flip-flops, 28 block RAMs, 4 DSPs; seeds 1 to 8: 10.45 10.90 10.39 10.70 10.58 10.74 10.99 10.53 ns (worst margin 0.76); seeds 9 to 16: 10.77 10.63 11.20 10.42 10.74 10.77 10.36 10.89 (worst margin 0.55). `b64_top`: 5,728 cells, 2,119 flip-flops, 9 block RAMs; seeds 1 to 4: 10.40 10.70 10.87 11.27 ns (worst margin 0.48). After the measurements the adapter's regression was run again on the measured RTL: 70 of 70.
+
+**What was learned**
+
+- **The core is faster than the IPL lines.** A handler clears its request and lowers the mask; on a 68000 the lines have followed long before the mask is down. Here the mask can be down a few system clocks after the write, and the handler was entered a second time for the same request. Two rules were needed, and each has a must-fail run: the bus master ends such an access only after the lines have settled, and the level is hidden from the core while such an access is in progress (the core runs on while a write is pending, so the wait alone does not help an instruction that is already in the core). Specification section 6, open point O-13, risks R-11 and R-12.
+- The acknowledge cycle asserts both data strobes; the specification said LDS only. Corrected from the manual.
+- A must-fail run can stop failing without anybody noticing why: the no-filter run depended on the random order of the three lines and passed after the ROM grew. It now uses a fixed order (line 0 first, 60 ns steps) and fails on every phase and seed tried.
+- **A rule of the A2 checker never fired:** "no cycle starts while RESET is low" compared AS with a copy that was already updated. Repaired. It then fired once per run, for the reset from outside: the adapter sees that reset a few system clocks late, and a cycle whose S0 had begun still started. The rule now allows one clock of 7M for a reset from outside (a real 68000 is no different) and nothing for the adapter's own pulse.
+- **`syn/adapter/run.sh` printed stale numbers.** Place and route failed for every seed (the BG flip-flop could not be packed into its pin, because the state machine's bit had other users), the script went on and printed the reports of the run before, which happened to be A2's. Seen because the numbers were to the digit those of an older table. The script now removes old reports and reports the failure; BG's pin flip-flop is a plain copy.
+- Two faults of the test ROM itself cost time: a loop that branched to the local label inside the `OK` macro, and a CAS on a word whose other byte was never cleared.
+
+**Not done, and open**
+
+- **The margin:** all 16 seeds meet 11.75 ns, the worst leaves 0.55 ns (seeds 1 to 8: 0.76); the goal was about 0.8. The worst paths are in the core (the stall chain from the divider's and multiplier's busy flags) and in the skeleton's data cache, not in A3's logic. Nothing was done to the core. This is why the row is marked partial.
+- **Test ROM item 8's other half** (a loop in fast RAM goes on while the bus is granted) cannot be tested before A4: there is no fast RAM. The Chip RAM loop that must wait is tested.
+- The queue's benefit cannot be measured yet for the same reason: code from the ROM or Chip RAM waits for the queue at every fetch.
+- Not tested: a 7M that stops and a grid slip after lock (as after A2); an interrupt acknowledge with writes in the queue as a test of its own; the second master's cycles pin by pin; a reset from outside at the moment a queued write is on the bus is covered only by the existing "reset while the bus is busy" case.
+- Not built (they were optional): dropping a fetch the core has given up before it reaches the bus; removing the idle clock of 7M between two accesses.
+- The skeleton's port logic has no queue; the full top level's cell count is about 200 short for that (9.5).
+- **For the owner:** O-13 (is 3 clocks of 7M of settling on INTENA, INTREQ and CIA accesses acceptable as the default until A7 measures the real delay?). No question about sources arose.
+
 ## 15 December 2026: A2b, core timing for the full top level
 
 **Goal:** the owner's answer to open point O-12, option (a): restructure the core so that the adapter's full top level (bus master, skeleton of SDRAM and caches, core) closes on all of 8 seeds with a worst-seed margin of about 0.8 ns, by structure and not by seed choice; clocks per instruction may be spent and must be measured (bench c on the core alone and the full-system estimate); every change keeps the core's whole regression; placement constraints only as a complement. Row A2b of `docs/PLAN.md`.

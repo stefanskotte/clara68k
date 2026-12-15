@@ -156,12 +156,14 @@ module b64_top #(
         .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(tb_fault));
 
     // The adapter drives the bus while it owns it: from the end of the power-up hold on, and not
-    // while the bus is granted to another master.  `own` falls in the clock in which BG goes low:
-    // the pins stop driving and the address and strobe switches go off together with it.
+    // while the bus is granted to another master.  `own` falls one clock before the BG pin goes
+    // low.  The switch enables come from registers, one clock after `own` (so with the BG pin):
+    // the pins stop driving one clock before the switches go off, and drive their idle levels
+    // one clock before the switches go on.
     assign cpu_bg_n = bg_q;
-    wire drv = own, asw_n = ~own;
-    reg  dsw_n = 1'b1;
-    always @(posedge clk) dsw_n <= ~(own & dsw_on);
+    wire drv = own;
+    reg  asw_n = 1'b1, dsw_n = 1'b1;
+    always @(posedge clk) begin asw_n <= ~own; dsw_n <= ~(own & dsw_on); end
     assign cpu_a     = drv ? a_q   : 23'bz;
     assign cpu_as_n  = drv ? as_q  : 1'bz;
     assign cpu_uds_n = drv ? uds_q : 1'bz;

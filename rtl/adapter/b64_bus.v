@@ -154,6 +154,10 @@ module b64_bus #(
     wire [7:0]  wb1    = wdata[{sh - 2'd1, 3'b000} +: 8];
     wire        uds_n  = odd && !iack;
     wire        lds_n  = !(odd || two);
+    // BG as the state machine sets it; the pin's own flip-flop (bg_n_o) is a plain copy, one clock
+    // later.  (`own` falls with bg_n, so the pins stop driving one clock before BG is low.)
+    reg         bg_n = 1'b1;
+    always @(posedge clk) bg_n_o <= bg_n;
     wire        halt_e = halt && !fault[5];
     wire        go     = req && !done && !abort && !halt_e && (pos != 2'd0 || !hold);   // (a started access is not held)
 
@@ -163,7 +167,12 @@ module b64_bus #(
     reg [1:0] s_br = 2'b11, s_bgack = 2'b11;
     always @(posedge clk) begin s_br <= {s_br[0], br_n_i}; s_bgack <= {s_bgack[0], bgack_n_i}; end
     wire      br_low = ~s_br[1], bgack_low = ~s_bgack[1];
-    wire      give = br_low && en && own && !(lock && !fault[3]);
+    // `lock` comes straight from a register of the core, far from the pins: it is taken into a
+    // register here.  One clock late is harmless at both ends (a grant in the clock in which the
+    // level rises is a grant before the read).
+    reg       lock_q = 1'b0;
+    always @(posedge clk) lock_q <= lock;
+    wire      give = br_low && en && own && !(lock_q && !fault[3]);
     assign idle = (st == B_IDLE) && (pos == 2'd0);
     wire        settle = stl && IPL_SETTLE != 2'd0 && !fault[1];
 
@@ -186,12 +195,12 @@ module b64_bus #(
         if (!en) own <= 1'b0;
         else if (arb == A_OWN) own <= 1'b1;
         if (tick_r) case (arb)
-        A_GRANT: if (bgack_low || !br_low) begin bg_n_o <= 1'b1; arb <= A_AWAY; end
+        A_GRANT: if (bgack_low || !br_low) begin bg_n <= 1'b1; arb <= A_AWAY; end
         A_AWAY:  if (!bgack_low) begin
-            if (br_low) begin bg_n_o <= 1'b0; arb <= A_GRANT; end
+            if (br_low) begin bg_n <= 1'b0; arb <= A_GRANT; end
             else arb <= A_BACK;
         end
-        A_BACK:  if (br_low) begin bg_n_o <= 1'b0; arb <= A_GRANT; end
+        A_BACK:  if (br_low) begin bg_n <= 1'b0; arb <= A_GRANT; end
                  else if (bgack_low) arb <= A_AWAY;
                  else arb <= A_OWN;
         default: ;                                   // A_OWN: given away below, when no cycle runs
@@ -200,7 +209,7 @@ module b64_bus #(
         B_IDLE: if (tick_r) begin
             if (abort) pos <= 2'd0;
             if (arb != A_OWN || !own) ;              // the bus is away
-            else if (give) begin arb <= A_GRANT; bg_n_o <= 1'b0; own <= 1'b0; end
+            else if (give) begin arb <= A_GRANT; bg_n <= 1'b0; own <= 1'b0; end
             else if (go) begin
                 fc_o <= fc; dsw_on <= 1'b1; bfault <= 1'b0; viae <= 1'b0;
                 if (pos == 2'd0) rdata <= 32'd0;

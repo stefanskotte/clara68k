@@ -23,6 +23,7 @@ mkdir -p $OUT
 yowasp-yosys -q -l $OUT/yosys.log -p "read_verilog -Irtl $SRC; synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
 grep -E '^ +[0-9]+ +[A-Z]' $OUT/yosys.log | tail -30 > $OUT/cells.txt
 SEEDS=${@:-1 2 3 4}
+for s in $SEEDS; do rm -f $OUT/report_$s.json; done      # (no stale numbers if a run fails)
 for s in $SEEDS; do
   (yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json $OUT/skel.json \
     --lpf syn/adapter/base64_revc.lpf --freq 85.13 --seed $s --report $OUT/report_$s.json \
@@ -30,6 +31,7 @@ for s in $SEEDS; do
 done
 wait
 for s in $SEEDS; do
+  if [ ! -f $OUT/report_$s.json ]; then echo "seed $s: place and route FAILED: $(grep -m1 ERROR $OUT/nextpnr_$s.log)"; continue; fi
   python3 syn/report.py $OUT/report_$s.json $s ${PATHS:+paths}
   grep -E "TRELLIS_COMB|TRELLIS_FF|DP16KD|MULT18X18D|TRELLIS_IO|TRELLIS_RAMW" $OUT/nextpnr_$s.log | tail -6 | tr -s ' ' | tr '\n' ';'; echo
 done

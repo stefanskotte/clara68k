@@ -349,9 +349,9 @@ holds DTACK back, section 4.3.)
   it is in. Between the cycles of one split access (section 4.6) it may
   give the bus away too; it must not give it away between the read and
   the write of a read-modify-write.
-- It then drives BG low and at the same time stops driving the address,
-  data, AS, UDS, LDS, R/W, the function codes and VMA, and turns the
-  address, strobe and data switches off. E keeps running.
+- It then stops driving the address, data, AS, UDS, LDS, R/W, the
+  function codes and VMA, and one system clock later drives BG low and
+  turns the address, strobe and data switches off. E keeps running.
 - BG goes high again when BGACK has been seen low, or when BR goes high
   without BGACK ever coming.
 - The adapter owns the bus again when BR and BGACK are both high and its
@@ -359,6 +359,16 @@ holds DTACK back, section 4.3.)
   next S0.
 - While the bus is away, the core keeps running from the caches and the
   SDRAM. Only an access that needs the Amiga bus waits.
+- Arbitration goes on while the core is in reset and while HALT is low
+  (the 68000's manual says so for HALT). During the power-up hold the
+  adapter drives nothing and BG stays high.
+- As built (session A3): BR and BGACK are looked at once per clock of
+  7M. "Between the read and the write of a read-modify-write" is the
+  core's `d_rmw` level, so the bus is also kept from the start of the
+  read (while Chip RAM writes queued before it are still being run) and
+  for the few clocks until a CAS that does not write lets `d_rmw` go.
+  Queued Chip RAM writes are separate accesses: the bus can be given
+  away between any two of them.
 - If BR is already low when the adapter leaves reset, it grants the bus
   like at any other time. (The reference gateware has a "passive" mode
   for a BR held low from power-up; that is for running beside another
@@ -380,8 +390,11 @@ buffers, or a `MEMF_24BITDMA`-style mask in its driver. This is risk R-6.
 - The core acknowledges with a data read with function code 7 at
   `$FFFFFFF1` + 2 x level. The adapter runs it as the 68000's interrupt
   acknowledge cycle: FC2 to FC0 high, the level on A3 to A1, all other
-  address lines high, R/W high, AS and LDS low. Chip RAM writes still in
-  the queue are finished first.
+  address lines high, R/W high, AS and both data strobes low (the
+  68000's manual draws the cycle that way and notes that both strobes
+  are asserted although only the low byte is read; corrected in session
+  A3, this line said LDS only). Chip RAM writes still in the queue are
+  finished first.
 - The A500 answers with VPA. The adapter then completes the cycle in
   step with E, with VMA, as in section 4.5, and answers the core with
   `d_ack` and `d_avec` (autovector).
@@ -391,6 +404,35 @@ buffers, or a `MEMF_24BITDMA`-style mask in its driver. This is risk R-6.
 - Writes to the interrupt registers of the custom chips and the CIAs are
   never delayed (section 14), so that a handler's "clear the request"
   write has reached the chip before the core can look at `ipl` again.
+- That alone is not enough for this core, and session A3 added two
+  rules. A 68000 needs several clocks of 7M after such a write before it
+  can take an interrupt; this core can lower its mask (RTE, or a move to
+  the status register) a few system clocks later, while the IPL lines
+  still show the request that was just taken away, and would then take
+  the interrupt a second time.
+  - **Settling.** After a write to `$DFx098` - `$DFx09F` (INTENA and
+    INTREQ) and after every access to the CIAs (`$A00000` - `$BFFFFF`;
+    reading a CIA's interrupt register clears its request), the access
+    is acknowledged to the core `IPL_SETTLE` clocks of 7M later
+    (parameter, 0 to 3; 3 as built: two looks of the filter and the
+    lines' own delay). The level the adapter shows when the access ends
+    is then the level after the access.
+  - **Hiding.** From the first clock of such an access to its
+    acknowledge the core is shown level 0 (level 7 is passed on: it is
+    edge-triggered in the core, and a gap would make a second edge).
+    The core runs on while a write is pending, so without this an
+    instruction that is already in the core could lower the mask before
+    the write has even reached the chip.
+  The cost is 3 clocks of 7M (0.42 microseconds) on each of these
+  accesses; nothing else is slowed. How long Paula and the CIAs really
+  take from the write to the IPL lines is not in the documentation; the
+  bench's model uses 100 ns (280 ns in one run). Open point O-13.
+- Not covered: an interrupt request that a program takes away by some
+  other access than the ones listed (none is known in an A500), and a
+  mask lowered in the very clock in which the clearing write is issued
+  (the core issues the write and runs the next instruction a clock
+  later at the earliest; the test ROM's case, MOVE to SR right behind
+  the write with everything already in the core, passes).
 
 ## 7. Reset, HALT and power-up
 
@@ -398,9 +440,9 @@ buffers, or a `MEMF_24BITDMA`-style mask in its driver. This is risk R-6.
 |---|---|
 | FPGA configured (power-up, or a new bitstream) | Drives RESET and HALT low for about 400 ms (the 68000's manual asks for 100 ms; the reference gateware uses about 394 ms, and its number is kept). SDRAM initialisation runs in this time. Everything of the adapter is reset, MapROM off. Then it lets both lines go and waits until both are seen high before the core leaves reset |
 | RESET low from outside (Ctrl-Amiga-Amiga, the reset circuit) | The core is held in reset for as long as the line is low and at least 16 clocks of 7M. A cycle in progress is ended cleanly. The Chip RAM queue is emptied without writing. Autoconfig starts again. Kept: the SDRAM's contents (refresh never stops), MapROM state (section 11), the control register's mode bits, E |
-| The core's RESET instruction (`reset_out`, 124 system clocks) | The adapter stretches it and drives RESET (not HALT) low for 132 clocks of 7M (the 68000 gives 124; the reference gateware's 132 is kept). The core is **not** reset. The adapter's autoconfig starts again, as for every device on the bus. The adapter holds the core's bus accesses until the line is high again |
+| The core's RESET instruction (`reset_out`, 124 system clocks) | The adapter stretches it and drives RESET (not HALT) low for 132 clocks of 7M (the 68000 gives 124; the reference gateware's 132 is kept). The core is **not** reset. The adapter's autoconfig starts again, as for every device on the bus. The pulse starts when the Chip RAM queue is empty and the bus master is idle; from the instruction on, the adapter takes no new bus access from the core (and puts nothing in the queue) until the line is high again |
 | The core's `halted` (double bus fault) | Drives HALT low and lights the red LED, until a reset |
-| HALT low from outside, RESET high | The adapter starts no new cycle on the Amiga bus until HALT is high (the 68000 stops after the current cycle). The core runs on until it needs the bus |
+| HALT low from outside, RESET high | The adapter starts no new cycle on the Amiga bus until HALT is high (the 68000 stops after the current cycle; the adapter also stops between the cycles of one split access). The core runs on until it needs the bus. Bus arbitration goes on. The adapter keeps driving the address and data lines (a 68000 lets them go while halted); nothing in an A500 depends on that |
 
 The adapter tells its own RESET (from the RESET instruction) from an
 outside one by knowing when it drives the line itself.
@@ -698,6 +740,13 @@ The data cache is not affected by either. Decision D-4, open point O-1.
   empty**: all reads, writes to the custom chips, the CIAs and anything
   else, and the interrupt acknowledge. So the order of everything the
   Amiga's hardware sees is the program's order.
+- The write of a read-modify-write (TAS, CAS, CAS2) is not queued: its
+  read has waited for the queue, and the pair then runs on the bus with
+  the bus kept (section 5).
+- Instruction fetches from the Amiga bus wait for the queue like every
+  read. (So code that runs from the ROM or from Chip RAM gains little
+  from the queue: each fetch waits for the writes before it. The gain
+  comes with code in fast RAM, sessions A4 to A6.)
 - Writes outside Chip RAM are never queued. A write to a custom chip or
   CIA register has side effects (clearing an interrupt, starting DMA)
   that the program expects to have happened when the instruction ends.
@@ -705,8 +754,12 @@ The data cache is not affected by either. Decision D-4, open point O-1.
   one for Chip RAM.
 - While the overlay is on, writes to the bottom of this range go where
   the Amiga sends them, as they would without the queue.
-- A reset from outside empties the queue. The RESET instruction waits
+- A reset from outside empties the queue (a write that is on the bus at
+  that moment is cut short like any cycle). The RESET instruction waits
   for it to drain first.
+- As built (session A3): the queue is in `b64_ports.v`, 8 entries of 58
+  bits in distributed RAM (15 cells); an entry is one access of the core
+  (1 to 4 bytes at any address) and becomes 1 to 3 cycles.
 
 SDRAM and cache accesses do not wait for the queue: the core can work in
 fast RAM while Chip RAM writes drain. This is what "Chip RAM writes
@@ -783,3 +836,4 @@ experience is.
 | O-10 | **Answered** with the owner's statement, recorded in `docs/THIRD_PARTY.md`: "it's his design this will run on in the end, and he opened it for all". The GPL files keep their own terms. The reference copy has no licence file. The owner's note says its author opened it for all; a line saying under which terms would complete `docs/THIRD_PARTY.md` |
 | O-11 | **Done (15 December 2026):** the files were removed from the copy and its `SOURCE.txt` lists them. `~/Devel/m68k-ref/base64_gateware-adapter/sim/` still holds two files of a 68k core (`TG68KdotC_Kernel.v`, `tg68.v`) and `rtl/` three CPU glue files. They were not opened. They should be removed from the copy |
 | O-12 | (Session A2.) The timing margin: the full top level sits at the 11.75 ns limit and the paths that decide it are inside the core (`docs/ADAPTER_ARCH.md` 9.3). A core timing session before the caches are built (recommended), a placement constraint for the core, or accept the limit and report each session's worst seed? **Answered (15 December 2026): a core timing session, done as A2b.** All of 16 seeds meet 11.75 ns in the full top level and the worst leaves 0.86 ns; bench c costs 0.144 clocks per instruction more (`docs/ADAPTER_ARCH.md` 9.4, `docs/ARCH.md` section 18) |
+| O-13 | (Session A3.) Interrupt settling (section 6): every write to INTENA or INTREQ and every CIA access is held 3 clocks of 7M (0.42 microseconds) longer, so that the core cannot take an interrupt again whose request it has just cleared. Is that cost acceptable as the default? The real delay from those writes to the IPL lines is not documented; A7 can measure it on the board (the parameter `IPL_SETTLE` goes down to 0), and if 1 or 2 clocks prove enough the default can drop. The alternative, no settling, risks a second, spurious pass through an interrupt handler on real hardware |

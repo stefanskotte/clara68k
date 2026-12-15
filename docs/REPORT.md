@@ -58,7 +58,7 @@ bench c.
 | Passes WinUAE's cputest data | judged per difference | see section 4 | met, with the documented differences of section 6 |
 | Size | under 5,700 LUT4 | **4,992 LUT4** (4,082 LUT4 cells without wide LUTs) | met, 708 under |
 | Block RAMs, DSPs | about 10, up to 10 | 9 block RAMs, 4 DSPs; 1,920 flip-flops | met |
-| Clock | 11.75 ns (85.13 MHz) | core alone: worst path **10.74 ns** on the slowest of 4 seeds (10.69, 10.74, 10.19, 10.66). In the adapter's full top level: **10.15 to 10.89 ns over 16 seeds** | met on every seed; margin 1.01 ns alone, 0.86 ns in the full top level (before A2b: 0.82 ns alone, and one seed in four failed in the full top level) |
+| Clock | 11.75 ns (85.13 MHz) | core alone: worst path **10.74 ns** on the slowest of 4 seeds (10.69, 10.74, 10.19, 10.66). In the adapter's full top level: **10.15 to 10.89 ns over 16 seeds** after A2b, and 10.36 to 11.20 ns after the adapter's session A3 (the core unchanged; `docs/ADAPTER_ARCH.md` 9.5) | met on every seed; margin 1.01 ns alone, 0.86 ns in the full top level after A2b and 0.55 ns after A3 (before A2b: 0.82 ns alone, and one seed in four failed in the full top level) |
 | "Ideally up to 156 MHz" | 6.41 ns | 93 to 98 MHz | not met; it was a wish, and the design was not aimed at it |
 | Speed on bench c | under 7.0 clocks per instruction | **4.202** (31,021 clocks for 7,383 instructions, reads answered in 2 clocks; 4.058 before A2b); full-system estimate with the adapter's latencies 4.793 | met |
 

@@ -1,7 +1,8 @@
 # The adapter's test bench
 
 `make -C tb adapter` builds and runs everything here. Started in session
-A2 (15 December 2026); later sessions add to it.
+A2 (15 December 2026); session A3 added interrupts, the CIA timers, the
+second bus master, HALT and BERR from outside, and the fault register.
 
 | File | What it is |
 |---|---|
@@ -42,10 +43,12 @@ board's value is found on hardware (session A7).
 | Read data | Random until `data` ns after AS (first value 400, plus the wait clocks), then the real data until 15 ns after the strobes go high. The data pins of the FPGA see random levels when nobody drives them |
 | Chip RAM | Random contents at power-up. A write takes the data when the strobes go high |
 | Overlay | CIA-A port A bit 0: on while the bit is an input or high, so on after every reset |
-| CIAs | 16 plain registers each; the ports read their outputs back and their inputs high. CIA-A on D7-D0 when A12 is low, CIA-B on D15-D8 when A13 is low. A write takes the data when E falls; a read drives data from 60 ns after E rises, valid from 150 ns. Timers and interrupts come in session A3 |
+| CIAs | 16 plain registers each; the ports read their outputs back and their inputs high. CIA-A on D7-D0 when A12 is low, CIA-B on D15-D8 when A13 is low. A write takes the data when E falls; a read drives data from 60 ns after E rises, valid from 150 ns. Timers A and B count E (one-shot and continuous, latch, force load); the interrupt data register is cleared by a read, the mask register has its set/clear bit. CIA-A's request is the PORTS bit, CIA-B's the EXTER bit |
 | Custom chips | `INTENA`/`INTENAR` and `INTREQ`/`INTREQR` with their set/clear bit, a beam counter that moves, and the serial data register `$DFF030`, whose low byte is the console |
-| RESET, HALT | Open drain with pull-ups. A low RESET resets the CIAs and custom chip registers. The model can pull RESET (and HALT) itself |
-| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up |
+| Interrupts | The level is the highest enabled request of `INTENA`/`INTREQ` (master enable bit 14), or a level the test ROM forces. The three IPL lines follow `ipl` ns later (first value 100), each line `iplskew` ns later still, at random or (`iplfix=1`) line 0 first and line 2 last. The acknowledge cycle is answered with VPA (autovector), with DTACK and a vector number on D7-D0, or with BERR, as the test ROM sets it |
+| Second bus master | A device as the 68000's manual describes one: BR low, waits for BG and for AS and DTACK high, BGACK low, BR high, its cycles (4 clocks of 7M each, not modelled pin by pin), BGACK high. Started by the test ROM (it writes `$A500`+n to `$034010`+2n), or at random moments through the whole run (`brrand=N`: about every N clocks of 7M; it then counts up the word at `$034000`). One random request in eight is withdrawn without BGACK. `brearly=1` makes it take the bus without waiting for BG (a must-fail run) |
+| RESET, HALT | Open drain with pull-ups. A low RESET resets the CIAs and custom chip registers and makes the second master let go. The model can pull RESET (and HALT) itself, HALT alone, and HALT together with BERR |
+| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word |
 
 ## What the bus checker checks
 
@@ -93,10 +96,32 @@ Reset:
 - From the first moment RESET and HALT are driven low, and nothing else
   is driven and no switch is on, for exactly the power-up hold's number
   of clocks; then both are let go together.
-- No cycle starts while RESET is low, and the adapter does not start
+- No cycle starts while RESET is low (for a reset from outside: later
+  than one clock of 7M after it fell; this rule did not fire before
+  session A3, see `docs/LOG.md`), and the adapter does not start
   driving RESET while a cycle runs. A cycle cut short by a reset from
   outside ends with the strobes high at a falling edge; its length is
   not checked (counted as "ended by reset").
+
+Interrupts:
+- The acknowledge cycle has function code 7, A23-A4 high, R/W high and
+  both data strobes low, and its level (A3-A1) is the level the IPL
+  lines ask for at that moment. So an acknowledge for a level that was
+  only seen while the lines changed, or for a request the program had
+  already taken away, is an error.
+
+Bus arbitration:
+- BG falls only while BR is low and no cycle runs, within 100 clocks of
+  7M of BR, and goes high within 4 clocks of BGACK (or of BR going high
+  again).
+- While BG is low or BGACK is low the adapter drives nothing and has no
+  switch on.
+- With the watch on (`$F00022`): BG does not fall between the read and
+  the write of a read-modify-write.
+
+HALT:
+- No cycle starts later than 2 clocks of 7M after HALT (alone) went low,
+  until it is high again.
 
 Also checked by the bench: the SDRAM clock pin is the inverted system
 clock; the red LED (core halted, grid slipped) is off at the end.
@@ -112,6 +137,30 @@ clock; the red LED (core halted, grid slipped) is off at the end.
 - Three runs that must fail, to show that the checker bites: read data
   that comes too late for a 68000; outputs 70 ns late; and a build whose
   grid is one system clock early.
+- Interrupts: the IPL lines 60 and 120 ns apart at random, one after the
+  other in 60 ns steps, and slow lines (280 ns).
+- A second master that asks for the bus at random moments through the
+  whole ROM: about every 6, 20 and 90 clocks of 7M, with wait clocks and
+  with a slow DTACK. One run that must fail: a master that takes the bus
+  without BG.
+- Runs with the fault register (next section), which must fail.
+
+## The fault register
+
+`build/adapter/tb_adapter_flt` is the same design built with
+`B64_FAULTS` defined: `b64_top.v` then has a register `tb_fault` that
+the bench sets from `fault=N`. Each bit takes one rule of the adapter
+away, and the run must then fail. In every other build the register is
+the constant zero and costs nothing.
+
+| Bit | `fault=` | Rule taken away | Who objects |
+|---|---|---|---|
+| 0 | 1 | The IPL lines are passed on without the two looks one clock apart | checker: acknowledge for a level the lines do not ask for |
+| 1 | 2 | No settling time after a write to the interrupt registers or a CIA access | the same |
+| 2 | 4 | The level is not hidden from the core while such an access is in progress | the same |
+| 3 | 8 | The bus is given away while the core's `d_rmw` is high | checker: grant inside a read-modify-write |
+| 4 | 16 | Reads, register writes and fetches go to the bus before the queued Chip RAM writes | the test ROM (a read sees old data) |
+| 5 | 32 | HALT from outside is not obeyed | checker: a cycle started while HALT was low |
 
 ## What the test ROM does
 
@@ -119,17 +168,32 @@ See the head of `rom/rom.s`. In short: start-up from the overlay as a
 Kickstart does it, a Chip RAM test, every size and alignment of access
 (with bit fields for the three-byte ones, TAS and CAS for the
 read-modify-write pairs), CIA registers, a custom chip register written
-and read in the next cycle, addresses above the 24-bit space, an
+and read in the next cycle, the Chip RAM write queue (15 long words from
+one MOVEM so that it fills, a read behind them, a register write behind
+queued writes, odd addresses, TAS), addresses above the 24-bit space, an
 exception through vectors in Chip RAM, bus errors on a read and on a
-write, the RESET instruction (the model measures the pulse), a reset
-from outside while the bus is busy, and one with HALT as well.
+write, interrupts (each of the six levels through the model's
+registers, the mask, level 7, a vector number, the spurious interrupt,
+CIA timers on levels 2 and 6, a request taken away just before the mask
+is lowered), bus arbitration (a grant with eight cycles of the other
+master while a loop in Chip RAM waits, a withdrawn request, TAS and CAS
+under random requests), HALT alone, BERR with HALT, BERR in the second
+cycle of an access, the RESET instruction with writes still in the
+queue (the model measures the pulse), a reset from outside while the
+bus is busy, and one with HALT as well.
 
-## Not modelled, not tested (session A2)
+## Not modelled, not tested (after session A3)
 
 - Signal rise times: the open-drain lines change at once.
 - The switches' enable and disable times (2.6 to 10 ns, 1 to 6 ns).
 - A 7M that stops, and a grid slip after lock: the logic is there, no
   test drives it.
-- HALT pulled from outside without RESET; BERR together with HALT.
-- Interrupts, bus arbitration, CIA timers, the Chip RAM write queue,
-  SDRAM, caches, autoconfig: sessions A3 to A6.
+- The second master's own cycles pin by pin: the checker only sees that
+  the adapter drives nothing meanwhile.
+- The real delay from a write to `INTENA`/`INTREQ` or a CIA to the IPL
+  lines: the model's is a setting (100 ns, 280 ns in one run).
+- An interrupt acknowledge with writes still in the queue is not a test
+  of its own (it takes the same way as every other bus access).
+- A loop in fast RAM that goes on while the bus is granted (test ROM
+  item 8's other half): there is no fast RAM before session A4.
+- SDRAM, caches, autoconfig: sessions A4 to A6.

@@ -48,7 +48,7 @@ copy the skeleton's bugs.
 | Reset | `rtl/adapter/b64_reset.v` | Power-up hold, RESET and HALT in both directions, the RESET instruction's pulse | A2 |
 | Port logic | `rtl/adapter/b64_ports.v` | Takes the core's two ports' requests, sends them to the bus master (data first) or answers them; grows into the cache and SDRAM front end | A2, A4, A5 |
 | Amiga bus master | `rtl/adapter/b64_bus.v` | The 68000 cycle state machine with wait clocks, E-clock (VPA) cycles and BERR, the splitting of accesses; then interrupt acknowledge, arbitration, the IPL filter | A2, A3 |
-| Chip RAM queue | in `b64_bus.v` | 8 writes waiting for the bus | A3 |
+| Chip RAM queue | in `b64_ports.v` | 8 writes waiting for the bus (it sits where the order of accesses is decided: queue first, then the data port, then fetches) | A3 |
 | SDRAM controller | `rtl/adapter/b64_sdram.v` | Initialisation, open rows, burst reads, writes, refresh | A4 |
 | Write buffer | in `b64_sdram.v` | 8 long word writes waiting for the SDRAM | A4 |
 | Instruction cache | `rtl/adapter/b64_icache.v` | Section 5 | A5 |
@@ -567,13 +567,55 @@ controller (A4) should be built the same way.
 
 Placement constraints (option b of O-12) were not needed and not tried.
 
+### 9.5 Session A3: the bus master complete
+
+The bus master got the IPL filter, the interrupt acknowledge, settling,
+bus arbitration and HALT; the ports got the Chip RAM write queue. The
+full top level (`syn/adapter/run.sh`: the real grid, reset and bus
+master, the skeleton for SDRAM, caches and own boards; the skeleton's
+stand-ins for interrupts and arbitration are gone) and the real top
+level alone (`DESIGN=top`: `b64_top.v` with the core, no SDRAM yet):
+
+| | cells | flip-flops | block RAMs | DSPs | worst path per seed, ns | worst margin |
+|---|---|---|---|---|---|---|
+| Full top level, seeds 1 to 8 | 8,136 | 3,418 | 28 | 4 | 10.45 10.90 10.39 10.70 10.58 10.74 10.99 10.53 | 0.76 |
+| Full top level, seeds 9 to 16 | | | | | 10.77 10.63 11.20 10.42 10.74 10.77 10.36 10.89 | 0.55 |
+| `b64_top` alone, seeds 1 to 4 | 5,728 | 2,119 | 9 | 4 | 10.40 10.70 10.87 11.27 | 0.48 |
+
+- All 16 seeds meet 11.75 ns. The mean is 10.69 ns (A2b: 10.54), the
+  worst 11.20 (A2b: 10.89). The goal of about 0.8 ns of margin is held
+  on the first 8 seeds almost (0.76) and missed on one of the second 8
+  (0.55).
+- The worst paths are not in what A3 built: in 9 of 16 seeds it is
+  inside the core (most often the chain from the divider's and
+  multiplier's busy flags through the stall logic to the prefetch
+  queue's registers, 7 levels with long wires), in the others the
+  skeleton's data cache read. A3's logic shows as the worst path on no
+  seed of the last measurement.
+- Three things in the adapter were changed for timing, by structure:
+  the BG pin's flip-flop is a plain copy of the state machine's bit (the
+  packer could not put the state bit itself into the pin, and the build
+  failed); the switch enables come from a register (in `b64_top` as the skeleton
+  already had it); the core's `d_rmw`
+  goes through a register before it reaches the arbitration logic at the
+  pins (before that register: 10.94 11.01 10.56 10.89 10.89 11.32 10.88
+  10.42 on seeds 1 to 8, mean 10.86).
+- The skeleton's port logic has no Chip RAM queue (the real one is in
+  `b64_ports.v`, which the skeleton stands in for). In `b64_top` the
+  queue, arbitration, the filter and settling together cost 299 cells
+  (5,429 to 5,728). When A4 replaces the skeleton's port logic by the
+  real one, the full top level grows by about 200 cells.
+- `syn/adapter/run.sh` used to print the numbers of an older run when
+  place and route failed. It now removes the old reports first and says
+  "FAILED" with the tool's message.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM pin timing at 85.13 MHz is on the limit by the datasheet for rising-edge capture | Capture edge selectable; a memory test bitstream first; a PLL-shifted SDRAM clock as the fallback (specification 12.4) |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
@@ -581,3 +623,6 @@ Placement constraints (option b of O-12) were not needed and not tried.
 | R-8 | The always-on data cache has no equivalent on a 68020 | It is coherent by construction (specification 13.4); the strict mode bit does not touch it. If a problem appears, a second mode bit can switch it off |
 | R-9 | No real Kickstart in simulation unless the owner provides one | The test ROM covers the bus; the first bitstreams are small tests before a full boot |
 | R-10 | The skeleton is not the design: its numbers can move | In size there is room: about 9,900 cells are free below the 18,000 where routing gets hard. In timing there is 0.86 ns on the worst of 16 seeds (R-3), which the real caches and SDRAM controller must not use up |
+| R-11 | Interrupt settling (specification section 6, open point O-13): the 3 clocks of 7M are chosen from the model, not measured. Too short on the real machine, and a handler could be entered twice for one request; too long only costs time | `IPL_SETTLE` is a parameter (0 to 3); A7 measures the real delay from a write to INTREQ or a CIA to the IPL lines; the must-fail runs show the bench notices a missing wait |
+| R-12 | The core runs on while a write is pending, so the order "write to the hardware, then the next instruction" holds only where the adapter makes it hold (the level hidden during interrupt-register accesses; everything else waits for the queue). Another access with a side effect the next instruction depends on within a few clocks would not be covered | None is known in an A500. If one appears, its address range is added to the same rule in `b64_ports.v` |
+| R-13 | While HALT is low the adapter keeps driving the address and data lines (a 68000 lets them go). A device that halts the processor in order to drive the bus without BR/BG would collide | Nothing in an A500 or the documented expansion bus does this; such a device must use bus arbitration |
