@@ -46,6 +46,13 @@ module cr68020 (
     input  wire [2:0]  ipl,
     output reg         reset_out,
     output reg         halted,
+    // cache control for the adapter (docs/INTERFACE.md): CACR bits 0 and 1 as levels, one-clock
+    // pulses when MOVEC writes CACR with bit 3 (clear) or bit 2 (clear entry) set, and CAAR
+    output wire        cache_en,
+    output wire        cache_frz,
+    output reg         cache_clr,
+    output reg         cache_clre,
+    output reg  [31:0] cache_caar,
     // debug / test bench
     output reg         dbg_insn,   // one clock per instruction started
     output reg  [31:0] dbg_pc
@@ -162,6 +169,7 @@ module cr68020 (
     reg         df_p, df_w;   // a data access ended with a bus error (df_w: a write); the port stays closed
     reg         pbusy;        // the data port is busy or closed
     reg         fbad;         // the fetch of the next pair ended with a bus error: nothing more is fetched
+    reg         pdv;          // pd belongs to the word in IRD
     reg         istarve;      // at a boundary: the next opcode, or the extension word its dispatch needs, is in that pair
     reg         flt_r;        // the fault is taken in this clock
     reg         bfm;          // reset, bus fault processing or RTE of a bus fault frame: another fault halts
@@ -377,6 +385,8 @@ module cr68020 (
     wire        rox_x;        // X after a rotate through X
     reg  [2:0]  sfc, dfc;
     reg  [1:0]  cacr;
+    assign cache_en = cacr[0];
+    assign cache_frz = cacr[1];
     reg  [15:0] mm_mask;
     // special sources that are stable when a flow word is decoded
     function [31:0] xstat(input [3:0] src, input [5:0] kk);
@@ -479,8 +489,12 @@ module cr68020 (
     // (S-polish: the B operand is inverted, when the word asks for it, on its way into the operand
     // register, so that the adder starts at flip-flops; the Scc value only ever passes the logic unit)
     wire [31:0] opbx = opb;
-    wire        cin  = (u_cin == CIN_ZERO) ? 1'b0 : (u_cin == CIN_ONE) ? 1'b1
-                     : (u_cin == CIN_X) ? cc_x : ~cc_x;
+    // The carry in is chosen in the operand clock and registered with the operands: X cannot
+    // change between a word's operand clock and its ALU clock (only an ALU clock writes it, and
+    // the two clocks of different words never overlap), so the adder starts at flip-flops.
+    wire        cin_s = (u_cin == CIN_ZERO) ? 1'b0 : (u_cin == CIN_ONE) ? 1'b1
+                      : (u_cin == CIN_X) ? cc_x : ~cc_x;
+    reg         cin;
     wire [32:0] sum  = {1'b0, opa} + {1'b0, opbx} + {32'd0, cin};
     reg  [31:0] lg;
     always @* begin
@@ -597,7 +611,7 @@ module cr68020 (
     wire sgo  = opgo & ~kill;                // ... and the word is not dropped
     wire act  = av & (ex | idle);            // the ALU clock (it always completes)
     wire run  = act & ~kill;                 // and its actions take effect
-    always @(posedge clk) if (opgo) begin opa <= opa_s; opb <= opb_s ^ {32{u_binv}}; cc_q <= cc_true; end
+    always @(posedge clk) if (opgo) begin opa <= opa_s; opb <= opb_s ^ {32{u_binv}}; cc_q <= cc_true; cin <= cin_s; end
 
     // ------------------------------------------------------------------
     // stream consumption, redirect
@@ -1124,7 +1138,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (hrst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 52'd0; pc0 <= 1'b0;
+            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 52'd0; pc0 <= 1'b0; pdv <= 1'b0;
             dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; ipc0 <= 1'b0; evx <= 1'b0; aej <= 1'b0;
         end else if (redir) begin
             aej <= r0[0] & ~exf;
@@ -1146,9 +1160,10 @@ module cr68020 (
             rv <= (take == 2'd2) ? rv_t2 : (take == 2'd1) ? rv_t1 : rv_t0;
             if (ird_load) begin ird <= lw; ird_v <= lv; end
             // the early decode of the word in IRD is ready one clock after the word
-            pd <= pd_n; pvc <= pre_vclass(ird[15:6]);
+            pd <= pd_n; pvc <= pre_vclass(ird[15:6]); pdv <= ird_v & ~ird_load;
             dok <= ird_v & ~ird_load & ~(pd_n[12] & ~rv[1]) & ~df_p & ~(dacc & dfault);
-            istarve <= fbad & ((~ird_v & ~rv[0]) | (ird_v & ~ird_load & pd_n[12] & ~rv[1]));
+            // (only after a fetch fault, where a clock does not matter: from the registered decode)
+            istarve <= fbad & ((~ird_v & ~rv[0]) | (ird_v & ~ird_load & pdv & pd[12] & ~rv[1]));
             spc <= (take == 2'd2) ? spc_p2 : (take == 2'd1) ? spc_p1 : spc;
             // (an exception between instructions, and a fault at a boundary, belong to the next one;
             // a stopped processor stays with its STOP)
@@ -1198,7 +1213,9 @@ module cr68020 (
             cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
             zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_sz <= 2'd2;
             vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0; srsh_v <= 1'b0;
+            cache_clr <= 1'b0; cache_clre <= 1'b0;
         end else begin
+            cache_clr <= 1'b0; cache_clre <= 1'b0;
             // exception processing that is abandoned for a bus error leaves the SR as it found it
             if (ld_disp | flt_r) srsh_v <= 1'b0;
             else if (run & ((u_sp == SP_SETS) | (u_sp == SP_SETI)) & ~srsh_v) begin
@@ -1247,7 +1264,8 @@ module cr68020 (
                     SP_CTLW: begin
                         if (~ew[11] & (ew[1:0] == 2'd0)) sfc <= r0[2:0];
                         if (~ew[11] & (ew[1:0] == 2'd1)) dfc <= r0[2:0];
-                        if (~ew[11] & (ew[1:0] == 2'd2)) cacr <= r0[1:0];
+                        if (~ew[11] & (ew[1:0] == 2'd2)) begin cacr <= r0[1:0]; cache_clr <= r0[3]; cache_clre <= r0[2]; end
+                        if (ew[11] & (ew[1:0] == 2'd2)) cache_caar <= r0;
                     end
                     default: ;
                 endcase

@@ -12,6 +12,8 @@
 |   D  NOP is not traced in change-of-flow mode (T0); ORI to CCR is (WinUAE's
 |      cputest settled both; Musashi traces the NOP and not the ORI)
 |   E  STOP under T1 loads SR and takes the trace at once, without stopping
+|   G  the cache control port: CACR's enable and freeze levels, the clear and
+|      clear-entry pulses and CAAR, as the adapter sees them
 |   F  level 7 stays requested while its handler lowers the mask to 6: a
 |      second level 7 interrupt is taken, by level comparison (UM 6.1.9;
 |      Musashi takes none)
@@ -24,6 +26,7 @@
 
         .equ    IRQ,    0x08000300
         .equ    IMODE,  0x08000301
+        .equ    CPORT,  0x08000308
         .equ    LOGA,   0x08020000
 
         .macro  MARK n
@@ -123,6 +126,28 @@ te_n:   move.w  #0x2700,%sr
         nop
         nop
         MARK    12
+
+| ---- G: the cache control port (docs/INTERFACE.md).  The bench counts the clear and
+| clear-entry pulses and shows them, the two levels and CAAR at CPORT.
+        move.l  #0x12345678,%d0
+        movec   %d0,%caar
+        moveq   #0x0D,%d0               | clear, clear entry, enable
+        movec   %d0,%cacr
+        move.l  CPORT,(%a6)+            | 01 01 01 00: one of each, enabled
+        move.l  CPORT+4,(%a6)+          | CAAR
+        movec   %cacr,%d1
+        move.l  %d1,(%a6)+              | 1: the two request bits read as 0
+        moveq   #0x02,%d0               | freeze alone: no pulse
+        movec   %d0,%cacr
+        move.l  CPORT,(%a6)+            | 01 01 02 00
+        moveq   #0x04,%d0               | clear entry alone
+        movec   %d0,%cacr
+        move.l  CPORT,(%a6)+            | 01 02 00 00
+        move.l  %d0,%d1
+        movec   %d1,%caar               | CAAR alone: no pulse
+        move.l  CPORT,(%a6)+            | 01 02 00 00
+        move.l  CPORT+4,(%a6)+          | 4
+        MARK    13
 
 finish: move.w  #0x2700,%sr
         clr.b   IRQ

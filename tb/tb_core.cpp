@@ -133,6 +133,13 @@ int main(int argc, char **argv) {
             if (!mem[DEV + 3 - BASE]) { printf("FAIL: stopped and nothing will wake it\n"); return 1; }
             mem[DEV - BASE] = mem[DEV + 3 - BASE]; mem[DEV + 3 - BASE] = 0;
         }
+        // the cache control port, for the test program: pulse counts, levels, CAAR at DEV + 8
+        if (prog) {
+            if (top->cache_clr) mem[DEV + 8 - BASE]++;
+            if (top->cache_clre) mem[DEV + 9 - BASE]++;
+            mem[DEV + 10 - BASE] = (top->cache_frz << 1) | top->cache_en;
+            for (int i = 0; i < 4; i++) mem[DEV + 12 + i - BASE] = top->cache_caar >> (24 - 8 * i);
+        }
         if (top->reset_out && !reset_prev) resets++;
         if (top->reset_out) reset_len++;
         reset_prev = top->reset_out;

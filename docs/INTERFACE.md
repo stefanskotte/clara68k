@@ -1,6 +1,7 @@
 # cr68020 memory and system interface
 
-This is the interface of the finished core (session S-final). It was
+This is the interface of the finished core (session S-final, with the
+cache control port and the 68020's address error added in S-polish). It was
 first written in S3 together with the architecture (`docs/ARCH.md`) and
 extended in S4b (interrupts), S4c (address spaces of the memory indirect
 modes), S4d (three-byte accesses, `d_rmw` as a level) and S4e (bus
@@ -48,6 +49,10 @@ and the Amiga bus.
 | `ipl` | in | 3 | interrupt priority level requested, 0 = none, active high (the inverse of the chip's IPL pins) |
 | `reset_out` | out | 1 | high for 124 clocks when the RESET instruction runs; the instruction ends when it falls |
 | `halted` | out | 1 | the core has stopped after a double bus fault |
+| `cache_en`, `cache_frz` | out | 1, 1 | CACR bit 0 (enable) and bit 1 (freeze), as levels (since S-polish) |
+| `cache_clr` | out | 1 | high for one clock when MOVEC writes CACR with bit 3 set: clear the instruction cache |
+| `cache_clre` | out | 1 | high for one clock when MOVEC writes CACR with bit 2 set: clear the entry that `cache_caar` names |
+| `cache_caar` | out | 32 | CAAR as software last wrote it |
 | `dbg_insn`, `dbg_pc` | out | 1, 32 | test bench only: a pulse and the address for every instruction started |
 
 ## Who handles alignment: the adapter
@@ -207,12 +212,16 @@ handler need to know.
 - `i_berr` with `i_ack`: see the instruction port. The frame's special
   status word is `$B000`.
 - An odd instruction address makes no bus cycle. The address error
-  (vector 3, frame `$A`, the odd address as the PC, status word `$3000`)
-  is taken when the first instruction would be fetched from it; a trace
-  or interrupt due at that boundary comes first and stacks the odd
-  address.
+  (vector 3, frame `$B`, the odd address as the fault address, status
+  word `$3000`) is taken inside the instruction that transfers there,
+  as on the 68020 (since S-polish; SPEC D-28 lists the stacked PC of
+  each instruction). JSR and BSR have lowered A7 but written no return
+  address. No trace exception follows, and a pending interrupt is taken
+  after the address error's processing, not before it. The frame is not for returning: RTE
+  from it runs from the stacked PC, which is not always the start of an
+  instruction.
 - Frames: `$A` (32 bytes) at an instruction boundary, `$B` (92 bytes)
-  inside an instruction. Version number 1. Internal fields and the stage
+  inside an instruction and for every address error. Version number 1. Internal fields and the stage
   images are not written; RC and RB are always set.
 - `d_rmw` falls when a bus error is taken.
 - `halted` rises on a double bus fault (a bus or address error during
@@ -253,18 +262,55 @@ access.
   reach the motherboard while it is still in reset, the adapter delays
   them with wait states.
 
-## The cache control registers
+## The cache control registers and the cache control port
 
-MOVEC to and from CACR and CAAR works as on the 68020 without a cache:
-CACR keeps bits 0 (enable) and 1 (freeze) and reads the others as 0;
-CAAR is a 32-bit register. **The core has no cache of its own and puts
-neither register on a port.** Caches belong to the adapter. Software
-that clears the cache through CACR (bit 3, or bit 2 with CAAR) has no
-effect on the adapter's caches; an adapter whose instruction cache can
-hold stale code (self-modifying code, code loaded by the operating
-system) must keep itself consistent, for example by watching writes.
-This is a limit of the present interface; if the adapter wants the
-CACR write as a signal, a port has to be added.
+MOVEC to and from CACR and CAAR works as on the 68020: CACR keeps bits
+0 (enable) and 1 (freeze); bits 2 (clear entry) and 3 (clear) are
+requests and read as 0, like all the others. CAAR is a 32-bit register.
+The core has no cache of its own. Since S-polish it tells the adapter
+what software asked for, on five outputs that are all register outputs:
+
+| Output | Meaning |
+|---|---|
+| `cache_en` | CACR bit 0. 0 after `rst`. |
+| `cache_frz` | CACR bit 1. 0 after `rst`. |
+| `cache_clr` | one clock high for each MOVEC to CACR whose value has bit 3 set |
+| `cache_clre` | one clock high for each MOVEC to CACR whose value has bit 2 set |
+| `cache_caar` | the value of the last MOVEC to CAAR, all 32 bits; not changed by `rst` |
+
+- The pulses come in the clock after the MOVEC's last execution clock.
+  `cache_en` and `cache_frz` change at the same edge that starts the
+  pulse, so in the pulse's clock they already show the new value. A
+  write with both request bits gives both pulses in the same clock.
+- `cache_caar` is stable whenever `cache_clre` is high (the two come
+  from different MOVEC instructions). On the 68020 only bits 7-2 select
+  the entry; an adapter with a different cache uses the bits it needs,
+  or treats `cache_clre` like `cache_clr`.
+- Writing CAAR alone, or CACR with bits 2 and 3 clear, gives no pulse.
+  Nothing is signalled for a read.
+- `rst` gives no pulse. The 68020 clears its cache at reset, so the
+  adapter clears its own from `rst` (it has the signal). The RESET
+  instruction changes neither register and gives no pulse.
+- **What the adapter does with them is its choice.** The 68020's own
+  rules are: enable off means no hits and no fills, but entries stay
+  valid; freeze means hits but no fills; clear and clear entry work
+  whatever the other two bits say; data accesses are never cached. An
+  adapter that also has a data cache, or that must stay consistent by
+  itself, may ignore any of this. The outputs concern instruction
+  fetches only.
+- **Timing against the fetches.** The core fetches ahead: when the
+  pulse comes, words after the MOVEC have
+  been requested or are already in the core, as on the 68020, whose
+  pipeline holds words fetched before the write. Software that needs
+  the new setting for the very next instructions cannot rely on it on
+  either processor. The adapter must not hold back or repeat a fetch
+  that is in progress because of a pulse.
+- The core does not wait for the adapter: there is no acknowledge. An
+  adapter that needs several clocks to clear a cache answers fetches
+  with wait states (or as misses) until it is done.
+
+Tested by case G of `tests/directed/exc2.s` (the bench counts the pulses
+and shows the levels and `cache_caar` to the program).
 
 ## Settled, and left to the adapter
 
@@ -318,3 +364,6 @@ Left to the adapter, with what the core needs:
 7. Accept the two reset reads with `d_fc` = 5.
 8. Stretch `reset_out`.
 9. Drive `i_berr` and `d_berr` low when unused.
+10. Use `cache_en`, `cache_frz`, `cache_clr`, `cache_clre` and
+    `cache_caar` for the instruction cache, or leave them open; clear
+    the cache from `rst` as well.

@@ -216,6 +216,19 @@ t8:     trap    #0
         jsr     R-2
         move.l  %d0,(%a6)+
 
+| ---- 23 (S-polish): the opcode is there but the extension word that its indexed mode needs
+| for the dispatch is in the pair that faults: short frame at the boundary, PC = the opcode
+        MARK    23
+        move.w  #0x3230,R-2                     | move.w (0,a0,d0.w),d1 ; rts
+        move.l  #0x00004E75,R
+        lea     t23d,%a0
+        moveq   #0,%d0
+        moveq   #0,%d1
+        move.l  #R-2,hbase
+        move.b  #1,FAULTI
+        jsr     R-2
+        move.l  %d1,(%a6)+
+
 | ---- 11: a prefetch that faults but is never used: no exception
         MARK    11
         move.l  #0x4E714E75,R-4                 | nop ; rts
@@ -480,6 +493,7 @@ unexp:  move.l  #0xEEEEEEEE,(%a6)+
 savesp: .long   0
 vbr0:   .long   0
 savesp2: .long  0
+t23d:   .word   0x2323, 0
 hbase:  .long   0
 hcont:  .long   0
 hmode:  .word   0
