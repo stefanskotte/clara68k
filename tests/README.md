@@ -89,8 +89,11 @@ interrupts), `s4c` (the same instructions with every addressing mode),
 `s4d` (every instruction; the default since S4d). `s4d` is the whole
 reference apart from 63 records that need the address error of S4e: a
 traced JMP or JSR whose indexed or indirect target is odd (33 JMP, 30
-JSR; 23 in `random-1`, 40 in `random-2`). `SCOPE=all` runs those too,
-and they are the only ones that differ.
+JSR; 23 in `random-1`, 40 in `random-2`). Since S-polish `SCOPE=all`
+leaves them out as well (33,936 records run): the reference has the
+trace exception with the odd address in its frame, and the core now
+takes the 68020's address error inside the JMP or JSR, with no trace
+exception (see below).
 
 ## The S4d instructions and `random-3`
 
@@ -182,6 +185,12 @@ address error comes after the trace exception, when an instruction would
 be fetched from the odd address), the 63 records pass, and the default
 scope of `make -C tb ref` is `all`: 33,800 records.
 
+**S-polish:** the core takes the address error as the 68020 does, inside
+the transferring instruction and without a trace exception (SPEC D-28).
+The 63 records describe the earlier behaviour (Musashi has no address
+error at all), so every scope leaves them out; WinUAE's sets AE, ODDSTK,
+ODDEXC and ODDIRQ are the check of the new behaviour.
+
 ### Bus error and address error (S4e)
 
 `make -C tb directed` also runs `tests/directed/berr.s` on the core, with
@@ -199,12 +208,13 @@ output. The program's header describes the handler's log record.
 | 6, 7 | MOVEM: from memory faulting on the second long word, to memory with -(An) on the first |
 | 8, 18 | Exception-frame writes: a TRAP in user state and an interrupt, each faulting on the first write of its frame (the SR in the bus fault frame is the one before the exception) |
 | 9, 10, 11 | Instruction fetch: the opcode (short frame), an extension word (long frame), and a faulting prefetch that is never used (no exception) |
-| 12 | Address error: JMP and RTS to an odd address; a branch to an odd address that is not taken (nothing) |
+| 12 | Address error: JMP and RTS to an odd address (long frame inside the instruction; stacked PC = the JMP's address + 2, the RTS's own address); a branch to an odd address that is not taken (nothing) |
+| 23 | Instruction fetch: the opcode is there, the extension word its indexed mode needs is in the pair that faults (short frame, PC = the opcode; S-polish) |
 | 13 | RTE with a wrong version number: format error, frame intact, then repaired and returned through |
 | 14, 17 | A region that always faults: the handler gives the access up; the handler supplies the data input buffer and the instruction completes without a read |
 | 19 | A traced instruction with a read fault: bus error first, trace after the rerun |
 | 20 | A write fault with only register instructions behind it: the frame and PC depend on timing, the result must not |
-| 15, 16, 22 | Halted: the supervisor stack always faults; the bus error vector is odd; a bus error while RTE loads a bus fault frame |
+| 15, 16, 22 | Halted: the supervisor stack always faults; the bus error vector is odd; a bus error while RTE loads a bus fault frame (22 makes its short frame with a late write fault since S-polish) |
 
 The bench's devices (`tb/tb_core.cpp`): accesses to `$08038000`-`$0803FFFF`
 end with a bus error while `$08000304` (data) or `$08000305` (fetches)
@@ -307,8 +317,8 @@ and the data was judged against the manual and `docs/SPEC.md`:
 | MULU.L, MULS.L 64-bit with Dh = Dl | undefined in the manual | core and model: the high half stays |
 | PACK, UNPK with -(A7) on the unpacked side | not in the manual | core and model: 1 per byte |
 | BFFFO, data register, offset in a register above 31 | not in the manual | core and model add the whole offset |
-| address error: frame, stacked PC, side effects | the manual allows the core's choice; the data is the 68020 | not changed (SPEC D-28), apart from the SR of an odd-vector address error. Counted as "address-error-model" by the bench. |
-| DBcc to an odd address that falls through because the counter expired | the data has an address error, the manual only for an attempted prefetch | not changed: the core takes none (32,000 rounds of set AE fail for this) |
+| address error: frame, stacked PC, side effects | the manual allows the core's choice; the data is the 68020 | S-final: not changed, apart from the SR of an odd-vector address error. **S-polish: the core does what the data shows** (SPEC D-28); the bench's "address-error-model" class is gone. |
+| DBcc to an odd address that falls through because the counter expired | the data has an address error, the manual only for an attempted prefetch | S-final: not changed (32,000 failing rounds). **S-polish: the core takes the address error** (Dn = `$FFFF`, stacked PC = the odd target); set AE has no failure. |
 
 DIV, CHK and CHK2 leave flags undefined (table below). The data holds
 the 68020's values for them with a mask; the bench counts rounds that

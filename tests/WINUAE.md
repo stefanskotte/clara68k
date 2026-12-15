@@ -234,54 +234,62 @@ after the format word, function codes, the order of bus cycles, timing.
 The data has the 68020's address error for a transfer to an odd address
 inside the transferring instruction: frame `$B`, a stacked PC that
 depends on the instruction, no return address written by JSR and BSR,
-no trace exception. The core takes it at the next instruction boundary
-(`docs/SPEC.md` D-28): frame `$A`, the odd address as the stacked PC,
-the instruction complete, and a trace exception first when one is due.
-The manual allows either frame and defines none of the rest.
+no trace exception. Since S-polish the core does the same
+(`docs/SPEC.md` D-28) and these rounds are compared like all others:
+the exception number, the frame's SR, PC and format word, the
+registers and the memory. The "address-error-model" class that S-final
+needed (the core then took the address error at the next boundary with
+frame `$A`), its column and the `-a` option are gone.
 
-So that these rounds still check something, the bench recognises that
-one difference and counts the round as **"address-error-model"** when
-nothing else differs: the registers, the SR in the frame (for a traced
-round the trace frame's SR), the memory apart from the four bytes of
-the return address, and vector 3 itself are compared as always. Such a
-round counts as passed in the totals, and the class has its own column.
-With `-a` the bench compares these rounds strictly and they all fail.
+One rule remains, for **odd vectors with trace** (sets ODDEXC and
+ODDIRQ; 37,092 and 64 rounds). There the data's generator records the
+trace exception and then goes on to the ILLEGAL that ends every round,
+whose odd vector gives the address error: the data's frame has PC `$10`
+(4 x vector 4). No processor can do that, because the trace exception's
+own vector is odd as well: its processing ends in the address error
+(PC `$24`, 4 x vector 9), and the trace handler, which the generator
+assumes, never runs. The bench therefore accepts, in a round whose data
+has a trace exception and the address error with PC `$10`, an address
+error frame with PC `$24` that has the trace frame (format `$2`, vector
+offset `$024`) directly under its 92 bytes, and compares that trace
+frame's SR and PC with the data's. Everything else is compared as
+always. What the 68020 itself stacks as the PC there is not in the data
+(it is the same rule as for every other odd vector).
 
-With odd vectors the trace handler cannot run; the bench then finds a
-trace frame on the stack above the address error's frame.
+## Results (S-polish, 15 December 2026)
 
-## Results (S-final, 15 December 2026)
-
-`pass` is the number of rounds without a failure. Two classes inside it
-are counted separately and explained above: "undefined-ccr" (DIV, CHK
+`pass` is the number of rounds without a failure. One class inside it
+is counted separately and explained above: "undefined-ccr" (DIV, CHK
 and CHK2 flags the manual leaves undefined, where the core's value is
-not the 68020's) and "address-error-model".
+not the 68020's). The last column counts the traced rounds, which in
+ODDEXC and ODDIRQ are the ones that pass by the rule for odd vectors
+with trace.
 
-| Set | Instruction directories | Rounds | Pass | Fail | of the passes: undefined flags | of the passes: address error model |
+| Set | Instruction directories | Rounds | Pass | Fail | of the passes: undefined flags | traced rounds |
 |---|---|---|---|---|---|---|
 | BASIC | 179 | 20,643,656 | 20,643,656 | 0 | 315,800 | 0 |
 | EXTSRC | 6 | 17,722 | 17,722 | 0 | 0 | 0 |
 | EXTDST | 6 | 30,136 | 30,136 | 0 | 0 | 0 |
 | IRQ | 29 | 293,711 | 293,711 | 0 | 0 | 0 |
-| AE | 12 | 759,920 | 727,920 | 32,000 | 0 | 727,920 |
-| ODDSTK | 4 | 14,560 | 14,560 | 0 | 0 | 14,560 |
-| ODDEXC | 16 | 643,712 | 643,712 | 0 | 140,208 | 643,712 |
-| ODDIRQ | 4 | 1,024 | 1,024 | 0 | 0 | 1,024 |
-| **all** | | **22,404,441** | **22,372,441** | **32,000** | **456,008** | **1,387,216** |
+| AE | 12 | 759,920 | 759,920 | 0 | 0 | 0 |
+| ODDSTK | 4 | 14,560 | 14,560 | 0 | 0 | 0 |
+| ODDEXC | 16 | 643,712 | 643,712 | 0 | 140,208 | 37,092 |
+| ODDIRQ | 4 | 1,024 | 1,024 | 0 | 0 | 64 |
+| **all** | | **22,404,441** | **22,404,441** | **0** | **456,008** | **37,156** |
 
-The sixteen runs (eight sets, with 0 waits and with 0 to 3 random waits) were made on one build of the final core. The figures with wait states are the same as without in every column, so the table is given once.
+The sixteen runs (eight sets, with 0 waits and with 0 to 3 random waits)
+were made on one build of the final core. The figures with wait states
+are the same as without in every column, so the table is given once.
 
-The rounds that fail, and why they were left:
+No round fails. At the end of S-final 32,000 rounds failed (AE, DBcc.W:
+a DBcc whose counter expires, with an odd branch target, where the data
+has an address error) and 1,387,216 rounds of AE, ODDSTK, ODDEXC and
+ODDIRQ passed only as "address-error-model". S-polish changed the core
+in both points.
 
-- AE, DBcc.W, 32,000 rounds: a DBcc whose counter expires, so that it
-  falls through, with an odd branch target. The data has an address
-  error; the core takes none, because nothing is fetched from the odd
-  address (the manual: an address error occurs when the processor
-  attempts to prefetch from an odd address).
-
-Before the core was changed, the first BASIC run had 65,296 failing
-rounds in 15 instruction directories. `tests/README.md` ("What WinUAE's
-cputest settled") lists each one with its judgement.
+Before the core was changed in S-final, the first BASIC run had 65,296
+failing rounds in 15 instruction directories. `tests/README.md` ("What
+WinUAE's cputest settled") lists each one with its judgement.
 
 ## Checking the reader by hand
 

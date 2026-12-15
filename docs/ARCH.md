@@ -11,6 +11,15 @@ under `rtl/gen/`.
 
 ## 1. Result in short
 
+**After S-polish** (timing by structure, the 68020's address error, the
+cache control port; details in section 17): 5,185 LUT4 (4,111 LUT4 cells
+when synthesized without wide LUTs), 1,826 flip-flops, 8 block RAMs, 4
+DSPs; worst path 10.93 ns on the worst of 4 seeds (the others
+10.65, 10.69, 10.87 ns), a margin of 0.82 ns. Bench c: 4.058 clocks per
+instruction, unchanged. The reference passes (33,936 records; the 63
+traced jumps to odd targets are left out, see section 17). The flow ROM
+holds 967 of its 1,024 words.
+
 **After S-final** (WinUAE's cputest as the independent check; details in
 section 16): 4,943 LUT4 (3,861 LUT4 cells when synthesized without wide
 LUTs), 1,716 flip-flops, 8 block RAMs, 4 DSPs; worst path 11.47 ns on
@@ -1118,6 +1127,8 @@ Three kinds, each kept in a flip-flop until the fault is taken:
   `{spc, pc0}`, so a trace or interrupt due at that boundary stacks the
   odd address (this is what the 63 reference records wanted) and the
   address error follows only if an instruction would be fetched there.
+  **Changed in S-polish** (section 17): the address error is taken
+  inside the redirecting word, and no trace or interrupt comes first.
 
 A fault is taken where nothing else can happen, so that no micro-word is
 cut off half way:
@@ -1310,6 +1321,7 @@ What was **not** changed is the address error model of section 15 and
 SPEC D-28 (frame `$A` at the instruction boundary). WinUAE's data shows
 the 68020 taking it inside the transferring instruction with frame
 `$B`; the manual allows both. `docs/REPORT.md` lists the differences.
+(S-polish changed it: section 17.)
 
 Size and timing (`syn/run.sh`, seeds 1 to 4, LFE5U-25F-6, 85.13 MHz):
 
@@ -1327,3 +1339,107 @@ data port's request logic to the "data valid" flip-flop: 8 LUT levels,
 placement effect on logic that S4e built, not logic this session added;
 nothing was restructured. The margin is 0.28 ns where S4e had 0.91 ns,
 so the next change to the core should look at that path first.
+
+## 17. State after S-polish
+
+A hardening session: no new instruction, three changes of behaviour and
+a set of timing changes. Everything below is in `rtl/cr68020.v` unless
+it says otherwise.
+
+### Timing, by structure
+
+S-final ended with a worst path of 11.47 ns. Five paths were within
+about 0.5 ns of each other; each was cut by moving work to a clock where
+it has room, not by trying seeds.
+
+| Path (from, through, to) | What was done |
+|---|---|
+| address register, compare with the faulted address, "data valid" (`sub_hit`) | The read substitution after a bus fault (section 15) compares MAR with the frame's fault address in a clock of its own: `d_hold` takes two clocks, the compare result `sub_eq` is a flip-flop. Only an instruction run again by RTE from a long frame pays the clock. |
+| data output or ALU result, zero detect, condition, redirect | Z no longer comes from the registered result. Three "byte is zero" flags (`zb`) are worked out beside the adder, without its carry chain: a sum is zero up to bit n exactly when every bit's `a ^ b` equals the carry a zero sum below would give (the carry in for bit 0, `a | b` of the bit below otherwise). They are registered with the result, and Z at the operand size is two gates from them. N is still bit 7, 15 or 31 of the result. |
+| B operand register, inversion, adder | The inversion of the B operand (subtract, compare, NOT, bit clear) is done before the operand register, in the operand clock. The logic unit that needs the operand as it was (bit test, Scc) inverts it back; the shifter, multiplier and divider never see an inverted word (the generator asserts it). |
+| X flag, carry in, adder, V flag | The carry in is chosen in the operand clock and registered with the operands (`cin`). This is safe because X is written only in an ALU clock, and the operand clock and the ALU clock of different words never overlap. |
+| IRD, early decode, "dispatch needs an extension word", `istarve` | `istarve` (a fetch fault at a boundary, section 15) is taken from the registered early decode one clock later (`pdv` says that `pd` belongs to the word in IRD). The path from the decode to `dok` remains; it is the decode's own clock. |
+
+Tried and taken out again: a second copy of IRD for the early decode
+alone. Synthesis merged it at first; when it was made to survive it cost
+18 LUT4 and the worst seed stayed where it was (10.87 against 10.86 ns).
+
+| state | LUT4 | without wide LUTs | flip-flops | seeds 1 to 4 (ns) |
+|---|---|---|---|---|
+| S-final | 4,943 | 3,861 | 1,716 | 10.98, 10.79, 11.47, 11.21 |
+| `sub_hit` and the zero flags | 4,928 | 3,976 | | 10.93, 10.89, 10.45, 10.75 |
+| B inversion before the register | 5,047 | 3,992 | 1,721 | 10.54, 10.49, 9.99, 10.19 |
+| the 68020's address error, DBcc | 5,036 | 4,091 | 1,754 | 10.79, 11.04, 10.70, 10.68 |
+| carry in registered, cache control port | 5,134 | 4,143 | 1,825 | 10.53, 10.43, 10.33, 11.37 |
+| `istarve` from the registered decode (IRD copy merged away) | 5,109 | 4,108 | 1,826 | 10.75, 10.35, 10.49, 10.86 |
+| the same with a real IRD copy (not kept) | 5,127 | 4,098 | 1,842 | 10.25, 10.36, 10.87, 10.82 |
+| **final** (the logic of the row above the last, the copy taken out) | **5,185** | **4,111** | **1,826** | **10.65, 10.93, 10.69, 10.87** |
+
+From the cache-port row on, the place-and-route wrapper (`syn/pnr_top.v`)
+folds 36 more outputs into its pin, which is about 12 LUT4 and 36
+flip-flops of the figures and not the core's.
+
+The final margin is 0.82 ns on the slowest seed (S-final: 0.28 ns).
+
+The table also shows what the figures are worth: the last three rows
+are the same logic twice and once with 16 more flip-flops, and the LUT4
+count moves by 76 between the two that are equal (the count without wide
+LUTs by 3). Likewise the same logic moves by
+0.3 to 0.5 ns between seeds and between builds (the address error row
+changed nothing on the paths that then came out worst). The paths that
+are left on top are the early decode (IRD through the pre-decode to
+`dok`, 8 LUT levels) and the next flow word's selection (`xq`); both are
+one full clock of logic by design, and shortening them means another
+pipeline register and a clock per instruction.
+
+### The address error as the 68020 takes it
+
+Until S-final a redirect to an odd address only set `pc0`, and the
+address error came when the next instruction would have been fetched
+(frame `$A`, after a trace or interrupt). WinUAE's data shows the 68020
+doing it inside the transferring instruction; SPEC D-28 has the rules.
+The core now does the same:
+
+- `redir & r0[0]` is the event. In the clock of the redirect the trace
+  bit is dropped (`tp`), a pending interrupt is held back (`irq_p`), and
+  `aej` is set: it stops the bus cycle of the word that follows (the
+  write of the return address by JSR and BSR, whose stack pointer has
+  already been lowered). The fault flow then starts as for a fetch fault
+  at `pc0`, with the long frame: `f_ae` selects format `$B`.
+- The stacked PC is chosen when the fault is taken (`ipc`): the
+  instruction's address as it stands for Bcc, BRA, BSR, RTS, RTE and
+  RTD; `ipn`, registered one clock after the dispatch, for JMP (the
+  address + 2, or + 6 with an indexed mode: the 68020 has fetched ahead
+  by then) and RTR (+ 2); the odd target for JSR and DBcc; and 4 x the
+  vector number while `exf` says that an exception is being processed
+  (TRAP sets `exf` now, like the others).
+- DBcc: the word that ends a DBcc whose counter has expired (`db_x`,
+  which takes the skip word's place in that pair; the flow ROM still
+  holds 967 words) is a conditional redirect to the branch target
+  that is taken only when the target is odd, so the fall-through path
+  costs nothing when it is even.
+- The 63 reference records of a traced JMP or JSR to an odd target
+  describe the earlier behaviour (Musashi has no address error); they
+  are left out of every scope now (`tb/select.py`).
+
+Not known from any oracle, and chosen by analogy: RTD (like RTS), JMP
+with a full-format indexed mode (like the brief format), and the stacked
+PC when the trace exception's own vector is odd (4 x 9, like every
+other vector; the generator of the data cannot produce that case,
+`tests/WINUAE.md`).
+
+### The cache control port
+
+`cache_en` and `cache_frz` are CACR's two stored bits; `cache_clr` and
+`cache_clre` are flip-flops set for one clock by the MOVEC word that
+writes CACR with bit 3 or bit 2 set; `cache_caar` is a 32-bit copy of
+CAAR, written by the same word when the register is CAAR (the register
+file keeps its own copy for reading back). `docs/INTERFACE.md` has the
+contract. Cost: 34 flip-flops and their enables.
+
+### Tests added
+
+`berr.s` case 22 (the halt while RTE loads a frame) builds its short
+frame from a late write fault now, and case 23 is new (the fetch fault
+that `istarve` reports); `exc2.s` case G drives the cache control port.
+The bench of WinUAE's data lost its address-error-model allowance.

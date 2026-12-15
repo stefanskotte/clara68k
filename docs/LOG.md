@@ -1,5 +1,62 @@
 # Log (newest first)
 
+## 15 December 2026: S-polish, timing margin, the 68020's address error, cache control port
+
+**Goal:** a hardening session after S-final, four goals in the owner's order: (1) restructure the worst timing paths so that the worst of 4 seeds has a margin of at least about 0.8 ns (S-final: 0.28 ns), without hurting bench c; (2) DBcc with an expired counter and an odd branch target takes the address error, as the 68020 does; (3) the address error as the 68020 takes it (frame `$B` inside the transferring instruction), if it fits, and the bench's address-error-model allowance removed; (4) a way for the adapter to learn of CACR and CAAR writes. Every change keeps the regressions passing; size and timing re-measured on 4 seeds; documents, plan row, this entry.
+
+**What was read**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, `docs/LOG.md` (the S-final entry, the start of S4e), `docs/REPORT.md`, `docs/ARCH.md` sections 15 and 16, `docs/INTERFACE.md`, `tests/WINUAE.md`, `tests/README.md` (parts), `docs/SPEC.md` (D-28 and its neighbours), `rtl/cr68020.v` (all), `tools/ucode/ucode.py` (most), `tb/Makefile`, `tb/tb_wuae.cpp`, `tb/tb_core.cpp`, `tb/select.py`, `tools/wuae/wuae_run.py`, `syn/*`, the directed tests.
+- **WinUAE, only the two files the owner named, as documentation of what the data means.** In `~/Devel/m68k-ref/WinUAE-full/`: `cputest.cpp` lines 1208 to 1425 and 1655 to 1725 (how the generator builds the frame of an exception whose vector is odd, and of the address errors: this is where "stacked PC = 4 x the vector number" was confirmed), lines 1300 to 1345 again and 6250 to 6275 (what the generator does with a round under odd vectors); `cputest/main.c` lines 498 to 530 (which vectors the runner makes odd: 4 and up, so the trace vector too); `grep` for "vbr", "exception_vectors" and "trace" over the two files (line numbers only). Nothing else of WinUAE was opened. No WinUAE text or code was copied; the bench's rules are in this project's words.
+- **The data** (`~/Devel/m68k-ref/cputest-data/68020/`, outside the repository), through `tb_wuae`: the failing rounds of AE, ODDSTK, ODDEXC and ODDIRQ were printed and read to learn the stacked PC of each instruction class.
+- **The manual** (`~/Devel/m68k-docs/MC68020UM.pdf`): pages 4-2 to 4-4 (cache organisation, cache reset, CACR and CAAR: PDF pages 45 to 47) for the cache control port, and page 6-6 (address error: PDF page 131). `pdftotext` was used to find the pages; its output went to the terminal only. Nothing was copied. The manual says nothing about DBcc with an expired counter or about the stacked PC of an address error; the data decided those.
+- **Musashi: as a black box only**, through `make -C tb ref`, `directed`, `smoke` and bench c. No Musashi source was opened.
+- No web search. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project appeared in the session apart from the rule in `CLAUDE.md` and the comparison figures already in `docs/REPORT.md`. No other 68k HDL was looked at.
+
+**What was produced** (commits `904638a`, `59b19ef`, `2ab8d67` and the closing one)
+
+1. **Timing by structure** (`docs/ARCH.md` section 17 has the table of every step):
+   - the read substitution after a bus fault compares MAR with the fault address in a clock of its own (`sub_eq`, `d_hold2`);
+   - Z comes from three byte-zero flags worked out beside the adder without its carry chain and registered with the result;
+   - the B operand is inverted before its register (the generator asserts that no such word feeds the shifter, multiplier or divider);
+   - the adder's carry in is chosen in the operand clock and registered;
+   - `istarve` comes from the registered early decode, one clock later.
+   A sixth idea, a private copy of IRD for the early decode, was measured (synthesis merged it; made to survive it cost 18 LUT4 and changed nothing) and taken out.
+2. **The 68020's address error** (SPEC D-28, ARCH section 17): taken inside the redirecting word, frame `$B`, the stacked PC by instruction class, JSR and BSR write no return address, no trace exception, a pending interrupt waits; an odd exception vector stacks 4 x the vector number (TRAP too: it did not mark exception processing before). DBcc with an expired counter redirects when its target is odd.
+3. **The bench** (`tb/tb_wuae.cpp`, `tools/wuae/wuae_run.py`): the address-error-model allowance, its column and the `-a` option are gone. One rule was added and is documented in `tests/WINUAE.md`: under odd vectors with trace the data's generator records a trace exception and then lets the round's closing ILLEGAL give the address error (PC `$10`), which no processor can do because the trace vector is odd as well; the bench accepts the address error of the trace vector (PC `$24`) with the trace frame under it, and compares that frame.
+4. **The cache control port**: `cache_en`, `cache_frz` (levels), `cache_clr`, `cache_clre` (one-clock pulses), `cache_caar` (32 bits). `docs/INTERFACE.md` has the contract; `exc2.s` case G and `tb/tb_core.cpp` test it; `syn/pnr_top.v` carries the new outputs.
+5. Tests: `berr.s` case 12 expects the long frame and the 68020's stacked PCs, case 22 makes its short frame from a late write fault (it had used an address error's short frame), case 23 is new (a fetch fault on the extension word that the dispatch of an indexed mode needs: the `istarve` path, which no test had reached); `exc2.s` case G; `tb/select.py` leaves the 63 traced jumps to an odd target out of every scope (they describe the earlier behaviour; the reference is 33,936 records now).
+6. Documents: `docs/ARCH.md` (section 17, result in short, a note in section 15), `docs/INTERFACE.md`, `docs/SPEC.md` D-28, `docs/REPORT.md`, `tests/WINUAE.md`, `tests/README.md`, `docs/PLAN.md` (the S-polish row), this entry.
+
+**Results** (final source, commit `2ab8d67` plus documents)
+
+| Check | Result |
+|---|---|
+| `make -C tb ref` | 33,936 of 33,936 (1,425 `K` records), waits 0; the same with 0 to 3 waits |
+| `make -C tb opmap` | 131,072 operation words, 0 differences |
+| `make -C tb directed` | `exc.s` 292 lines equal to Musashi; `exc2.s` 58 and `berr.s` 173 lines equal to the hand-written logs; with and without wait states |
+| smoke, bench c | D0 = `$AEE0267A`, 4.264; D0 = `$61FEF797`, **4.058 clocks per instruction** (29,958 clocks, 7,383 instructions): unchanged |
+| WinUAE cputest, 0 waits | BASIC 20,643,656 of 20,643,656; EXTSRC 17,722; EXTDST 30,136; IRQ 293,711; **AE 759,920 of 759,920**; ODDSTK 14,560; ODDEXC 643,712; ODDIRQ 1,024: **0 failures** in 22,404,441 rounds (undefined flags only: 456,008; traced rounds under odd vectors, passing by the bench rule: 37,156) |
+| WinUAE cputest, 0 to 3 waits | the same in every column, 0 failures |
+| WinUAE cputest on the timing-only build (`904638a`), both wait settings | as S-final: 32,000 failures (AE, DBcc), nothing else |
+| size (`syn/run.sh`) | **5,185 LUT4**, 4,111 LUT4 cells without wide LUTs, 1,826 flip-flops, 8 DP16KD, 4 MULT18X18D (limits 5,700 LUT4, about 10 block RAMs, 10 DSPs) |
+| timing, seeds 1 to 4 | 10.65, **10.93**, 10.69, 10.87 ns: all meet 11.75 ns; **margin 0.82 ns** |
+
+Size and timing after each step (LUT4 / without wide LUTs / seeds 1 to 4): S-final 4,943 / 3,861 / 10.98, 10.79, 11.47, 11.21; after the first two timing changes 4,928 / 3,976 / 10.93, 10.89, 10.45, 10.75; after the B inversion 5,047 / 3,992 / 10.54, 10.49, 9.99, 10.19; after the address error 5,036 / 4,091 / 10.79, 11.04, 10.70, 10.68; after the carry in and the cache port 5,134 / 4,143 / 10.53, 10.43, 10.33, 11.37; after `istarve` 5,109 / 4,108 / 10.75, 10.35, 10.49, 10.86; final (the same logic) 5,185 / 4,111 / 10.65, 10.93, 10.69, 10.87. About 12 LUT4 and 36 flip-flops of the last three belong to the measurement wrapper, which folds the 36 new outputs into its pin.
+
+**Honest notes**
+
+- **The margin is 0.82 ns, which is "about 0.8" and no more.** The same logic synthesized twice gave 10.86 and 10.93 ns on its slowest seed and 5,109 and 5,185 LUT4; after the address error change the slowest seed was 11.04 ns on paths that change had not touched. So the figure carries 0.3 to 0.5 ns of noise from placement. What the restructuring bought is that five formerly long paths are gone from the top; what remains there (the early decode into `dok`, the selection of the next flow word, the adder into V) is a full clock of logic each, and the next gain needs a pipeline register that costs a clock per instruction. No seed was chosen: seeds 1 to 4 as always.
+- **LUT4 rose by 242** against S-final (5,185 against 4,943; 250 in the steadier count without wide LUTs). In the steadier count, step by step: about 95 for the timing changes (the zero flags beside the adder are most of it), about 100 for the address error (the choice of the stacked PC, `ipn`), about 50 for the cache port, the registered carry in and the wrapper's 12. 515 LUT4 are left under the limit.
+- **Three address error cases are by analogy, not from data:** RTD (as RTS), JMP with a full-format indexed mode (as the brief format, address + 6), and the stacked PC when the trace exception's own vector is odd. The last one is also where the bench has a rule of its own (item 3 above): it is my reading that the data's expectation there is an artefact of its generator, and the owner should know that 37,156 rounds per run pass under that rule and not by plain comparison.
+- **The 63 reference records left out** were the reason S4e built the boundary model; they are Musashi's behaviour (which has no address error), not the 68020's. Leaving them out is a consequence of goal 3, not a failure hidden.
+- **A stale figure in the S-final report:** it gave 54.1 clocks per reference record; the S-final commit measures 57.1, and so does the final core. Nothing got slower; the report now says 57.1.
+- **The cache control port is tested only for what the core does** (pulses, levels, CAAR). What an adapter makes of it is not built.
+- Slips of mine, all caught: I ran a synthesis while a regression was regenerating `rtl/gen` (the run failed and was repeated; after that they ran one after the other, and the WinUAE runs from a snapshot); a patch script stopped half way on a comment that did not match, so one strict AE run was made on the old build and had to be repeated; the first version of `berr.s` case 22 depended on an address error making a short frame and hung when that changed; the flow ROM count is still 967 words although I expected 968 (the new DBcc word takes the place of the skip word in its pair).
+- The core has been simulated only. It has not run in an FPGA.
+
+**For the next person:** the adapter, as before. New for it: the cache control port (`docs/INTERFACE.md`, "The cache control registers and the cache control port", and checklist item 10). If more clock margin is wanted, start at the early decode (`pdec` into `dok`): the generator could emit the "has an indexed built-in step" bit of each row directly.
+
 ## 15 December 2026: S-final, WinUAE cputest, the interface document, the report
 
 **Goal:** the last row of the plan. Read WinUAE's cputest data for the 68020 with a reader written from scratch, run all eight sets against the core with and without wait states, judge every difference against the manual and `docs/SPEC.md`, fix what is the core's fault, settle the open points of `tests/README.md`; finish the interface document for the adapter; re-measure size and timing on 4 seeds and bench c; write `docs/REPORT.md`.

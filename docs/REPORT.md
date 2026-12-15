@@ -1,6 +1,9 @@
 # cr68020: final report
 
-Session S-final, 15 December 2026. This report says what the core is,
+Session S-final, 15 December 2026, brought up to date by the hardening
+session S-polish of the same day (timing margin, the 68020's address
+error, the cache control port: sections 2, 4, 6.1 and 7 changed, 5a is
+new). This report says what the core is,
 how it stands against the stop point, what was tested and by which
 oracle, what is known not to match a real 68020, and the numbers. The
 history is in `docs/LOG.md`; the design in `docs/ARCH.md`; the interface
@@ -14,7 +17,7 @@ core: its sources are the two Motorola manuals, and two software
 emulators used as black-box test oracles (Musashi, and the test data of
 WinUAE's cputest). `docs/LOG.md` records what every session read.
 
-- One Verilog 2005 file of about 1,400 lines, plus three generated
+- One Verilog 2005 file of about 1,600 lines, plus three generated
   files (`rtl/gen/`: two ROM images and a decode table) that
   `tools/ucode/ucode.py` writes from a microcode description.
 - Microcoded: a 1,024-word flow ROM (967 words used) and a 1,024-row
@@ -32,8 +35,9 @@ WinUAE's cputest). `docs/LOG.md` records what every session read.
   and stack frames (formats `$0`, `$1`, `$2`, `$A`, `$B`), trace in
   both modes, interrupts with autovector, device vector and spurious
   interrupt, the master and interrupt stacks, bus error and address
-  error with RTE from their frames, the halted state, and the RESET
-  output.
+  error with RTE from their frames, the halted state, the RESET
+  output, and a cache control port that shows CACR and CAAR writes to
+  the adapter.
 - Out of scope, as the requirements say: the coprocessor interface
   (every line-F word takes the line-F trap, or the privilege violation
   for cpSAVE and cpRESTORE in user state), CALLM and RTM (illegal
@@ -47,19 +51,19 @@ bench c.
 
 | Requirement | Limit | Measured | |
 |---|---|---|---|
-| Passes the reference (Musashi and the manual-derived model) | 0 differences | 33,999 of 33,999 records, with and without wait states | met |
+| Passes the reference (Musashi and the manual-derived model) | 0 differences | 33,936 of 33,936 records, with and without wait states (63 records left out, section 3) | met |
 | Passes WinUAE's cputest data | judged per difference | see section 4 | met, with the documented differences of section 6 |
-| Size | under 5,700 LUT4 | **4,943 LUT4** (3,861 LUT4 cells without wide LUTs) | met, 757 under |
-| Block RAMs, DSPs | about 10, up to 10 | 8 block RAMs, 4 DSPs; 1,716 flip-flops | met |
-| Clock | 11.75 ns (85.13 MHz) | worst path **11.47 ns** on the slowest of 4 seeds (10.98, 10.79, 11.47, 11.21) | met on every seed, margin 0.28 ns |
-| "Ideally up to 156 MHz" | 6.41 ns | 87 to 94 MHz | not met; it was a wish, and the design was not aimed at it |
+| Size | under 5,700 LUT4 | **5,185 LUT4** (4,111 LUT4 cells without wide LUTs) | met, 515 under |
+| Block RAMs, DSPs | about 10, up to 10 | 8 block RAMs, 4 DSPs; 1,826 flip-flops | met |
+| Clock | 11.75 ns (85.13 MHz) | worst path **10.93 ns** on the slowest of 4 seeds (10.65, 10.93, 10.69, 10.87) | met on every seed, margin 0.82 ns (S-final: 0.28 ns) |
+| "Ideally up to 156 MHz" | 6.41 ns | 91 to 94 MHz | not met; it was a wish, and the design was not aimed at it |
 | Speed on bench c | under 7.0 clocks per instruction | **4.058** (29,958 clocks for 7,383 instructions, reads answered in 2 clocks) | met |
 
 Compared with the incumbent soft core, on the owner's figures: it
 measures 7.03 clocks per instruction on bench c in its real system and
 takes 9,560 LUT4 and 10 DSPs for its core. This core: 4.058 clocks per
 instruction (in simulation, with a memory system that answers reads in
-2 clocks), 4,943 LUT4 and 4 DSPs. The two speed figures are not measured
+2 clocks), 5,185 LUT4 and 4 DSPs. The two speed figures are not measured
 the same way: the incumbent's includes its real caches and bus; this
 core's will get worse by whatever its adapter's misses cost.
 
@@ -67,11 +71,11 @@ core's will get worse by whatever its adapter's misses cost.
 
 | Test | What it covers | Oracle | Result |
 |---|---|---|---|
-| `make -C tb ref` | 33,999 single-instruction records in three files: random instructions over the whole set, the full-format addressing modes, and corner cases of the S4d instructions. Registers, SR, PC, memory, the exception and its frame, function codes, the read-modify-write output. | Musashi, corrected by the manual-derived model where Musashi departs from the manual (1,425 records marked `K`) | all pass, with 0 and with 0 to 3 random wait states |
+| `make -C tb ref` | 33,936 single-instruction records in three files (63 more, traced jumps to an odd target, describe an address error behaviour that is not the 68020's and are left out since S-polish): random instructions over the whole set, the full-format addressing modes, and corner cases of the S4d instructions. Registers, SR, PC, memory, the exception and its frame, function codes, the read-modify-write output. | Musashi, corrected by the manual-derived model where Musashi departs from the manual (1,425 records marked `K`) | all pass, with 0 and with 0 to 3 random wait states |
 | `make -C tb opmap` | The class of all 65,536 operation words in both privilege states: runs, illegal, privileged, line A, line F | the model (checked against Musashi; differences explained in `tests/ref/opmap-vs-musashi.txt`) | 131,072 of 131,072 |
 | `make -C tb directed`, `exc.s` | interrupts at all levels, device vectors, spurious, STOP, trace, the throwaway frame, privilege violations, traps, RESET, MOVEC | Musashi (292 log lines) | equal |
-| `exc2.s` | the exception cases where Musashi is not the 68020: trap under trace, format error PC, trace before interrupt, T0 and NOP and ORI to CCR, STOP under trace, a held level 7 | hand-written from the specification (50 lines) | equal |
-| `berr.s` | 22 bus error and address error cases, RTE from both frames, three ways into the halted state, VBR after reset | hand-written from the specification (165 lines); Musashi for the vector, SR and PC of the first fault | equal |
+| `exc2.s` | the exception cases where Musashi is not the 68020: trap under trace, format error PC, trace before interrupt, T0 and NOP and ORI to CCR, STOP under trace, a held level 7, the cache control port | hand-written from the specification (58 lines) | equal |
+| `berr.s` | 23 bus error and address error cases, RTE from both frames, three ways into the halted state, VBR after reset | hand-written from the specification (173 lines); Musashi for the vector, SR and PC of the first fault | equal |
 | `make -C tb wuae` | WinUAE's cputest data for the 68020: eight sets, 179 instruction directories in the main one | the data, which WinUAE's authors check on real processors | section 4 |
 | bench c, smoke | compiled C and a small assembly program; result and every instruction address | Musashi | equal |
 
@@ -96,36 +100,43 @@ What each oracle settled:
 ## 4. WinUAE cputest results
 
 All eight sets, every instruction directory, every round, on the final
-core. "0 waits": both ports answer in 2 clocks. "0 to 3 waits": a random
-number of extra clocks on every access.
+core of S-polish. "0 waits": both ports answer in 2 clocks. "0 to 3
+waits": a random number of extra clocks on every access.
 
-| Set | Instruction directories | Rounds | Pass | Fail | of the passes: undefined flags | of the passes: address error model |
+| Set | Instruction directories | Rounds | Pass | Fail | of the passes: undefined flags | traced rounds |
 |---|---|---|---|---|---|---|
 | BASIC | 179 | 20,643,656 | 20,643,656 | 0 | 315,800 | 0 |
 | EXTSRC | 6 | 17,722 | 17,722 | 0 | 0 | 0 |
 | EXTDST | 6 | 30,136 | 30,136 | 0 | 0 | 0 |
 | IRQ | 29 | 293,711 | 293,711 | 0 | 0 | 0 |
-| AE | 12 | 759,920 | 727,920 | 32,000 | 0 | 727,920 |
-| ODDSTK | 4 | 14,560 | 14,560 | 0 | 0 | 14,560 |
-| ODDEXC | 16 | 643,712 | 643,712 | 0 | 140,208 | 643,712 |
-| ODDIRQ | 4 | 1,024 | 1,024 | 0 | 0 | 1,024 |
-| **all** | | **22,404,441** | **22,372,441** | **32,000** | **456,008** | **1,387,216** |
+| AE | 12 | 759,920 | 759,920 | 0 | 0 | 0 |
+| ODDSTK | 4 | 14,560 | 14,560 | 0 | 0 | 0 |
+| ODDEXC | 16 | 643,712 | 643,712 | 0 | 140,208 | 37,092 |
+| ODDIRQ | 4 | 1,024 | 1,024 | 0 | 0 | 64 |
+| **all** | | **22,404,441** | **22,404,441** | **0** | **456,008** | **37,156** |
 
-The sixteen runs (eight sets, with 0 waits and with 0 to 3 random waits) were made on one build of the final core. The figures with wait states are the same as without in every column, so the table is given once.
+The sixteen runs (eight sets, with 0 waits and with 0 to 3 random waits)
+were made on one build of the final core. The figures with wait states
+are the same as without in every column, so the table is given once.
 
-- **pass** is the number of rounds with no failure.
+- **pass** is the number of rounds with no failure. There is no failing
+  round. (S-final: 32,000 failed, DBcc in set AE, and 1,387,216 passed
+  only under an allowance for the core's own address error model. Both
+  are gone: the core takes the 68020's address error now.)
 - **undefined flags**: rounds inside "pass" where the only difference is
   in condition codes that the manual leaves undefined after DIVU, DIVS,
   CHK and CHK2 and that the data marks as such. The core's values there
   follow `docs/SPEC.md`, not the 68020's internal arithmetic.
-- **address error model**: rounds inside "pass" where the only
-  difference is how the address error of a transfer to an odd address
-  is taken (section 6.1). Everything else in those rounds is compared
-  and equal.
-- **fail**: 32,000 rounds of DBcc in set AE (section 6.1, last item).
+- **traced rounds** of ODDEXC and ODDIRQ: all vectors from 4 up are odd
+  in these sets, the trace vector too. The data expects a recorded trace
+  exception and then the address error of the round's closing ILLEGAL;
+  a processor takes the address error on the trace vector itself. The
+  bench accepts that (the trace frame must be under the address error's
+  frame and is compared); `tests/WINUAE.md` has the rule. These 37,156
+  rounds pass under it, not by plain comparison.
 
-The first run of BASIC, before any change, had 65,296 failing rounds in
-15 of the 179 directories.
+The first run of BASIC in S-final, before any change, had 65,296 failing
+rounds in 15 of the 179 directories.
 
 ## 5. Bugs found and fixed in S-final
 
@@ -153,32 +164,37 @@ mask gives a second level 7 interrupt (UM 6.1.9). The core already did
 that; the interface document had said it did not. `exc2.s` case F tests
 it.
 
+## 5a. Changed in S-polish
+
+| # | What | Why | Where |
+|---|---|---|---|
+| 12 | The address error of a transfer to an odd address is taken inside the transferring instruction, with frame `$B`, the 68020's stacked PC, no return address written by JSR and BSR, and no trace exception | WinUAE's data shows the 68020 doing so; S-final had kept the core's own model (frame `$A` at the next boundary) | core; SPEC D-28; `docs/ARCH.md` section 17 |
+| 13 | DBcc whose counter expires takes the address error when its target is odd | the same data (32,000 rounds failed in S-final) | one flow word |
+| 14 | TRAP #n with an odd vector stacks 4 x the vector number | found when the bench's allowance was removed | core |
+| 15 | CACR and CAAR writes are shown to the adapter (`cache_en`, `cache_frz`, `cache_clr`, `cache_clre`, `cache_caar`) | the adapter owns the caches and had no way to learn of a clear request | core; `docs/INTERFACE.md` |
+| 16 | Five timing paths restructured; the margin on the slowest of 4 seeds went from 0.28 ns to 0.82 ns | CLAUDE.md: timing closes by structure | `docs/ARCH.md` section 17 |
+
+Bench c takes the same 29,958 clocks as before.
+
 ## 6. Known limits
 
-### 6.1 Address error: not the 68020's frame
+### 6.1 Address error
 
-A jump, branch, return or exception vector to an odd address raises the
-address error on a real 68020 inside the transferring instruction. This
-core raises it at the next instruction boundary. The manual says only
-that "either a short or long bus fault stack frame may be generated".
-The differences, all seen in WinUAE's data:
+Since S-polish the core takes the address error of a jump, branch,
+return or exception vector to an odd address as WinUAE's data shows the
+68020 taking it (SPEC D-28): inside the transferring instruction, frame
+`$B`, vector 3. All rounds of the four sets that test it pass. What is
+left:
 
-| | 68020 (WinUAE's data) | this core |
-|---|---|---|
-| frame | long, `$B` | short, `$A` |
-| stacked PC | the instruction's address (Bcc, BSR, RTS, RTE), that plus 2 (JMP, RTR), the odd target (JSR, DBcc taken), 4 x vector number (odd exception vector) | the odd address, always |
-| JSR, BSR | A7 lowered, return address not written | return address pushed |
-| trace due on the instruction | no trace exception | trace exception first (its frame holds the odd address), the address error when its handler returns |
-| DBcc that falls through because its counter expired, odd target | address error | none |
-
-For software this means: an address error is still taken, through
-vector 3, in supervisor state, with a frame RTE accepts. A handler that
-prints the frame sees the odd address as the PC and not the address of
-the jump. No address error can be repaired by RTE on either processor.
-Matching the 68020 here would mean detecting the odd target inside each
-transferring instruction and building the long frame there; it was left
-because the manual does not ask for it and no working program depends
-on it.
+- Three cases are in no data and were chosen by analogy: RTD (like
+  RTS: the instruction's own address is stacked), JMP with a
+  full-format indexed mode (like the brief format: the address + 6),
+  and an odd vector for the trace exception itself (4 x 9 is stacked,
+  as for every other vector).
+- The frame's internal fields are not the 68020's (section 6.2), and an
+  address error cannot be repaired by RTE on either processor.
+- The stacked PC rules come from an emulator's data that its authors
+  check against real chips; this project has not run them on a chip.
 
 ### 6.2 Bus error recovery is restart, not continuation
 
@@ -225,20 +241,23 @@ address ranges nothing answers).
   leniently (SPEC D-6) and are untested: no oracle generates them.
 - **cpSAVE and cpRESTORE with coprocessor number 1** follow the same
   rule as the other numbers; WinUAE's data holds no such word.
-- **CACR and CAAR** are stored and read back but drive nothing. The
-  caches are the adapter's, and it gets no signal when software asks
-  for a cache clear (`docs/INTERFACE.md`).
+- **CACR and CAAR** are stored and read back, and since S-polish their
+  writes are shown on the cache control port (`docs/INTERFACE.md`). The
+  core has no cache: what enable, freeze and the two clear requests do
+  is the adapter's, and nothing tests that yet.
 - **The reset reads** use function code 5 (supervisor data), not 6.
 - **The RESET pulse** is 124 clocks; the adapter stretches it.
-- **Clock margin** is 0.28 ns on the slowest of four seeds (0.91 ns
-  after S4e). All eight seeds that were run meet the clock. The worst
-  path is nine tenths routing. In the real design the core is placed
-  among other logic, so the figure will move; the path from the address
-  register through the data request logic is the first to look at
-  (`docs/ARCH.md` section 16).
+- **Clock margin** is 0.82 ns on the slowest of four seeds (0.28 ns
+  after S-final). The same logic moves by 0.3 to 0.5 ns between seeds
+  and between builds, so the margin is a figure with that much noise in
+  it. In the real design the core is placed among other logic and the
+  figure will move again. The paths on top now are the early decode
+  (IRD to `dok`) and the selection of the next flow word; each is one
+  clock of logic by design (`docs/ARCH.md` section 17).
 - **The LUT4 figure moves** by a few hundred between synthesis runs of
-  nearly the same logic (4,821 and 4,943 in this session); the figure
-  without wide LUTs (3,818 and 3,861) is the steadier one.
+  nearly the same logic (4,821 and 4,943 in S-final); the figure
+  without wide LUTs (3,818 and 3,861) is the steadier one. Both are
+  given for every step of S-polish in `docs/ARCH.md` section 17.
 - **The speed figure is a simulation figure** with ideal 2-clock
   memory. The adapter, its caches and the Amiga bus are not built.
 - **Verification is by simulation only.** The core has not run in an
@@ -250,19 +269,18 @@ address ranges nothing answers).
 |---|---|
 | Source | `rtl/cr68020.v`, `tools/ucode/ucode.py` |
 | Flow ROM | 967 of 1,024 words; 896 of 1,024 entry rows with microcode |
-| LUT4 (yosys `synth_ecp5 -abc9`, nextpnr count) | 4,943 |
-| LUT4 cells without wide LUTs | 3,861 |
-| Flip-flops | 1,716 |
+| LUT4 (yosys `synth_ecp5 -abc9`, nextpnr count) | 5,185 |
+| LUT4 cells without wide LUTs | 4,111 |
+| Flip-flops | 1,826 |
 | Block RAM (DP16KD) | 8 |
 | DSP (MULT18X18D) | 4 |
-| Worst path, seeds 1 to 4 | 10.98, 10.79, 11.47, 11.21 ns (limit 11.75) |
-| Worst path, seeds 5 to 8 (spread only) | 10.87, 11.16, 11.02, 10.59 ns |
+| Worst path, seeds 1 to 4 | 10.65, 10.93, 10.69, 10.87 ns (limit 11.75; margin 0.82 ns) |
 | Bench c | 4.058 clocks per instruction: 29,958 clocks, 7,383 instructions, D0 = `$61FEF797` |
 | Smoke | 4.264 clocks per instruction, D0 = `$AEE0267A` |
-| Reference records | 33,999 of 33,999 (54.1 clocks per record without waits) |
+| Reference records | 33,936 of 33,936 (57.1 clocks per record without waits) |
 | Opcode map | 131,072 of 131,072 |
-| Directed logs | 292, 50 and 165 lines, equal |
-| WinUAE cputest | 22,404,441 rounds in 8 sets: 22,372,441 pass, 32,000 fail (section 6.1); the same with wait states |
+| Directed logs | 292, 58 and 173 lines, equal |
+| WinUAE cputest | 22,404,441 rounds in 8 sets: all pass, 0 fail; the same with wait states (456,008 of them differ in undefined flags only; 37,156 traced rounds under odd vectors pass by the rule of section 4) |
 
 ## 8. How to repeat it
 
