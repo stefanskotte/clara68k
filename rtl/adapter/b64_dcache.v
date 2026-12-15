@@ -128,7 +128,8 @@ module b64_dcache (
     // ---- the bytes of the access in its long word(s)
     wire [1:0]  d_nb1   = (d_size == 2'd0) ? 2'd0 : (d_size == 2'd1) ? 2'd1 : (d_size == 2'd3) ? 2'd2 : 2'd3;
     wire [2:0]  d_end   = {1'b0, d_addr[1:0]} + {1'b0, d_nb1};        // offset of the last byte, 0 to 6
-    wire        d_cross = d_end[2];
+    wire        d_cross = (d_size == 2'd2 && d_addr[1:0] != 2'd0) || (d_size == 2'd1 && d_addr[1:0] == 2'd3) ||
+                          (d_size == 2'd3 && d_addr[1]);                 // = d_end[2], without the adder
     wire [31:0] d_wl    = (d_size == 2'd0) ? {d_wdata[7:0], 24'd0} : (d_size == 2'd1) ? {d_wdata[15:0], 16'd0} :
                           (d_size == 2'd3) ? {d_wdata[23:0], 8'd0} : d_wdata;
     wire [63:0] d_w64   = {d_wl, 32'd0} >> {d_addr[1:0], 3'b000};

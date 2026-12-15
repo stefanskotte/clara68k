@@ -130,7 +130,8 @@ module b64_ports (
     // the queue: 8 entries of address (21 bits), size, function code and data, in distributed RAM
     reg [57:0] q_mem [0:7];
     reg [3:0]  q_wp = 4'd0, q_rp = 4'd0;
-    wire       q_empty = q_wp == q_rp;
+    reg        q_ne = 1'b0;              // the queue is not empty: a register (kept below from the next pointers)
+    wire       q_empty = !q_ne;
     wire       q_full  = q_wp[2:0] == q_rp[2:0] && q_wp[3] != q_rp[3];
     wire [57:0] q_out  = q_mem[q_rp[2:0]];
     wire       d_queue = d_chipq && !d_rmw && !fault[11];
@@ -174,9 +175,16 @@ module b64_ports (
 
     wire        ib_want, ib_super;
     wire [31:2] ib_addr;
-    // the last byte of a write, to see whether it reaches into the next line
-    wire [1:0]  d_nb1 = (d_size == 2'd0) ? 2'd0 : (d_size == 2'd1) ? 2'd1 : (d_size == 2'd3) ? 2'd2 : 2'd3;
-    wire [4:0]  d_last = {1'b0, d_addr[3:0]} + {3'b000, d_nb1};
+    // does a write reach into the next line?  (Its last byte is in the next long word, and its
+    // first in the last long word of a line.)
+    wire        d_wxl = d_addr[3:2] == 2'b11 && ((d_size == 2'd2 && d_addr[1:0] != 2'd0) ||
+                                                 (d_size == 2'd1 && d_addr[1:0] == 2'd3) || (d_size == 2'd3 && d_addr[1]));
+    // a write to the SDRAM at the data port, as the instruction cache sees it: through registers
+    reg         wl_q = 1'b0, wl_xl;
+    reg  [3:0]  wl_idx;
+    always @(posedge clk) begin
+        wl_q <= d_req && d_we && d_sd && !rst; wl_xl <= d_wxl; wl_idx <= d_addr[7:4];
+    end
     b64_icache u_ic (
         .clk(clk), .rst(rst),
         .i_req(i_req && !away), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
@@ -187,7 +195,7 @@ module b64_ports (
         .bus_done(ab_done && ab_for == F_I), .bus_berr(ab_berr), .bus_rdata(ab_rdata),
         .rd_want(ic_rd_want), .rd_addr(ic_rd_addr), .rd_n(ic_rd_n), .rd_go(i_go), .rd_beat(i_beat),
         .rd_done(i_beat && sd_rd_done), .rd_idx(sd_rd_idx), .rd_data(sd_rd_data),
-        .d_wlive(d_req && d_we), .d_wxl(d_last[4]), .d_widx(d_addr[7:4]),
+        .d_wlive(wl_q), .d_wxl(wl_xl), .d_widx(wl_idx),
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .ev_fast(ic_ev_fast), .ev_hit(ic_ev_hit), .ev_fill(ic_ev_fill), .ev_one(ic_ev_one), .ev_inv(ic_ev_inv),
         .ev_poi(ic_ev_poi),
@@ -271,6 +279,8 @@ module b64_ports (
                 ab_iack <= 1'b0; ab_stl <= 1'b0;
             end
         end
+
+        q_ne <= !rst && (q_wp + {3'd0, dst == P_IDLE && q_take}) != (q_rp + {3'd0, ab_done && ab_for == F_Q});
 
         // (a read the controller has started at a reset runs to its end there; the reset lasts longer)
         if (rst) begin

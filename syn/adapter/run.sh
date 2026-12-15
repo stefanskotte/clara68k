@@ -1,25 +1,16 @@
 #!/bin/bash
 # Synthesize the adapter with the core and place-and-route it on the
-# LFE5U-25F-6BG256C with the Base64 Rev C pin constraints, four seeds in
+# LFE5U-25F-6BG256C with the Base64 Rev C pin constraints, the seeds in
 # parallel.  Run from the repository root:
-#   syn/adapter/run.sh [seeds...]            the full top level: the real RTL of rtl/adapter that
-#                                            exists (grid, reset, bus master, SDRAM controller,
-#                                            fast RAM board, decoder) with the skeleton of what
-#                                            does not yet (caches, control board);
-#                                            results in build/syn_adapter/
-#   DESIGN=top syn/adapter/run.sh [seeds...] rtl/adapter/b64_top.v as it is (session A4: SDRAM and
-#                                            fast RAM, no caches); results in build/syn_adapter_top/
-#   PATHS=1 ...                              also print the worst path of every seed
+#   syn/adapter/run.sh [seeds...]     rtl/adapter/b64_top.v as it is simulated: the full top level
+#                                     (since session A5 the caches are the real ones and the
+#                                     skeleton of sessions A1 to A4 is gone; the control board of
+#                                     session A6 is not in it yet); results in build/syn_adapter/
+#   PATHS=1 ...                       also print the worst path of every seed
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
-REAL="rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v"
-if [ "${DESIGN:-skel}" = top ]; then
-  OUT=${OUT:-build/syn_adapter_top}; TOP=b64_top
-  SRC="rtl/cr68020.v $REAL rtl/adapter/b64_ports.v rtl/adapter/b64_top.v"
-else
-  OUT=${OUT:-build/syn_adapter}; TOP=b64_skel_top
-  SRC="rtl/cr68020.v $REAL syn/adapter/b64_skel.v"
-fi
+OUT=${OUT:-build/syn_adapter}; TOP=b64_top
+SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v"
 mkdir -p $OUT
 yowasp-yosys -q -l $OUT/yosys.log -p "read_verilog -Irtl $SRC; synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
 grep -E '^ +[0-9]+ +[A-Z]' $OUT/yosys.log | tail -30 > $OUT/cells.txt

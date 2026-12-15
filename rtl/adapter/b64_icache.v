@@ -42,12 +42,13 @@
 //    tag is not written, the line stays out of the cache;
 //  - stage 2: the snoop copy's tag, registered, is compared with the write's;
 //  - stage 3: if equal, the tag is marked invalid.
-//  While a write is at the data port or in stages 1 to 3 and the four low bits
-//  of its line index equal the fetch's, the fetch is not answered from the
-//  cache and no look-up for it is started or completed (`wr_act`).  So a fetch
-//  whose address appears after a write's request sees the write.  (A fetch
-//  asked for before the write may see the old word, as the 68020's prefetch
-//  does.)
+//  While a write to the SDRAM is at the data port (seen through a register:
+//  from the clock after its request's first) or in stages 1 to 3, and the four
+//  low bits of its line index equal the fetch's, the fetch is not answered
+//  from the cache and no look-up for it is started or completed (`wr_act`).
+//  So a fetch whose address appears after the clock in which a write's request
+//  appeared sees the write.  (A fetch asked for earlier may see the old word,
+//  as the 68020's prefetch does.)
 //
 // The core's cache control port (docs/INTERFACE.md):
 //   cache_clr   all tags invalid (1,024 clocks; fetches wait), always
@@ -100,7 +101,7 @@ module b64_icache (
     input  wire [1:0]  rd_idx,
     input  wire [31:0] rd_data,
     // the data port's writes
-    input  wire        d_wlive,          // a write is at the data port
+    input  wire        d_wlive,          // a write to the SDRAM is at the data port (a register)
     input  wire        d_wxl,            // ... and it may touch two lines
     input  wire [3:0]  d_widx,           // ... the four low bits of its line index
     input  wire [9:0]  sn_ra,            // the snoop copy's read address (the data cache's tag address)
@@ -189,6 +190,8 @@ module b64_icache (
     wire        clre_p   = cache_clre && !fault[5];
     wire        i_hold   = clr_pend || clre_pend || clr_p || clre_p || ist == I_CLR || ist == I_CLRE;
 
+    wire [9:0]  drop_idx = (ist == I_CLRE) ? clre_idx : i_aq[13:4];   // a line that a fill replaces, or a cleared entry
+    wire        drop_now = ((ist == I_FW || ist == I_FILL) && !fw_t) || ist == I_CLRE;
     // ---- a write that the cache has not yet followed
     wire        wr_act_i = !fault[4] && !fault[0] &&
                            ((d_wlive && (d_wxl || d_widx == i_addr[7:4])) || (s1_v && s1_la[3:0] == i_addr[7:4]) ||
@@ -197,7 +200,12 @@ module b64_icache (
                            (s3_v && s3_la[3:0] == nx_la[3:0]);
     wire        poi_now  = s1_v && s1_la == i_sdq[22:2];
     wire        poi_live = d_wlive && (d_wxl || d_widx == i_aq[7:4]);
-    wire        sn_wr    = s3_v && is_m && !fault[0];
+    // A write asked for in the very clock that a fill writes its tag: the snoop copy was read with
+    // the old tag, and the registered live term comes a clock late.  The line is then remembered
+    // for one clock and the snoop is told that it matched.
+    reg         ftq = 1'b0, ftf2 = 1'b0, ftf3 = 1'b0;
+    reg  [20:0] ftq_la;
+    wire        sn_wr    = s3_v && (is_m || ftf3) && !fault[0];
 
     wire        i_fast   = i_req && !i_ack && !i_hold && hits_on && !wr_act_i && !map_chg && (|im_hit || in_hit);
     wire        i_live   = i_req && !i_ack && i_addr == i_aq && !norec && !map_chg;
@@ -222,6 +230,12 @@ module b64_icache (
     assign ev_one    = ist == I_RW && rd_go;
     assign ev_inv    = sn_wr;
     assign ev_poi    = ist == I_FT && !ft_ok;
+    always @(posedge clk) begin
+        ftq    <= ist == I_FT && ft_ok && !sn_wr && !rst;
+        ftq_la <= i_sdq[22:2];
+        ftf2   <= ftq && s1_v && s1_la == ftq_la;
+        ftf3   <= ftf2;
+    end
 
     // the tags' write port: the snoop first, then the state machine
     always @(*) begin
@@ -249,7 +263,7 @@ module b64_icache (
         if (i_fast) begin
             i_ack <= 1'b1;
             nx_la <= i_la + 28'd1; nx_lap <= nx_la; nx_sl <= i_sda[22:2]; nxv1 <= 1'b1;
-            if (in_hit && !(|im_hit)) begin
+            if (in_hit && !(|im_hit) && !drop_now) begin        // (not in a clock that drops lines: see below)
                 im_la[im_next] <= i_la; im_v[im_next] <= 1'b1; im_next <= im_next + 2'd1; in_v <= 1'b0;
             end
         end
@@ -261,7 +275,10 @@ module b64_icache (
         I_IDLE: begin
             if (clr_pend) begin clr_pend <= 1'b0; clr_cnt <= 10'd0; ist <= I_CLR; end
             else if (clre_pend) ist <= I_CLRE;
-            else if (i_req && !i_ack && !i_fast && !wr_act_i && !clr_p && !clre_p && !nxv1) begin   // (nxv1: the tag memory is busy)
+            // (Also in the clock of a fast hit: its acknowledge ends the look-up in the next clock.
+            // So the address compares of the fast hit are not on the way to these registers'
+            // enables.  nxv1: the tag memory is busy.)
+            else if (i_req && !i_ack && !wr_act_i && !clr_p && !clre_p && !nxv1) begin
                 i_aq <= i_addr; i_sq <= i_super; i_sdq <= i_sda; norec <= 1'b0; poi <= 1'b0;
                 if (i_sd)       ist <= hits_on ? I_TAG : I_RW;
                 else            ist <= i_bus ? I_BUS : I_ZERO;
@@ -284,8 +301,9 @@ module b64_icache (
         // a line fill
         I_FW: if (rd_go) ist <= I_FILL;
         I_FILL: begin
-            if (i_beat) begin
-                ib_data <= rd_data; ib_sel <= 1'b1; i_ack <= 1'b1;
+            if (rd_beat) ib_data <= rd_data;                     // (whether the core takes it or not: only
+            if (i_beat) begin                                    // the acknowledge depends on its address)
+                ib_sel <= 1'b1; i_ack <= 1'b1;
                 nx_la <= i_aq[31:4] + 28'd1; nx_lap <= nx_la; nx_sl <= i_sdq[22:2]; nxv1 <= 1'b1;
             end
             if (rd_done) ist <= I_FT;
@@ -324,16 +342,21 @@ module b64_icache (
         endcase
 
         // ---- registers that must go (after the additions above, so that going wins)
-        // a write's index (stage 1), and every tag that is marked invalid
+        // a write's index (stage 1), the line a fill replaces, a cleared entry
         if (s1_v && !fault[0]) begin
             for (k = 0; k < 4; k = k + 1) if (im_la[k][9:0] == s1_la[9:0]) im_v[k] <= 1'b0;
             if (in_la[9:0] == s1_la[9:0]) in_v <= 1'b0;
         end
-        if (it_we && !it_wd[11]) begin
-            for (k = 0; k < 4; k = k + 1) if (im_la[k][9:0] == it_wa) im_v[k] <= 1'b0;
-            if (in_la[9:0] == it_wa) in_v <= 1'b0;
+        // (A tag is also marked invalid by a write, whose index went in stage 1, and by the clear
+        // of all, which empties the registers.  The two cases here start from registers.)
+        if (drop_now) begin
+            for (k = 0; k < 4; k = k + 1) if (im_la[k][9:0] == drop_idx) im_v[k] <= 1'b0;
+            if (in_la[9:0] == drop_idx) in_v <= 1'b0;
         end
-        if (clr_p) begin clr_pend <= 1'b1; im_v <= 4'd0; in_v <= 1'b0; end
+        // (a fill that was in progress when the clear came may have added its line since: the
+        // registers are emptied through the whole clearing loop as well)
+        if (clr_p || ist == I_CLR) begin im_v <= 4'd0; in_v <= 1'b0; end
+        if (clr_p) clr_pend <= 1'b1;
         if (clre_p) begin clre_pend <= 1'b1; clre_idx <= cache_caar[13:4]; end
         if (map_chg) begin im_v <= 4'd0; in_v <= 1'b0; norec <= 1'b1; end
         if (nx_kill) begin nxv1 <= 1'b0; end

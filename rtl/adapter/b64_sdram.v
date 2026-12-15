@@ -96,7 +96,7 @@ module b64_sdram #(
     reg  [2:0]  t = 3'd0;                 // clocks to wait
     reg  [10:0] ref_cnt = 11'd0;
     reg         ref_due = 1'b0;
-    reg  [12:0] open_row [0:3];
+    (* mem2reg *) reg  [12:0] open_row [0:3];   // registers: the two compares below each have their own read of them
     reg  [3:0]  row_open = 4'd0;
     reg         cur_we = 1'b0;
     reg  [22:0] cur_a;
@@ -114,13 +114,20 @@ module b64_sdram #(
 
     // the write buffer
     reg  [58:0] wb [0:7];
+    // The entry at the head is kept in a register (`wb_head`), loaded in the clock in which the
+    // head moves or the first entry comes in: the choice of the next command and the open-row
+    // compare start from that register, not from the memory's read port.
     reg  [3:0]  wb_wp = 4'd0, wb_rp = 4'd0;
-    wire [58:0] wb_head  = wb[wb_rp[2:0]];
+    reg  [58:0] wb_head;
+    wire        wb_take;                  // the head entry is taken in this clock
+    wire [3:0]  wb_rpn   = wb_rp + {3'd0, wb_take};
     wire [3:0]  wb_cnt   = wb_wp - wb_rp;
     wire        wb_empty = wb_wp == wb_rp;
     assign wb_idle = wb_empty && !wb_push && !cur_we;
     always @(posedge clk) begin
         if (wb_push) begin wb[wb_wp[2:0]] <= wb_din; wb_wp <= wb_wp + 4'd1; end
+        wb_rp   <= wb_rpn;
+        wb_head <= (wb_push && wb_wp[2:0] == wb_rpn[2:0]) ? wb_din : wb[wb_rpn[2:0]];
         wb_room <= ({1'b0, wb_cnt} + {4'd0, wb_push}) <= 5'd6;
     end
 
@@ -141,6 +148,7 @@ module b64_sdram #(
     wire        r_hit   = open_row[r_b] == rd_addr[22:10];
     // a read is taken only when every write before it is in the memory
     wire        rd_go   = rd_req && ((wb_empty && !wb_push) || fault[2]);
+    assign wb_take = st == S_IDLE && !ref_due && !wb_empty && !(fault[2] && rd_req);
 
     always @(posedge clk) begin
         {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_NOP;
@@ -172,7 +180,7 @@ module b64_sdram #(
             end else if (!wb_empty && !(fault[2] && rd_req)) begin
                 cur_we <= 1'b1; cur_a <= wb_head[58:36]; cur_be <= wb_head[35:32]; cur_d <= wb_head[31:0];
                 cur_hit <= row_open[w_b] && w_hit; cur_bopen <= row_open[w_b];
-                wb_rp <= wb_rp + 4'd1; st <= S_SEL;
+                st <= S_SEL;                                     // (wb_take: the head moves on)
             end else if (rd_go) begin
                 cur_a <= rd_addr; cur_n <= rd_n; st <= S_SEL;
                 cur_hit <= row_open[r_b] && r_hit; cur_bopen <= row_open[r_b];

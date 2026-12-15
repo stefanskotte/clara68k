@@ -26,6 +26,7 @@
 //     sdd=ns        the SDRAM's clock arrives this much later than the bench assumes: the delay
 //                   of the clock on its way out plus that of the data on its way in  (default 0)
 //     tac=ns        the SDRAM's access time from its clock                         (default 5.4)
+//     cold=1        both caches are emptied when the timed pass of bench c starts
 //     trace=1       print every instruction's address;  v=1  model messages
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
@@ -105,7 +106,7 @@ int main(int argc, char **argv) {
         return sd.dq(t);
     };
     long mark[16] = {0}, q_clk = -1, q_clk2 = -1, bc_calls = 0, bc_start = -1, bc_end = -1, bc_insn = 0;
-    bool bc_on = false, d_was = false;
+    bool bc_on = false, d_was = false, cold = num("cold", 0) != 0;
     long bc_ev[10] = {0};
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
@@ -168,6 +169,14 @@ int main(int argc, char **argv) {
                 uint32_t pc = r->b64_top__DOT__core__DOT__dbg_pc;
                 if (bc_on) { if (pc == 0x08000200u) { bc_on = false; bc_end = k; } else bc_insn++; }
                 if (pc == 0x08010000u && ++bc_calls == 2) { bc_on = true; bc_start = k; bc_insn = 1; }
+                if (pc == 0x08010000u && bc_calls == 2 && cold) {     // empty both caches at this moment
+                    for (int i = 0; i < 1024; i++) {
+                        r->b64_top__DOT__u_ports__DOT__u_ic__DOT__it_mem[i] = 0; r->b64_top__DOT__u_ports__DOT__u_ic__DOT__it_snp[i] = 0;
+                        r->b64_top__DOT__u_ports__DOT__u_dc__DOT__dt_mem[i] = 0;
+                    }
+                    r->b64_top__DOT__u_ports__DOT__u_ic__DOT__im_v = 0; r->b64_top__DOT__u_ports__DOT__u_ic__DOT__in_v = 0;
+                    r->b64_top__DOT__u_ports__DOT__u_dc__DOT__dm_v = 0;
+                }
             }
         }
         m.pins(te + TCO, read_pins(top));
@@ -205,7 +214,7 @@ int main(int argc, char **argv) {
     sd_dq(k * P + 1e9); sd.finish(k * P);
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
-    if (bc_end > 0) fprintf(stderr, "bench c from fast RAM: instructions=%ld clocks=%ld cpi=%.3f\n", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);
+    if (bc_end > 0) fprintf(stderr, "bench c from fast RAM%s: instructions=%ld clocks=%ld cpi=%.3f\n", cold ? ", caches emptied at its start" : "", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);
     if (bc_end > 0) fprintf(stderr, "  in that pass: instruction cache %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away; "
                             "data cache %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",
                             bc_ev[0], bc_ev[1], bc_ev[2], bc_ev[3], bc_ev[4], bc_ev[5], bc_ev[6], bc_ev[7], bc_ev[8], bc_ev[9]);
