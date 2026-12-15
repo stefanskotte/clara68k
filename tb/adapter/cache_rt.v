@@ -7,9 +7,11 @@
 // the Amiga bus ends after 3 clocks, and a read gives a number made from the
 // address ($A5000000 + the address; a fetch's address is its long word's).
 //
-// The fast RAM board is configured at $200000 (8 MB).  `mapon` puts the image
-// of $F80000-$FFFFFF into the SDRAM (reads and writes); with it low the region
-// is on the Amiga bus.  The bench changes it together with `map_chg`.
+// The fast RAM board is configured at $200000 (8 MB) and the control board
+// (b64_ctl.v, the real one) at $E90000: the bench changes the MapROM bits and
+// the strict mode bit by writing its registers through the data port, as a
+// program does, with fetches in flight.  `map_chg` is made as b64_top.v makes
+// it.  `amiga_rst` is the Amiga's RESET line (it clears the load bit).
 `default_nettype none
 
 module cache_rt (
@@ -28,10 +30,10 @@ module cache_rt (
     output wire        d_ack,
     output wire [31:0] d_rdata,
     output wire        d_berr,
-    input  wire        strict, cache_en, cache_frz, cache_clr, cache_clre,
+    input  wire        cache_en, cache_frz, cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
-    input  wire        mapon, map_chg,
-    input  wire [23:0] fault,
+    input  wire        amiga_rst,
+    input  wire [31:0] fault,
     output wire [9:0]  ev,
     output wire        ready, wb_idle,
     output wire [12:0] sdram_a,
@@ -44,16 +46,26 @@ module cache_rt (
 );
     wire        i_bus, i_sd, d_bus, d_sd, d_chipq, d_avec;
     wire [22:0] i_sda, d_sda;
+    wire        d_own, ctl_start, ctl_ld, ctl_chg, maprom_load, maprom_on, strict, rst_vec;
+    wire [31:0] ctl_ld_data;
+    reg         map_chg = 1'b0;
+    b64_ctl u_ctl (
+        .clk(clk), .amiga_rst(amiga_rst), .core_rst(rst),
+        .start(ctl_start), .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata[15:0]),
+        .d_done(d_ack | d_berr), .ld(ctl_ld), .ld_data(ctl_ld_data),
+        .maprom_load(maprom_load), .maprom_on(maprom_on), .strict(strict), .vec(rst_vec), .chg(ctl_chg),
+        .fault(fault[25:20]));
+    always @(posedge clk) map_chg <= amiga_rst | ctl_chg;
     b64_decode u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc(3'b110),
         .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
-        .maprom_load(mapon), .maprom_on(mapon), .vec(1'b0),
+        .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
         .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
     b64_decode u_ddec (
         .addr(d_addr), .we(d_we), .fc(3'b101),
-        .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
-        .maprom_load(mapon), .maprom_on(mapon), .vec(1'b0),
-        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
+        .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b1), .io_base(8'hE9),
+        .maprom_load(maprom_load | (fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
+        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
 
     wire        sd_rd_req, sd_rd_beat, sd_rd_done, wb_push, wb_room;
     wire [22:0] sd_rd_addr;
@@ -77,7 +89,6 @@ module cache_rt (
     wire [31:0] ab_wdata;
     wire [2:0]  ab_fc;
     wire [7:0]  ac_wr_byte;
-    wire        ctl_start;
     reg         ab_done = 1'b0;
     reg  [1:0]  ab_cnt = 2'd0;
     reg  [31:0] ab_rdata;
@@ -99,15 +110,15 @@ module cache_rt (
         .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(1'b0),
         .hold_new(1'b0), .quiet(quiet),
         .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
-        .cache_caar(cache_caar), .map_chg(map_chg), .fault(fault), .ev(ev), .own(1'b1),
+        .cache_caar(cache_caar), .map_chg(map_chg), .fault(fault[23:0]), .ev(ev), .own(1'b1),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
         .ac_rd_w(16'hFFFF), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),
-        .d_own(1'b0), .ctl_start(ctl_start), .ctl_ld(1'b0), .ctl_ld_data(32'd0),
+        .d_own(d_own), .ctl_start(ctl_start), .ctl_ld(ctl_ld), .ctl_ld_data(ctl_ld_data),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate),
         .ab_done(ab_done), .ab_berr(1'b0), .ab_avec(1'b0), .ab_rdata(ab_rdata));
-    wire _unused = &{1'b0, d_avec, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr, ab_size, ab_wdata, ab_fc, ac_wr_byte, ctl_start, 1'b0};
+    wire _unused = &{1'b0, d_avec, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr, ab_size, ab_wdata, ab_fc, ac_wr_byte, 1'b0};
 endmodule
 `default_nettype wire

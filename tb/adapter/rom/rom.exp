@@ -17,8 +17,9 @@ fast RAM in both regions: rows and banks, every alignment, TAS and CAS, stack, c
 fast RAM while another master has the bus, Chip RAM writes from fast RAM: ok
 caches: self-modifying code, one line shared by four, read after write, CACR clear and clear entry, strict mode: ok
 bench c in fast RAM: ok
+MapROM: load, active, writes dropped, the key, no ROM cycles, off and on: ok
 RESET instruction: ok, clocks of 7M low: 0084
 asking for a reset from outside
-warm start 1 (RESET): ok
+warm start 1 (RESET, MapROM active: the image's reset vector): ok
 warm start 2 (RESET and HALT): ok
 done

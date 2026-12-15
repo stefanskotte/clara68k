@@ -1059,6 +1059,76 @@ irq1:   moveq   #0,%d7
         lea     s_bc(%pc),%a0
         bsr     puts
 
+        | ---- 7. MapROM.  Load: writes to the ROM's addresses go to the image in the SDRAM.  This
+        |      ROM is copied there, and three places of the copy are changed: a mark, a routine's
+        |      result, and the reset vector
+        move.w  #0x5A01,CTL+0xF008
+        cmp.w   #1,CTL+0xF008
+        OK      0x1401
+        lea     rom,%a0
+        move.l  #(romend-rom+3)/4,%d0
+1:      move.l  (%a0),(%a0)+
+        subq.l  #1,%d0
+        bne.s   1b
+        move.l  #0x4D415052,mapmark     | 'MAPR'
+        move.w  #0x7002,maprtn
+        move.l  #start2,rom+4
+        move.l  #0x12345678,0xFFFFFC    | the image's last long word
+        cmp.l   #0x524F4D21,mapmark     | reads still come from the ROM
+        OK      0x1402
+        bsr     maprtn
+        cmp.b   #1,%d0
+        OK      0x1403
+        cmp.l   #start,rom+4
+        OK      0x1404
+        move.w  #0x5A03,CTL+0xF008      | active: from here on this program runs from the image
+        cmp.l   #0x4D415052,mapmark
+        OK      0x1405
+        bsr     maprtn
+        cmp.b   #2,%d0
+        OK      0x1406
+        cmp.l   #0x12345678,0xFFFFFC
+        OK      0x1407
+        cmp.l   #start2,rom+4
+        OK      0x1408
+        move.l  #0x4D415032,mapmark     | load is still on: the image can be written ('MAP2')
+        cmp.l   #0x4D415032,mapmark
+        OK      0x1409
+        move.w  #0x5A02,CTL+0xF008      | active alone: writes are dropped
+        move.l  #0xDEADBEEF,mapmark
+        move.b  #0xEE,mapmark+1
+        cmp.l   #0x4D415032,mapmark
+        OK      0x140A
+        move.w  #0x0000,CTL+0xF008      | not without the key
+        move.w  #0xA500,CTL+0xF008
+        cmp.w   #2,CTL+0xF008
+        OK      0x140B
+        move.w  BENCH+0x38,%d5          | no cycle reaches the ROM while the image is active
+        lea     rom,%a0
+        moveq   #63,%d0
+1:      tst.l   (%a0)+
+        dbra    %d0,1b
+        bsr     maprtn
+        cmp.w   BENCH+0x38,%d5
+        OK      0x140C
+        move.w  #0x5A00,CTL+0xF008      | off, right after the routine was run from the image:
+        bsr     maprtn                  | the ROM's routine answers
+        cmp.b   #1,%d0
+        OK      0x140D
+        cmp.l   #0x524F4D21,mapmark
+        OK      0x140E
+        cmp.w   BENCH+0x38,%d5          | and the ROM is read again
+        sne     %d0
+        cmp.b   #0xFF,%d0
+        OK      0x140F
+        move.w  #0x5A02,CTL+0xF008      | and on again
+        bsr     maprtn
+        cmp.b   #2,%d0
+        OK      0x1410
+        move.w  #0x5A03,CTL+0xF008      | active and load stay on for the resets below
+        lea     s_map(%pc),%a0
+        bsr     puts
+
         | ---- the RESET instruction: the Amiga is reset, the core is not
         move.l  #0x600DCAFE,%d4
         lea     0x34500,%a1
@@ -1080,6 +1150,13 @@ irq1:   moveq   #0,%d7
         OK      0x0906
         tst.w   BENCH+0xC               | HALT was not driven
         OK      0x0904
+        cmp.l   #0x4D415032,mapmark     | MapROM: the image is still what is read,
+        OK      0x1411
+        bsr     acfgall                 | (the boards were reset: the control board is configured again)
+        cmp.w   #2,CTL+0xF008           | active survived, load did not
+        OK      0x1412
+        move.w  #0x5A03,CTL+0xF008      | load again, for the reset from outside
+        moveq   #0,%d4
         lea     s_reset(%pc),%a0
         bsr     puts
         move.w  BENCH+8,%d0             | how long the line was low
@@ -1098,7 +1175,14 @@ irq1:   moveq   #0,%d7
         bra.s   1b
 
         | ================================================== warm start 1
-warm1:  lea     s_warm1(%pc),%a0
+warm1:  cmp.l   #0x494D4147,%d4         | MapROM: the reset vector was the image's (start2)
+        OK      0x1413
+        bsr     acfgall
+        cmp.w   #2,CTL+0xF008           | active survived the reset from outside, load did not
+        OK      0x1414
+        move.w  #0x5A03,CTL+0xF008
+        moveq   #0,%d4
+        lea     s_warm1(%pc),%a0
         bsr     puts
         cmp.l   #0xC00001D2,BUF+8       | Chip RAM survived the reset
         OK      0x0A01
@@ -1112,7 +1196,21 @@ warm1:  lea     s_warm1(%pc),%a0
         bra.s   1b
 
         | ================================================== warm start 2
-warm2:  lea     s_warm2(%pc),%a0
+warm2:  cmp.l   #0x494D4147,%d4
+        OK      0x1415
+        bsr     acfgall
+        cmp.w   #2,CTL+0xF008
+        OK      0x1416
+        bsr     maprtn
+        cmp.b   #2,%d0
+        OK      0x1417
+        move.w  #0x5A00,CTL+0xF008      | MapROM off: the ROM again
+        bsr     maprtn
+        cmp.b   #1,%d0
+        OK      0x1418
+        cmp.l   #0x524F4D21,mapmark
+        OK      0x1419
+        lea     s_warm2(%pc),%a0
         bsr     puts
         cmp.l   #0xC00001D2,BUF+8
         OK      0x0B01
@@ -1186,6 +1284,21 @@ irqwait: move.l #40000,%d0
         subq.l  #1,%d0
         bne.s   1b
 2:      rts
+
+        | ---- MapROM (item 7): the reset vector of the image, a routine and a mark that differ
+        |      between the ROM and the image
+start2: move.l  #0x494D4147,%d4         | 'IMAG'
+        bra     start
+maprtn: moveq   #1,%d0
+        rts
+        .balign 4
+mapmark: .long  0x524F4D21              | 'ROM!'
+        | all three boards configured: fast RAM at $200000, the control board, the model's
+acfgall: move.b #0x00,ACFG+0x4A
+        move.b  #0x20,ACFG+0x48
+        move.b  #0xE9,ACFG+0x48
+        move.b  #0xEA,ACFG+0x48
+        rts
 
         | ---- the stand-in for AddMemList (item 9)
 amlrec: movem.l %d0-%d2/%a0-%a1,AMLREC
@@ -1751,7 +1864,10 @@ s_cache: .asciz "caches: self-modifying code, one line shared by four, read afte
 s_bc:   .asciz  "bench c in fast RAM: ok\n"
 s_reset: .asciz "RESET instruction: ok, clocks of 7M low: "
 s_st1:  .asciz  "asking for a reset from outside\n"
-s_warm1: .asciz "warm start 1 (RESET): ok\n"
+s_warm1: .asciz "warm start 1 (RESET, MapROM active: the image's reset vector): ok\n"
 s_warm2: .asciz "warm start 2 (RESET and HALT): ok\n"
 s_done: .asciz  "done\n"
+s_map:  .asciz  "MapROM: load, active, writes dropped, the key, no ROM cycles, off and on: ok\n"
+        .balign 4
+romend:
         .even

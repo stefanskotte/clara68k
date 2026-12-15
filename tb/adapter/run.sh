@@ -90,6 +90,15 @@ echo "%rom_strict_mode_ignored phase=0 fault=16384 expect=romfail" >> $L
 echo "%rom_hits_not_held_during_a_write phase=0 fault=131072 expect=romfail" >> $L
 echo "%rom_cache_clre_ignored phase=0 fault=262144 expect=romfail" >> $L
 echo "%rom_writes_do_not_update_the_data_cache phase=0 fault=524288 expect=romfail" >> $L
+# the control board and MapROM (session A6): one rule taken away each; the test ROM notices
+# (checks $13xx and $14xx), and so does the random test
+i=0
+for r in map_change_not_signalled_to_the_instruction_cache load_bit_not_cleared_by_reset reset_vectors_not_from_the_image \
+         active_bit_cleared_by_reset register_writes_without_the_key writes_to_the_active_image_not_dropped; do
+  f=$((1048576 << i)); i=$((i + 1))
+  echo "%rom_$r phase=0 fault=$f expect=romfail" >> $L
+  echo "~%$r n=3000000 seed=5 fault=$f expect=fail" >> $L
+done
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter

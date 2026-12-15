@@ -335,6 +335,7 @@ private:
     // manufacturer 2011, product $42).  It is at $E80000 while the adapter's chain output is low and it
     // is neither configured nor shut up.  Configured, it has a constant word at its base and a word
     // that can be written at base + 2.
+    long n_rom = 0;                                         // read cycles that the ROM answered
     bool x_cfg = false, x_shut = false; uint8_t x_base = 0; uint16_t x_reg = 0;
     bool x_waits() const { return !cur.cfgout_n && !x_cfg && !x_shut; }
     int cyc_kind = K_NONE; uint32_t cyc_a = 0; bool cyc_uds = false, cyc_lds = false, cyc_done = false, cyc_aborted = false;
@@ -659,7 +660,7 @@ private:
         a &= 0xFFFFFE;
         switch (cyc_kind) {
         case K_RAM: return (chip[a] << 8) | chip[a + 1];
-        case K_ROM: { uint32_t o = a & rom_mask; return (rom[o] << 8) | rom[o + 1]; }
+        case K_ROM: { uint32_t o = a & rom_mask; n_rom++; return (rom[o] << 8) | rom[o + 1]; }
         case K_CUSTOM:
             switch (a & 0x1FE) {
             case 0x01C: return intena;
@@ -680,6 +681,7 @@ private:
             case 0x28: return (uint16_t)(n_haltgrant & 0xFFFF);
             case 0x30: return snap;
             case 0x34: return (uint16_t)(n_away & 0xFFFF);
+            case 0x38: return (uint16_t)(n_rom & 0xFFFF);
             case 0x40: case 0x42: case 0x44: case 0x46: case 0x48: case 0x4A: case 0x4C: case 0x4E: case 0x50: case 0x52:
                 return (uint16_t)(cev[((a & 0xFFFE) - 0x40) / 2] & 0xFFFF);      // the caches' events (counted by the bench)
             default: return 0;
