@@ -57,12 +57,12 @@ module b64_bus (
     input  wire        abort,            // reset: end the cycle, drop the access
     output wire        idle,
     // pins
-    output reg  [23:1] a_o,
-    output reg  [15:0] d_o,
+    (* syn_useioff *) output reg  [23:1] a_o,       // (the attribute: these registers go into the pins' own flip-flops)
+    output reg  [15:0] d_o,                         // (not d_o: a data pin's flip-flop is its input's, d_in)
     output reg         d_oe,
     input  wire [15:0] d_i,
-    output reg         as_n_o, uds_n_o, lds_n_o, rw_o, vma_n_o,
-    output reg  [2:0]  fc_o,
+    (* syn_useioff *) output reg         as_n_o, uds_n_o, lds_n_o, rw_o, vma_n_o,
+    (* syn_useioff *) output reg  [2:0]  fc_o,
     input  wire        dtack_n_i, vpa_n_i, berr_n_i,
     output reg         dsw_on            // the data bus switches are on
 );

@@ -117,30 +117,29 @@ module sk_sdram (
 endmodule
 
 // ----------------------------------------------------------------------------
-// The 68000 bus master: the 7M grid, synchronisers, E, the S0..S7 machine with
-// 6800-style (VPA) cycles and the interrupt acknowledge, the split of a core
-// access into 16-bit cycles, bus arbitration and reset.
+// The Amiga side.  Since session A2 this is the real RTL: rtl/adapter/b64_grid.v,
+// b64_reset.v and b64_bus.v, wired as in rtl/adapter/b64_top.v.  What session A3
+// adds to the real RTL is still a stand-in here, of about the right size: the
+// interrupt level's synchroniser, bus arbitration, the autovector answer.
 // ----------------------------------------------------------------------------
-module sk_amiga #(parameter integer PWRUP_BIT = 25, parameter [3:0] PHASE_OFS = 4'd2, parameter [2:0] DTACK_LAT = 3'd4) (
+module sk_amiga #(parameter integer PWRUP_BIT = 25) (
     input  wire        clk, clk_7m,
-    // request: one core access, 1 to 4 bytes at any address
     input  wire        req,
     input  wire [23:0] addr,
-    input  wire [1:0]  size,             // 0 byte, 1 word, 2 long, 3 three bytes
+    input  wire [1:0]  size,
     input  wire        we,
     input  wire [31:0] wdata,
     input  wire [2:0]  fc,
     input  wire        lock,             // d_rmw: no bus grant
-    output reg         done, berr, avec,
-    output reg  [31:0] rdata,
+    output wire        done, berr,
+    output reg         avec,
+    output wire [31:0] rdata,
     output wire        idle,
-    // interrupts and reset towards the core
     output reg  [2:0]  ipl,
-    output reg         core_rst,
-    output reg         slave_rst,
+    output wire        core_rst,
+    output wire        slave_rst,
     input  wire        core_reset_out, core_halted,
     output wire        tick_r_o,
-    // pins
     inout  wire [23:1] cpu_a,
     inout  wire [15:0] cpu_d,
     inout  wire        cpu_as_n, cpu_uds_n, cpu_lds_n, cpu_rw,
@@ -150,148 +149,57 @@ module sk_amiga #(parameter integer PWRUP_BIT = 25, parameter [3:0] PHASE_OFS = 
     input  wire [2:0]  cpu_ipl_n,
     inout  wire        cpu_reset_n, cpu_halt_n,
     output reg         bus_enable,
+    output wire        dsw_on,
     output wire        led_run, led_fault
 );
-    // power-up hold and cold reset
-    reg [PWRUP_BIT:0] pwrup = 0;
-    wire pwrup_done = pwrup[PWRUP_BIT];
-    always @(posedge clk) if (!pwrup_done) pwrup <= pwrup + 1'b1;
-    // synchronisers
-    reg s7f; always @(negedge clk) s7f <= clk_7m;
-    reg [2:0] s7; reg [1:0] s_dtack, s_vpa, s_berr, s_br, s_bgack, s_rst, s_halt; reg [2:0] s_ipl_a, s_ipl_b;
+    wire tick_r, tick_f, tick_s, locked, slipped, e_q, e_vma, e_end;
+    b64_grid u_grid (.clk(clk), .clk_7m(clk_7m), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s),
+        .locked(locked), .slipped(slipped), .e_o(e_q), .e_vma(e_vma), .e_end(e_end));
+    assign cpu_e = e_q; assign tick_r_o = tick_r;
+    wire reset_drv, halt_drv, pwr_ok, amiga_rst, bus_hold, ri_active;
+    b64_reset #(.PWRUP_BIT(PWRUP_BIT)) u_reset (
+        .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
+        .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(core_reset_out), .core_halted(core_halted),
+        .bus_idle(idle), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
+        .bus_hold(bus_hold), .ri_active(ri_active));
+    assign slave_rst = amiga_rst;
+    assign cpu_reset_n = reset_drv ? 1'b0 : 1'bz;
+    assign cpu_halt_n  = halt_drv  ? 1'b0 : 1'bz;
+    // stand-ins for session A3: interrupt level, arbitration, autovector
+    reg [2:0] s_ipl_a, s_ipl_b, ipl_g; reg [1:0] s_br, s_bgack; reg bg_n = 1'b1, owned = 1'b1;
     always @(posedge clk) begin
-        s7 <= {s7[1:0], s7f};
-        s_dtack <= {s_dtack[0], cpu_dtack_n}; s_vpa <= {s_vpa[0], cpu_vpa_n}; s_berr <= {s_berr[0], cpu_berr_n};
-        s_br <= {s_br[0], cpu_br_n}; s_bgack <= {s_bgack[0], cpu_bgack_n};
-        s_rst <= {s_rst[0], cpu_reset_n}; s_halt <= {s_halt[0], cpu_halt_n};
         s_ipl_a <= cpu_ipl_n; s_ipl_b <= s_ipl_a;
+        s_br <= {s_br[0], cpu_br_n}; s_bgack <= {s_bgack[0], cpu_bgack_n};
+        if (tick_r) begin
+            ipl_g <= s_ipl_b; if (ipl_g == s_ipl_b) ipl <= ~ipl_g;
+            if (owned && bg_n && !s_br[1] && !lock && idle && !req) bg_n <= 1'b0;
+            if (!bg_n && !s_bgack[1]) owned <= 1'b0;
+            if (!bg_n && s_br[1] && s_bgack[1]) begin bg_n <= 1'b1; owned <= 1'b1; end
+        end
+        avec <= (fc == 3'b111) && !we && req;
+        if (core_rst) begin bg_n <= 1'b1; owned <= 1'b1; end
     end
-    wire edge7 = s7[1] & ~s7[2];
-    // the 7M grid: 12 clocks, locked to the rising edge of the Amiga clock
-    reg [3:0] ph = 0; reg [1:0] slip = 0; reg locked = 0;
-    always @(posedge clk) begin
-        ph <= (ph == 4'd11) ? 4'd0 : ph + 4'd1;
-        if (edge7) begin
-            if (ph == PHASE_OFS) begin slip <= 0; locked <= 1'b1; end
-            else if (!locked || slip == 2'd3) begin ph <= PHASE_OFS + 4'd1; slip <= 0; end
-            else slip <= slip + 2'd1;
-        end
-        if (!pwrup_done) locked <= 1'b0;
-    end
-    reg tick_r, tick_f;
-    always @(posedge clk) begin tick_r <= (ph == 4'd11); tick_f <= (ph == 4'd5); end
-    assign tick_r_o = tick_r;
-    // E: 6 clocks low, 4 high, free running
-    reg [3:0] e_cnt = 0; reg e_pin = 0;
-    always @(posedge clk) if (tick_r) begin e_cnt <= (e_cnt == 4'd9) ? 4'd0 : e_cnt + 4'd1; e_pin <= (e_cnt >= 4'd5 && e_cnt != 4'd9); end
-    // interrupt level: two equal samples on the 7M grid, active high for the core
-    reg [2:0] ipl_g;
-    always @(posedge clk) if (tick_r) begin ipl_g <= s_ipl_b; if (ipl_g == s_ipl_b) ipl <= ~ipl_g; end
-    // reset: both lines low resets the core; RESET alone resets the internal slaves
-    reg cold_armed = 1'b1; reg [9:0] rst_cnt = 0; reg rst_stretch = 0;
-    reg [23:0] retry_cnt = 0; reg retry_rst = 0; reg [3:0] retry_n = 0;
-    wire cold_rst = ~pwrup_done;
-    wire ext_reset = (~s_rst[1] & ~s_halt[1]) | ~pwrup_done | cold_armed;
-    always @(posedge clk) begin
-        if (cold_armed && pwrup_done && s_rst[1] && s_halt[1]) cold_armed <= 1'b0;
-        core_rst <= ext_reset; slave_rst <= ext_reset | ~s_rst[1];
-        if (core_reset_out) begin rst_stretch <= 1'b1; rst_cnt <= 0; end
-        else if (rst_stretch && tick_r) begin if (rst_cnt == 10'd132) rst_stretch <= 1'b0; else rst_cnt <= rst_cnt + 10'd1; end
-        retry_cnt <= retry_cnt + 24'd1;
-        if (retry_rst) begin if (retry_cnt[19]) begin retry_rst <= 1'b0; retry_cnt <= 0; end end
-        else if (core_halted && retry_cnt[23] && retry_n != 4'd15) begin retry_rst <= 1'b1; retry_n <= retry_n + 4'd1; retry_cnt <= 0; end
-        else if (!core_halted && retry_cnt[23]) retry_cnt <= retry_cnt;
-        if (!pwrup_done) begin rst_stretch <= 1'b0; retry_rst <= 1'b0; retry_n <= 0; retry_cnt <= 0; end
-    end
-    assign cpu_reset_n = (rst_stretch | cold_rst | retry_rst) ? 1'b0 : 1'bz;
-    assign cpu_halt_n  = (core_halted | cold_rst | retry_rst) ? 1'b0 : 1'bz;
-    assign led_run = ~ext_reset; assign led_fault = core_halted | (slip != 0);
-
-    // arbitration
-    reg bg_n = 1'b1; reg owned = 1'b1;
-    // the cycle machine
-    localparam [3:0] B_IDLE = 0, B_S0 = 1, B_S1 = 2, B_S2 = 3, B_S3 = 4, B_S4 = 5, B_S5 = 6, B_S6 = 7, B_S7 = 8,
-                     B_VW = 9, B_VE = 10, B_VH = 11, B_VX = 12, B_GR = 13;
-    reg [3:0] st = B_IDLE;
-    assign idle = (st == B_IDLE) && !req;
-    (* syn_useioff *) reg [23:1] p_a; (* syn_useioff *) reg [15:0] p_d; (* syn_useioff *) reg [15:0] d_in;
-    reg p_as_n = 1, p_uds_n = 1, p_lds_n = 1, p_rw = 1, p_vma_n = 1, p_d_oe = 0; reg [2:0] p_fc = 0;
-    reg [1:0] pos;                       // bytes of the access already done
-    reg [2:0] smp; reg term, sync_go, berr_go, iack;
-    wire [2:0] nbytes = (size == 2'd0) ? 3'd1 : (size == 2'd1) ? 3'd2 : (size == 2'd3) ? 3'd3 : 3'd4;
-    wire [23:0] cur   = addr + {22'd0, pos};
-    wire [2:0] left   = nbytes - {1'b0, pos};
-    wire       odd    = cur[0];
-    wire       two    = !odd && left >= 3'd2;          // a word cycle
-    wire [1:0] step   = two ? 2'd2 : 2'd1;
-    // byte i of the access (0 = lowest address) sits in wdata[8*(nbytes-1-i) +: 8]
-    wire [2:0] sh     = left - 3'd1;                    // index from the right of the first byte of this cycle
-    wire [7:0] wb0    = wdata[{sh[1:0], 3'b000} +: 8];
-    wire [7:0] wb1    = wdata[{sh[1:0] - 2'd1, 3'b000} +: 8];
-    wire [15:0] wword = two ? {wb0, wb1} : {wb0, wb0};
-    wire uds_n = odd, lds_n = !(odd || two);
-    always @(posedge clk) begin
-        done <= 1'b0; d_in <= cpu_d;
-        if (smp != 0) begin
-            smp <= smp - 3'd1;
-            if (smp == 3'd1) begin
-                if (!s_berr[1]) begin berr_go <= 1'b1; term <= 1'b1; end
-                else if (!s_dtack[1]) term <= 1'b1;
-                else if (!s_vpa[1]) begin if (iack) begin term <= 1'b1; avec <= 1'b1; end else sync_go <= 1'b1; end
-            end
-        end
-        case (st)
-        B_IDLE: if (tick_r) begin
-            if (!s_br[1] && !lock && owned) begin bg_n <= 1'b0; st <= B_GR; end
-            else if (req && owned && !rst_stretch && !done) begin
-                p_fc <= fc; p_rw <= 1'b1; iack <= (fc == 3'b111) && !we; term <= 0; sync_go <= 0; berr_go <= 0;
-                if (pos == 0) begin berr <= 1'b0; avec <= 1'b0; end
-                st <= B_S0;
-            end
-        end
-        B_S0: if (tick_f) begin p_a <= cur[23:1]; st <= B_S1; end
-        B_S1: if (tick_r) begin p_as_n <= 1'b0; p_rw <= ~we; if (!we) begin p_uds_n <= uds_n; p_lds_n <= lds_n; end st <= B_S2; end
-        B_S2: if (tick_f) begin if (we) begin p_d <= wword; p_d_oe <= 1'b1; end st <= B_S3; end
-        B_S3: if (tick_r) begin if (we) begin p_uds_n <= uds_n; p_lds_n <= lds_n; end st <= B_S4; end
-        B_S4: if (tick_f) begin smp <= DTACK_LAT; st <= B_S5; end
-        B_S5: if (tick_r) st <= B_S6;
-        B_S6: if (tick_f) begin
-            if (term) begin p_as_n <= 1'b1; p_uds_n <= 1'b1; p_lds_n <= 1'b1; st <= B_S7; end
-            else if (sync_go) st <= B_VW;
-            else begin smp <= DTACK_LAT; st <= B_S5; end
-        end
-        B_S7: if (tick_r) begin
-            p_rw <= 1'b1; p_d_oe <= 1'b0;
-            // collect the bytes read: shift them in from the right
-            if (!we) rdata <= two ? {rdata[15:0], d_in} : {rdata[23:0], odd ? d_in[7:0] : d_in[15:8]};
-            if (berr_go) berr <= 1'b1;
-            if (berr_go || left == {1'b0, step}) begin done <= 1'b1; pos <= 0; end else pos <= pos + step;
-            st <= B_IDLE;
-        end
-        B_VW: if (tick_r && e_cnt == 4'd1) begin p_vma_n <= 1'b0; st <= B_VE; end
-        B_VE: if (tick_f && e_cnt == 4'd9) st <= B_VH;
-        B_VH: if (tick_r) st <= B_VX;
-        B_VX: if (tick_f) begin p_vma_n <= 1'b1; p_as_n <= 1'b1; p_uds_n <= 1'b1; p_lds_n <= 1'b1; st <= B_S7; end
-        B_GR: begin
-            if (!s_bgack[1]) owned <= 1'b0;
-            if (!owned && s_bgack[1] && tick_r) begin bg_n <= 1'b1; owned <= 1'b1; st <= B_IDLE; end
-            if (owned && s_br[1] && s_bgack[1] && tick_r) begin bg_n <= 1'b1; st <= B_IDLE; end
-        end
-        default: st <= B_IDLE;
-        endcase
-        bus_enable <= pwrup_done & owned;
-        if (core_rst) begin st <= B_IDLE; p_as_n <= 1; p_uds_n <= 1; p_lds_n <= 1; p_rw <= 1; p_vma_n <= 1; p_d_oe <= 0; pos <= 0; smp <= 0; bg_n <= 1; owned <= 1; end
-    end
-    assign cpu_a     = owned ? p_a     : 23'bz;
-    assign cpu_as_n  = owned ? p_as_n  : 1'bz;
-    assign cpu_uds_n = owned ? p_uds_n : 1'bz;
-    assign cpu_lds_n = owned ? p_lds_n : 1'bz;
-    assign cpu_rw    = owned ? p_rw    : 1'bz;
-    assign cpu_fc    = owned ? p_fc    : 3'bz;
-    assign cpu_vma_n = owned ? p_vma_n : 1'bz;
-    assign cpu_d     = (owned & p_d_oe) ? p_d : 16'bz;
-    assign cpu_e     = e_pin;
-    assign cpu_bg_n  = bg_n;
+    assign cpu_bg_n = bg_n;
+    wire [23:1] a_q; wire [15:0] d_q; wire d_oe, as_q, uds_q, lds_q, rw_q, vma_q; wire [2:0] fc_q;
+    reg hold_q = 1'b1, drv = 1'b0;
+    always @(posedge clk) begin hold_q <= bus_hold | ~locked | ~bg_n | ~owned; drv <= pwr_ok & owned; bus_enable <= pwr_ok & owned; end
+    b64_bus u_bus (
+        .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
+        .req(req), .addr(addr), .size(size), .we(we), .wdata(wdata), .fc(fc),
+        .done(done), .berr(berr), .rdata(rdata), .hold(hold_q), .abort(core_rst), .idle(idle),
+        .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
+        .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
+        .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on));
+    assign cpu_a     = drv ? a_q   : 23'bz;
+    assign cpu_as_n  = drv ? as_q  : 1'bz;
+    assign cpu_uds_n = drv ? uds_q : 1'bz;
+    assign cpu_lds_n = drv ? lds_q : 1'bz;
+    assign cpu_rw    = drv ? rw_q  : 1'bz;
+    assign cpu_fc    = drv ? fc_q  : 3'bz;
+    assign cpu_vma_n = drv ? vma_q : 1'bz;
+    assign cpu_d     = (drv & d_oe) ? d_q : 16'bz;
+    assign led_run = ~core_rst; assign led_fault = core_halted | slipped;
+    wire _unused = &{1'b0, ri_active, 1'b0};
 endmodule
 
 // one byte lane of the data cache: 4096 x 8, two block RAMs of 4096 x 4
@@ -343,7 +251,8 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     wire [31:0] i_rdata, d_rdata;
     wire [2:0]  ipl;
     wire        core_rst, slave_rst;
-    cr68020 core (
+    // the core is synthesized as a unit of its own: the adapter around it cannot change its logic
+    (* keep_hierarchy *) cr68020 core (
         .clk(clk), .rst(core_rst),
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(1'b0),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
@@ -355,14 +264,15 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     // board 1: fast RAM, 8 MB at $200000 (the size fallback is not in the skeleton);
     // board 2: 64 KB, the DiagArea ROM and the control registers.
     reg        z_cfg1, z_cfg2, maprom_on, maprom_load, cache_force;
+    reg [31:0] d_wa_q;                               // the data port's registered address (see the data port)
     reg [7:0]  z_base2;
     reg [7:0]  z_slots;                              // 1 MB slots owned at $200000 + n MB
-    wire       z_sel   = d_addr[31:16] == 16'h00E8 && !cfgin_s[1] && !(z_cfg1 && z_cfg2);
+    wire       z_sel   = d_wa_q[31:16] == 16'h00E8 && !cfgin_s[1] && !(z_cfg1 && z_cfg2);   // (decoded from the registered address)
     reg  [1:0] cfgin_s;
     assign cfgout_n = ~(z_cfg1 & z_cfg2);
     reg  [3:0] z_nib;
     always @(*) begin
-        case ({z_cfg1, d_addr[6:1]})
+        case ({z_cfg1, d_wa_q[6:1]})
         7'h00: z_nib = 4'hE;  7'h01: z_nib = 4'h0;  7'h02: z_nib = 4'hF;  7'h03: z_nib = 4'h2;
         7'h04: z_nib = 4'h7;  7'h08: z_nib = 4'hE;  7'h09: z_nib = 4'hB;  7'h0A: z_nib = 4'hB;  7'h0B: z_nib = 4'h5;
         7'h40: z_nib = 4'hD;  7'h41: z_nib = 4'h1;  7'h42: z_nib = 4'hF;  7'h43: z_nib = 4'h1;
@@ -371,7 +281,7 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
         default: z_nib = 4'hF;
         endcase
     end
-    wire z_io = z_cfg2 && d_addr[31:16] == {8'h00, z_base2};
+    wire z_io = z_cfg2 && d_wa_q[31:16] == {8'h00, z_base2};
     reg  [15:0] diag_rom [0:1023];                   // the DiagArea ROM (one block RAM)
     initial $readmemh("syn/adapter/skel_rom.hex", diag_rom);
     reg  [15:0] diag_q;
@@ -418,7 +328,7 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     // ----------------------------------------------------------- Amiga bus
     reg         ab_req; reg [23:0] ab_addr; reg [1:0] ab_size; reg ab_we; reg [31:0] ab_wdata; reg [2:0] ab_fc; reg ab_for;   // ab_for: 0 I, 1 D, (queue uses 1)
     reg         ab_q;                                 // the access comes from the write queue
-    wire        ab_done, ab_berr, ab_avec, ab_idle, bus_enable, tick_r;
+    wire        ab_done, ab_berr, ab_avec, ab_idle, bus_enable, tick_r, dsw_on;
     wire [31:0] ab_rdata;
     sk_amiga #(.PWRUP_BIT(PWRUP_BIT)) u_amiga (.clk(clk), .clk_7m(clk_7m),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .lock(d_rmw),
@@ -427,12 +337,12 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
         .cpu_a(cpu_a), .cpu_d(cpu_d), .cpu_as_n(cpu_as_n), .cpu_uds_n(cpu_uds_n), .cpu_lds_n(cpu_lds_n), .cpu_rw(cpu_rw),
         .cpu_fc(cpu_fc), .cpu_vma_n(cpu_vma_n), .cpu_e(cpu_e), .cpu_bg_n(cpu_bg_n),
         .cpu_dtack_n(cpu_dtack_n), .cpu_vpa_n(cpu_vpa_n), .cpu_berr_n(cpu_berr_n), .cpu_br_n(cpu_br_n), .cpu_bgack_n(cpu_bgack_n),
-        .cpu_ipl_n(cpu_ipl_n), .cpu_reset_n(cpu_reset_n), .cpu_halt_n(cpu_halt_n), .bus_enable(bus_enable),
+        .cpu_ipl_n(cpu_ipl_n), .cpu_reset_n(cpu_reset_n), .cpu_halt_n(cpu_halt_n), .bus_enable(bus_enable), .dsw_on(dsw_on),
         .led_run(led_b), .led_fault(led_r));
     reg cbt_d_off;
-    assign cbt_oe_d0_7_n = ~bus_enable | cbt_d_off; assign cbt_oe_d8_15_n = ~bus_enable | cbt_d_off;
+    assign cbt_oe_d0_7_n = cbt_d_off; assign cbt_oe_d8_15_n = cbt_d_off;
     assign cbt_oe_ctl_hi_n = ~bus_enable; assign cbt_oe_a8_17_n = ~bus_enable; assign cbt_oe_a1_7_n = ~bus_enable;
-    always @(posedge clk) cbt_d_off <= 1'b0;
+    always @(posedge clk) cbt_d_off <= ~(bus_enable & dsw_on);
     // Chip RAM write queue: 8 core writes
     reg  [57:0] cq [0:7]; reg [3:0] cq_wp, cq_rp;
     wire        cq_empty = cq_wp == cq_rp, cq_full = (cq_wp ^ cq_rp) == 4'b1000;
@@ -534,7 +444,8 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     wire [31:0] dc_q; reg [11:0] dt_q;
     wire [11:0] d_k   = d_addr[13:2];                 // long word in the cache
     reg         d_second;                             // the second long word of an access that crosses
-    wire [11:0] dc_ra = d_k + {11'd0, d_second};
+    reg  [11:0] d_k1;                                 // the next long word, from the registered address
+    wire [11:0] dc_ra = d_second ? d_k1 : d_k;        // (no adder between the core and the RAM's address pins)
     reg  [3:0]  dc_we; reg [11:0] dc_wa; reg [31:0] dc_wd;
     reg         dt_we; reg [9:0] dt_wa; reg [11:0] dt_wd;
     genvar g;
@@ -566,20 +477,24 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
     reg  [31:0] d_xa;                                 // first long word of a crossing read
     wire [63:0] d_xw = {d_xa, d_xb} >> {3'd7 - d_end, 3'b000};
     // recent lines (4)
-    wire [27:0] d_la = d_addr[31:4];
+    // RULE (session A2): the core's data address goes into d_wa_q, the RAMs' address pins and the
+    // short decode of a write (d_sd, d_cq), and nowhere else.  The recent-line compare and the
+    // choice of the path are made in the next clock (D_CHK) from d_wa_q, while the RAMs are read.
+    // A read hit still takes 3 clocks: request, D_CHK (the RAM's output goes to d_pick_r), data.
+    wire [27:0] d_la = d_wa_q[31:4];
     reg  [27:0] dm_la [0:3]; reg [3:0] dm_v; reg [1:0] dm_next;
+    reg         dq_we, dq_x4, dq_xl, dq_sd;            // the request's properties, registered with d_wa_q
     wire [3:0]  dm_hit = {dm_v[3] && dm_la[3] == d_la, dm_v[2] && dm_la[2] == d_la, dm_v[1] && dm_la[1] == d_la, dm_v[0] && dm_la[0] == d_la};
     reg         d_seen;                                // the request has been taken (waits for d_req to fall)
     wire        d_new   = d_req && !d_ack && !d_berr && !d_seen;
-    wire        d_frd   = d_new && !d_we && |dm_hit && !d_x4 && dst == D_IDLE && !d_wpend;
-    wire        d_fwr   = d_new && d_we && d_sd && !d_x4 && !wb_full && !wb_push && dst == D_IDLE && !d_wpend && !d_rmw;
+    wire        d_fwr   = d_new && d_we && d_sd && !wb_full && !wb_push && dst == D_IDLE && !d_wpend && !d_rmw;
     wire        d_cq    = d_new && d_we && d_addr[31:21] == 11'd0 && !cq_full && !d_rmw && dst == D_IDLE;
     // a write in flight: the cache is updated in the clocks after the acknowledge
-    reg         d_wpend, d_whit; reg [31:0] d_wa_q, d_wd_q; reg [3:0] d_wbe_q;
+    reg         d_wpend; reg [31:0] d_wd_q; reg [3:0] d_wbe_q;
     wire [3:0]  d_be0 = (d_size == 2'd0 ? 4'b1000 : d_size == 2'd1 ? 4'b1100 : d_size == 2'd3 ? 4'b1110 : 4'b1111) >> d_addr[1:0];
     wire [31:0] d_wal = (d_size == 2'd0 ? {d_wdata[7:0], 24'd0} : d_size == 2'd1 ? {d_wdata[15:0], 16'd0} :
                          d_size == 2'd3 ? {d_wdata[23:0], 8'd0} : d_wdata) >> {d_addr[1:0], 3'b000};
-    localparam [3:0] D_IDLE = 0, D_TAG = 1, D_FILL = 2, D_BUS = 3, D_INT = 4, D_SPLIT = 5, D_WAITQ = 6, D_TAG2 = 7, D_X1 = 8, D_X2 = 9, D_X3 = 10, D_T1 = 11;
+    localparam [3:0] D_IDLE = 0, D_TAG = 1, D_FILL = 2, D_BUS = 3, D_INT = 4, D_SPLIT = 5, D_WAITQ = 6, D_TAG2 = 7, D_X1 = 8, D_X2 = 9, D_X3 = 10, D_T1 = 11, D_CHK = 12;
     reg         dt_m, d_wpend2, d_hit2, is_m2; reg [13:2] d_wa2; reg [31:0] d_wd2; reg [3:0] d_wbe2;
     reg  [3:0]  dst; reg d_part;
     reg         dt_mr, is_mr, d_pick_sel; reg [31:0] d_pick_r; reg [11:0] dt_qr, is_qr, dt_x; reg d_wpend3;
@@ -596,7 +511,7 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
         d_pick_sel <= d_pk;
         if (d_pk) d_ack <= 1'b1;
         cfgin_s <= {cfgin_s[0], cfgin_n};
-        d_off_q <= d_addr[1:0]; d_size_q <= d_size;
+        d_off_q <= d_addr[1:0]; d_size_q <= d_size; d_k1 <= d_wa_q[13:2] + 12'd1;
         begin
             s0 <= {1'b0, d_end[1:0]};
             s1 <= d_nb1 >= 2'd1 ? {1'b0, d_end[1:0] - 2'd1} : 3'd4;
@@ -604,11 +519,11 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
             s3 <= d_nb1 == 2'd3 ? 3'd0 : 3'd4;
         end
         if (!d_req) d_seen <= 1'b0;
-        if (d_frd) begin d_pk <= 1'b1; d_seen <= 1'b1; end
         if (d_fwr) begin
-            d_ack <= 1'b1; d_seen <= 1'b1;
+            // a write over two long words: the first entry now, the second in the next clock (D_SPLIT)
+            d_ack <= !d_x4; d_seen <= 1'b1; if (d_x4) begin d_part <= 1'b1; dst <= D_SPLIT; end
             wb_push <= 1'b1; wb_din <= {1'b0, sd_la(d_addr), d_be0, d_wal};
-            d_wpend <= 1'b1; d_whit <= |dm_hit; d_wa_q <= d_addr; d_wd_q <= d_wal; d_wbe_q <= d_be0;
+            d_wpend <= 1'b1; d_wa_q <= d_addr; d_wd_q <= d_wal; d_wbe_q <= d_be0;
         end
         if (d_cq && !d_fwr) begin d_ack <= 1'b1; d_seen <= 1'b1; cq_push <= 1'b1; end
         if (cq_push) begin cq[cq_wp[2:0]] <= {d_size_q, d_wa_q[23:0], d_wd_q}; cq_wp <= cq_wp + 4'd1; end
@@ -618,7 +533,7 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
         d_wpend2 <= d_wpend; d_wpend3 <= d_wpend2;
         if (d_wpend) begin
             d_wpend <= 1'b0;
-            d_hit2 <= d_whit; d_wa2 <= d_wa_q[13:2]; d_wd2 <= d_wd_q; d_wbe2 <= d_wbe_q;
+            d_hit2 <= |dm_hit; d_wa2 <= d_wa_q[13:2]; d_wd2 <= d_wd_q; d_wbe2 <= d_wbe_q;
         end
         if (d_wpend3) begin
             if (d_hit2 || dt_mr) begin
@@ -627,18 +542,21 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
             // the instruction cache drops a line that is written
             if (is_mr) begin it_we <= 1'b1; it_wa <= d_wa2[13:4]; it_wd <= 12'd0; end
         end
-        if (dst == D_IDLE) d_wa_q <= d_addr;          // (not a function of the hit: that path is long)
+        if (dst == D_IDLE) begin d_wa_q <= d_addr; dq_we <= d_we; dq_x4 <= d_x4; dq_xl <= d_xl; dq_sd <= d_sd; end
         case (dst)
-        D_IDLE: if (d_new && !d_frd && !d_fwr && !d_cq && !d_wpend) begin
-            d_part <= 1'b0; d_seen <= 1'b1;
-            if (z_sel || z_io)                                   dst <= D_INT;
-            else if (d_sd && !d_we && |dm_hit && d_x4 && !d_xl) begin d_second <= 1'b1; dst <= D_X1; end
-            else if (d_sd && !d_we)                              dst <= D_TAG;
-            else if (d_sd)                                       dst <= D_SPLIT;
-            else                                                 dst <= D_WAITQ;
+        D_IDLE: if (d_new && !d_fwr && !d_cq && !d_wpend) begin
+            d_part <= 1'b0; d_seen <= 1'b1; dst <= D_CHK;
         end
-        D_TAG: dst <= D_T1;                                   // the tag RAM's output is registered in this clock
-        D_T1:  dst <= D_TAG2;                                 // and compared in this one
+        // every input of this choice is a register; the tag RAM's output is registered in this clock
+        D_CHK: begin
+            if (z_sel || z_io)                                    dst <= D_INT;
+            else if (dq_sd && !dq_we && |dm_hit && !dq_x4) begin d_ack <= 1'b1; d_pick_sel <= 1'b1; dst <= D_IDLE; end
+            else if (dq_sd && !dq_we && |dm_hit && !dq_xl) begin d_second <= 1'b1; dst <= D_X1; end
+            else if (dq_sd && !dq_we)                             dst <= D_T1;
+            else if (dq_sd)                                       dst <= D_SPLIT;
+            else                                                  dst <= D_WAITQ;
+        end
+        D_T1:  dst <= D_TAG2;                                 // the registered tag is compared in this clock
         D_TAG2: begin
             // (a read that crosses a line looks up both lines in the real design)
             if (dt_mr && d_hi_ok && d_x4) begin d_second <= 1'b1; dst <= D_X1; end
@@ -655,7 +573,7 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
                 d_seen <= 1'b0; dst <= D_IDLE;
             end
         end
-        D_SPLIT: if (!wb_full && !wb_push) begin
+        D_SPLIT: if (!wb_full && (!wb_push || d_part)) begin
             // a write over two long words: two entries
             wb_push <= 1'b1;
             if (!d_part) begin wb_din <= {1'b0, sd_la(d_addr), d_be0, d_wal}; d_part <= 1'b1; end
@@ -673,15 +591,15 @@ module b64_skel_top #(parameter integer PWRUP_BIT = 25) (
             d_ack <= !ab_berr; d_berr <= ab_berr; d_avec <= ab_avec; dst <= D_IDLE;
         end
         D_INT: begin
-            db_data <= z_sel ? {4{z_nib ^ {4{d_addr[6:1] != 6'h00 && d_addr[6:1] != 6'h01 && d_addr[6:1] < 6'h20}}, 4'hF}} :
-                       d_addr[15:12] == 4'hF ? {4{14'd0, maprom_on, maprom_load}} : {diag_q, diag_q};
+            db_data <= z_sel ? {4{z_nib ^ {4{d_wa_q[6:1] != 6'h00 && d_wa_q[6:1] != 6'h01 && d_wa_q[6:1] < 6'h20}}, 4'hF}} :
+                       d_wa_q[15:12] == 4'hF ? {4{14'd0, maprom_on, maprom_load}} : {diag_q, diag_q};
             db_sel <= 1'b1; d_ack <= 1'b1; dst <= D_IDLE;
-            if (d_we && z_sel && d_addr[6:1] == 6'h24) begin
+            if (dq_we && z_sel && d_wa_q[6:1] == 6'h24) begin
                 if (!z_cfg1) begin z_cfg1 <= 1'b1; z_slots <= 8'hFF; z_flush <= 1'b1; end
                 else begin z_cfg2 <= 1'b1; z_base2 <= d_wdata[7:0]; end
             end
-            if (d_we && z_sel && d_addr[6:1] == 6'h26) begin if (!z_cfg1) z_cfg1 <= 1'b1; else z_cfg2 <= 1'b1; end
-            if (d_we && z_io && d_addr[15:12] == 4'hF && d_wdata[15:8] == 8'h5A) begin {cache_force, maprom_on, maprom_load} <= d_wdata[2:0]; z_flush <= 1'b1; end
+            if (dq_we && z_sel && d_wa_q[6:1] == 6'h26) begin if (!z_cfg1) z_cfg1 <= 1'b1; else z_cfg2 <= 1'b1; end
+            if (dq_we && z_io && d_wa_q[15:12] == 4'hF && d_wdata[15:8] == 8'h5A) begin {cache_force, maprom_on, maprom_load} <= d_wdata[2:0]; z_flush <= 1'b1; end
         end
         // a read over two long words: two reads of the RAM (the real design checks the second line's tag too)
         D_X1: begin d_xa <= dc_q; dst <= D_X2; end

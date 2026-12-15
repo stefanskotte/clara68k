@@ -82,7 +82,9 @@ module b64_top #(
     wire [1:0]  d_size;
     wire [2:0]  d_fc;
     wire        i_ack, i_berr, d_ack, d_berr, d_avec;
-    cr68020 core (
+    // The core is synthesized as a unit of its own (measured in session A2: flattened into the
+    // adapter, its logic came out up to two levels deeper).
+    (* keep_hierarchy *) cr68020 core (
         .clk(clk), .rst(core_rst),
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),

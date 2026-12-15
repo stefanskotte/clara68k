@@ -36,7 +36,7 @@ module b64_grid #(
     output reg        tick_s,            // the coming edge is where DTACK, VPA and BERR are captured
     output reg        locked,            // the grid agrees with 7M
     output reg        slipped,           // the grid had to be set again after it was locked (stays set)
-    output reg        e_o,               // E, for the pin's flip-flop
+    (* syn_useioff *) output reg        e_o,               // E, for the pin's flip-flop
     output wire       e_vma,             // with tick_f: the coming edge starts E clock 1
     output wire       e_end              // with tick_f: at the coming edge E falls
 );

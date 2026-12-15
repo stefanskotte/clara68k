@@ -1,14 +1,26 @@
 #!/bin/bash
-# Session A1: synthesize the adapter SKELETON (syn/adapter/b64_skel.v) with the
-# core and place-and-route it on the LFE5U-25F-6BG256C with the Base64 Rev C
-# pin constraints, four seeds in parallel.  Run from the repository root:
-#   syn/adapter/run.sh [seeds...]     results in build/syn_adapter/
-#   PATHS=1 syn/adapter/run.sh        also print the worst path of every seed
+# Synthesize the adapter with the core and place-and-route it on the
+# LFE5U-25F-6BG256C with the Base64 Rev C pin constraints, four seeds in
+# parallel.  Run from the repository root:
+#   syn/adapter/run.sh [seeds...]            the full top level: the real RTL of rtl/adapter that
+#                                            exists (grid, reset, bus master) with the skeleton of
+#                                            what does not yet (SDRAM, caches, own boards);
+#                                            results in build/syn_adapter/
+#   DESIGN=top syn/adapter/run.sh [seeds...] rtl/adapter/b64_top.v as it is (session A2: no SDRAM,
+#                                            no caches); results in build/syn_adapter_top/
+#   PATHS=1 ...                              also print the worst path of every seed
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
-OUT=${OUT:-build/syn_adapter}
+REAL="rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v"
+if [ "${DESIGN:-skel}" = top ]; then
+  OUT=${OUT:-build/syn_adapter_top}; TOP=b64_top
+  SRC="rtl/cr68020.v $REAL rtl/adapter/b64_decode.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v"
+else
+  OUT=${OUT:-build/syn_adapter}; TOP=b64_skel_top
+  SRC="rtl/cr68020.v $REAL syn/adapter/b64_skel.v"
+fi
 mkdir -p $OUT
-yowasp-yosys -q -l $OUT/yosys.log -p "read_verilog -Irtl rtl/cr68020.v syn/adapter/b64_skel.v; synth_ecp5 -abc9 -top b64_skel_top -json $OUT/skel.json"
+yowasp-yosys -q -l $OUT/yosys.log -p "read_verilog -Irtl $SRC; synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
 grep -E '^ +[0-9]+ +[A-Z]' $OUT/yosys.log | tail -30 > $OUT/cells.txt
 SEEDS=${@:-1 2 3 4}
 for s in $SEEDS; do

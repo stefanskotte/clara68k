@@ -21,8 +21,22 @@ and what was changed.
 Source: jbilander's `base64_gateware`, in the copy without its CPU cores
 at `~/Devel/m68k-ref/base64_gateware-adapter` (its `SOURCE.txt` names
 commit `dac50c8`). The owner allowed its reuse on 15 December 2026. The
-copy has no licence file, and most of its files have no licence header
-(open point O-10 of `docs/ADAPTER_SPEC.md`).
+copy has no licence file, and most of its files have no licence header.
+
+**The owner's understanding of its terms** (answer to open point O-10 of
+`docs/ADAPTER_SPEC.md`, 15 December 2026), in the owner's words: "it's
+his design this will run on in the end, and he opened it for all". This
+is recorded as the owner's understanding, not as a licence text. The
+files that carry a GPL header keep their own terms (section 4), and the
+rule of `CLAUDE.md` for them stands: they are not copied here without
+asking the owner first.
+
+Facts used in session A2 (all already in the table below; nothing new
+was read from the copy in that session except `SOURCE.txt`): the
+power-up hold of about 394 ms, the 132 clocks of 7M for the RESET
+instruction, VMA asserted at E clock 1 and held half a clock of 7M past
+E's fall, and DTACK 294 ns / read data 400 ns after AS as the Amiga
+model's first timing.
 
 No source text was copied. These facts were:
 
@@ -71,10 +85,12 @@ these is in the repository.
 
 ## 5. Not opened
 
-These are in the copy although they should not be (open point O-11):
-`sim/TG68KdotC_Kernel.v` and `sim/tg68.v` (a 68k CPU core),
+These were in the copy although they should not have been (open point
+O-11): `sim/TG68KdotC_Kernel.v` and `sim/tg68.v` (a 68k CPU core),
 `rtl/tg68wrapper.sv`, `rtl/cpu_pkg.sv`, `rtl/cpu_probe.sv` (CPU glue).
-No session opened them.
+No session opened them. **They were removed from the copy on 15 December
+2026**, together with `rtl/autoconfig/autoconfig.v` (section 4); the
+copy's `SOURCE.txt` lists what was removed.
 
 ## 6. Test oracles
 

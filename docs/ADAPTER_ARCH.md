@@ -44,7 +44,10 @@ copy the skeleton's bugs.
 |---|---|---|---|
 | Top level | `rtl/adapter/b64_top.v` | Pins, the SDRAM clock output cell, wiring | A2 on |
 | Decoder | `rtl/adapter/b64_decode.v` | Says for an address which of SDRAM, Amiga bus, own boards or nothing answers (the map of the specification, section 8) | A2 |
-| Amiga bus master | `rtl/adapter/b64_bus.v` | The grid, E, the 68000 cycle state machine, the splitting of accesses, interrupt acknowledge, arbitration, reset and HALT, the IPL filter | A2, A3 |
+| Grid and E | `rtl/adapter/b64_grid.v` | The 7M synchroniser, the grid counter with its lock, the ticks, the E clock | A2 |
+| Reset | `rtl/adapter/b64_reset.v` | Power-up hold, RESET and HALT in both directions, the RESET instruction's pulse | A2 |
+| Port logic | `rtl/adapter/b64_ports.v` | Takes the core's two ports' requests, sends them to the bus master (data first) or answers them; grows into the cache and SDRAM front end | A2, A4, A5 |
+| Amiga bus master | `rtl/adapter/b64_bus.v` | The 68000 cycle state machine with wait clocks, E-clock (VPA) cycles and BERR, the splitting of accesses; then interrupt acknowledge, arbitration, the IPL filter | A2, A3 |
 | Chip RAM queue | in `b64_bus.v` | 8 writes waiting for the bus | A3 |
 | SDRAM controller | `rtl/adapter/b64_sdram.v` | Initialisation, open rows, burst reads, writes, refresh | A4 |
 | Write buffer | in `b64_sdram.v` | 8 long word writes waiting for the SDRAM | A4 |
@@ -383,6 +386,7 @@ says so in its log.
 Not verified in this run: that the bus and SDRAM pins use the pins' own
 flip-flops (the constraint file and the skeleton ask for it, the
 tool's report was not checked for it), and the pin-to-pin delays.
+(Session A2 checked the bus pins: section 9.3.)
 
 
 What the skeleton holds: the core; the bus master with grid, E, reset,
@@ -437,17 +441,93 @@ so it says little about misses (the 8-line row is there for that); and
 these are latencies the RTL must still reach. Session A5 measures the
 real figure.
 
+### 9.3 Session A2: the real top level, and the full top level again
+
+`syn/adapter/run.sh` now measures two designs, both with the Rev C pin
+file, seeds 1 to 4:
+
+- `DESIGN=top`: `rtl/adapter/b64_top.v` as it is after session A2 (the
+  core, grid, E, reset, decoder, port logic, bus master; no SDRAM, no
+  caches);
+- the default: the **full top level**, which is the skeleton of 9.1 with
+  its bus master replaced by the real `b64_grid.v`, `b64_reset.v` and
+  `b64_bus.v`. The SDRAM, the caches and the own boards are still
+  skeleton. Stand-ins of a few flip-flops remain for what A3 adds
+  (interrupt level, arbitration, autovector).
+
+| Design | Cells | Flip-flops | Block RAMs | DSPs | Worst path, seeds 1 to 4 (ns) | Margin on the worst seed |
+|---|---|---|---|---|---|---|
+| `b64_top` (session A2's real RTL) | 5,687 | 1,989 | 8 | 4 | 10.69, 10.81, 11.17, 10.31 | 0.58 ns |
+| full top level | 8,414 | 3,315 | 27 | 4 | 11.42, **11.89**, 11.40, 10.64 | **none: seed 2 misses 11.75 ns by 0.14 ns** |
+
+The real adapter logic of session A2 is about 500 cells (5,687 less the
+core's 5,185).
+
+**The margin was not won back.** What was done, and what was learned:
+
+1. *The data port's hit decision was taken out of the request's clock.*
+   The core's data address now goes into one register, into the RAMs'
+   address pins and into the short decode of a write, and nowhere else.
+   The recent-line compare, the address class and the choice of the path
+   are made in the next clock from that register, while the RAMs are
+   being read. A read hit still takes 3 clocks, a write 2, a tag hit 6,
+   so the bench c estimate does not move. The second long word of a
+   crossing read is addressed from a register through a 2-way choice
+   instead of an adder. After this, no path from the core's data address
+   is the worst path on any seed (in 9.1 it was on two of four).
+2. *The core is synthesized as a unit of its own* (`keep_hierarchy` on
+   its instance, in the skeleton and in `b64_top.v`). When the core was
+   flattened into the changed adapter, the same path of the core (the
+   instruction register to the early decode register) came out deeper
+   and was the worst path on all four seeds, up to 12.88 ns. Kept as a
+   unit, the core's logic is the same whatever the adapter around it
+   looks like. It costs about 280 cells (logic the flattened flow
+   removes across the boundary).
+3. *What is left is the core's own paths.* On 8 seeds (used here to
+   measure the spread, not to choose a result) the worst path of the
+   full top level is 10.5 to 11.9 ns, mean 11.4; six of the eight
+   worst paths are inside the core (instruction register to early
+   decode and to the decode-valid flag), the other two are a data cache
+   RAM's output to its register (11.40) and the write buffer to the
+   SDRAM's state (10.53). The skeleton of 9.1, measured the same way, gives 10.8
+   to 11.9, mean 11.3: its seed 7 misses 11.75 ns too, so its "all four
+   seeds meet" was partly luck. The same core in the small `b64_top` is
+   10.0 to 11.2, mean 10.7, and alone in the device 10.65 to 10.93.
+4. *It is not the adapter's connections to the core.* Two diagnostic
+   builds (not kept) put a register on both of the core's addresses
+   before anything of the adapter, and a register on both read data
+   buses before the core. Neither moved the mean (11.4 and 11.45). A
+   tighter clock constraint gives bit-identical results: the tools
+   already place for the shortest worst path.
+
+So the core's paths of about 10.7 to 10.9 ns grow by 0.5 to 1 ns when
+2,700 cells and 19 block RAMs share the device with it, and nothing in
+the adapter's structure changes that. The adapter's own paths now have
+room; the core's do not. The ways left are in the core (shorten its
+front: the early decode from the instruction register and the
+multiplier's start are the groups seen most, with others close behind), or a
+placement constraint that keeps the core compact. Both are for the owner
+to decide (the log's open questions); neither was in this session.
+
+Pins: in `b64_top` the tool's report shows the pins' own flip-flops in
+use for the address (23), AS, UDS, LDS, R/W, VMA, FC (3), E and the 16
+data inputs. The data outputs and the output enables are ordinary
+flip-flops (a data pin's cell holds one flip-flop here, and it is the
+input's). The longest clock-to-pin path inside the FPGA is then 7.1 ns,
+on a data output or an enable; the strobes and the address leave from
+the pins' cells.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM pin timing at 85.13 MHz is on the limit by the datasheet for rising-edge capture | Capture edge selectable; a memory test bitstream first; a PLL-shifted SDRAM clock as the fallback (specification 12.4) |
-| R-3 | Timing: the skeleton closes with 0.08 ns to spare on its slowest seed | Section 9.1 names the paths and the ways to shorten them; the rule "a block RAM's output goes into a register and nowhere else" is kept in the real RTL; size and timing are re-measured in every session |
-| R-4 | The A8 to A17 switch enable ball (specification 2.3) | Owner's answer before the first bitstream |
+| R-3 | Timing: the full top level has no margin. After session A2 its worst seed misses 11.75 ns by 0.14 ns, and the paths that decide it are inside the core (section 9.3). The real RTL so far (`b64_top`) has 0.58 ns | The adapter keeps its own paths short (9.3, points 1 and 2) and is re-measured in every session; the margin itself needs work in the core or a placement constraint, which is an open question for the owner |
+| R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
 | R-7 | Kickstart 1.3 with a 68020 and 32-bit memory; software that probes addresses above 24 bits | Reads of unmapped addresses give zero without a bus error; tested with real Kickstarts only on the owner's board |
 | R-8 | The always-on data cache has no equivalent on a 68020 | It is coherent by construction (specification 13.4); the strict mode bit does not touch it. If a problem appears, a second mode bit can switch it off |
 | R-9 | No real Kickstart in simulation unless the owner provides one | The test ROM covers the bus; the first bitstreams are small tests before a full boot |
-| R-10 | The skeleton is not the design: its numbers can move | In size there is room: about 9,700 cells are free below the 18,000 where routing gets hard. In timing there is none yet (R-3) |
+| R-10 | The skeleton is not the design: its numbers can move | In size there is room: about 9,700 cells are free below the 18,000 where routing gets hard. In timing there is none (R-3) |

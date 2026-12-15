@@ -112,6 +112,8 @@ If M11 is what the reference build really uses, that enable pin floats
 in it; the switch would then be held by whatever the pin floats to. Open
 point O-4 asks the owner which is right on the real board, because a
 wrong enable there means A8 to A17 never reach the Amiga.
+**Answered (owner, 15 December 2026): P12 is right.** It is the ball in
+the build that runs on the real Rev C board.
 
 Two pad names differ between the KiCad symbol and Lattice's pin list
 (C12 and C13); the ball is what counts and it agrees.
@@ -145,8 +147,14 @@ Two pad names differ between the KiCad symbol and Lattice's pin list
   register must change for the pin to change just after 7M's rising edge
   at the socket. A constant (`PHASE_OFS`) sets it from the sampled edge.
   The reference gateware measured 2 for its own definition of step 0, on
-  hardware; the adapter starts from the equivalent value and the owner's
-  board confirms it (session A7).
+  hardware. This adapter's definition is its own (`rtl/adapter/b64_grid.v`
+  states it): `PHASE_OFS` is the value the grid counter shows in the clock
+  in which the sampled edge is seen. With the delays of the Amiga model
+  (session A2: 6 ns for the 7M buffer, outputs at the socket 8 ns after
+  the clock) the value is 3, and that is the default. How the reference's
+  2 maps onto this definition has not been derived; the owner's board
+  settles the value (session A7). The regression has a run with the grid
+  one clock early, which the bus checker must reject, and it does.
 - The 7M sample is taken on the falling edge of the system clock and
   then passes two flip-flops. 7M's edges are locked close to a rising
   system clock edge, and sampling there would sit on the edge. (The
@@ -233,6 +241,11 @@ does too. If the adapter is stricter than a 68000 by a few nanoseconds
 the cost is one extra 7M clock on a cycle that was on the limit, never a
 wrong result. If it were laxer, it could end a cycle a real 68000 would
 have stretched; so the starting values are on the strict side.
+As built in session A2: `DTACK_LAT` is 3. DTACK, VPA and BERR are taken
+from the pins 3 system clocks (35 ns) before the edge that ends S4, which
+is 25 ns stricter than the 68000's 10 ns set-up time. In the regression,
+a DTACK that a 68000 would have seen in time is never recognised a clock
+late over the timings tried (60 to 340 ns after AS).
 
 The reference gateware's test bench models the Amiga with DTACK 294 ns
 after AS and read data valid 400 ns after AS, numbers its author marks
@@ -244,7 +257,11 @@ case (section 4.2 of `docs/ADAPTER_ARCH.md`).
 The CIAs (`$BFxxxx`) are 6800-style peripherals. The 68000 gives them
 the E clock and the cycle goes like this:
 
-- **E** is 7M divided by 10: low for 6 clocks, high for 4. The adapter
+- **E** is 7M divided by 10: low for 6 clocks, high for 4. Like the
+  68000's, it changes at **falling** edges of 7M (grid step 6); the
+  manual's timing table gives E's edges from clock low. (The first
+  version of this section did not say which edge; session A2 checked.)
+  The adapter
   generates it from the first 7M clock after configuration and never
   stops or restarts it, also through resets, because the CIAs' timers
   count it. Call the clocks of one E period 0 to 9, E high in 6 to 9.
@@ -754,14 +771,15 @@ experience is.
 
 | # | Question |
 |---|---|
-| O-1 | Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
+| O-1 | *(15 December 2026: the planned default stays for now; the owner can change it.)* Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
 | O-2 | Should instruction fetches from the real ROM (and perhaps Chip RAM) be cached later? It speeds up a machine without MapROM, at the price of rules for the overlay, cartridges and self-modifying code in Chip RAM |
-| O-3 | SD card stage: the reference's SD files (`sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`) are GPL-2.0-only and its driver ROM `sfsd.mem` has no licence. Reuse them (the bitstream is then GPL), or write the SD interface and driver new? None is needed before that stage |
-| O-4 | The A8 to A17 switch enable: ball P12 by the Rev C board file, M11 in the reference constraints. Which does the real board use? |
-| O-5 | The SDRAM's marking on the module (IS42S16160J or B, and the speed grade) |
+| O-3 | *(Waits for the owner until session A10.)* SD card stage: the reference's SD files (`sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`) are GPL-2.0-only and its driver ROM `sfsd.mem` has no licence. Reuse them (the bitstream is then GPL), or write the SD interface and driver new? None is needed before that stage |
+| O-4 | **Answered: P12.** The A8 to A17 switch enable: ball P12 by the Rev C board file, M11 in the reference constraints. Which does the real board use? |
+| O-5 | **Answered: IS42S16160J-6.** The SDRAM's marking on the module (IS42S16160J or B, and the speed grade) |
 | O-6 | Is `cfgin_n` tied low on the board, or does something drive it? |
 | O-7 | 7 MB of the SDRAM are unused. Offer them (for example the 32-bit region as 23 MB)? |
-| O-8 | How compatible must the control board be with the existing `maprom` and `speed` utilities: same registers (planned), or are new utilities acceptable? |
+| O-8 | *(15 December 2026: the planned default, the same registers, stays for now; the owner can change it.)* How compatible must the control board be with the existing `maprom` and `speed` utilities: same registers (planned), or are new utilities acceptable? |
 | O-9 | A bus time-out that ends a dead cycle with a bus error: wanted? |
-| O-10 | The reference copy has no licence file. The owner's note says its author opened it for all; a line saying under which terms would complete `docs/THIRD_PARTY.md` |
-| O-11 | `~/Devel/m68k-ref/base64_gateware-adapter/sim/` still holds two files of a 68k core (`TG68KdotC_Kernel.v`, `tg68.v`) and `rtl/` three CPU glue files. They were not opened. They should be removed from the copy |
+| O-10 | **Answered** with the owner's statement, recorded in `docs/THIRD_PARTY.md`: "it's his design this will run on in the end, and he opened it for all". The GPL files keep their own terms. The reference copy has no licence file. The owner's note says its author opened it for all; a line saying under which terms would complete `docs/THIRD_PARTY.md` |
+| O-11 | **Done (15 December 2026):** the files were removed from the copy and its `SOURCE.txt` lists them. `~/Devel/m68k-ref/base64_gateware-adapter/sim/` still holds two files of a 68k core (`TG68KdotC_Kernel.v`, `tg68.v`) and `rtl/` three CPU glue files. They were not opened. They should be removed from the copy |
+| O-12 | (Session A2.) The timing margin: the full top level sits at the 11.75 ns limit and the paths that decide it are inside the core (`docs/ADAPTER_ARCH.md` 9.3). A core timing session before the caches are built (recommended), a placement constraint for the core, or accept the limit and report each session's worst seed? |
