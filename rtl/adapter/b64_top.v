@@ -1,0 +1,166 @@
+// b64_top: top level of the cr68020 adapter for jbilander's Base64 Rev C
+// with the iCESugar-Pro module (LFE5U-25F-6BG256C).
+//
+// Written from scratch for this project (clean-room rule in CLAUDE.md).  The
+// port names are those of syn/adapter/base64_revc.lpf; the pins and their
+// balls are described in docs/ADAPTER_SPEC.md section 2.
+//
+// Session A2: the core, the grid and E, reset, the decoder, the port logic
+// and the Amiga bus master.  The core runs from the Amiga's ROM and Chip RAM.
+// Not yet here: the SDRAM (its pins idle), the caches, the adapter's own
+// boards, interrupts (the core sees level 0), bus arbitration (BG stays
+// high), the Chip RAM write queue.
+`default_nettype none
+
+module b64_top #(
+    parameter integer PWRUP_BIT = 25,    // power-up hold: 2^25 clocks, 394 ms
+    parameter [3:0]   PHASE_OFS = 4'd3,
+    parameter [3:0]   DTACK_LAT = 4'd3
+) (
+    input  wire        clk_12x, clk_7m,
+    inout  wire [23:1] cpu_a,
+    inout  wire [15:0] cpu_d,
+    inout  wire        cpu_as_n, cpu_uds_n, cpu_lds_n, cpu_rw,
+    inout  wire [2:0]  cpu_fc,
+    inout  wire        cpu_vma_n,
+    output wire        cpu_e, cpu_bg_n,
+    input  wire        cpu_dtack_n, cpu_vpa_n, cpu_berr_n, cpu_br_n, cpu_bgack_n,
+    input  wire [2:0]  cpu_ipl_n,
+    inout  wire        cpu_reset_n, cpu_halt_n,
+    input  wire        cfgin_n,
+    output wire        cfgout_n,
+    output wire        cbt_oe_d0_7_n, cbt_oe_d8_15_n, cbt_oe_ctl_hi_n, cbt_oe_a8_17_n, cbt_oe_a1_7_n,
+    output wire [12:0] sdram_a,
+    output wire [1:0]  sdram_ba,
+    inout  wire [15:0] sdram_dq,
+    output wire [1:0]  sdram_dqm,
+    output wire        sdram_clk, sdram_cke, sdram_cs_n, sdram_ras_n, sdram_cas_n, sdram_we_n,
+    output wire        sd_clk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_d,
+    output wire        led_r, led_g, led_b,
+    output wire        uart_tx,
+    input  wire        uart_rx
+);
+    wire clk = clk_12x;
+
+    // ------------------------------------------------------ not used yet
+    // the SDRAM's clock is the system clock inverted (specification 12.4); the device is deselected
+    ODDRX1F u_sdclk (.D0(1'b0), .D1(1'b1), .SCLK(clk), .RST(1'b0), .Q(sdram_clk));
+    assign sdram_cke = 1'b1; assign sdram_cs_n = 1'b1;
+    assign sdram_ras_n = 1'b1; assign sdram_cas_n = 1'b1; assign sdram_we_n = 1'b1;
+    assign sdram_a = 13'd0; assign sdram_ba = 2'd0; assign sdram_dqm = 2'b11; assign sdram_dq = 16'bz;
+    assign sd_clk = 1'b0; assign sd_cmd = 1'bz; assign sd_d = 4'bzzzz; assign uart_tx = 1'b1;
+    assign cpu_bg_n = 1'b1;
+    reg [1:0] cfg_s = 2'b11;
+    always @(posedge clk) cfg_s <= {cfg_s[0], cfgin_n};
+    assign cfgout_n = cfg_s[1];          // no boards of the adapter's own yet: the chain passes through
+
+    // -------------------------------------------------------------- grid, E
+    wire tick_r, tick_f, tick_s, locked, slipped, e_q, e_vma, e_end;
+    b64_grid #(.PHASE_OFS(PHASE_OFS), .DTACK_LAT(DTACK_LAT)) u_grid (
+        .clk(clk), .clk_7m(clk_7m), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s),
+        .locked(locked), .slipped(slipped), .e_o(e_q), .e_vma(e_vma), .e_end(e_end));
+    assign cpu_e = e_q;
+
+    // ---------------------------------------------------------------- reset
+    wire reset_drv, halt_drv, pwr_ok, core_rst, amiga_rst, bus_hold, ri_active, bus_idle;
+    wire reset_out, halted;
+    b64_reset #(.PWRUP_BIT(PWRUP_BIT)) u_reset (
+        .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
+        .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(reset_out), .core_halted(halted),
+        .bus_idle(bus_idle), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
+        .bus_hold(bus_hold), .ri_active(ri_active));
+    assign cpu_reset_n = reset_drv ? 1'b0 : 1'bz;
+    assign cpu_halt_n  = halt_drv  ? 1'b0 : 1'bz;
+
+    // ----------------------------------------------------------------- core
+    wire        i_req, i_super, d_req, d_we, d_rmw, dbg_insn;
+    wire        cache_en, cache_frz, cache_clr, cache_clre;
+    wire [31:0] cache_caar, d_addr, d_wdata, dbg_pc, i_rdata, d_rdata;
+    wire [31:2] i_addr;
+    wire [1:0]  d_size;
+    wire [2:0]  d_fc;
+    wire        i_ack, i_berr, d_ack, d_berr, d_avec;
+    cr68020 core (
+        .clk(clk), .rst(core_rst),
+        .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
+        .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
+        .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
+        .ipl(3'd0), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
+        .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
+        .cache_caar(cache_caar));
+
+    // -------------------------------------------------------------- decoder
+    wire i_bus, d_bus, d_iack;
+    b64_decode u_idec (
+        .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
+        .z2_on(1'b0), .z2_base(4'd0), .z2_mbs(4'd0), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .maprom_load(1'b0), .maprom_on(1'b0),
+        .sel_bus(i_bus), .sel_sdram(), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr());
+    b64_decode u_ddec (
+        .addr(d_addr), .we(d_we), .fc(d_fc),
+        .z2_on(1'b0), .z2_base(4'd0), .z2_mbs(4'd0), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .maprom_load(1'b0), .maprom_on(1'b0),
+        .sel_bus(d_bus), .sel_sdram(), .sel_own(), .sel_acfg(), .sel_iack(d_iack), .sel_none(), .chipq(), .sd_addr());
+
+    // ---------------------------------------------------------------- ports
+    wire        ab_req, ab_we, ab_done, ab_berr;
+    wire [23:0] ab_addr;
+    wire [1:0]  ab_size;
+    wire [31:0] ab_wdata, ab_rdata;
+    wire [2:0]  ab_fc;
+    b64_ports u_ports (
+        .clk(clk), .rst(core_rst),
+        .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
+        .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
+        .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack),
+        .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
+        .ab_done(ab_done), .ab_berr(ab_berr), .ab_rdata(ab_rdata));
+
+    // ----------------------------------------------------------- bus master
+    wire [23:1] a_q;
+    wire [15:0] d_q;
+    wire        d_oe, as_q, uds_q, lds_q, rw_q, vma_q, dsw_on;
+    wire [2:0]  fc_q;
+    reg         hold_q = 1'b1;
+    always @(posedge clk) hold_q <= bus_hold | ~locked;
+    b64_bus u_bus (
+        .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
+        .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc),
+        .done(ab_done), .berr(ab_berr), .rdata(ab_rdata), .hold(hold_q), .abort(core_rst), .idle(bus_idle),
+        .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
+        .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
+        .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on));
+
+    // the adapter drives the bus from the end of the power-up hold on (bus arbitration: session A3)
+    reg drv = 1'b0, dsw_n = 1'b1, asw_n = 1'b1;
+    always @(posedge clk) begin
+        drv   <= pwr_ok;
+        asw_n <= ~pwr_ok;
+        dsw_n <= ~(pwr_ok & dsw_on);
+    end
+    assign cpu_a     = drv ? a_q   : 23'bz;
+    assign cpu_as_n  = drv ? as_q  : 1'bz;
+    assign cpu_uds_n = drv ? uds_q : 1'bz;
+    assign cpu_lds_n = drv ? lds_q : 1'bz;
+    assign cpu_rw    = drv ? rw_q  : 1'bz;
+    assign cpu_fc    = drv ? fc_q  : 3'bz;
+    assign cpu_vma_n = drv ? vma_q : 1'bz;
+    assign cpu_d     = (drv & d_oe) ? d_q : 16'bz;
+    assign cbt_oe_d0_7_n = dsw_n; assign cbt_oe_d8_15_n = dsw_n;
+    assign cbt_oe_ctl_hi_n = asw_n; assign cbt_oe_a8_17_n = asw_n; assign cbt_oe_a1_7_n = asw_n;
+
+    // ----------------------------------------------------------------- LEDs
+    // green: blinks while 7M is there; red: the core has halted or the grid slipped; blue: the core runs
+    reg [22:0] blink = 23'd0;
+    always @(posedge clk) if (tick_r && locked) blink <= blink + 23'd1;
+    assign led_g = blink[22];
+    assign led_r = halted | slipped;
+    assign led_b = ~core_rst;
+
+    wire _unused = &{1'b0, d_rmw, dbg_insn, dbg_pc, cache_en, cache_frz, cache_clr, cache_clre, cache_caar,
+                     cpu_br_n, cpu_bgack_n, cpu_ipl_n, uart_rx, amiga_rst, ri_active, 1'b0};
+endmodule
+`default_nettype wire

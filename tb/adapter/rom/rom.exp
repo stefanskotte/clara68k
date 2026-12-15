@@ -1,0 +1,14 @@
+cold start
+overlay: ROM at 0, then Chip RAM: ok
+Chip RAM: ok
+bytes, words, long words, three bytes, even and odd: ok
+CIA registers: ok
+custom chip register write, then read: ok
+above the 24-bit space: zero, no cycle: ok
+exception through Chip RAM: ok
+bus error, read and write: ok
+RESET instruction: ok, clocks of 7M low: 0084
+asking for a reset from outside
+warm start 1 (RESET): ok
+warm start 2 (RESET and HALT): ok
+done

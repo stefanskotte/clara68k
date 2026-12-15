@@ -1,0 +1,11 @@
+// Simulation stand-ins for the ECP5 cells the adapter's top level instantiates.
+// Written for this project; behaviour from Lattice's ECP5 documentation.
+`default_nettype none
+// output DDR cell: D0 leaves in the high half of SCLK's period, D1 in the low half
+module ODDRX1F (input wire D0, input wire D1, input wire SCLK, input wire RST, output wire Q);
+    reg q0 = 1'b0, q1 = 1'b0, q1n = 1'b0;
+    always @(posedge SCLK) begin q0 <= RST ? 1'b0 : D0; q1 <= RST ? 1'b0 : D1; end
+    always @(negedge SCLK) q1n <= q1;
+    assign Q = SCLK ? q0 : q1n;
+endmodule
+`default_nettype wire

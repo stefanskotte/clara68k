@@ -102,3 +102,42 @@ $(B)/tb_est: tb_est.cpp $(ROOT)/rtl/cr68020.v $(wildcard $(ROOT)/rtl/gen/*)
 est: $(B)/tb_est
 	$(MAKE) -C $(ROOT)/tools/bench $(ROOT)/build/bench/bench_c.bin
 	cd $(ROOT) && $(B)/tb_est build/bench/bench_c.bin $(ARGS)
+
+# ---------------------------------------------------------------------------
+# Phase 2, the adapter (tb/adapter/README.md):  make adapter
+#   the decoder against the memory map, then the test ROM on the adapter's top level with the
+#   model of the Amiga side: all 12 phases of 7M, with and without random wait clocks, other
+#   DTACK timings, and two runs that must make the bus checker report errors.
+A     := $(ROOT)/build/adapter
+ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v \
+         rtl/adapter/b64_bus.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
+AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
+         --public-flat-rw -CFLAGS "-O2 -std=c++17"
+APWR  ?= 10
+
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*)
+	mkdir -p $(A)/obj
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) --top-module b64_top $(ARTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null
+
+# the same top level with the grid's phase constant one clock early: the bus checker must object
+$(A)/tb_adapter_ofs: $(A)/tb_adapter
+	mkdir -p $(A)/obj_ofs
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ofs -o ../tb_adapter_ofs >/dev/null
+
+$(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
+	mkdir -p $(A)/obj_dec
+	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
+	  --top-module b64_decode rtl/adapter/b64_decode.v tb/adapter/tb_decode.cpp --Mdir build/adapter/obj_dec -o ../tb_decode >/dev/null
+
+$(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld
+	mkdir -p $(A)
+	m68k-elf-as -m68020 adapter/rom/rom.s -o $(A)/rom.o
+	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
+	m68k-elf-objcopy -O binary $(A)/rom.elf $@
+
+.PHONY: adapter
+adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_decode $(A)/rom.bin
+	$(A)/tb_decode
+	cd $(ROOT) && sh tb/adapter/run.sh

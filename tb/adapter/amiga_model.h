@@ -1,0 +1,498 @@
+// Model of the Amiga side of the Base64 adapter, for the Verilator bench.
+//
+// Written from scratch for this project (clean-room rule in CLAUDE.md), from
+// docs/ADAPTER_SPEC.md and docs/ADAPTER_ARCH.md section 8, which are written
+// from the MC68000 User's Manual (bus cycles and the timing table of the
+// 8 MHz part), the Amiga Hardware Reference Manual (memory map, CIA and
+// custom chip registers) and the board's documentation (bus switches).  Two
+// first values are jbilander's, from his test bench (docs/THIRD_PARTY.md):
+// DTACK 294 ns and read data 400 ns after AS.
+//
+// Time is in nanoseconds.  The bench calls
+//   pins(t, p)     when the adapter's pins have changed (t = the clock edge + the output delay)
+//   inputs(t)      to learn what the adapter's input pins show at time t
+// and the model checks every 68000 cycle against the rules listed in
+// tb/adapter/README.md, serves Chip RAM, the ROM (with the overlay), two CIAs,
+// a few custom chip registers and the bench's own registers.
+//
+// Session A2 parts: 7M, bus switches, the checker, decoder with DTACK and wait
+// clocks, Chip RAM, ROM with overlay, the console, E and VPA/VMA cycles with
+// plain CIA registers, reset in both directions.  Session A3 adds CIA timers,
+// interrupts, the second bus master.
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <string>
+#include <vector>
+
+struct AdapterPins {             // what the adapter drives at its own pins
+    uint32_t a = 0;              // A23..A1 as a byte address (bit 0 = 0)
+    bool     a_en = false;
+    uint16_t d = 0;
+    uint16_t d_en = 0;           // per bit
+    bool as_n = true, uds_n = true, lds_n = true, rw = true, ctl_en = false;
+    uint8_t fc = 0;  bool fc_en = false;
+    bool vma_n = true, vma_en = false;
+    bool e = false, bg_n = true;
+    bool reset_low = false, halt_low = false;                                 // open drain: driven low
+    bool sw_d_hi = false, sw_d_lo = false, sw_ctl = false, sw_a_hi = false, sw_a_lo = false;   // switch on
+};
+
+struct AdapterInputs {           // what the adapter's input pins show
+    bool     dtack_n, vpa_n, berr_n, br_n, bgack_n, reset_n, halt_n;
+    uint8_t  ipl_n;
+    uint16_t d;
+};
+
+class AmigaModel {
+public:
+    // ---- settings
+    double period7 = 140.97;     // PAL 7M
+    int    phase = 0;            // 7M rises at system clock `phase` of every 12
+    double skew7 = 0.0;          // ... plus this
+    double buf7 = 6.0;           // the Schmitt buffer between 7M and the FPGA's pin
+    double t_dtack = 294.0;      // DTACK low after AS low
+    double t_data = 400.0;       // read data valid after AS low
+    double t_vpa = 60.0;         // VPA low after AS low
+    int    wait_base = 0;        // extra clocks of 7M before DTACK and the data, every cycle
+    int    wait_rand = 0;        // ... plus 0..wait_rand at random
+    uint32_t chip_size = 0x80000;
+    bool   verbose = false;
+    int    max_errors = 20;
+    double dump_from = -1, dump_to = -1;   // print the adapter's pin changes in this span of time
+
+    // ---- results
+    int errors = 0;
+    long n_read = 0, n_write = 0, n_byte = 0, n_word = 0, n_cia = 0, n_wait = 0, n_late = 0, n_unmapped = 0,
+         n_berr = 0, n_abort = 0, n_e = 0;
+    std::string console;
+    bool finished = false; int exit_code = -1;
+    int  boots = 0;              // times the RESET line went high
+    long ri_len = 0;             // length of the last RESET pulse the adapter drove, in clocks of 7M
+
+    std::vector<uint8_t> rom, chip;
+
+    AmigaModel() { }
+    void init(uint32_t seed) {
+        rng = seed ? seed : 1;
+        chip.resize(chip_size);
+        for (auto &b : chip) b = rnd();                   // RAM holds anything after power-up
+        P = period7 / 12.0;
+        reset_chips();
+    }
+    bool load_rom(const char *path) {
+        FILE *f = fopen(path, "rb"); if (!f) return false;
+        rom.assign(0x80000, 0xFF);
+        size_t n = fread(rom.data(), 1, rom.size(), f); fclose(f);
+        rom_mask = n <= 0x40000 ? 0x3FFFF : 0x7FFFF;       // a 256 KB ROM appears twice
+        return n > 8;
+    }
+
+    // ---------------------------------------------------------------- 7M
+    double rise_before(double t) const {                   // the last rising edge of 7M at or before t
+        double t0 = phase * P + skew7;
+        return t0 + std::floor((t - t0) / period7) * period7;
+    }
+    double fall_before(double t) const { return rise_before(t - period7 / 2) + period7 / 2; }
+    bool   clk7(double t) const { return t - rise_before(t) < period7 / 2; }
+
+    // ------------------------------------------------------------ inputs
+    bool pin_7m(double t) const { return clk7(t - buf7); }   // the 7M pin behind the Schmitt buffer
+    AdapterInputs inputs(double t) {
+        run_to(t);
+        AdapterInputs in;
+        in.dtack_n = !(dtack_low && t >= t_dtack_at);
+        in.vpa_n   = !(vpa_low && t >= t_vpa_at);
+        in.berr_n  = !(berr_low && t >= t_dtack_at);
+        in.br_n = true; in.bgack_n = true; in.ipl_n = 7;
+        in.reset_n = !(cur.reset_low || pull_reset);
+        in.halt_n  = !(cur.halt_low || pull_halt);
+        // the data pins: the adapter's own level where it drives, the Amiga's through a switch that
+        // is on, otherwise nothing defined
+        uint16_t am = amiga_data(t), v = 0;
+        for (int b = 0; b < 16; b++) {
+            bool sw = b >= 8 ? cur.sw_d_hi : cur.sw_d_lo;
+            bool bit;
+            if (cur.d_en >> b & 1) bit = cur.d >> b & 1;
+            else if (sw && am_drive(t)) bit = am >> b & 1;
+            else bit = rnd() & 1;
+            v |= (uint16_t)bit << b;
+        }
+        in.d = v;
+        return in;
+    }
+
+    // -------------------------------------------------------------- pins
+    void pins(double t, const AdapterPins &p) {
+        run_to(t);
+        AdapterPins o = cur; cur = p;
+        now = t;
+        if (dump_from >= 0 && t >= dump_from && t <= dump_to && memcmp(&o, &p, sizeof p))
+            fprintf(stderr, "%10.1f  +%5.1f after 7M %s  A=%06X%s D=%04X/%04X AS=%d UDS=%d LDS=%d RW=%d FC=%d VMA=%d E=%d  sw d=%d%d a=%d%d%d  RST=%d HLT=%d | DTACK=%d VPA=%d\n",
+                    t, clk7(t) ? t - rise_before(t) : t - fall_before(t), clk7(t) ? "rise" : "fall", p.a, p.a_en ? "" : "(z)", p.d, p.d_en,
+                    p.as_n, p.uds_n, p.lds_n, p.rw, p.fc, p.vma_n, p.e, p.sw_d_hi, p.sw_d_lo, p.sw_ctl, p.sw_a_hi, p.sw_a_lo,
+                    !p.reset_low, !p.halt_low, !(dtack_low && t >= t_dtack_at), !(vpa_low && t >= t_vpa_at));
+        // ---- the socket's view, through the switches
+        bool as_l  = p.ctl_en && p.sw_ctl && !p.as_n;
+        bool uds_l = p.ctl_en && p.sw_ctl && !p.uds_n;
+        bool lds_l = p.ctl_en && p.sw_ctl && !p.lds_n;
+        bool rw    = !(p.ctl_en && p.sw_ctl) || p.rw;
+        bool a_vis = p.a_en && p.sw_ctl && p.sw_a_hi && p.sw_a_lo;
+        bool vma_l = p.vma_en && !p.vma_n;
+        // a strobe driven low behind a switch that is off is a cycle the Amiga cannot see
+        if (p.ctl_en && !p.sw_ctl && (!p.as_n || !p.uds_n || !p.lds_n)) err(t, "a strobe is low with its bus switch off");
+        if (in_reset_hold && p.reset_low) {
+            if (p.ctl_en || p.a_en || p.d_en || p.sw_ctl || p.sw_a_hi || p.sw_a_lo || p.sw_d_hi || p.sw_d_lo)
+                err(t, "the bus is driven or a switch is on during the power-up hold");
+        }
+        // ---- changes of address, function code, data, R/W
+        if (a_vis != s_a_vis || (a_vis && p.a != s_a)) {
+            if (s_as) err(t, "the address changed while AS was low");
+            else if (t - t_as_rise < 30.0 - EPS && seen_cycle) err(t, "address changed %.1f ns after AS went high (minimum 30)", t - t_as_rise);
+            if (e_xfer_t > 0 && t - e_xfer_t < 30.0 - EPS) err(t, "address changed %.1f ns after E fell (minimum 30)", t - e_xfer_t);
+            t_addr = t;
+        }
+        if (p.fc_en != o.fc_en || p.fc != o.fc) {
+            if (s_as) err(t, "the function code changed while AS was low");
+            t_fc = t;
+        }
+        bool d_drv = p.d_en != 0;
+        if (p.d_en != o.d_en || (d_drv && p.d != o.d)) {
+            if (s_uds || s_lds) { if (s_write) err(t, "write data changed while a data strobe was low"); }
+            else if (s_write_hold && t - t_ds_rise < 40.0 - EPS) err(t, "write data changed %.1f ns after the strobes went high (minimum 40)", t - t_ds_rise);
+            if (e_xfer_t > 0 && t - e_xfer_t < 30.0 - EPS) err(t, "write data changed %.1f ns after E fell (minimum 30)", t - e_xfer_t);
+            t_dout = t;
+            if (!d_drv) s_write_hold = false;
+        }
+        if (d_drv && (p.sw_d_hi || p.sw_d_lo) && am_drive(t)) err(t, "the adapter and the Amiga both drive the data bus");
+        if (rw != s_rw) {
+            if (!rw) {                                     // R/W falls
+                if (a_vis && t - t_addr < 20.0 - EPS) err(t, "R/W low %.1f ns after the address (minimum 20)", t - t_addr);
+                if (s_as && t - t_as_fall > 20.0 + EPS) err(t, "R/W fell %.1f ns after AS (maximum 20)", t - t_as_fall);
+            } else {
+                if (s_as || s_uds || s_lds) err(t, "R/W went high while a strobe was low");
+                else if (t - t_ds_rise < 40.0 - EPS && seen_cycle) err(t, "R/W high %.1f ns after the strobes (minimum 40)", t - t_ds_rise);
+            }
+            t_rw = t;
+        }
+        // ---- E
+        if (p.e != o.e) {
+            n_e++;
+            double dt = t - fall_before(t);
+            if (dt < -EPS || dt > 55.0) err(t, "E changed %.1f ns after 7M's falling edge (0 to 55)", dt);
+            if (t_e > 0) {
+                double w = (t - t_e) / period7;
+                double want = p.e ? 6.0 : 4.0;             // low for 6 clocks, high for 4
+                if (std::fabs(w - want) > 0.01) err(t, "E was %s for %.2f clocks of 7M (must be %.0f)", p.e ? "low" : "high", w, want);
+            }
+            t_e = t;
+            if (p.e) {                                     // E rises
+                if (vma_l && t - t_vma_fall < 200.0 - EPS) err(t, "VMA low only %.1f ns before E rose (minimum 200)", t - t_vma_fall);
+                e_high_with_vma = vma_l && s_as;
+                if (e_high_with_vma) cia_read_setup(t);
+            } else {                                       // E falls: the transfer of a VPA cycle
+                if (vma_l && s_as && cyc_kind == K_CIA && e_high_with_vma) cia_transfer(t);
+                e_high_with_vma = false;
+            }
+        }
+        // ---- VMA
+        if (vma_l != s_vma) {
+            if (vma_l) {
+                double dt = t - fall_before(t);
+                if (dt < -EPS || dt > 70.0) err(t, "VMA fell %.1f ns after 7M's falling edge (0 to 70)", dt);
+                if (!s_as || !(vpa_low && t >= t_vpa_at)) err(t, "VMA asserted outside a cycle answered with VPA");
+                if (p.e) err(t, "VMA asserted while E was high");
+                t_vma_fall = t;
+            } else {
+                if (e_xfer_t > 0 && t - e_xfer_t < 60.0 - EPS) err(t, "VMA high %.1f ns after E fell (the adapter must hold it half a clock)", t - e_xfer_t);
+                if (cyc_kind == K_CIA && s_as) err(t, "VMA went high before the end of the cycle");
+            }
+            s_vma = vma_l;
+        }
+        // ---- strobes
+        bool ds = uds_l || lds_l, s_ds = s_uds || s_lds;
+        if (as_l && !s_as) as_fall(t, p, a_vis, rw);
+        if (ds && !s_ds) ds_fall(t, p, uds_l, lds_l);
+        else if (ds && (uds_l != s_uds || lds_l != s_lds)) err(t, "a data strobe changed during a cycle");
+        if (!ds && s_ds) ds_rise(t, o);
+        if (!as_l && s_as) as_rise(t);
+        if (ds && !as_l) err(t, "a data strobe is low without AS");
+        s_as = as_l; s_uds = uds_l; s_lds = lds_l; s_rw = rw; s_a_vis = a_vis; s_a = p.a;
+        // ---- reset and halt lines
+        bool rl = p.reset_low || pull_reset;
+        if (rl && !s_reset) {
+            t_reset_fall = t; reset_by_adapter = p.reset_low && !pull_reset;
+            if (reset_by_adapter && !in_reset_hold && as_l) err(t, "the adapter drives RESET while a cycle runs");
+            reset_chips();
+        }
+        if (!rl && s_reset) {
+            boots++;
+            if (reset_by_adapter && !in_reset_hold) ri_len = std::lround((t - t_reset_fall) / period7);
+            if (in_reset_hold) {
+                if (p.halt_low) err(t, "RESET and HALT must be let go together after the power-up hold");
+                in_reset_hold = false; t_hold_over = t;
+                if (verbose) fprintf(stderr, "[%.0f] power-up hold over\n", t);
+            }
+        }
+        if (rl && as_l && !s_as && !in_reset_hold) err(t, "a cycle started while RESET was low");
+        if (p.halt_low && !o.halt_low && !in_reset_hold) halted_seen = true;
+        s_reset = rl;
+    }
+
+    // called once per system clock by the bench
+    void tick(double t) {
+        run_to(t);
+        if (pull_at > 0 && t >= pull_at) {
+            AdapterPins p = cur; pull_reset = true; pull_halt = pull_with_halt; pull_until = t + pull_len * period7; pull_at = 0;
+            pins(t, p);
+        }
+        if (pull_reset && t >= pull_until) {
+            AdapterPins p = cur; pull_reset = false; pull_halt = false;
+            pins(t, p);
+        }
+    }
+    bool   power_up_done() const { return !in_reset_hold; }
+    bool   halted_seen = false;
+    double t_hold_over = -1;
+
+    // power-up: RESET and HALT are low from the first moment
+    void power_up(const AdapterPins &p) {
+        cur = p; s_reset = true; in_reset_hold = true; t_reset_fall = 0; reset_by_adapter = true;
+        if (!p.reset_low || !p.halt_low) err(0, "RESET and HALT are not driven low at power-up");
+    }
+
+    void summary(FILE *f) const {
+        fprintf(f, "cycles: %ld read, %ld write (%ld byte, %ld word), %ld CIA, %ld bus error, %ld ended by reset; "
+                   "%ld wait clocks, %ld recognised a clock late; %ld to unmapped addresses; E edges %ld; resets seen %d; checker errors %d\n",
+                n_read, n_write, n_byte, n_word, n_cia, n_berr, n_abort, n_wait, n_late, n_unmapped, n_e, boots, errors);
+    }
+
+private:
+    static constexpr double EPS = 0.01;
+    double P = 140.97 / 12, now = 0;
+    uint32_t rng = 1, rom_mask = 0x7FFFF;
+    uint32_t rnd() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
+    AdapterPins cur;
+    // socket state
+    bool s_as = false, s_uds = false, s_lds = false, s_rw = true, s_a_vis = false, s_vma = false, s_reset = false;
+    uint32_t s_a = 0;
+    bool s_write = false, s_write_hold = false, seen_cycle = false;
+    double t_addr = -1e9, t_fc = -1e9, t_dout = -1e9, t_rw = -1e9, t_as_fall = -1e9, t_as_rise = -1e9,
+           t_ds_fall = -1e9, t_ds_rise = -1e9, t_e = -1, t_vma_fall = -1e9, e_xfer_t = -1, t_reset_fall = 0;
+    bool in_reset_hold = true, reset_by_adapter = false, e_high_with_vma = false;
+    // the cycle in progress
+    enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED };
+    int cyc_kind = K_NONE; uint32_t cyc_a = 0; bool cyc_uds = false, cyc_lds = false, cyc_done = false, cyc_aborted = false;
+    bool dtack_low = false, vpa_low = false, berr_low = false;
+    double t_dtack_at = 0, t_vpa_at = 0, t_valid = 0, t_drive_from = 0, t_drive_to = -1, t_release = -1;
+    bool rd_active = false; uint16_t rd_value = 0; int cyc_waits = 0;
+    // devices
+    uint8_t cia[2][16];
+    uint16_t intena = 0, intreq = 0;
+    bool ovl() const { return !(cia[0][2] & 1) || (cia[0][0] & 1); }      // CIA-A port A bit 0, pulled up while it is an input
+    // the reset the model pulls
+    bool pull_reset = false, pull_halt = false, pull_with_halt = false; double pull_at = 0, pull_until = 0; int pull_len = 0;
+
+    void reset_chips() { memset(cia, 0, sizeof cia); intena = 0; intreq = 0; }
+
+    template <typename... A> void err(double t, const char *fmt, A... a) {
+        errors++;
+        if (errors <= max_errors) {
+            fprintf(stderr, "CHECK [%.1f ns, cycle at $%06X]: ", t, cyc_a);
+            fprintf(stderr, fmt, a...); fprintf(stderr, "\n");
+        }
+    }
+    void err(double t, const char *msg) { err(t, "%s", msg); }
+
+    void run_to(double t) {
+        if (t_release >= 0 && t >= t_release) { dtack_low = vpa_low = berr_low = false; t_release = -1; }
+    }
+    bool am_drive(double t) const { return rd_active ? t >= t_drive_from : t < t_drive_to; }
+    uint16_t amiga_data(double t) { return (rd_active ? t >= t_valid : t < t_drive_to) ? rd_value : (uint16_t)rnd(); }
+
+    int kind_of(uint32_t a) const {
+        if (a < 0x200000) return (ovl() && a < 0x80000) ? K_ROM : (a < chip_size ? K_RAM : K_UNMAPPED);
+        if (a >= 0xA00000 && a < 0xC00000) return K_CIA;
+        if (a >= 0xDFF000 && a < 0xE00000) return K_CUSTOM;
+        if (a >= 0xF00000 && a < 0xF10000) return K_BENCH;
+        if (a >= 0xF10000 && a < 0xF20000) return K_BERR;
+        if (a >= 0xF80000) return K_ROM;
+        return K_UNMAPPED;
+    }
+
+    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) {
+        seen_cycle = true; cyc_a = p.a; cyc_done = false; cyc_aborted = false; e_xfer_t = -1;
+        double dt = t - rise_before(t);
+        if (dt < 3.0 - EPS || dt > 60.0) err(t, "AS fell %.1f ns after 7M's rising edge (3 to 60)", dt);
+        if (!a_vis) err(t, "AS fell with the address not driven or a switch off");
+        else if (t - t_addr < 30.0 - EPS) err(t, "address valid only %.1f ns before AS (minimum 30)", t - t_addr);
+        if (!p.fc_en) err(t, "AS fell with the function code not driven");
+        else if (t - t_fc < 90.0 - EPS) err(t, "function code valid only %.1f ns before AS (minimum 90)", t - t_fc);
+        if (t - t_as_rise < 150.0 - EPS) err(t, "AS was high for only %.1f ns (minimum 150)", t - t_as_rise);
+        t_as_fall = t; s_write = !rw;
+        if (p.fc == 7) err(t, "an interrupt acknowledge cycle (not expected before session A3)");
+        cyc_kind = kind_of(p.a);
+        cyc_waits = wait_base + (wait_rand ? (int)(rnd() % (uint32_t)(wait_rand + 1)) : 0);
+        dtack_low = vpa_low = berr_low = false; t_release = -1;
+        double w = cyc_waits * period7;
+        if (cyc_kind == K_CIA) { vpa_low = true; t_vpa_at = t + t_vpa; n_cia++; }
+        else if (cyc_kind == K_BERR) { berr_low = true; t_dtack_at = t + t_dtack + w; n_berr++; }
+        else { dtack_low = true; t_dtack_at = t + t_dtack + w; }
+        if (cyc_kind == K_UNMAPPED) { n_unmapped++; if (verbose) fprintf(stderr, "[%.0f] unmapped address $%06X\n", t, p.a); }
+        t_valid = t + t_data + w;
+        rd_active = false;
+        if (s_write) n_write++; else n_read++;
+    }
+
+    void ds_fall(double t, const AdapterPins &p, bool uds, bool lds) {
+        cyc_uds = uds; cyc_lds = lds; t_ds_fall = t;
+        if (uds && lds) n_word++; else n_byte++;
+        if (!s_write) {
+            if (std::fabs(t - t_as_fall) > EPS) err(t, "read: the data strobes must fall with AS");
+            if (cyc_kind != K_CIA) { rd_value = read16(cyc_a); rd_active = true; t_drive_from = t + 40.0; }
+        } else {
+            double dt = t - rise_before(t);
+            if (dt < 3.0 - EPS || dt > 60.0) err(t, "write: the data strobes fell %.1f ns after 7M's rising edge (3 to 60)", dt);
+            if (t - t_rw < 80.0 - EPS) err(t, "write: R/W low only %.1f ns before the data strobes (minimum 80)", t - t_rw);
+            if (p.d_en != 0xFFFF || !p.sw_d_hi || !p.sw_d_lo) err(t, "write: the data bus is not driven (or a data switch is off) when the strobes fall");
+            else if (t - t_dout < 40.0 - EPS) err(t, "write: data valid only %.1f ns before the strobes (minimum 40)", t - t_dout);
+        }
+        (void)p;
+    }
+
+    // the acknowledge a 68000 would have needed for this cycle to end where it did
+    void check_end(double t) {
+        bool rst_now = cur.reset_low || pull_reset;
+        double dt = t - fall_before(t);
+        if (dt < -EPS || dt > 62.0) err(t, "the strobes went high %.1f ns after 7M's falling edge (0 to 62)", dt);
+        if (rst_now || (t_reset_fall > t_as_fall)) { cyc_aborted = true; n_abort++; return; }
+        double f = fall_before(t);                         // the start of S7
+        if (cyc_kind == K_CIA) {
+            if (e_xfer_t < 0) err(t, "a cycle answered with VPA ended without a transfer at E's falling edge");
+            else if (std::fabs(t - e_xfer_t) > 70.0) err(t, "the strobes went high %.1f ns from E's falling edge (within 70)", t - e_xfer_t);
+            return;
+        }
+        double need = f - period7 - 10.0;                  // DTACK 10 ns before the edge that ends S4 (or a wait clock)
+        if (t_dtack_at > need + EPS) err(t, "the cycle ended although DTACK came %.1f ns too late for a 68000", t_dtack_at - need);
+        else {
+            // clocks of 7M from S2 to S7 beyond the 2.5 of a cycle without waits
+            long waits = std::lround((f - rise_before(t_as_fall)) / period7 - 2.5);
+            n_wait += waits;
+            if (t_dtack_at <= need - period7 - 30.0) n_late++;   // a 68000 with 30 ns to spare would have ended a clock earlier
+            double low = t - t_as_fall;
+            if (low < 270.0 - EPS) err(t, "AS was low for only %.1f ns (minimum 270)", low);
+        }
+    }
+
+    void ds_rise(double t, const AdapterPins &o) {
+        check_end(t);
+        double w = t - t_ds_fall;
+        if (!cyc_aborted && cyc_kind != K_CIA) {
+            if (!s_write && w < 270.0 - EPS) err(t, "read: data strobe low for only %.1f ns (minimum 270)", w);
+            if (s_write && w < 140.0 - EPS) err(t, "write: data strobe low for only %.1f ns (minimum 140)", w);
+        }
+        if (s_write) {
+            if (!cyc_aborted && cyc_kind != K_CIA && cyc_kind != K_BERR) {
+                if (o.d_en != 0xFFFF) err(t, "write: the data bus was not driven to the end of the strobes");
+                write16(cyc_a, o.d, cyc_uds, cyc_lds);
+            }
+            s_write_hold = true;
+        } else if (rd_active) {
+            if (!cyc_aborted && t_valid > fall_before(t) - 10.0 + EPS && cyc_kind != K_BERR)
+                err(t, "read: the cycle ended %.1f ns before the data was valid", t_valid - (fall_before(t) - 10.0));
+            rd_active = false; t_drive_to = t + 15.0;      // the Amiga holds the data a little
+        }
+        t_ds_rise = t;
+    }
+
+    void as_rise(double t) {
+        t_as_rise = t; t_release = t + 30.0; cyc_done = true;
+        if (cyc_kind == K_CIA && vpa_low) t_release = t + 60.0;
+    }
+
+    // ------------------------------------------------------- VPA cycles
+    void cia_transfer(double t) {
+        e_xfer_t = t;
+        int which = (cyc_a & 0x1000) ? 1 : 0;              // CIA-A answers when A12 is low, CIA-B when A13 is low
+        bool sel_a = !(cyc_a & 0x1000), sel_b = !(cyc_a & 0x2000);
+        int reg = (cyc_a >> 8) & 15;
+        if (s_write) {
+            if (cur.d_en != 0xFFFF || !cur.sw_d_hi || !cur.sw_d_lo) { err(t, "CIA write: the data bus is not driven when E falls"); return; }
+            if (t - t_dout < 100.0) err(t, "CIA write: data valid only %.1f ns before E fell", t - t_dout);
+            if (sel_a && cyc_lds) cia[0][reg] = cur.d & 0xFF;
+            if (sel_b && cyc_uds) cia[1][reg] = cur.d >> 8;
+        }
+        (void)which;
+    }
+    // at E's rising edge: a CIA that is read drives its data while E is high
+    void cia_read_setup(double t) {
+        if (cyc_kind != K_CIA || s_write || !s_as) return;
+        bool sel_a = !(cyc_a & 0x1000), sel_b = !(cyc_a & 0x2000);
+        int reg = (cyc_a >> 8) & 15;
+        uint16_t v = (uint16_t)rnd();
+        if (sel_a) v = (v & 0xFF00) | cia_rd(0, reg);
+        if (sel_b) v = (v & 0x00FF) | (cia_rd(1, reg) << 8);
+        rd_value = v; rd_active = true; t_drive_from = t + 60.0; t_valid = t + 150.0;
+    }
+    uint8_t cia_rd(int n, int reg) {
+        uint8_t v = cia[n][reg];
+        if (reg == 0 || reg == 1) {                        // a port: outputs read back, inputs are pulled high
+            uint8_t ddr = cia[n][reg + 2];
+            v = (v & ddr) | (~ddr & 0xFF);
+        }
+        return v;
+    }
+
+    // ------------------------------------------------------------ devices
+    uint16_t read16(uint32_t a) {
+        a &= 0xFFFFFE;
+        switch (cyc_kind) {
+        case K_RAM: return (chip[a] << 8) | chip[a + 1];
+        case K_ROM: { uint32_t o = a & rom_mask; return (rom[o] << 8) | rom[o + 1]; }
+        case K_CUSTOM:
+            switch (a & 0x1FE) {
+            case 0x01C: return intena;
+            case 0x01E: return intreq;
+            case 0x006: return (uint16_t)((long)(now / 280.0) & 0xFFFF);   // a beam counter that moves
+            default: return 0xFFFF;
+            }
+        case K_BENCH:
+            switch (a & 0xFFFE) {
+            case 0x0: return boots;
+            case 0x8: return (uint16_t)ri_len;
+            case 0xA: return errors > 0xFFFF ? 0xFFFF : errors;
+            case 0xC: return halted_seen;
+            default: return 0;
+            }
+        default: return (uint16_t)rnd();
+        }
+    }
+    void setclr(uint16_t &r, uint16_t v) { if (v & 0x8000) r |= v & 0x7FFF; else r &= ~v; }
+    void write16(uint32_t a, uint16_t v, bool uds, bool lds) {
+        a &= 0xFFFFFE;
+        switch (cyc_kind) {
+        case K_RAM: if (uds) chip[a] = v >> 8; if (lds) chip[a + 1] = v; break;
+        case K_CUSTOM:
+            if (!(uds && lds)) { err(now, "byte write to a custom chip register"); break; }
+            switch (a & 0x1FE) {
+            case 0x09A: setclr(intena, v); break;
+            case 0x09C: setclr(intreq, v); break;
+            case 0x030: console.push_back((char)(v & 0xFF)); break;       // the serial data register is the console
+            default: break;
+            }
+            break;
+        case K_BENCH:
+            switch (a & 0xFFFE) {
+            case 0x2:                                        // pull RESET (bit 15: and HALT) for v[7:0] clocks of 7M, 40 clocks from now
+                pull_len = (v & 0xFF) ? (v & 0xFF) : 1; pull_with_halt = v >> 15; pull_at = now + 40 * period7; break;
+            case 0x4: finished = true; exit_code = v; break;
+            default: break;
+            }
+            break;
+        default: break;                                      // ROM and nothing: no effect
+        }
+    }
+};

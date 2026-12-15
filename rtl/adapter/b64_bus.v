@@ -1,0 +1,165 @@
+// b64_bus: the master of the Amiga's 68000 bus.
+//
+// Written from scratch for this project (clean-room rule in CLAUDE.md), from
+// docs/ADAPTER_SPEC.md section 4 (which is written from the MC68000 User's
+// Manual).  jbilander's measured facts used here (docs/THIRD_PARTY.md): VMA is
+// asserted at E clock 1 and held half a clock of 7M past E's fall; where
+// DTACK is looked at is a parameter.
+//
+// One request is one access of the core: 1 to 4 bytes at any address.  It
+// becomes one to three 68000 cycles (section 4.6):
+//   - an even address with two or more bytes left: a word cycle;
+//   - otherwise a byte cycle (UDS for an even address, LDS for an odd one).
+// The cycles of one access follow each other without a gap.
+//
+// The machine moves only at the two edges of 7M: tick_r (grid step 0, 7M
+// rises) and tick_f (grid step 6, 7M falls).  Its states are the 68000's:
+//
+//   step 0  S0  function code; R/W high; the data pins stop driving
+//   step 6  S1  address
+//   step 0  S2  AS low; read: UDS/LDS low; write: R/W low
+//   step 6  S3  write: data
+//   step 0  S4  write: UDS/LDS low
+//   step 6  S5  if DTACK or BERR was captured: go on.  If VPA: the E-clock
+//               cycle.  If none: stay in S4 for one more clock of 7M.
+//   step 0  S6
+//   step 6  S7  AS, UDS, LDS high.  The pins' flip-flops take the read data at this edge.
+//   step 0      R/W high, the data pins stop driving; the next cycle's S0
+//
+// E-clock cycle (VPA): VMA goes low at the falling edge of 7M that starts E
+// clock 1.  At the falling edge where E falls the cycle ends as in S7; VMA
+// goes high half a clock later, with R/W.
+//
+// DTACK, VPA and BERR pass two flip-flops and are captured DTACK_LAT - 2
+// clocks before step 6: the pin is looked at DTACK_LAT system clocks before
+// the edge that ends S4.
+//
+// All pin outputs are registers written from registers, for the pins' own
+// flip-flops.  `abort` (reset) ends a cycle in progress with the strobes
+// going high at step 6 and reports nothing.
+`default_nettype none
+
+module b64_bus (
+    input  wire        clk,
+    input  wire        tick_r, tick_f, tick_s,
+    input  wire        e_vma, e_end,
+    // one access
+    input  wire        req,              // held until done
+    input  wire [23:0] addr,
+    input  wire [1:0]  size,             // 0 byte, 1 word, 2 long word, 3 three bytes
+    input  wire        we,
+    input  wire [31:0] wdata,            // right-justified
+    input  wire [2:0]  fc,
+    output reg         done,             // one clock
+    output reg         berr,             // with done
+    output reg  [31:0] rdata,            // with done, right-justified
+    input  wire        hold,             // start no access
+    input  wire        abort,            // reset: end the cycle, drop the access
+    output wire        idle,
+    // pins
+    output reg  [23:1] a_o,
+    output reg  [15:0] d_o,
+    output reg         d_oe,
+    input  wire [15:0] d_i,
+    output reg         as_n_o, uds_n_o, lds_n_o, rw_o, vma_n_o,
+    output reg  [2:0]  fc_o,
+    input  wire        dtack_n_i, vpa_n_i, berr_n_i,
+    output reg         dsw_on            // the data bus switches are on
+);
+    localparam [3:0] B_IDLE = 4'd0, B_S0 = 4'd1, B_S1 = 4'd2, B_S2 = 4'd3, B_S3 = 4'd4, B_S4 = 4'd5,
+                     B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10;
+    reg [3:0] st = B_IDLE;
+    reg [1:0] pos = 2'd0;                // bytes of the access already done
+    reg       kill = 1'b0;               // the access was aborted
+    reg       fault = 1'b0;              // this cycle ended with BERR
+    reg       cap = 1'b0;                // the data pins' flip-flops hold this cycle's read data
+    initial begin
+        as_n_o = 1'b1; uds_n_o = 1'b1; lds_n_o = 1'b1; rw_o = 1'b1; vma_n_o = 1'b1; d_oe = 1'b0; dsw_on = 1'b0;
+        fc_o = 3'b000; done = 1'b0; berr = 1'b0;
+    end
+
+    // synchronisers and the capture
+    reg [1:0] s_dtack = 2'b11, s_vpa = 2'b11, s_berr = 2'b11;
+    reg       c_dtack = 1'b0, c_vpa = 1'b0, c_berr = 1'b0;
+    (* syn_useioff *) reg [15:0] d_in;
+    always @(posedge clk) begin
+        s_dtack <= {s_dtack[0], dtack_n_i}; s_vpa <= {s_vpa[0], vpa_n_i}; s_berr <= {s_berr[0], berr_n_i};
+        if (tick_s) begin c_dtack <= ~s_dtack[1]; c_vpa <= ~s_vpa[1]; c_berr <= ~s_berr[1]; end
+        d_in <= d_i;
+    end
+
+    // the cycle at hand
+    wire [2:0]  nbytes = (size == 2'd0) ? 3'd1 : (size == 2'd1) ? 3'd2 : (size == 2'd3) ? 3'd3 : 3'd4;
+    wire [23:0] cur    = addr + {22'd0, pos};
+    wire [2:0]  left   = nbytes - {1'b0, pos};
+    wire        odd    = cur[0];
+    wire        two    = !odd && left >= 3'd2;
+    wire [1:0]  step   = two ? 2'd2 : 2'd1;
+    wire        last   = left == {1'b0, step};
+    // byte i of the access (0 at the lowest address) is wdata[8*(nbytes-1-i) +: 8]
+    wire [1:0]  sh     = left[1:0] - 2'd1;
+    wire [7:0]  wb0    = wdata[{sh, 3'b000} +: 8];
+    wire [7:0]  wb1    = wdata[{sh - 2'd1, 3'b000} +: 8];
+    wire        uds_n  = odd;
+    wire        lds_n  = !(odd || two);
+    wire        go     = req && !done && !hold && !abort;
+    assign idle = (st == B_IDLE) && (pos == 2'd0);
+
+    always @(posedge clk) begin
+        done <= 1'b0;
+        cap  <= 1'b0;
+        if (cap && !we) rdata <= two ? {rdata[15:0], d_in} : {rdata[23:0], odd ? d_in[7:0] : d_in[15:8]};
+        if (abort && st != B_IDLE) kill <= 1'b1;
+        case (st)
+        B_IDLE: if (tick_r) begin
+            if (abort) pos <= 2'd0;
+            else if (go) begin
+                fc_o <= fc; dsw_on <= 1'b1; fault <= 1'b0;
+                if (pos == 2'd0) rdata <= 32'd0;
+                st <= B_S0;
+            end
+        end
+        B_S0: if (tick_f) begin a_o <= cur[23:1]; st <= B_S1; end
+        B_S1: if (tick_r) begin
+            as_n_o <= 1'b0;
+            if (we) rw_o <= 1'b0; else begin uds_n_o <= uds_n; lds_n_o <= lds_n; end
+            st <= B_S2;
+        end
+        B_S2: if (tick_f) begin
+            if (we) begin d_o <= two ? {wb0, wb1} : {wb0, wb0}; d_oe <= 1'b1; end
+            st <= B_S3;
+        end
+        B_S3: if (tick_r) begin
+            if (we) begin uds_n_o <= uds_n; lds_n_o <= lds_n; end
+            st <= B_S4;
+        end
+        B_S4: if (tick_f) begin
+            if (kill || abort)  st <= B_S5;
+            else if (c_berr)    begin fault <= 1'b1; st <= B_S5; end
+            else if (c_dtack)   st <= B_S5;
+            else if (c_vpa)     st <= B_VW;
+        end
+        B_S5: if (tick_r) st <= B_S6;
+        B_S6: if (tick_f) begin
+            as_n_o <= 1'b1; uds_n_o <= 1'b1; lds_n_o <= 1'b1; cap <= 1'b1;
+            st <= B_S7;
+        end
+        B_VW: if (tick_f && e_vma) begin vma_n_o <= 1'b0; st <= B_VE; end
+        B_VE: if (tick_f && e_end) begin
+            as_n_o <= 1'b1; uds_n_o <= 1'b1; lds_n_o <= 1'b1; cap <= 1'b1;
+            st <= B_S7;
+        end
+        B_S7: if (tick_r) begin
+            rw_o <= 1'b1; d_oe <= 1'b0; vma_n_o <= 1'b1;
+            if (kill || abort) begin kill <= 1'b0; pos <= 2'd0; dsw_on <= 1'b0; st <= B_IDLE; end
+            else if (fault || last) begin
+                done <= 1'b1; berr <= fault; pos <= 2'd0; dsw_on <= 1'b0; st <= B_IDLE;
+            end else begin
+                pos <= pos + step; st <= B_S0;             // the next cycle of this access: this edge is its S0
+            end
+        end
+        default: st <= B_IDLE;
+        endcase
+    end
+endmodule
+`default_nettype wire
