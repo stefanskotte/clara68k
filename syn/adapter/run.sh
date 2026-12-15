@@ -3,9 +3,8 @@
 # LFE5U-25F-6BG256C with the Base64 Rev C pin constraints, the seeds in
 # parallel.  Run from the repository root:
 #   syn/adapter/run.sh [seeds...]     rtl/adapter/b64_top.v as it is simulated: the full top level
-#                                     (since session A5 the caches are the real ones and the
-#                                     skeleton of sessions A1 to A4 is gone; the control board of
-#                                     session A6 is not in it yet); results in build/syn_adapter/
+#                                     (every block is the real one, the control
+#                                     board of session A6 included); results in build/syn_adapter/
 #   PATHS=1 ...                       also print the worst path of every seed
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"

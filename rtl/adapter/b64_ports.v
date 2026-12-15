@@ -219,9 +219,21 @@ module b64_ports (
     // mask can execute before the write has reached the chip.  From the request's first clock to
     // its acknowledge the core is therefore shown no interrupt (level 7 excepted, in b64_top.v);
     // the bus master ends the access only when the IPL lines have settled.
+    //
+    // How the level is hidden (session A6; until then the decode below went straight to the
+    // core, and that path, from the core's address register through the decoder into the core's
+    // interrupt logic, was the design's worst on 5 seeds of 16).  The decode goes through a
+    // register (`gate_r`), which covers the access from its second clock to the clock after its
+    // acknowledge.  The first clock is covered without looking at the address: the level is
+    // hidden in the first clock of every data access.  For an access that is not one of these
+    // that is one clock without a level, which the core does not see: it acts on a level only
+    // when two successive samples are equal (docs/INTERFACE.md), and two accesses are at least
+    // three clocks apart, so a level that stays gets through between them.
     wire d_irqacc = d_bus && (d_addr[23:21] == 3'b101 ||
                               (d_we && d_addr[23:16] == 8'hDF && d_addr[8:3] == 6'b010011));
-    assign ipl_gate = d_req && d_irqacc;
+    reg  gate_r = 1'b0, d_req_q = 1'b0;
+    always @(posedge clk) begin gate_r <= d_req && d_irqacc && !rst; d_req_q <= d_req && !rst; end
+    assign ipl_gate = (d_req && !d_req_q && !fault[15]) || gate_r;
 
     always @(posedge clk) begin
         d_ack <= 1'b0; d_berr <= 1'b0; d_avec <= 1'b0; ac_wr <= 1'b0;
