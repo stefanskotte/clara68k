@@ -1225,6 +1225,12 @@ def build():
     for e in E:
         if isinstance(e.get('next'), tuple) and e['next'] not in F.entry_pairs:
             F.entry_pairs.append(e['next'])
+    # The core inverts the B operand on its way into the operand register (S-polish), so a word that
+    # asks for the inversion must not also hand that operand to the multiplier, the shifter or the
+    # divider, which take the register as it is.
+    RAWB = ('MULU', 'MULS', 'SHIFT', 'DIVHI', 'DIVGO', 'ROX', 'ROLK', 'LSLK', 'LSRK')
+    for lab, f in list(F.words.items()) + [('row %03x' % r, e) for r, e in enumerate(E)]:
+        assert not (f.get('binv') and f.get('sp') in RAWB), lab
     F.place()
     erom = []
     for r in range(1024):

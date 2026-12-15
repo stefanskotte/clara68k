@@ -106,10 +106,14 @@ module cr68020 (
     reg  [1:0] zn_sz;
     reg [31:0] r;             // last result (flag source)
     reg [31:0] dout;          // data port write register (also a flag source)
-    wire [31:0] zsrc = zn_dout ? dout : r;
-    wire       z_raw = (zn_sz == 2'd0) ? (zsrc[7:0] == 8'd0)
-                     : (zn_sz == 2'd1) ? (zsrc[15:0] == 16'd0) : (zsrc == 32'd0);
-    wire       n_raw = (zn_sz == 2'd0) ? zsrc[7] : (zn_sz == 2'd1) ? zsrc[15] : zsrc[31];
+    // Z: "is zero" of the low byte, the second byte and the upper word of the value the flags
+    // come from.  The three bits are worked out in the ALU clock beside the adder (zb_n, below)
+    // and registered with the result, so that a conditional branch behind a compare starts its
+    // decision from three flip-flops and not from a 32-bit zero detect (S-polish).
+    reg  [2:0] zb;
+    wire       z_raw = zb[0] & (zb[1] | (zn_sz == 2'd0)) & (zb[2] | (zn_sz != 2'd2));
+    wire       n_raw = zn_dout ? ((zn_sz == 2'd0) ? dout[7] : (zn_sz == 2'd1) ? dout[15] : dout[31])
+                               : ((zn_sz == 2'd0) ? r[7] : (zn_sz == 2'd1) ? r[15] : r[31]);
     wire       n_now = zn_pend ? n_raw : cc_n;
     wire       z_now = zn_pend ? (zn_sticky ? (cc_z & z_raw) : z_raw) : cc_z;
     wire [15:0] sr_now = {sr_t1, sr_t0, sr_s, sr_m, 1'b0, sr_i, 3'b000, cc_x, n_now, z_now, cc_v, cc_c};
@@ -167,7 +171,9 @@ module cr68020 (
     // again takes the frame's data input buffer for its read at the fault address
     reg  [31:0] sub_a, sub_d;
     reg         rsub, sub_arm, sub_v, d_hold;
-    wire        sub_hit = d_hold & (mar == sub_a);
+    // (two clocks: the address compare is registered in the first, S-polish)
+    reg         d_hold2, sub_eq;
+    wire        sub_hit = d_hold2 & sub_eq;
     wire        hrst = rst | halted;
     function [31:0] undov(input [9:0] e);        // what puts the register back
         undov = e[4] ? {28'd0, e[3:0]} : {{28{|e[3:0]}}, 4'd0 - e[3:0]};
@@ -467,7 +473,9 @@ module cr68020 (
     // The Scc value: the B operand is all ones and is inverted here when the
     // condition, registered in the operand clock, is false.  (As an operand
     // it was the longest path: zero detect, condition, B mux, 32 flip-flops.)
-    wire [31:0] opbx = opb ^ {32{u_binv ^ (ccimm_r & ~cc_q)}};
+    // (S-polish: the B operand is inverted, when the word asks for it, on its way into the operand
+    // register, so that the adder starts at flip-flops; the Scc value only ever passes the logic unit)
+    wire [31:0] opbx = opb;
     wire        cin  = (u_cin == CIN_ZERO) ? 1'b0 : (u_cin == CIN_ONE) ? 1'b1
                      : (u_cin == CIN_X) ? cc_x : ~cc_x;
     wire [32:0] sum  = {1'b0, opa} + {1'b0, opbx} + {32'd0, cin};
@@ -477,7 +485,7 @@ module cr68020 (
             2'd0: lg = opa & opbx;
             2'd1: lg = opa | opbx;
             2'd2: lg = opa ^ opbx;
-            default: lg = opbx;
+            default: lg = opbx ^ {32{ccimm_r & ~cc_q}};
         endcase
     end
     wire [31:0] r0 = u_fn[2] ? lg : sum[31:0];
@@ -485,6 +493,14 @@ module cr68020 (
     wire        we_h = (szr == 2'd2) | ~mrg;
     wire        we_m = (szr != 2'd0) | ~mrg;
     wire [31:0] res = r0;
+    // Zero flags without the carry chain: a + b + cin is zero up to bit n exactly when, for every
+    // bit up to n, a ^ b equals the carry that a zero sum below it implies (cin for bit 0, the OR
+    // of the operand bits one place down for the others).
+    wire [31:0] zs_k   = {opa[30:0] | opbx[30:0], cin};
+    wire [31:0] zs_alu = u_fn[2] ? ~lg : ~(opa ^ opbx ^ zs_k);
+    // (a move to memory takes its flags from the data it writes)
+    wire [31:0] zs     = (u_fl != FL_LOGICD) ? zs_alu : (u_dsel == DSEL_RFB) ? ~rfb_q : ~din;
+    wire [2:0]  zb_n   = {&zs[31:16], &zs[15:8], &zs[7:0]};
 
     // carry and overflow at the operand size
     wire c_out = (szr == 2'd0) ? (opa[8] ^ opbx[8] ^ sum[8])
@@ -578,7 +594,7 @@ module cr68020 (
     wire sgo  = opgo & ~kill;                // ... and the word is not dropped
     wire act  = av & (ex | idle);            // the ALU clock (it always completes)
     wire run  = act & ~kill;                 // and its actions take effect
-    always @(posedge clk) if (opgo) begin opa <= opa_s; opb <= opb_s; cc_q <= cc_true; end
+    always @(posedge clk) if (opgo) begin opa <= opa_s; opb <= opb_s ^ {32{u_binv}}; cc_q <= cc_true; end
 
     // ------------------------------------------------------------------
     // stream consumption, redirect
@@ -610,9 +626,10 @@ module cr68020 (
     wire       end_i  = act & fin_q;                 // the instruction ends in this clock
     wire       evt_take = end_i & (tp | irq_p);
     wire       st_op   = av & ~ex & ~idle & ~kill;        // a word in its operand clock
-    wire       s_miss  = fbad & ~d_req & (((need[0] | need[1]) & ~ird_v & ~rv[0]) | (need[1] & ird_v & ~rv[1]));
+    // (pbusy without df_p: an access is running, or held for the substitution compare)
+    wire       s_miss  = fbad & (~pbusy | df_p) & (((need[0] | need[1]) & ~ird_v & ~rv[0]) | (need[1] & ird_v & ~rv[1]));
     wire       mid_dead = st_op & ((need[3] & df_p) | (need[2] & df_p & ~df_w) | s_miss);
-    wire       bnd_dead = av & idle & ~tp & ~irq_p & (df_p | (~stopped & ~d_req & (istarve | pc0)));
+    wire       bnd_dead = av & idle & ~tp & ~irq_p & (df_p | (~stopped & ~pbusy & (istarve | pc0)));
 
     // mode class of an EA field
     function [3:0] mclass(input [5:0] ea);
@@ -1138,10 +1155,10 @@ module cr68020 (
     // Undo log: an address register changed by a small constant (the (An)+ and -(An) steps, pops)
     // is put back when the instruction is abandoned for a fault and run again after RTE.
     wire ulog = run & u_we & (u_bsel == BSEL_IMM) & ((u_src == IMM_SIZE) | (u_src == IMM_K)) & (u_asel == ASEL_RFA)
-              & ~u_fn[2] & (ra_i == wa_i) & (wa_i[4:3] != 2'b00) & (wa_i[4:2] != 3'b101) & (opb[5:4] == 2'b00);
+              & ~u_fn[2] & (ra_i == wa_i) & (wa_i[4:3] != 2'b00) & (wa_i[4:2] != 3'b101) & (opb[5:4] == {2{u_binv}});
     always @(posedge clk) begin
         if (hrst | ld_disp | evt_take | (flt_r & ~fmid)) begin ul0 <= 10'd0; ul1 <= 10'd0; end
-        else if (ulog) begin ul1 <= ul0; ul0 <= {wa_i, u_binv, opb[3:0]}; end
+        else if (ulog) begin ul1 <= ul0; ul0 <= {wa_i, u_binv, opb[3:0] ^ {4{u_binv}}}; end
     end
     wire fl_nz = (u_fl == FL_LOGIC) | (u_fl == FL_ADD) | (u_fl == FL_SUB) | (u_fl == FL_CMP)
                | (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_LOGICD) | (u_fl == FL_SHIFT)
@@ -1170,7 +1187,7 @@ module cr68020 (
             if (run) begin
                 r <= res;
                 if (fl_nz) begin
-                    zn_pend <= 1'b1; zn_sz <= szr; zn_dout <= (u_fl == FL_LOGICD);
+                    zn_pend <= 1'b1; zn_sz <= szr; zn_dout <= (u_fl == FL_LOGICD); zb <= zb_n;
                     zn_sticky <= (u_fl == FL_ADDX) | (u_fl == FL_SUBX) | (u_fl == FL_BCD) | (u_fl == FL_ZS);
                 end
                 case (u_fl)
@@ -1182,7 +1199,7 @@ module cr68020 (
                     FL_MUL:              begin cc_v <= mul_v; cc_c <= 1'b0; end
                     FL_CCRW:             begin cc_x <= r0[4]; cc_n <= r0[3]; cc_z <= r0[2];
                                                cc_v <= r0[1]; cc_c <= r0[0]; end
-                    FL_BITZ:             cc_z <= ~|(opa & opb);
+                    FL_BITZ:             cc_z <= ~|(opa & (opb ^ {32{u_binv}}));     // (the mask as it was)
                     FL_BCD:              begin cc_v <= 1'b0; cc_c <= bcd_c; cc_x <= bcd_c; end
                     FL_DIVOV:            begin cc_v <= 1'b1; cc_c <= 1'b0; end
                     FL_ROX:              begin cc_v <= 1'b0; cc_c <= rox_x; cc_x <= rox_x; end
@@ -1293,12 +1310,12 @@ module cr68020 (
     wire dacc = d_req & d_arm & (d_ack | d_berr);
     wire dfault = d_berr & (d_fc != 3'd7);      // (on an interrupt acknowledge it means: spurious)
     wire bf_wr = (u_sp == SP_BF) & (u_bus == BUS_WRITE);
-    wire [31:0] rdat = d_hold ? sub_d : d_rdata;
+    wire [31:0] rdat = d_hold2 ? sub_d : d_rdata;
     assign d_addr = mar;
     assign d_wdata = dout;
     always @(posedge clk) begin
         if (hrst) begin
-            df_p <= 1'b0; df_w <= 1'b0; pbusy <= 1'b0; f_rm <= 1'b0; d_hold <= 1'b0;
+            df_p <= 1'b0; df_w <= 1'b0; pbusy <= 1'b0; f_rm <= 1'b0; d_hold <= 1'b0; d_hold2 <= 1'b0;
             d_req <= 1'b0; d_arm <= 1'b0; d_we <= 1'b0; d_size <= 2'd2; d_fc <= 3'd5; d_rmw <= 1'b0;
             din_v <= 1'b0; mar <= 32'd0; dout <= 32'd0; din <= 32'd0; rmw_fin <= 1'b0;
         end else begin
@@ -1321,9 +1338,10 @@ module cr68020 (
                      : {{24{rdat[7]}}, rdat[7:0]};
                 din_v <= 1'b1;
             end
-            // a read while a substitution is armed waits one clock for the address compare
-            if (d_hold) begin
-                d_hold <= 1'b0;
+            // a read while a substitution is armed waits two clocks for the address compare
+            sub_eq <= (mar == sub_a);
+            d_hold <= 1'b0; d_hold2 <= d_hold;
+            if (d_hold2) begin
                 if (sub_hit) pbusy <= 1'b0; else begin d_req <= 1'b1; d_arm <= 1'b0; end
             end
             if (run) begin
@@ -1398,7 +1416,8 @@ module cr68020 (
     assign     bcd_c = adj_hi | (bcd_sub & adj_lo & (r[7:0] < 8'd6));
     assign bcd_res = bcd_sub ? (r[7:0] - adj) : (r[7:0] + adj);
 
-    assign bitn = (mc == 4'd0) ? opb[4:0] : {2'b00, opb[2:0]};
+    wire [4:0] opb_lo = opb[4:0] ^ {5{u_binv}};
+    assign bitn = (mc == 4'd0) ? opb_lo : {2'b00, opb_lo[2:0]};
     always @(posedge clk) if (run & ~(imm_use & (u_src == IMM_ONEHOT))) onehot <= 32'd1 << bitn;
 
     wire _unused = &{1'b0, u_last, mul_p, 1'b0};
