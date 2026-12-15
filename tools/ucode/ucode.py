@@ -273,7 +273,9 @@ def build():
 
     # ---- reset: SSP from vector 0, PC from vector 1
     w('rst0', at=RESET_ENTRY, ra='ZERO', mar='A', sz='L', bus='READ', next='rst1')
-    w('rst1', bsel='DIN', fn='PASSB', wa='KREG', k=KREG['ISP'], we=1, sz='L', next='rst2')
+    w('rst1', bsel='DIN', fn='PASSB', wa='KREG', k=KREG['ISP'], we=1, sz='L', next='rst1b')
+    # reset clears VBR (SPEC D-12; it is a register file entry, so the flow writes it)
+    w('rst1b', ra='ZERO', bsel='ZERO', fn='SUM', wa='KREG', k=KREG['VBR'], we=1, sz='L', next='rst2')
     w('rst2', ra='ZERO', bsel='IMM', src='K', k=4, fn='SUM', mar='ALU', sz='L', bus='READ', next='rst3')
     w('rst3', bsel='DIN', fn='PASSB', sz='L', sp='REDIR', last=1)
 

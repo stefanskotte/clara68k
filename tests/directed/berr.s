@@ -51,6 +51,8 @@
 run:    movem.l %d2-%d7/%a2-%a6,-(%sp)
         move.l  %sp,savesp
         move.w  #0x2700,%sr
+        movec   %vbr,%d0        | (S-final) reset clears VBR: checked on the runs after a halt
+        move.l  %d0,vbr0
         lea     vtab,%a0
         move.w  #255,%d0
         lea     unexp,%a1
@@ -74,7 +76,10 @@ run:    movem.l %d2-%d7/%a2-%a6,-(%sp)
         movea.l LOGP,%a6
         moveq   #0,%d0
         move.b  HALTS,%d0
-        move.l  %d0,(%a6)+
+        tst.l   vbr0
+        beq.s   1f
+        or.l    #0xBAD00000,%d0 | VBR survived the reset
+1:      move.l  %d0,(%a6)+
         cmpi.l  #1,PHASE
         beq     phase2
         cmpi.l  #2,PHASE
@@ -465,6 +470,7 @@ unexp:  move.l  #0xEEEEEEEE,(%a6)+
 
         .data
 savesp: .long   0
+vbr0:   .long   0
 savesp2: .long  0
 hbase:  .long   0
 hcont:  .long   0

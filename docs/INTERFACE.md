@@ -1,9 +1,12 @@
 # cr68020 memory and system interface
 
-First version, written in session S3 together with the architecture
-(`docs/ARCH.md`). The signal list is the module port list of
-`rtl/cr68020.v`. S4 and S5 may still add to it (they are listed under
-"Open points"); anything that changes will be changed here first.
+This is the interface of the finished core (session S-final). It was
+first written in S3 together with the architecture (`docs/ARCH.md`) and
+extended in S4b (interrupts), S4c (address spaces of the memory indirect
+modes), S4d (three-byte accesses, `d_rmw` as a level) and S4e (bus
+error). The signal list is the module port list of `rtl/cr68020.v`.
+The last two sections say what is settled, what is left to the adapter,
+and give a checklist for whoever builds the adapter.
 
 All signals are synchronous to `clk` (rising edge). `rst` is a
 synchronous, active-high reset. Addresses are byte addresses. Data is
@@ -162,8 +165,12 @@ words.
   acts on a value only when two successive samples are equal.
 - A level above the mask in SR is taken at the next instruction
   boundary. Level 7 is taken whatever the mask, once for each change of
-  `ipl` from a lower level to 7. (If `ipl` stays at 7 and a handler
-  lowers the mask, no second interrupt follows: `[open]`, see below.)
+  `ipl` from a lower level to 7. If `ipl` stays at 7 and the handler
+  lowers the mask below 7 (MOVE to SR, RTE), a second level 7 interrupt
+  is taken by the ordinary level comparison, as the manual describes
+  (directed test `exc2.s`, case F). An NMI source should therefore drop
+  its request when it is acknowledged, or the handler must leave the
+  mask at 7 until it has.
 - A trace exception due at the same boundary is processed first, then
   the interrupt.
 - The level that is acknowledged, and that goes into the mask, is the
@@ -221,24 +228,93 @@ timing above: request in one clock, `ack` and data in the next. The
 clocks-per-instruction estimate in `docs/ARCH.md` uses this for every
 access.
 
-## Open points
+## Reset
 
-- `ipl`, `d_avec` and `d_berr` on an interrupt acknowledge work since
-  S4b; `i_berr`, `d_berr` on every other access and `halted` since S4e
-  (section "Bus error" above).
+- `rst` high for at least one clock resets the core. It is synchronous;
+  the adapter synchronises the Amiga's reset to `clk`.
+- After `rst` falls the core reads two long words on the **data port**
+  with `d_fc` = 5: address `$00000000` (the initial interrupt stack
+  pointer) and address `$00000004` (the initial PC). Then it fetches
+  from that PC on the instruction port with `i_super` = 1. (The real
+  chip reads both vectors as supervisor program space, FC = 6. An
+  adapter that decodes function codes must accept FC = 5 here.) SR is
+  `$2700`, VBR 0, the cache control register 0; the other registers are
+  not reset.
+- A bus error on one of the two reads, or an odd initial PC, ends in
+  `halted`.
+- `reset_out` is the RESET instruction's output, not an echo of `rst`.
+  It is high for 124 clocks (1.46 microseconds at 85.13 MHz); the
+  instruction ends when it falls, and the core's own state is not
+  changed. The real chip holds its RESET pin for 512 of its clocks
+  (about 32 microseconds at 16 MHz); the Amiga's peripherals need a
+  longer pulse than the core gives, so **the adapter stretches
+  `reset_out`** to what the motherboard needs. The core does not wait
+  for the stretched pulse: if the first accesses after RESET must not
+  reach the motherboard while it is still in reset, the adapter delays
+  them with wait states.
+
+## The cache control registers
+
+MOVEC to and from CACR and CAAR works as on the 68020 without a cache:
+CACR keeps bits 0 (enable) and 1 (freeze) and reads the others as 0;
+CAAR is a 32-bit register. **The core has no cache of its own and puts
+neither register on a port.** Caches belong to the adapter. Software
+that clears the cache through CACR (bit 3, or bit 2 with CAAR) has no
+effect on the adapter's caches; an adapter whose instruction cache can
+hold stale code (self-modifying code, code loaded by the operating
+system) must keep itself consistent, for example by watching writes.
+This is a limit of the present interface; if the adapter wants the
+CACR write as a signal, a port has to be added.
+
+## Settled, and left to the adapter
+
+Settled in S-final:
+
+- A held level 7 with the mask lowered gives a second interrupt (see
+  "Interrupts").
+- There is no "last access of the instruction" output. The adapter
+  treats every access on its own; `d_rmw` marks the only sequences that
+  must stay together.
+- There is no "stopped" output and no function-code output for the
+  instruction port beyond `i_super`.
+
+Left to the adapter, with what the core needs:
+
+- **Input timing.** `i_rdata` goes straight into registers. `d_rdata`
+  passes one multiplexer level (size and sign extension) before its
+  register. `i_ack`, `d_ack`, `d_berr`, `i_berr` and `d_avec` pass 2 to
+  3 LUT levels and fan out widely before registers. The size and timing
+  figures of this project are measured with all inputs driven from
+  registers next to the core (`syn/pnr_top.v`). The adapter should
+  drive the acknowledge and error inputs from registers, or from at
+  most one LUT level after a register; a cache hit signal that comes
+  out of a tag compare in the same clock will not meet 11.75 ns.
+- **Output timing.** All outputs are register outputs.
+- **Stretching `reset_out`** (see "Reset").
+- **Bus error policy**: which addresses and conditions give `d_berr`
+  or `i_berr` at all. An Amiga 500 has no bus error line in normal
+  use; an adapter that never raises them loses nothing.
 - The reset vectors cannot be made to fault in the test bench, so that
   path to `halted` is untested.
-- `reset_out` lasts 124 clocks (1.46 microseconds at 85.13 MHz). The
-  real chip holds RESET for 512 of its clocks; the adapter can stretch
-  the pulse if the Amiga side needs longer. To be settled with the
-  adapter.
-- Level 7 held while the mask is lowered below 7: the manual's wording
-  can be read as a second level 7 interrupt in that case. The core does
-  not produce one (neither does Musashi). To be checked against the
-  manual text in S-final.
-- Timing budget inside the clock for `i_ack`, `d_ack` and `d_rdata`
-  (how late in the clock they may arrive) will be fixed when the
-  adapter is designed. In the skeleton `i_ack` and `d_ack` go through 2
-  to 3 LUT levels before a register.
-- Whether the adapter needs a "this access is the last of an
-  instruction" hint for the Amiga bus is undecided.
+
+## Checklist for the adapter
+
+1. Instruction port: answer `i_addr` with `i_ack` and `i_rdata` one
+   clock after the request at the earliest; after `i_addr` changes,
+   never acknowledge the old address.
+2. Data port: `d_ack` or `d_berr` from the second clock of `d_req` on;
+   hold nothing after the acknowledge; expect `d_req` low for one clock
+   between accesses.
+3. Split accesses that cross a long-word boundary; steer byte lanes;
+   handle `d_size` = 3.
+4. Keep the bus locked while `d_rmw` is high, whatever number of reads
+   and writes happens.
+5. Decode `d_fc` = 7 with `d_we` = 0 at `$FFFFFFF1` + 2 x level as the
+   interrupt acknowledge and answer it with a vector, `d_avec`, or
+   `d_berr`. On an Amiga every interrupt is autovectored: `d_ack` with
+   `d_avec`.
+6. Give `ipl` synchronous to `clk`, active high, and hold a request
+   until it is acknowledged.
+7. Accept the two reset reads with `d_fc` = 5.
+8. Stretch `reset_out`.
+9. Drive `i_berr` and `d_berr` low when unused.

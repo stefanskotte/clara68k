@@ -12,6 +12,9 @@
 |   D  NOP is not traced in change-of-flow mode (T0); ORI to CCR is (WinUAE's
 |      cputest settled both; Musashi traces the NOP and not the ORI)
 |   E  STOP under T1 loads SR and takes the trace at once, without stopping
+|   F  level 7 stays requested while its handler lowers the mask to 6: a
+|      second level 7 interrupt is taken, by level comparison (UM 6.1.9;
+|      Musashi takes none)
 |
 | Addresses are logged as differences from the expected address (held in
 | a register), so the expected log has no addresses in it:
@@ -60,6 +63,7 @@ run:    movem.l %d2-%d7/%a2-%a6,-(%sp)
         move.l  #h_fmt,14*4(%a0)
         move.l  #h_av3,27*4(%a0)
         move.l  #h_trap3,35*4(%a0)
+        move.l  #h_av7,31*4(%a0)
         movec   %a0,%vbr
         clr.b   IMODE
 
@@ -112,6 +116,14 @@ te_i:   stop    #0xA714
 te_n:   move.w  #0x2700,%sr
         MARK    10
 
+| ---- F
+        MARK    11
+        moveq   #0,%d6
+        move.b  #7,IRQ
+        nop
+        nop
+        MARK    12
+
 finish: move.w  #0x2700,%sr
         clr.b   IRQ
         sub.l   %a0,%a0
@@ -138,6 +150,18 @@ h_trap3: FRAME  0x23, %a2
         rte
 h_av3:  FRAME   0x103, %a1
         clr.b   IRQ
+        rte
+h_av7:  move.w  %sr,%d7
+        move.l  #0xF0000107,(%a6)+
+        move.w  %d7,(%a6)+
+        move.w  (%sp),(%a6)+
+        tst.l   %d6
+        bne.s   1f
+        moveq   #1,%d6
+        move.w  #0x2600,%sr     | the request is still 7: taken again here
+        nop
+        rte
+1:      clr.b   IRQ
         rte
 h_fmt:  FRAME   14, %a2
         lea     16(%sp),%sp     | drop this frame and the bad one

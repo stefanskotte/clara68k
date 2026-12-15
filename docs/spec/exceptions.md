@@ -429,8 +429,9 @@ Rules:
    | conditional traps not taken | TRAPcc, TRAPV, CHK, CHK2 with no trap | no (derived: they step the PC normally) |
    | status register writers | MOVE to SR, ANDI to SR, ORI to SR, EORI to SR | yes |
    | STOP | | `[UNDEF]` (U-X-12): it writes the SR, see rule 7 |
-   | NOP | | yes, per the PRM |
-   | other | everything else, including MOVE to CCR, MOVEC, MOVE USP, Scc | no. `[UNDEF]` (U-X-11) for MOVEC and MOVE to CCR, which the manual does not mention; suggestion: not traced |
+   | condition code writers with an immediate | ORI to CCR, ANDI to CCR, EORI to CCR | yes (S-final: WinUAE's cputest data has the 68020 trace them like the to-SR forms; the manual does not mention them) |
+   | NOP | | no (S-final: the PRM sentence describes the 68040's pipeline; the UM's list for the 68020 has no NOP, and WinUAE's cputest data has no trace) |
+   | other | everything else, including MOVE to CCR, MOVEC, MOVES, CAS, CAS2, MOVE USP, Scc | no (S-final: confirmed by WinUAE's cputest data for MOVE to CCR, MOVEC, MOVES, CAS, CAS2 and MOVE USP, which the manual does not mention) |
 
 4. **An instruction that is not executed is not traced.** Illegal
    instruction, line A, line F and privilege violation abort the

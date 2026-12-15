@@ -163,7 +163,8 @@ tests, run on the core from `tb/`:
 |---|---|---|
 | `make -C tb opmap` | The class (runs, illegal, privileged, A-line, F-line) of all 65,536 operation words, in supervisor and in user state, each followed by zero extension words. `tb/opmap_check.py` makes the records and compares; `tb_ref -c` runs them. Instructions of later plan steps are listed in `NOT_YET` in that script. | `tests/ref/opmap.txt` |
 | `make -C tb directed` (first part) | `tests/directed/exc.s`: a TRAP, autovectored interrupts at levels 1 to 6 taken when MOVE to SR, ANDI to SR, RTE or STOP lowers the mask, a level equal to the mask, a vector number from the device, a bus error on the acknowledge (spurious), STOP woken by an interrupt, level 7 once per edge, the throwaway frame with M = 1, trace with T1 and with T0, an interrupt pending at the start of traced code, user state with privilege violations, ILLEGAL, A-line, F-line, BKPT, CHK, zero divide, TRAPV, TRAPcc, then RESET and MOVEC. Handlers log their SR and the frame. | The same binary on Musashi (`tools/oracle/musashi_prog.c`); the logs must be equal. |
-| `make -C tb directed` (second part) | `tests/directed/exc2.s`: the five cases where Musashi departs from the manual: a TRAP under T1 (trap, then trace at once), the stacked PC of a format error, trace and interrupt at the same boundary (trace first), NOP traced under T0, STOP under T1. | `tests/directed/exc2.exp`, written by hand from `docs/spec/exceptions.md` 3.9 and 3.10. |
+| `make -C tb directed` (second part) | `tests/directed/exc2.s`: the cases where Musashi departs from the manual or from the 68020: a TRAP under T1 (trap, then trace at once), the stacked PC of a format error, trace and interrupt at the same boundary (trace first), NOP not traced and ORI to CCR traced under T0 (changed in S-final), STOP under T1, and (new in S-final) a level 7 request that stays while its handler lowers the mask: a second level 7 interrupt (UM 6.1.9). | `tests/directed/exc2.exp`, written by hand from `docs/spec/exceptions.md` 3.9 and 3.10. |
+| `make -C tb wuae SET=BASIC` (also IRQ, EXTSRC, EXTDST, AE, ODDSTK, ODDEXC, ODDIRQ; `WAITS=3` for random wait states) | WinUAE's cputest data for the 68020, read by `tb/tb_wuae.cpp`: every round of every instruction directory of the set, on the core. The data is not in the repository. | The data itself: registers, SR, PC, memory writes, the exception taken and its frame, trace. See `tests/WINUAE.md`. |
 
 Both programs run with no wait states and with 0 to 3 random wait
 states on both ports. The test devices they use (an interrupt level
@@ -234,7 +235,10 @@ disagreement was given a name.
 After S1 committed `docs/SPEC.md`, its decisions on the same points
 (D-2, D-27, D-30, D-31, and the PACK/UNPK default U-I2-19) were read and
 agree with the model. One fix came from that reading: the PRM (3.3.5)
-names NOP as a change-of-flow instruction for T0 tracing.
+names NOP as a change-of-flow instruction for T0 tracing. (S-final took
+that one back: the sentence describes the 68040, and WinUAE's cputest
+data has no trace for NOP on a 68020. See "What WinUAE's cputest
+settled" below.)
 
 A difference only counts as explained when the model, with the named
 Musashi deviations switched on, reproduces Musashi's result exactly
@@ -259,6 +263,12 @@ record carries a `K` line with the tag.
 | `movem-predec-base-initial` | MOVEM to –(An) with An in the list writes An's initial value. | The 68020 writes the initial value minus the operand size (PRM, MOVEM). |
 | `cacr-keeps-clear-bits` | MOVEC to CACR stores bits 2 and 3. | The C and CE bits always read as zero (UM, cache control register). |
 | `t0-misses-move-dn-to-sr` | With T0 set, MOVE Dn,SR is not traced (MOVE from memory to SR is). | SR manipulations are traced in T0 mode (UM 6.1.7). |
+| `t0-traces-more` | With T0 set, traces CAS, CAS2, MOVEC, MOVES and MOVE An,USP. | The manual does not name them; WinUAE's cputest data has no trace (S-final). Until S-final these records were dropped; now they are kept with the model's result. |
+| `t0-traces-nop` | With T0 set, traces NOP. | UM 6.1.7 does not list NOP; WinUAE's cputest data has no trace (S-final). |
+| `t0-misses-ccr-immediates` | With T0 set, does not trace ORI, ANDI and EORI to CCR. | Not named by the manual; WinUAE's cputest data has the trace, as for the to-SR forms (S-final). |
+| `link-a7-pushes-decremented` | LINK A7 stores A7 minus 4. | Not stated; WinUAE's cputest data has the A7 from before the instruction (S-final, SPEC D-16). |
+| `bfffo-register-offset-mod-32` | BFFFO on a data register adds the offset modulo 32. | Not stated; WinUAE's cputest data adds the whole offset (S-final, SPEC D-18). |
+| `pack-unpk-a7-steps-two` | PACK and UNPK move A7 by 2 for each of the two bytes of the unpacked side. | Not stated; WinUAE's cputest data moves it by 1 each, a word in all (S-final, SPEC D-26). |
 | `fline-no-coprocessor` | Emulates a floating-point coprocessor and some 68040 instructions behind the F line. | With no coprocessor answering, every F-line word takes vector 11; this is also the project's requirement. |
 
 Musashi also executes CALLM and RTM ($06C0–$06FB). This project treats
@@ -267,18 +277,42 @@ them and the opcode map lists them as `illegal`.
 
 ### Points the manual does not settle
 
-Records that depend on these are left out of the reference (the first
-one by a `drop` judgement, the others by the generator).
+Records that depend on these were left out of the reference or marked.
+S-final ran WinUAE's cputest data and settled most of them: the last
+column of the table and the section after it say how.
 
 | point | what was found |
 | --- | --- |
-| Which instructions count as a change of flow for T0 tracing | UM 6.1.7 lists branches, jumps, instruction traps, returns and SR manipulations, and PRM 3.3.5 adds NOP. The model traces those (taken branches only, and STOP as an SR manipulation); Musashi agrees on all of them. Musashi also traces CAS, CAS2, MOVEC, MOVES and MOVE An,USP (tag `t0-traces-more`), which the manuals do not name. Those records are dropped until WinUAE's test data can settle it. |
-| Trace after an instruction trap | UM 6.1.7 and 6.1.11 say the trace exception follows the trap at once. UM 6.1.4 says it is taken after the trap handler's RTE. The model follows 6.1.11; the records are kept and marked `K no-trace-after-trap`. To be confirmed by WinUAE. |
-| Trace after a format error in RTE | The model treats it like the instruction traps (UM table 6-4 puts RTE in the same group): with tracing on, a trace exception follows. Musashi takes none. Kept, marked `K`. To be confirmed by WinUAE. |
+| Which instructions count as a change of flow for T0 tracing | UM 6.1.7 lists branches, jumps, instruction traps, returns and SR manipulations. **Settled by WinUAE:** taken branches, jumps, returns, traps, the SR writers and ORI/ANDI/EORI to CCR are traced; NOP, MOVE to CCR, CAS, CAS2, MOVEC, MOVES and MOVE USP are not. STOP stays traced by this project's choice (the data has no round that shows it). |
+| Trace after an instruction trap | UM 6.1.7 and 6.1.11 say the trace exception follows the trap at once. UM 6.1.4 says it is taken after the trap handler's RTE. **Settled by WinUAE:** at once, as the model has it (`K no-trace-after-trap`). |
+| Trace after a format error in RTE | UM table 6-4 puts RTE in the group of the instruction traps. **Settled by WinUAE:** no trace exception follows a format error. The model and the core were changed; Musashi agrees here. |
 | Format error stack frame | UM 6.1.8 says a short bus fault frame; UM table 6-5 says a four-word format $0 frame with the PC of the RTE. Model and Musashi both use format $0. |
-| F-line words with coprocessor id 0 in user state | UM 6.1.5 says privilege violation (a PMMU rule). The model takes vector 11 in both states, as the requirements say. |
+| F-line words with coprocessor id 0 in user state | UM 6.1.5 says privilege violation (a PMMU rule). The model takes vector 11 in both states, as the requirements say, with one exception since S-final: cpSAVE and cpRESTORE words (any coprocessor number, an addressing mode the instruction allows) take the privilege violation in user state (UM 6.1.6 and 7.5.2.3; WinUAE's cputest data agrees). |
 | MOVE An,–(An) and MOVE An,(An)+ with the same register | Not stated. Model and Musashi both store the value An had before the instruction. |
-| BFFFO on a data register with the offset in a register | Not stated whether the result uses the offset modulo 32. Model and Musashi both use the offset modulo 32. |
+| BFFFO on a data register with the offset in a register | Not stated whether the result uses the offset modulo 32. **Settled by WinUAE:** the whole offset is added. |
+
+### What WinUAE's cputest settled (S-final)
+
+`tests/WINUAE.md` describes the run. Every difference between the core
+and the data was judged against the manual and `docs/SPEC.md`:
+
+| difference | judgement | what changed |
+| --- | --- | --- |
+| ABCD, SBCD, NBCD: V after the instruction; C and X of a subtraction with operands that are not decimal | the manual leaves both undefined; the data is the 68020 | core: V cleared; the borrow of the low-digit correction counts (SPEC D-22). The model still lists N and V as undefined. |
+| NOP traced under T0 | spec and model were wrong (a 68040 sentence in the PRM) | core, model, `exceptions.md` 3.9, `exc2.s` case D |
+| ORI, ANDI, EORI to CCR not traced under T0 | not in the manual; the data is the 68020 | core and model trace them |
+| trace exception after a format error | spec reading was wrong | core and model: none |
+| cpSAVE and cpRESTORE in user state took vector 11 | core bug against SPEC D-2 and the manual (the opcode map reference had it wrong too) | core, model, `tests/ref/opmap.txt`; `exc.s` uses `$F023` instead of `$F123` |
+| LINK A7 | not in the manual; the data is the 68020 | core and model store the old A7 |
+| MULU.L, MULS.L 64-bit with Dh = Dl | undefined in the manual | core and model: the high half stays |
+| PACK, UNPK with -(A7) on the unpacked side | not in the manual | core and model: 1 per byte |
+| BFFFO, data register, offset in a register above 31 | not in the manual | core and model add the whole offset |
+| address error: frame, stacked PC, side effects | the manual allows the core's choice; the data is the 68020 | not changed (SPEC D-28), apart from the SR of an odd-vector address error. Counted as "address-error-model" by the bench. |
+| DBcc to an odd address that falls through because the counter expired | the data has an address error, the manual only for an attempted prefetch | not changed: the core takes none (32,000 rounds of set AE fail for this) |
+
+DIV, CHK and CHK2 leave flags undefined (table below). The data holds
+the 68020's values for them with a mask; the bench counts rounds that
+differ only there as "undefined-ccr" and they are not failures.
 
 ### Undefined condition codes (the `U` line)
 
