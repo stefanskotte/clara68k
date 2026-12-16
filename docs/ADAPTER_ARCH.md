@@ -334,6 +334,53 @@ model; its addresses collide in the index all the time. Must-fail run:
 fault bit 28, a fill that does not write the table (the old entry then
 gives a 3-clock hit on the wrong line).
 
+### 6.3 Session A8 (simulation): one pass for a read over two long words
+
+**What.** The memories (data and tags) are addressed with the first long
+word in the request's clock, as for every read, and with the second one
+in the next clock. Both answers then follow each other through the same
+registers. There is no second look-up and no second reading of the data.
+
+| Clock | State | Memories addressed with | First long word | Second long word |
+|---|---|---|---|---|
+| 1 | S_IDLE | first | | |
+| 2 | S_CHK | second | memory output | |
+| 3 | S_T1 | second | in the register; its tag is compared; goes to `xa` | memory output |
+| 4 | S_T2 | | hit or miss known | in the register; its tag is compared |
+| 5 | S_T3 (two lines only) | | | hit or miss known |
+
+The acknowledge is in clock 5 if both long words are in one line (one tag
+decides), in clock 6 if they are in two. Before: 6 or 9 for one line (6 if
+it was a recent one), 11 or 13 for two. A wait for a pending write comes
+on top, then as now.
+
+**A miss** in S_T2 fills the first line, a miss in S_T3 the second; then
+the pass is made again from the start (state S_XW, which addresses the
+first long word). The two lines follow each other, so their indexes
+differ and the second fill cannot remove the first line: at most two
+fills and three passes. A pass after a fill costs up to 5 clocks beside
+the fill.
+
+**Pending writes.** The pass is right only if every write to either long
+word is in the memory before the clock of the first reading. The write of
+stage 3 is in the memory for a reading in stage 4 or later. In S_CHK the
+first reading was one clock ago, so no write may be in stages 1 to 4
+then; stage 5 is safe. If one is, the pass starts again from S_XW, as
+soon as stages 1 to 3 are empty. No address is compared. No new write
+can come meanwhile: the port is busy with the read.
+
+**The recent lines** (6.2) are not asked: the tag memory decides in the
+same time. Lines found or filled by such a read do go into the table.
+
+**The choice of address** ("second") comes from the state and the
+registered "over two" bit only. A first version had it in a register set
+by the decision to take the access, which comes through the address
+decoder; that left 0.73 ns on the worst seed.
+
+**Tests.** The random test makes reads of every size at every offset, at
+line ends and behind writes. Must-fail runs: bit 29 (the second line's
+tag is not looked at), bit 30 (only these reads do not wait for writes).
+
 ## 7. SDRAM controller and write buffer
 
 A state machine with these sequences (system clocks; CAS latency 2):

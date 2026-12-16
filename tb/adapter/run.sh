@@ -84,6 +84,8 @@ echo "~%hits_not_held_during_a_write n=3000000 seed=5 fault=131072 expect=fail" 
 echo "~%cache_clre_ignored n=3000000 seed=5 fault=262144 expect=fail" >> $L
 echo "~%writes_do_not_update_the_data_cache n=3000000 seed=5 fault=524288 expect=fail" >> $L
 echo "~%line_fill_leaves_the_replaced_line_among_the_recent_ones n=3000000 seed=5 fault=268435456 expect=fail" >> $L
+echo "~%second_line_of_a_read_over_two_not_looked_up n=3000000 seed=5 fault=536870912 expect=fail" >> $L
+echo "~%reads_over_two_long_words_do_not_wait_for_pending_writes n=3000000 seed=5 fault=1073741824 expect=fail" >> $L
 # the caches' rules, where the test ROM itself notices (its cache cases, checks $19xx)
 echo "%rom_writes_do_not_reach_the_instruction_cache phase=0 fault=64 expect=romfail" >> $L
 echo "%rom_cache_clr_ignored phase=0 fault=8192 expect=romfail" >> $L

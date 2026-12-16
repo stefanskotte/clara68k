@@ -974,9 +974,12 @@ O-2 is answered with "no".
 ### 13.3 Data cache
 
 - Direct mapped, 16 KB: 1,024 lines of 16 bytes. Data in 8 block RAMs,
-  written by byte. An access inside one long word is one read; an
-  access that crosses a long word boundary is done as two (3 clocks
-  more).
+  written by byte. An access inside one long word is one read. A read
+  that crosses a long word boundary takes the two long words and their
+  tags one clock apart in one pass (session A8): 5 clocks if both are in
+  one line, 6 if they are in two, when they are in the cache. A line
+  that is missing is filled, and the pass is made again. (Until A8 the
+  two halves were looked up one after the other, 6 to 13 clocks.)
 - A hit in a recent line takes 3 clocks, any other hit 5 (the first
   plan said 6). Since session A8 the recent lines are a table of 16, one
   for each value of the four low bits of the line's index: the line of
@@ -990,7 +993,8 @@ O-2 is answered with "no".
   the line is in the cache, the cache is updated three clocks after
   the request; a read of the same line in those clocks is held until
   the update is done (the pending-write comparator), so it never sees
-  the old bytes. A write miss does not load the line.
+  the old bytes; a read over two long words waits for every write that
+  is on its way. A write miss does not load the line.
 - The 68020 has no data cache. This one is invisible to software: see
   13.4.
 

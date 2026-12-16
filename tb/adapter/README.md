@@ -319,6 +319,8 @@ the constant zero and costs nothing.
 | 26 | 67108864 | One data read of the window `$FA0000` is run twice on the bus (the first one, once) | the ROM link's list: a cycle too many |
 | 27 | 134217728 | The last data read of the ROM is kept and answers the next one of the same address, as a data cache over the ROM would | the ROM link's list: cycles missing |
 | 28 | 268435456 | A line fill leaves the line it replaces among the data cache's recent lines (session A8) | random test (a 3-clock hit gives the other line's bytes) |
+| 29 | 536870912 | A data read over two long words in two lines is answered without looking at the second line's tag (session A8) | random test (the second part comes from another line) |
+| 30 | 1073741824 | Only data reads over two long words do not wait for pending writes (session A8) | random test (a read gives old bytes) |
 | 15 | 32768 | The interrupt level is not hidden in the first clock of a data access (only from the second, through the registered decode) | **nobody: every run passes.** The first clock is margin that no test can show with this core (session A6); the bit is kept so that this stays visible. It is in no run of the regression |
 
 ## The random test of the caches (`tb_cache_rt`)

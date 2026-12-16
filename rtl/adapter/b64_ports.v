@@ -185,7 +185,7 @@ module b64_ports (
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .busy(dc_busy),
         .ev_fast(dc_ev_fast), .ev_hit(dc_ev_hit), .ev_fill(dc_ev_fill), .ev_upd(dc_ev_upd),
-        .fault({fault[25], fault[19], fault[7]}));
+        .fault({fault[27:25], fault[19], fault[7]}));
     assign d_rdata = dc_rsel ? dc_rot : d_od;
 
     wire        ib_want, ib_super;
