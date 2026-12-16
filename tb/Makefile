@@ -213,3 +213,15 @@ adapter: $(A)/tb_adapter $(VBIN) $(V14B) $(A)/dbg.bin $(A)/link.bin $(A)/tb_adap
 	cd $(ROOT) && sh tb/adapter/run.sh
 
 include a7/a7.mk
+
+# ---------------------------------------------------------------------------
+# The floating-point unit (session A10, docs/FPU_ARCH.md section 10; a build option of the core, off everywhere else):
+#   make fpu          the unit against the reference model, then FP programs on the core with the unit
+#   make fpu-broken   the must-fail runs of both
+.PHONY: fpu fpu-broken
+fpu:
+	cd $(ROOT) && tb/fpu/run.sh 200000 1
+	cd $(ROOT) && tb/fpu/core.sh 40 400
+fpu-broken:
+	cd $(ROOT) && tb/fpu/broken.sh
+	cd $(ROOT) && P=3 tb/fpu/broken_core.sh

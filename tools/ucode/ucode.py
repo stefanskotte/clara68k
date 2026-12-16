@@ -9,6 +9,9 @@ rtl/gen/:
   predecode.vh  the early decode (EA kind and size per opcode row)
   erom.hex      entry ROM: 1024 rows (opcode bits 15-6) of 90 bits
   from.hex      flow ROM: 1024 words of 72 bits
+  prom.hex      row class ROM (see write_set)
+  erom_fpu.hex, from_fpu.hex, prom_fpu.hex   the same three for a core with the FPU (docs/FPU_ARCH.md
+                section 10); the two .vh files are common to both
 
 Only a starter set of instructions has microcode in S3; every other row
 enters the illegal-instruction sequence.  S4 fills the tables in.
@@ -102,6 +105,7 @@ def _cp_priv():
 PRIV_WORDS = sorted(set(PRIV_WORDS + _cp_priv()))
 
 # fixed flow addresses
+FPW_ENTRY = 1023                                 # FPU: the last word of an FP instruction (UA_FPW in cr68020.v)
 RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY = 2, 4, 6, 8, 10
 EAR_BASE, IR50_BASE = 16, 64                     # EAR: 48 words (no read, read, update only)
 # the full-format trees' first tables (8 words each), entered straight from a first word
@@ -244,7 +248,7 @@ class Flow:
         return rom
 
 
-def build():
+def build(fpu=False):
     F = Flow()
     w = F.w
     SZ = ['B', 'W', 'L']
@@ -879,6 +883,29 @@ def build():
           dict(asel='MAR', bsel='IMM', src='K', k=4, binv=1, cin='ONE', fn='SUM', mar='ALU',
                rb='T2', dsel='RFB', bus='WRITE', sz='L', last=1))
 
+    # ---- the general FP instruction (FPU builds only; docs/FPU_ARCH.md 10.3).  The command word is latched;
+    # the core has checked it and sent it to the FPU, or has left for the trap or (register to register) for
+    # fp_w, before the word after the first one acts.  In this row DIVHI hands a word to the FPU, DQ is the
+    # FPU's output, RSTBUSY says that the operand has more words, and DCSAME that the FPU is the source, or of
+    # an immediate that it is one word long.
+    if fpu:
+        K4 = dict(asel='MAR', bsel='IMM', src='K', k=4, fn='SUM', mar='ALU')
+        w('fp_w', at=FPW_ENTRY, bsel='XBUS', src='DQ', fn='PASSB', sz='L', last=1)       # wait for the FPU
+        w('fp_d', rb='RY_D', bsel='RFB', fn='PASSB', sz='L', sp='DIVHI', cond='DCSAME', next=('fp_w', 'fp_do'))
+        w('fp_do', wa='RY_D', we=1, bsel='XBUS', src='DQ', fn='PASSB', sz='L', last=1)
+        w('fp_m', cond='DCSAME', next=('fp_r', 'fp_o'))
+        # from memory: the next read starts while a word is handed over
+        w('fp_r', asel='MAR', bsel='ZERO', fn='SUM', bus='READ', sz='ISZ', cond='RSTBUSY', next=('fp_rl', 'fp_rn'))
+        w('fp_rn', bus='READ', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('fp_rl', 'fp_rn'), **K4)
+        w('fp_rl', asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', next='fp_w')
+        # to memory
+        w('fp_o', bsel='XBUS', src='DQ', fn='PASSB', dsel='RES', bus='WRITE', sz='L', sp='DIVHI', cond='RSTBUSY', next=('done', 'fp_on'))
+        w('fp_on', sz='L', next='fp_o', **K4)
+        # immediate: one word, or one to three long words
+        w('fp_i', cond='DCSAME', next=('fp_il', 'fp_iw'))
+        w('fp_iw', bsel='IMM', src='Q16S', cons='C1', fn='PASSB', sz='L', sp='DIVHI', next='fp_w')
+        w('fp_il', bsel='IMM', src='Q32', cons='C2', fn='PASSB', sz='L', sp='DIVHI', cond='RSTBUSY', next=('fp_w', 'fp_il'))
+
     def eas(dn, mem, idx, imm):
         """A table by mode class for rows that latch an extension word first."""
         return F.tab(dn, 'unimpl', mem, mem, mem, mem, idx, mem, mem, mem, idx, imm, *(['unimpl'] * 4))
@@ -902,6 +929,10 @@ def build():
         e = None
         if line == 0xA:
             e = dict(sp='VECK', k=10 + NOTRACE, next='exc0', vclass='ANY')
+        elif fpu and r == 0xF200 >> 6:                              # FPU: the general type
+            P[r] = ('WR', 2)                                        # (the routine forms the address and steps An, no access)
+            e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
+                     next=eas('fp_d', 'fp_m', 'fp_m', 'fp_i'))
         elif line == 0xF:
             e = dict(sp='VECK', k=11 + NOTRACE, next='exc0', vclass='ANY')
         elif line == 0 and b8:                                      # BTST/BCHG/BCLR/BSET Dn,<ea>; MOVEP
@@ -1244,8 +1275,18 @@ def build():
     return F, erom, P
 
 
+CUBES = {}
+
+
 def cubes(rows, bits):
     """Merge a list of values into patterns with don't-care bits (prime implicants)."""
+    key = (tuple(rows), bits)               # (the slow part, and the same for the set with the FPU)
+    if key not in CUBES:
+        CUBES[key] = cubes_(rows, bits)
+    return CUBES[key]
+
+
+def cubes_(rows, bits):
     cur = {format(r, '0%db' % bits) for r in rows}
     primes = set()
     while cur:
@@ -1291,10 +1332,20 @@ def write(outdir):
 
 
 def write_files(outdir):
-    F, erom, P = build()
-    with open(os.path.join(outdir, 'erom.hex'), 'w') as f:
+    # with the FPU first: the two .vh files it writes are then replaced by the plain core's, and must be the same
+    vh = []
+    for fpu in (True, False):
+        write_set(outdir, fpu)
+        vh.append([open(os.path.join(outdir, n)).read() for n in ('ufields.vh', 'predecode.vh')])
+    assert vh[0] == vh[1], 'the FPU rows must not change the early decode'
+
+
+def write_set(outdir, fpu):
+    F, erom, P = build(fpu)
+    S = '_fpu.hex' if fpu else '.hex'
+    with open(os.path.join(outdir, 'erom' + S), 'w') as f:
         f.write(''.join('%018x\n' % (v & ((1 << UW) - 1)) for v in erom))
-    with open(os.path.join(outdir, 'from.hex'), 'w') as f:
+    with open(os.path.join(outdir, 'from' + S), 'w') as f:
         f.write(''.join('%018x\n' % v for v in F.image()))
     with open(os.path.join(outdir, 'ufields.vh'), 'w') as f:
         f.write('// generated by tools/ucode/ucode.py -- do not edit\n')
@@ -1406,7 +1457,7 @@ def write_files(outdir):
                     | brd << 22 | w1disp(r) << 23 | n0 << 26 | n1 << 27 | bus << 29 | mul << 30
                     | scc << 31 | fld(r, 'vclass') << 32)
         tups = {}
-        with open(os.path.join(outdir, 'prom.hex'), 'w') as pf:
+        with open(os.path.join(outdir, 'prom' + S), 'w') as pf:
             for r in range(1024):
                 pre = (CODES['eak'][P[r][0]] << 2 | P[r][1]) if P[r] != ('NONE', 0) else 0
                 assert not fld(r, 'amem'), 'row %03x: the "alternative for memory" bit is not in the class ROM' % r
@@ -1455,7 +1506,7 @@ def write_files(outdir):
                 for c in cubes(on, 5)) or "1'b0"))
         f.write('    vmask = (mc <= 4\'d12) ? m[mc] : 1\'b0;\n  end\nendfunction\n')
     n_e = sum(1 for r in range(1024) if erom[r] != erom[0x3FF] and (r >> 6) not in (0xA,))
-    print('flow words used: %d, highest address %d; entry rows with microcode: %d of 1024'
+    print(('with the FPU: ' if fpu else '') + 'flow words used: %d, highest address %d; entry rows with microcode: %d of 1024'
           % (len(F.words), max(F.addr.values()), n_e))
 
 

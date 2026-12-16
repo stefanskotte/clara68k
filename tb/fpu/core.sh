@@ -1,0 +1,25 @@
+#!/bin/bash
+# FP programs on the core with the FPU, against the reference model.
+# usage: tb/fpu/core.sh [programs] [instructions each] [core source] [unit source]
+export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
+P=${1:-20}; N=${2:-300}; C=${3:-rtl/cr68020.v}; U=${4:-rtl/cr_fpu.v}; B=build/fpucore; mkdir -p $B/obj
+verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS -O2 +define+CR_CHECK +define+CR68020_FPU -Irtl \
+  --top-module cr68020 $C $U tb/tb_core.cpp --Mdir $B/obj -o ../tb_core >$B/build.log 2>&1 || { tail -30 $B/build.log; exit 2; }
+echo 'ENTRY(run) SECTIONS { . = 0x08010000; .text : { *(.text) } .data : { *(.data) } . = 0x08038000; .fault : { *(.fault) } }' > $B/f.ld
+bad=0; checks=0
+for s in $(seq 1 $P); do for kind in plain faults; do
+  t=$B/p_${s}_${N}_$kind
+  if [ ! -f $t.bin ] || [ tb/fpu/gen_core.py -nt $t.bin ]; then
+    python3 tb/fpu/gen_core.py $N $s $t $kind && m68k-elf-as -m68020 $t.s -o $t.o && m68k-elf-ld --no-warn-rwx-segments -T $B/f.ld $t.o -o $t.elf \
+      && m68k-elf-objcopy -O binary $t.elf $t.bin || { echo "$t: not built"; bad=1; continue; }
+  fi
+  for w in 0 3; do
+    $B/tb_core $t.bin -x $w > $t.log$w 2>&1
+    grep -qE 'FAIL|outside|CHECK' $t.log$w && { echo "$t waits $w: $(grep -m1 -E 'FAIL|outside|CHECK' $t.log$w)"; bad=1; continue; }
+    r=$(grep -E '^[0-9a-f]{3,4}: ' $t.log$w | cut -d' ' -f2 | paste -d' ' - $t.exp | awk '$1 != $2 {n++; if (n == 1) f = "line " NR ": " $0} END {if (n) print n " wrong of " NR ", first " f}')
+    [ -z "$r" ] || { echo "$t waits $w: $r"; bad=1; }
+    checks=$((checks + $(wc -l < $t.exp)))
+  done
+done; done
+echo "core with FPU: $checks values compared; $([ $bad = 0 ] && echo all as the model says || echo SOME WRONG)"
+exit $bad

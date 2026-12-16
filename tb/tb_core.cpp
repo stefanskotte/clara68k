@@ -8,7 +8,7 @@
 // number, $08000303 level to raise once the processor has stopped.
 // Bus error devices (S4e): accesses to the region $08038000-$0803FFFF end with a bus error
 // while $08000304 (data accesses) or $08000305 (instruction fetches) is not zero; 255 means
-// always, $81 the next write only, any other number counts down with each fault.  When the core halts and $08000306
+// always, $81 the next write only, $C1 to $CF the first to the fifteenth access from now, any other number counts down with each fault.  When the core halts and $08000306
 // is not zero, the bench checks that both ports stay quiet, counts the halt in $08000307,
 // clears $08000304-6 and resets the core, which runs the program again from the start.
 // run() is called `passes` times (default 1); the last pass is timed.
@@ -32,6 +32,7 @@ static bool fault_hit(int dev, uint32_t a, int n, bool write = false) {
     uint8_t &c = mem[0x300 + dev];
     if (!c) return false;
     if (c == 0x81) { if (!write) return false; c = 0; return true; }     // the next write only
+    if (c > 0xC0 && c < 0xD0) { if (--c == 0xC0) { c = 0; return true; } return false; }   // the n-th access from now
     if (c != 255) c--;
     return true;
 }

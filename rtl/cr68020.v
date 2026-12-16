@@ -20,6 +20,9 @@
 
 `default_nettype none
 
+// With CR68020_FPU defined the core has the floating-point unit (cr_fpu.v, docs/FPU_ARCH.md section 10; not
+// finished).  It is a define and not a parameter, so that without it the tools see the source
+// from before: the same netlist, cell by cell.
 module cr68020 (
     input  wire        clk,
     input  wire        rst,        // synchronous, active high
@@ -60,6 +63,21 @@ module cr68020 (
 
 `include "gen/ufields.vh"
 `include "gen/predecode.vh"
+`ifdef CR68020_FPU
+    // ------------------------------------------------------------------
+    // floating-point unit (what stands between it and the microcode is near the end)
+    // ------------------------------------------------------------------
+    localparam [9:0] UA_FPW = 10'd1023;   // FPW_ENTRY in tools/ucode/ucode.py
+    reg         fp_row;       // the instruction is a general FP instruction (from its first ALU clock on)
+    reg         fp_rd;        // its first word is followed by something else: the trap, or the last word
+    reg         fp_bad;       // ... the trap
+    wire [1:0]  fp_isz;       // size of its memory accesses
+    reg  [3:0]  fp_step;      // what (An)+ and -(An) add and subtract
+    wire        fp_dir;       // condition DCSAME: the FPU is the source; with an immediate: it is one word
+    wire        fp_more;      // condition RSTBUSY: more words follow
+    wire        fp_bsy;
+    wire [31:0] fp_q;
+`endif
 
     // ------------------------------------------------------------------
     // micro-word in the execute stage
@@ -438,7 +456,11 @@ module cr68020 (
             3'd0:    resq = mul_p[31:0];
             3'd1:    resq = mul_p[63:32];
             3'd2:    resq = sh_res;
+`ifdef CR68020_FPU
+            3'd3:    resq = fp_row ? fp_q : dv_q;
+`else
             3'd3:    resq = dv_q;
+`endif
             default: resq = dv_rem;
         endcase
     end
@@ -509,7 +531,11 @@ module cr68020 (
             BM_Q8S:  opb_s = ird[8] ? 32'd0 : {{24{ird[7]}}, ird[7:0]};
             BM_Q16Z: opb_s = {16'd0, ird};
             BM_OH:   opb_s = onehot;
+`ifdef CR68020_FPU
+            BM_SIZE: opb_s = fp_row ? {28'd0, fp_step} : {29'd0, (szr == 2'd0) ? (wa_is_sp ? 3'd2 : 3'd1) : (szr == 2'd1) ? 3'd2 : 3'd4};
+`else
             BM_SIZE: opb_s = {29'd0, (szr == 2'd0) ? (wa_is_sp ? 3'd2 : 3'd1) : (szr == 2'd1) ? 3'd2 : 3'd4};
+`endif
             default: opb_s = 32'bx;
         endcase
     end
@@ -627,7 +653,12 @@ module cr68020 (
                      | (wd[F_CONS +: 2] == CONS_C1) | (wd[F_CONS +: 2] == CONS_C2);
             fneed[1] = (iu & (wd[F_SRC +: 4] == IMM_Q32)) | (bu & brd_l) | (wd[F_CONS +: 2] == CONS_C2);
             fneed[2] = (wd[F_BSEL +: 3] == BSEL_DIN) | (wd[F_ASEL +: 2] == ASEL_DIN)
+`ifdef CR68020_FPU
+                     | ((wd[F_BUS +: 2] == BUS_WRITE) & (wd[F_DSEL +: 2] == DSEL_DIN))
+                     | (fp_row & (wd[F_SP +: 5] == SP_DIVHI) & (wd[F_ASEL +: 2] == ASEL_MAR));
+`else
                      | ((wd[F_BUS +: 2] == BUS_WRITE) & (wd[F_DSEL +: 2] == DSEL_DIN));
+`endif
             // the data port must be free before MAR changes: it is the port's address
             fneed[3] = (wd[F_BUS +: 2] != BUS_NONE) | (wd[F_MAR +: 2] != MAR_HOLD);
             fneed[4] = (xb & (wd[F_SRC +: 4] <= XBUS_SHRES)) | (wd[F_SP +: 5] == SP_MULU)
@@ -645,7 +676,11 @@ module cr68020 (
                                   // and so is the extension word an indexed mode needs
     reg  opi;                                // (A5b) the word in uw is in its operand clock: av & ~ex & ~idle
     wire stall    = ~kill & ( (need[0] & ~ird_v) | (need[1] & ~rv[1]) | (need[2] & ~din_v)
+`ifdef CR68020_FPU
+                         | (need[3] & pbusy) | (need[4] & mul_busy) | (need[5] & (dv_busy | fp_bsy)) );
+`else
                          | (need[3] & pbusy) | (need[4] & mul_busy) | (need[5] & dv_busy) );
+`endif
     wire opgo = opi & ~stall;   // the operand clock completes
     wire sgo  = opgo & ~kill;                // ... and the word is not dropped
     // (A2b) "The word is in its ALU clock" and "... and ends the instruction" are flip-flops of
@@ -864,7 +899,11 @@ module cr68020 (
     // word has it when it enters IRD, as before.  The pair may be fetched again while the word
     // waits in IRD, so pd is taken once (pdw).
     (* ram_style = "block" *) reg [17:0] prom [0:1023];
+`ifdef CR68020_FPU
+    initial $readmemh("rtl/gen/prom_fpu.hex", prom);
+`else
     initial $readmemh("rtl/gen/prom.hex", prom);
+`endif
     reg  [17:0] pa0, pa1;
     reg  [33:0] pr0, pr1, pr2, pr3;       // {wfact, class}
     reg  [1:0]  pfa, pfb;     // a pair was filled one clock ago, two clocks ago: its classes are not there yet
@@ -1134,7 +1173,11 @@ module cr68020 (
             COND_RF2:     cnd_s = din[13];
             COND_RF1:     cnd_s = (din[15:12] == 4'd1);
             COND_M:       cnd_s = sr_m;
+`ifdef CR68020_FPU
+            COND_RSTBUSY: cnd_s = (rst_cnt[7:1] != 7'd0) | fp_more;   // (not zero in the next clock)
+`else
             COND_RSTBUSY: cnd_s = (rst_cnt[7:1] != 7'd0);   // (not zero in the next clock)
+`endif
             COND_EW10:    cs_s = CS_EW10;
             COND_EW15:    cs_s = CS_EW15;
             COND_DCSAME:  cs_s = CS_SAME;
@@ -1150,7 +1193,11 @@ module cr68020 (
             CS_N:     cond_t = cc_n;
             CS_GT:    cond_t = ~cc_z & ~(cc_n ^ cc_v);
             // CAS2: the two compare registers are the same one (ew: second extension word, iw: first)
+`ifdef CR68020_FPU
+            CS_SAME:  cond_t = fp_row ? fp_dir : (ew[2:0] == iw[2:0]);
+`else
             CS_SAME:  cond_t = (ew[2:0] == iw[2:0]);
+`endif
             // MOVEC: a control register code the 68020 does not have
             CS_CRBAD: cond_t = ~((ew[10:3] == 8'd0) & (ew[11] ? (ew[2:0] <= 3'd4) : (ew[2:0] <= 3'd2)));
             CS_EW8:   cond_t = ew[8];
@@ -1193,11 +1240,19 @@ module cr68020 (
             COND_RF2:     cond_o = din[13];
             COND_RF1:     cond_o = (din[15:12] == 4'd1);
             COND_M:       cond_o = sr_m;
+`ifdef CR68020_FPU
+            COND_RSTBUSY: cond_o = fp_row ? cnd_q : (rst_cnt != 8'd0);
+`else
             COND_RSTBUSY: cond_o = (rst_cnt != 8'd0);
+`endif
             COND_EW10:    cond_o = ew[10];
             COND_EW15:    cond_o = ew[15];
             // CAS2: the two compare registers are the same one (ew: second extension word, iw: first)
+`ifdef CR68020_FPU
+            COND_DCSAME:  cond_o = fp_row ? fp_dir : (ew[2:0] == iw[2:0]);
+`else
             COND_DCSAME:  cond_o = (ew[2:0] == iw[2:0]);
+`endif
             default:      cond_o = fmid | f_ae;              // (COND_FMID: the long frame)
         endcase
     end
@@ -1245,8 +1300,13 @@ module cr68020 (
     wire        ird_load;
     reg  [71:0] erom [0:1023];
     reg  [71:0] from [0:1023];
+`ifdef CR68020_FPU
+    initial $readmemh("rtl/gen/erom_fpu.hex", erom);
+    initial $readmemh("rtl/gen/from_fpu.hex", from);
+`else
     initial $readmemh("rtl/gen/erom.hex", erom);
     initial $readmemh("rtl/gen/from.hex", from);
+`endif
     reg  [71:0] xe_q;
     reg  [71:0] x0, x1;       // flow ROM outputs (slow: straight from the block RAM)
     reg  [71:0] xq;           // the chosen word of the pair, registered for the decode clock
@@ -1364,7 +1424,11 @@ module cr68020 (
                 cons_r <= fcons(xq); kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
             end else if (act) begin
                 ex <= 1'b0; exi <= 1'b0; endq <= 1'b0;
+`ifdef CR68020_FPU
+                if (first) isz <= fp_row ? fp_isz : u_sz;
+`else
                 if (first) isz <= u_sz;
+`endif
                 // the routine returns to the row's continuation, chosen as the row's
                 // first word would have chosen it
                 if (first & earr) xbase <= {ua_c[9:1], ua_c[0] ^ cond_t};
@@ -1406,6 +1470,16 @@ module cr68020 (
             end
             // a bit-field instruction: the size of its memory access follows from offset and width
             if (is_bf & ~first) isz <= bf_plan;
+`ifdef CR68020_FPU
+            // An FP instruction whose command word does not run, or needs no operand: the word that was
+            // loaded behind the first one is dropped before its operand clock, and the flow goes on at the
+            // trap or at the last word.  (ph 3: the flow ROM reads the new address.)
+            if (ph == 2'd3) ph <= 2'd2;
+            if (fp_rd) begin
+                ua_r <= fp_bad ? UA_EXC[9:0] : UA_FPW; ph <= 2'd3; frc <= 1'b1; av <= 1'b0; opi <= 1'b0;
+                if (fp_bad) begin tp <= 1'b0; t0q <= 1'b0; exf <= 1'b1; end
+            end
+`endif
             // trace and stop state changed by the word in its ALU clock
             // a change of flow with T0 set; a transfer to an odd address ends in the address error,
             // which is part of the instruction: no trace exception follows it
@@ -1611,7 +1685,12 @@ module cr68020 (
             if (flt_r & srsh_v & (fmid | evx) & (df_p | ~pc0)) {sr_t1, sr_t0, sr_s, sr_m, sr_i} <= sr_sh;
             if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
             zn_pend <= 1'b0;
+`ifdef CR68020_FPU
+            if (w1_exc & act) vec <= w1_priv ? 8'd8 : fp_row ? 8'd11 : 8'd4;
+            if (fp_rd & fp_bad) vec <= 8'd11;
+`else
             if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
+`endif
             if (flt_r) vec <= (~df_p & pc0) ? 8'd3 : 8'd2;
             if (run) begin
                 r <= res;
@@ -1864,6 +1943,54 @@ module cr68020 (
         .rox(run & (u_sp == SP_ROX)), .rox_left(ir[8]), .rox_x(cc_x), .rox_cnt(sh_cnt), .size(szq),
         .hi(r0), .lo(opa), .dv(opb), .busy(dv_busy), .q(dv_q), .rem(dv_rem), .xo(rox_x));
 
+`ifdef CR68020_FPU
+    // The floating-point unit and what stands between it and the microcode (docs/FPU_ARCH.md 10.3).
+    reg         fp_out_q, fp_short, fp_last_q, fp_cmd_v, fp_op_v, fp_op_l;
+    reg  [1:0]  fp_cnt;                  // words after the next one to be moved
+    reg  [31:0] fp_op_d;
+    wire        fp_ubusy;
+    // the command word, checked in the ALU clock of the instruction's first word
+    wire [2:0]  fp_cl = ew[15:13], fp_fm = ew[12:10];
+    wire        fp_opok = (ew[6:0] == 7'h00) | (ew[6:0] == 7'h18) | (ew[6:0] == 7'h1A) | (ew[6:0] == 7'h22) | (ew[6:0] == 7'h23)
+                     | (ew[6:0] == 7'h28) | (ew[6:0] == 7'h38) | (ew[6:0] == 7'h3A);
+    wire        fp_one  = (fp_fm == 3'd1) | (fp_fm == 3'd2) | (fp_fm == 3'd4);          // one control register
+    wire        fp_dn = (mc == 4'd0), fp_an = (mc == 4'd1), fp_memw = (mc >= 4'd2) & (mc <= 4'd8);
+    wire        fp_big  = (fp_fm == 3'd2) | (fp_fm == 3'd5);                         // X and D
+    wire        fp_ok   = (fp_cl == 3'd0) ? fp_opok
+                     : fp_an ? 1'b0
+                     : (fp_cl == 3'd2) ? fp_opok & (fp_fm != 3'd3) & (fp_fm != 3'd7) & ~(fp_dn & fp_big)
+                     : (fp_cl == 3'd3) ? (fp_fm == 3'd2) & fp_memw
+                     : (fp_cl == 3'd4) ? fp_one
+                     : (fp_cl == 3'd5) & fp_one & (fp_dn | fp_memw);
+    wire        fp_byt = ~fp_cl[2] & (fp_fm == 3'd6), fp_wrd = ~fp_cl[2] & (fp_fm == 3'd4);
+    wire        fp_x3 = ~fp_cl[2] & (fp_fm == 3'd2), fp_x2 = ~fp_cl[2] & (fp_fm == 3'd5);
+    wire        fp_first = run & first & fp_row;
+    wire        fp_give = fp_row & (u_sp == SP_DIVHI);
+    always @(posedge clk) begin
+        fp_row <= (ir[15:6] == 10'h3C8);
+        fp_rd <= fp_first & (~fp_ok | (fp_cl == 3'd0)) & ~hrst; fp_bad <= ~fp_ok;
+        fp_cmd_v <= fp_first & fp_ok & ~hrst;
+        if (fp_first) begin
+            fp_cnt <= fp_x3 ? 2'd2 : fp_x2 ? 2'd1 : 2'd0;
+            fp_step <= fp_x3 ? 4'd12 : fp_x2 ? 4'd8 : fp_byt ? ((ir[2:0] == 3'd7) ? 4'd2 : 4'd1) : fp_wrd ? 4'd2 : 4'd4;
+            fp_out_q <= fp_cl[0]; fp_short <= fp_byt | fp_wrd;
+        end else if (sgo & fp_give) begin
+            fp_last_q <= (fp_cnt == 2'd0);
+            if (fp_cnt != 2'd0) fp_cnt <= fp_cnt - 2'd1;
+        end
+        fp_op_v <= run & fp_give & ~fp_out_q; fp_op_l <= fp_last_q;
+        fp_op_d <= (u_asel == ASEL_MAR) ? din : r0;
+    end
+    assign fp_bsy = fp_ubusy | fp_cmd_v | fp_op_v;
+    assign fp_isz = fp_byt ? 2'd0 : fp_wrd ? 2'd1 : 2'd2;
+    assign fp_dir = (mc == 4'd11) ? fp_short : fp_out_q;
+    // (a word that hands over read data has started the next read: it asks about the one after that)
+    assign fp_more = fp_row & ((fp_give & (u_asel == ASEL_MAR)) ? fp_cnt[1] : (fp_cnt != 2'd0));
+    cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex")) u_fpu (
+        .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd(ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
+        .busy(fp_ubusy), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q(fp_q));
+
+`endif
     // decimal adjust of the last byte result (ABCD, SBCD, NBCD)
     // hc is the carry out of the last ALU word at its size; it is not part of
     // the CCR (the BCD adjust and the microcode condition HC use it)

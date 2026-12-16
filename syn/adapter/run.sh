@@ -6,6 +6,7 @@
 #                                     (every block is the real one, the control
 #                                     board of session A6 included); results in build/syn_adapter/
 #   PAR='chparam -set DEBUG 0 b64_top;' ...   other parameters
+#   FPU=1 ...                         the core with its floating-point unit (not finished)
 #   PATHS=1 ...                       also print the worst path of every seed
 #   FREQ=99.31 ...                    the frequency asked of place and route (default 85.13, as in the pin file)
 #   DETAIL=1 ...                      write the arrival of every register into the reports, and rank the
@@ -16,12 +17,13 @@ set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 OUT=${OUT:-build/syn_adapter}; TOP=b64_top
 SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
+DEF=""; [ -z "$FPU" ] || { SRC="$SRC rtl/cr_fpu.v"; DEF="-DCR68020_FPU"; }
 mkdir -p $OUT
 MUL=${MUL:-12}; [ $MUL = 12 ] || PAR="chparam -set MUL $MUL $TOP; $PAR"
 if [ -n "$PLAINMAP" ]; then
-  yowasp-yosys -q -l $OUT/skel.log -p "read_verilog -Irtl $SRC; $PAR synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
+  yowasp-yosys -q -l $OUT/skel.log -p "read_verilog $DEF -Irtl $SRC; $PAR synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
 else
-  . syn/synth.sh; synth $OUT/skel $TOP "$PAR" $SRC
+  . syn/synth.sh; synth $OUT/skel $TOP "$PAR" $DEF $SRC
 fi
 grep -E '^ +[0-9]+ +[A-Z]' $OUT/skel.log | tail -30 > $OUT/cells.txt
 SEEDS=${@:-1 2 3 4}
