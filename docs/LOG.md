@@ -1,5 +1,84 @@
 # Log (newest first)
 
+## 16 December 2026: session A10, part 1: the FPU's specification and estimate (documents only)
+
+**Goal.** Row A10, first step: what an FPU as a 68882 must do, what it would cost in cells and
+clocks, and how it will be tested. The owner asked to "start the A10 spec while we wait" for A7's hardware
+steps. **No RTL was written and nothing was synthesised**; no build and no bitstream was touched.
+
+**How the session ran.** One session with four helper agents, one for each part of the specification, under a written
+brief with the clean-room rule. They read the manuals and wrote their part; the session wrote the rest, compared
+the parts and looked at some of the page images again. Their commands were searched afterwards: no use of the forbidden
+directory, the emulators' directories or the web. The forbidden directory was not opened, listed or searched;
+its name was seen in `CLAUDE.md` only.
+
+**Read** (printed pages).
+- MC68881/MC68882 User's Manual: sections 1 to 7 (a few pages of section 7 left out), section 8 (8-1 to 8-17 and parts of the rest),
+  10-5, 10-14, 10-15, 11-5. Tables, encodings and figures from the page images; each part or its worker's
+  report names them.
+- MC68882 Technical Summary (BR509): pages 2 to 12.
+- MC68020 User's Manual: section 7, and the coprocessor and frame pages of section 6.
+- Programmer's Reference Manual: 1-2 to 1-25, 3-19 to 3-32, 5-1 to 5-152, 6-11 to 6-16, 8-29 to 8-39, B-10, B-11, and
+  parts of 4-84 to 4-89.
+- WinUAE's cputest: its readme and the `.ini` file; the port notes of the generator's build. No source.
+- Musashi: the list of processor types in its public header `m68k.h`. No FPU source.
+- This repository; timing reports in `build/`.
+
+**Oracle runs, as black boxes.**
+- Musashi, built in a temporary directory from a copy of our runner with the processor type changed: about 60 single FPU instructions, and 400 random
+  basic operations.
+- WinUAE's generator with `fpu=68882`: five sets, 4,318,236 tests, 97 MB, in a temporary directory; not kept, not run on anything.
+
+General software: mpmath 1.4.1, installed in a temporary directory.
+
+**Produced.**
+1. *Specification* (commit 1ba1cc9): `docs/FPU_SPEC.md` with decisions F-1 to F-34, and `docs/spec/fpu-model.md`, `fpu-instr.md`,
+   `fpu-encoding.md`, `fpu-exceptions.md`. A pointer in `docs/SPEC.md`.
+2. *Estimate* (commit 9dad794): `docs/FPU_ARCH.md`, `tools/fpu/method_model.py`.
+3. *Test plan*: `tests/FPU_TEST_PLAN.md`.
+
+**Results.**
+
+| | |
+|---|---|
+| Undefined points and misprints found | 76 and 77, each with a decision or the reading adopted |
+| Encodings from two chapters, compared by a script | 96 forms the same, no contradiction |
+| Copied text: 7-word phrases shared with the four manuals | none but stock technical phrases |
+| Size, counted | about 4,600 cells (3,600 to 5,500), 13 block RAMs, 4 multipliers |
+| The whole design with it | about 14,700 of 24,288 cells (line: 18,000), 45 of 56 block RAMs, 8 of 28 multipliers |
+| Clocks, counted: FADD, FMUL, FDIV, FSQRT, FMOVE, FSIN, FETOX | 18, 19, 53, 61, 11, 130, 100 (68882: 56, 76, 108, 110, 21, 394, 500) |
+| Divide and square root method, modelled | exact in 201,035 of 201,035 cases |
+| e^x, sin, cos, ln, atan, modelled | within 0.061 units of extended before the last rounding (the manual allows 2,048) |
+| Packed decimal out, modelled | 0.50006 units of the last digit (the manual allows 0.97) |
+| Musashi | no FPU as a 68020; as a 68040 the four basic operations are exact (400 of 400), but precision control, exception bits and most functions are missing |
+
+**What these numbers are not.** Cells and clocks are counted from a sketch. The delays of single paths are calculated from
+delays measured earlier. Only a placed skeleton can confirm them. The largest risk is not in the FPU: at 14x the design has 0.26 ns
+of margin on its worst seed today, and it would grow from 41 % to about 61 % of the device.
+
+**Slips of the session.** A call of `tools/ucode/ucode.py --help` made a directory of that name with generated files in it
+(the tool takes its argument as the output directory); the directory was removed, and `rtl/gen` was not touched. The first
+version of the square root in the model was wrong in its first digit and never ended; it was repaired before any figure was taken.
+
+**Open points for the owner**, each with a recommendation. Nothing has been built on them; the
+documents follow the recommendation until they are answered.
+- **O-24 (F-1, F-2): the FPU built into the core, without the coprocessor interface registers?** The only thing software could
+  miss is reading those registers with MOVES from supervisor state, which the manuals use for diagnosis only. Recommended: built in, with a
+  bus error at those addresses. A separate unit costs about 4 to 14 clocks in every FP instruction and 400 to 700 cells.
+- **O-25 (F-27): a pending exception cleared only the 68882's way?** A handler written for a 68881 that only does RTE
+  then loops for ever, as on a real 68882. Recommended: yes, as the owner asked for a 68882.
+- **O-26 (F-25): FATANH of +1 and -1.** Both manuals print the infinities with the signs exchanged. Recommended: the mathematical
+  sign (+1 gives plus infinity).
+- **O-27: is the size acceptable?** It leaves about 3,300 cells under the 18,000 line and 11 block RAMs for the SD card and everything
+  else. Recommended: yes; the fallbacks are in `FPU_ARCH.md` 8. Packed decimal by software would be one, but then it is no longer a 68882.
+- **O-28: if the whole design with the FPU misses 14x?** Recommended: first another timing round; until it is done, 12x with the FPU and
+  14x without it as two builds.
+- **O-29: when does part 2 start?** It begins with a placed skeleton (data path, register file, sequencer) on 8 seeds at 12x and 14x,
+  and with the reference model, which needs no hardware. Recommended: after the owner's answers to O-24 and O-27, and it need not wait for A7's
+  hardware results, because it changes nothing that A7 loads.
+- **O-30: does the owner know of a machine with a real 68882?** A small test program on it could settle the points of
+  `FPU_SPEC.md` section 6, O-26 among them. Not needed to go on.
+
 ## 16 December 2026: the FPU documents are in place (documents only)
 
 **Goal.** Name the two Motorola documents for row A10 (the FPU) in the allowed
