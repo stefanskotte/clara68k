@@ -1,0 +1,49 @@
+// tb/fpu/tb_fpu.cpp: the FPU by itself against the reference model's vectors (session A10, part 2).
+#include "Vcr_fpu.h"
+#include "Vcr_fpu___024root.h"
+#include "verilated.h"
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <vector>
+#include <algorithm>
+typedef unsigned long long u64;
+static Vcr_fpu *t;
+static void clk() { t->clk = 0; t->eval(); t->clk = 1; t->eval(); }
+struct X { unsigned se; u64 m; };
+static X rd(const char *s) { X x; char a[5]; for (int i = 0; i < 4; i++) a[i] = s[i]; a[4] = 0; x.se = strtoul(a, 0, 16); x.m = strtoull(s + 4, 0, 16); return x; }
+static void put(int i, X x) {                            // {18'b0, sign, 17-bit exponent, 72-bit mantissa}
+    auto &r = t->rootp->cr_fpu__DOT__rf[i];
+    r[0] = (unsigned)(x.m << 8); r[1] = (unsigned)(x.m >> 24);
+    r[2] = (unsigned)(x.m >> 56) | (x.se & 0x7fff) << 8 | (x.se >> 15) << 25; r[3] = 0;
+}
+int main(int c, char **v) {
+    FILE *f = fopen(v[1], "r"); int show = 20;
+    t = new Vcr_fpu; t->rst = 1; t->cmd_v = 0; t->op_v = 0; clk(); clk(); clk(); t->rst = 0; clk();
+    char sa[32], sb[32], sr[32]; unsigned cmd, cr, psr, n, w[3], xp; long cnt = 0, bad = 0;
+    std::map<int, std::map<int, long>> hist;
+    while (fscanf(f, "%x %x %x %s %s %u %x %x %x %s %x", &cmd, &cr, &psr, sa, sb, &n, w, w + 1, w + 2, sr, &xp) == 11) {
+        auto *r = t->rootp; X a = rd(sa), b = rd(sb), e = rd(sr);
+        put(0, a); put(1, b); r->cr_fpu__DOT__fpcr = cr >> 4; r->cr_fpu__DOT__fpsr = psr >> 3;
+        t->cmd = cmd; t->cmd_v = 1; clk(); t->cmd_v = 0;
+        for (unsigned i = 0; i < n; i++) { clk(); t->op_v = 1; t->op_d = w[i]; t->op_last = i == n - 1; clk(); t->op_v = 0; t->op_last = 0; }
+        int k = 1; while (t->busy && k < 200) { clk(); k++; }
+        hist[n ? 64 + (cmd & 63) : cmd & 63][k]++;
+        for (int i = 0; i < 4; i++) clk();
+        auto &q = r->cr_fpu__DOT__rf[0];
+        u64 m = (u64)q[2] << 56 | (u64)q[1] << 24 | q[0] >> 8; unsigned se = (q[2] >> 8 & 0x7fff) | (q[2] >> 25 & 1) << 15;
+        unsigned ps = r->cr_fpu__DOT__fpsr << 3;
+        bool junk = (q[0] & 255) || (q[2] >> 23 & 3) ;
+        cnt++;
+        if (m != e.m || se != e.se || ps != xp || junk || k >= 200) {
+            bad++;
+            if (show-- > 0) printf("cmd %04x fpcr %04x a %s b %s w %08x %08x %08x: got %04x%016llx fpsr %08x, want %s %08x%s\n", cmd, cr, sa, sb, w[0], w[1], w[2], se, m, ps, sr, xp, junk ? " JUNK" : "");
+        }
+    }
+    printf("cr_fpu: %ld cases, %ld wrong\n", cnt, bad);
+    if (c > 2) for (auto &h : hist) {
+        printf("  op $%02X %s: busy for", h.first & 63, h.first & 64 ? "memory  " : "register");
+        for (auto &p : h.second) printf(" %d (%ld)", p.first, p.second); printf("\n");
+    }
+    return bad != 0;
+}
