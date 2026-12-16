@@ -1,0 +1,344 @@
+# The FPU: a first sketch, with its size, clocks and timing risks
+
+Session A10, part 1 (16 December 2026). This is an **estimate**, not a
+design: no RTL was written and nothing was synthesised, placed or timed.
+`docs/FPU_SPEC.md` says what the FPU must do; this file says what hardware
+could do it, what that should cost, and what would give way if it does not
+fit. The verification plan is `tests/FPU_TEST_PLAN.md`.
+
+How to read the numbers:
+- **counted**: worked out here from the sketch, step by step;
+- **modelled**: run in `tools/fpu/method_model.py` (integers against mpmath; its
+  heading says how to run it and what it simplifies);
+- **measured**: taken from this project's earlier placed designs.
+
+Part 2 must replace the counted figures by measured ones before any
+instruction is built (section 9).
+
+## 1. Result in short
+
+| | Estimate | Left today (14x build) | Left afterwards |
+|---|---|---|---|
+| LUT4 cells | **4,600** (3,600 to 5,500) | 7,900 to the 18,000 line, 14,190 to the end | about 3,300 to the 18,000 line (2,400 to 4,300) |
+| Block RAMs | **13** (9 for the FPU, 4 for a larger flow ROM in the core) | 24 | 11 |
+| Multipliers | **4** | 24 | 20 |
+| Clock | 10.07 ns looks possible path by path; **the margin of the whole design is the risk** (0.26 ns on the worst seed today) | | |
+
+| Clocks, register to register, core's part included | This FPU (counted) | 68882 (FPUM 8-13) |
+|---|---|---|
+| FADD | 18 | 56 |
+| FMUL | 19 | 76 |
+| FDIV | 53 | 108 |
+| FSQRT | 61 | 110 |
+| FMOVE | 11 | 21 |
+| FSIN | 130 | 394 |
+| FETOX | 100 | 500 |
+
+At 99.3 MHz that is about 4 to 10 times a 68882 at 50 MHz and 6 to 15 times
+one at 33 MHz (section 7). It fits without any of the fallbacks of section 8.
+
+## 2. How the FPU is attached
+
+**Recommended: built into the core**, without coprocessor interface
+registers (CIRs). The core decodes line F with coprocessor number 1,
+computes the effective address and moves the operand as it does for its own
+instructions. The FPU is a unit beside the multiplier and the divider, with a
+command word, a 32-bit data path each way and its own sequencer.
+
+| | Built in | Separate, with CIRs on an internal bus |
+|---|---|---|
+| What documented software sees | the same (`spec/fpu-encoding.md` part C) | the same |
+| Frame `$9`, RTE | one case: an exception of FMOVE to memory | every case, and RTE has to resume a dialogue |
+| MOVES to the CIRs in CPU space | not there | there |
+| Extra clocks, FADD FPm,FPn | none | command write and response read: about 4 to 8 |
+| Extra clocks, FADD.D (An),FPn | none | the same, and every long word moves twice: about 10 to 14 |
+| Extra cells | none | about 400 to 700: the processor's side of the dialogues and the registers |
+
+The only thing software could miss is the CIRs themselves. On an MC68020 the
+manuals use them for diagnosis after a protocol violation, which a built-in
+FPU cannot have. This is a question for the owner all the same, because it
+changes what software can see: F-1 in `FPU_SPEC.md`.
+
+**Overlap with integer instructions** is for later, and the sketch keeps it
+possible:
+- the FPU has its own sequencer and register file, so the core need not stay
+  in the instruction once the operand has moved;
+- an exception is a *pending* flag in the FPU, looked at when the next FP
+  instruction starts. The 68882 does that too, so nothing changes for
+  software when the overlap comes;
+- the first version simply makes the core wait until the FPU is idle. The
+  later one waits only at the next FP instruction, at FNOP, at FSAVE and
+  before a trace exception.
+
+With overlap FADD would hold the core for about 4 clocks instead of 18.
+
+## 3. The data path
+
+```
+ core DIN --> operand words (3 x 32) --> format in --+
+                                                     v
+ register file and constants (3 block RAMs) --> A, B (sign, exponent 17, mantissa 72)
+      ^                                              |
+      |        +--------------+--------------+-------+-------+---------------+
+      |        | 72-bit adder | shifter and  | multiplier    | exponent      |
+      |        |              | leading-zero | row 72 x 18   | adder         |
+      |        +--------------+--------------+---------------+---------------+
+      |                                              v
+      +------------------ round, pack <----- result (72 bits + sticky) --> format out --> core DOUT
+```
+
+**Width: 72 bits.** The basic operations need 64 bits and guard, round and
+sticky (67; the 68882 has the same 67). 72 is 4 x 18, the width of the
+multiplier blocks, and its five spare bits are what keeps the transcendental
+functions' error small.
+
+| Block | Sketch | Clocks |
+|---|---|---|
+| Register file | FP0 to FP7, about 24 temporaries, the FMOVECR constants and all tables and polynomial coefficients in **one** memory of 512 x 108 bits: 3 block RAMs, one read and one write a clock, output registers used. About 350 words are taken. | 3 to the first operand, 1 more for the second |
+| Adder | 72 bits with subtraction. The operand with the larger magnitude goes to the same side, so the result is not negative except when the exponents are equal (then one more clock) | 1 |
+| Shifter | one for both directions (bit order reversed at input and output), 7 count bits, sticky bit | 2 |
+| Leading zeros | tree by nibbles, as the core's `clz32` | 1 |
+| Multiplier | 4 MULT18X18D in a row: 72 x 18 bits a clock. Four rows, least significant first, go into an accumulator that moves right by 18 bits each time; what falls out becomes the sticky bit | 7 for 72 x 72, 4 for one row |
+| Divide | on the multiplier row: section 4 | 49 in the FPU |
+| Square root | the same way | 57 in the FPU |
+| Round | position for single, double or extended; increment; exponent range check, packing, condition codes. A result below the range goes through the shifter once more first | 3 |
+| Sequencer | microcode, 1,024 x 72 bits (4 block RAMs, output registers used); about 850 words expected: basic operations 150, formats 80, packed decimal 150, transcendentals 350, exceptions and state frames 120 | |
+
+The multiplier row could be doubled (8 multipliers, 72 x 36 bits a clock). It saves
+only about 1 clock in 19, because adding the partial products takes another
+stage, and about 160 more cells. Not proposed.
+
+## 4. Divide and square root
+
+The quotient comes 15 bits at a time from the multiplier row:
+1. A table (one block RAM, 1,024 x 18) gives 1/D to 10 bits; one step of
+   Newton's method on single rows makes it 17 bits, always a little low
+   (9 clocks).
+2. Five times: the top 18 bits of the remainder times that value are the next
+   digit; the digit times D, one row, is taken off the remainder (6 clocks).
+3. One correction, then rounding.
+
+The remainder is exact at every step, so "is there anything left" is exact,
+and that is all that correct rounding needs in any mode and precision. The square
+root works the same way with a second table and 2Q + digit in place of D.
+
+**Modelled:** 100,025 divisions and 101,010 square roots, corner cases and
+exact squares among them: the quotient and the root to 75 bits and the
+remainder flag equal exact integer arithmetic in every case. The digit is
+never too large; the correction at the end is at most 1 (divide) or 2 (root).
+That is evidence, not a proof; the bound for the digit should be proved in part 2.
+
+| Alternative for the divide | Clocks of FDIV | Extra cells |
+|---|---|---|
+| **15 bits a step on the multiplier row** | **53** | control only |
+| 1 bit a clock, as the integer divider | about 85 | about 150 |
+| 2 bits a clock, three subtractors | about 52 | about 350 |
+
+## 5. Transcendental functions
+
+**Method: a table and a short polynomial in 72-bit fixed point** on the same
+multiplier row and adder. Each function brings its argument into a small
+range, evaluates a polynomial by Horner's rule (one product and one addition,
+8 clocks a step), and puts the parts together.
+
+| Function | Reduction | Table | Horner steps |
+|---|---|---|---|
+| FETOX, FTWOTOX, FTENTOX | x = k ln2 / 64 + r, with ln2 / 64 in two words | 2^(j/64), 64 entries | 7 |
+| FSIN, FCOS, FSINCOS, FTAN | x = k pi/2 + r, with pi/2 in three words | none | 9 to 10 |
+| FLOGN, FLOG2, FLOG10, FLOGNP1 | mantissa times c near its reciprocal, minus 1, exact; an argument near 1 meets c = 1, so nothing cancels | c and -ln c, 97 entries | 9 |
+| FATAN | one divide: (x - c) / (1 + xc), or (1 - cx) / (x + c) above 1 | atan(j/64), 65 entries | 4 |
+| FASIN, FACOS | square root, then FATAN | | 4 |
+| FSINH, FCOSH, FTANH, FETOXM1 | from e^x and its reciprocal; near 0 a polynomial of its own | | 7 to 9 |
+| FATANH | one divide, then FLOGNP1 | | 9 |
+
+**Accuracy.** The 68882's manual allows one unit in the last place of double
+precision in the worst case, which is 2,048 units of extended precision (the
+manual's text says 4,096, a misprint: `spec/fpu-model.md` E-FM-12), and calls 64
+units of extended typical.
+
+| Function (modelled, 10,000 to 20,000 random arguments each) | Worst error before the last rounding, in units of extended | Polynomial terms | With one term fewer | With two fewer |
+|---|---|---|---|---|
+| e^x | 0.012 | 6 | 0.50 | 638 |
+| sin x | 0.019 | 10 | 1.5 | 844 |
+| cos x | 0.019 | 11 | 0.07 | 37 |
+| ln x, near 1 too | 0.061 | 10 | 5 | 490 |
+| atan x | 0.013 | 5 | 28 | 6 x 10^5 |
+
+The rounding to 64 bits adds at most 0.5. So the results would be within about
+0.6 units of extended precision: far better than the 68882 needs to be,
+at no cost in hardware. Dropping one more term would still be inside the
+manual's typical 64 units everywhere, and would save 8 clocks a function (6 to
+8 %). Not proposed: the margin also covers what is not modelled yet.
+
+What is not modelled: the functions built from these (tan, the arc sine and cosine,
+the hyperbolic ones, FETOXM1 and FLOGNP1), and arguments of sin and cos above
+2^31. Three words of pi/2 (160 bits after the point in the model) should carry to
+about 2^60, 10^18; the manual promises nothing above about 10^20 (F-23). The
+full clocks of the long reduction are in the count for FSIN.
+
+**Why not CORDIC:** one function takes 64 to 70 iterations, each with two shifts
+by a variable count and three additions. With one shifter and one adder that
+is 4 to 5 clocks an iteration, about 300 clocks a function; a second and third
+adder and a second shifter bring it to about 150 for about 900 more cells.
+
+## 6. Packed decimal
+
+Microcode only. In: 17 digits by "times ten plus digit" (about 3 clocks each),
+then one product per bit set in the decimal exponent with the powers 10^1, 10^2,
+10^4 to 10^4096 (which FMOVECR needs anyway, kept to 72 bits), and one divide for a
+negative exponent. Out: the same backwards, digits by "times ten, take the top"
+(4 clocks each).
+
+**Modelled** (10,000 cases each): in, 0.022 units of extended before rounding, at any
+exponent; out to 17 digits, 0.50006 units of the last digit over the whole
+range of extended precision. The manual allows 0.97 in round-to-nearest.
+
+About 190 clocks in and 250 out, against 891 and 2,006.
+
+## 7. Clocks per instruction
+
+Counted for the first version, in which the core waits. 4 clocks are the
+core's: the operation word, the command word, the hand-over and the next
+dispatch.
+
+| Instruction, register to register | Steps in the FPU | Clocks |
+|---|---|---|
+| FADD, FSUB | read 4, exponents 1, align 2, add 1, count 1, normalise 2, round 3 | 18 |
+| FMUL | read 4, exponents 1, product 6, normalise 1, round 3 | 19 |
+| FSGLMUL | the same with two rows | 17 |
+| FDIV | read 4, exponents 1, reciprocal 9, digits 30, correct 2, round 3 | 53 |
+| FSGLDIV | two digits instead of five | 35 |
+| FSQRT | read 3, exponents 1, reciprocal root 13, digits 35, correct 2, round 3 | 61 |
+| FMOVE, FABS, FNEG | read 3, classify 1, round 3 | 11 |
+| FCMP | read 4, exponents 1, compare 3 | 12 |
+| FINT | read 3, classify 1, shift, round, shift 8 | 16 |
+| FETOX | reduce 27, polynomial 56, put together 13 | 100 |
+| FSIN | reduce 35, polynomial 79, put together 12 | 130 |
+| FLOGN | reduce 13, polynomial 72, put together 22 | 111 |
+| FATAN | reduce 17, divide 40, polynomial 46, put together 18 | 125 |
+
+Functions made of these: FSINCOS about 210, FTAN 255, FASIN and FACOS 195,
+FSINH and FCOSH 155, FTANH 165, FATANH 165. FMOD and FREM: about 35, and 6 more for every 15
+bits by which the exponents differ.
+
+A source in memory at (An), with reads that hit in 2 clocks, adds about 6 (S), 9 (D),
+12 (X) and 10 (L, which needs normalising). FMOVE to (An): about 18 for D, 16 for X.
+
+**Against a real 68882.** Its clocks are from FPUM Table 8-3 (register to
+register; a 32-bit bus without wait states). This FPU is at 14x, 99.3 MHz.
+
+| | This FPU | ns | 68882 | ns at 33.33 MHz | ns at 50 MHz | Times faster than at 33 / 50 |
+|---|---|---|---|---|---|---|
+| FMOVE | 11 | 111 | 21 | 630 | 420 | 5.7 / 3.8 |
+| FADD | 18 | 181 | 56 | 1,680 | 1,120 | 9.3 / 6.2 |
+| FMUL | 19 | 191 | 76 | 2,280 | 1,520 | 11.9 / 7.9 |
+| FDIV | 53 | 534 | 108 | 3,240 | 2,160 | 6.1 / 4.0 |
+| FSQRT | 61 | 614 | 110 | 3,300 | 2,200 | 5.4 / 3.6 |
+| FSIN | 130 | 1,309 | 394 | 11,820 | 7,880 | 9.0 / 6.0 |
+| FETOX | 100 | 1,007 | 500 | 15,000 | 10,000 | 14.9 / 9.9 |
+| FADD.D (An) | 27 | 272 | 77 | 2,310 | 1,540 | 8.5 / 5.7 |
+| FMUL.D (An) | 28 | 282 | 97 | 2,910 | 1,940 | 10.3 / 6.9 |
+| FMOVE.D to (An) | 18 | 181 | 46 | 1,380 | 920 | 7.6 / 5.1 |
+
+Two things make the comparison kinder to this FPU than well-written code will be:
+a real 68882 overlaps the start of one instruction with the end of the one before
+(17 of the 56 clocks of FADD, for example), and runs integer instructions
+beside the long ones. The first version here does neither. Even with the
+full overlap (39 clocks) a 68882 at 50 MHz needs 780 ns for an FADD.
+
+**Interrupts** are taken between instructions, so the longest one sets the
+delay: packed decimal out, about 250 clocks or 2.5 us, and a little more for FTAN
+of an extended operand in memory. FMOVEM of eight registers: about 100 clocks.
+
+## 8. Size against the budget
+
+Cells (TRELLIS_COMB as nextpnr counts them: one per LUT4, two per 4:1
+multiplexer bit, one per adder bit). Counted:
+
+| Block | Cells |
+|---|---|
+| Operand multiplexers, 2 x 72 bits | 290 |
+| Adder | 80 |
+| Shifter, both directions, with sticky | 690 |
+| Leading-zero count | 110 |
+| Multiplier row: digit choice, two adders | 240 |
+| Rounding and packing | 190 |
+| Result multiplexer to the register file | 150 |
+| Exponents: two adders, constants, range checks | 210 |
+| Formats in and out: B, W, L, S, D, X, digits | 430 |
+| Special operands, NaNs, choice of the result | 120 |
+| FPCR, FPSR, FPIAR, the 32 conditions | 250 |
+| Sequencer and microcode decoding | 370 |
+| FMOVEM, FSAVE and FRESTORE, pending exceptions | 140 |
+| In the core: line-F decoding, operand transfer, frame `$9` and its RTE, waiting | 300 |
+| **Sum** | **3,570** |
+| **with 30 % for what was forgotten and for copies made for timing** | **about 4,600** |
+
+The range given in section 1 is the bare sum to the sum with 55 % on top. For
+calibration: S3's forecast for the finished core was about 5,000 cells, and the core came out
+between 4,900 and 5,200.
+
+Flip-flops: about 1,500 (4,780 of 24,288 are used).
+
+| Block RAMs | |
+|---|---|
+| Registers, constants, tables | 3 |
+| FPU microcode | 4 |
+| Starting values for divide and square root | 2 |
+| The core's flow ROM from 1,024 to 2,048 words | 4 |
+| **Sum** | **13** |
+
+The flow ROM is a fact to plan with: 967 of its 1,024 words are used. The FP
+instructions' address modes, FMOVEM, the conditionals, the state
+frames and the frame `$9` need about 120 to 180 words. The 4 block RAMs can be
+saved if the FPU's own sequencer drives the operand transfer, at the price of
+a more complicated border between the two.
+
+**The total:** 10,101 cells today at 14x, and about 14,700 with the FPU (15,600 at
+the upper end), against the line of 18,000 above which routing gets hard.
+45 of 56 block RAMs, 8 of 28 multipliers. The SD card and the other later stages of
+`PLAN.md` would have about 2,400 to 3,300 cells under the line.
+
+**What does not fit:** nothing in the list. These did not make the list,
+because they would not fit comfortably: a second shifter and adder so that an
+addition can start every clock (about 1,100), CORDIC hardware (900), and a 64 x 64
+multiplier in one clock (12 more multipliers, 500 cells, and 2 clocks gained).
+
+**Fallbacks, in the order they would be used:**
+
+| | Saves | Costs |
+|---|---|---|
+| 1. Shift on the multiplier row (times 2^n, then whole 18-bit steps) as the core does for its own shifts; the shifter goes | about 450 cells | FADD 18 to about 23 clocks |
+| 2. The operands' multiplexers cut to one; B only from the register file | about 120 cells | 1 clock in most instructions |
+| 3. The FPU's sequencer drives the operand transfer; no larger flow ROM | 4 block RAMs | a more complicated border |
+| 4. Packed decimal by trap to software | about 100 cells, 150 words | **not a 68882 any more**: the owner's decision |
+| 5. The FPU only in builds at 12x | no cells; 1.68 ns of time | 14 % of the speed |
+
+## 9. Timing: what is at risk at 10.07 ns
+
+Delays measured in this project's placed designs (from the nextpnr reports in
+`build/`): flip-flop 0.525 ns, LUT 0.236, entry to a carry chain 0.447, 0.071 for
+every 2 bits of it, exit 0.443; with its wire one LUT level costs about 1.2 ns. A
+block RAM read without its output register takes 5.6 to 5.8 ns.
+
+| Path | Estimate | Risk |
+|---|---|---|
+| 72-bit adder with one multiplexer in front and one behind | 2.5 ns of carry, about 7.5 in all | low |
+| 90-bit accumulator of the multiplier row | 3.1 ns of carry, about 7.5 in all | low |
+| Multiplier block, input and output registers used | not measured here at this width; the core's 33 x 33 bits meet 10.07 | low |
+| Shifter, two 4:1 steps a clock | 5 to 6 ns; the count drives about 150 cells, so it needs copies | medium |
+| Digit of the divide: 18 x 18, then its row | a register after each block | low |
+| Rounding: sticky over 64 bits for three precisions, then the decision | 4 levels, about 6 ns | medium |
+| Microcode: condition to the next address | as in the core, whose flow ROM output is among its worst paths today. With the output register a conditional jump takes 3 clocks; long loops hide it | **high** |
+| FPU result to the core's data output and back | register on both sides | low |
+| **The core's and the adapter's own paths in a fuller device** | the worst of 16 seeds has 0.26 ns of margin at 14x now; 4,600 more cells push blocks apart | **highest** |
+
+The last line is the real risk, and no calculation settles it. At 12x the margin is
+1.91 ns. So the FPU itself should be able to run at 14x, but the first build of the
+whole may need another timing round as in A5b and A9, or may meet 12x only.
+Why the rows above are guesses with reasons, not results: 14x at 41 % of
+the cells took several timing rounds, and the FPU takes the device to about 61 %.
+
+**So part 2 should start as S3 did:** a skeleton of the data path, the register file
+and the sequencer, placed with the whole design on 8 seeds at 12x and 14x,
+before any instruction is built.
