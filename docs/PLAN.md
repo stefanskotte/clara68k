@@ -4,6 +4,37 @@ Each session does one row, marks it done here, and logs it in `LOG.md`.
 The spec (S1) is written before any design. Designers work from the spec
 and the manuals.
 
+## Design priority: the owner's end goal
+
+The owner, 16 December 2026, in their own words:
+
+> "the important end for me is running an 68020 at a decent (amiga side)
+> speed, with room for soft fpu and pipelining, which will secure good
+> speeds without resorting to huge caches etc"
+
+What it means for every later session:
+- **Speed comes from the core's pipeline and its clock,** not from larger
+  caches.
+- **Room is kept on the LFE5U-25F for an FPU (row A10) and a deeper
+  pipeline (row A9).** A session that adds cells, block RAMs or multipliers
+  says in the log what it took from the figures below, and updates them.
+
+**The budget today** (nextpnr's report for the complete design, `b64_top`
+with the debug channel, at commit 6a53331, the latest RTL on `main`):
+
+| | Device | Used | Left |
+|---|---|---|---|
+| LUT4 cells (TRELLIS_COMB) | 24,288 | 9,920 (41 %) | 14,368 |
+| Block RAMs (DP16KD) | 56 | 32 (57 %) | 24 |
+| Multipliers (MULT18X18D) | 28 | 4 (14 %) | 24 |
+
+Routing gets hard above about 18,000 cells (`CLAUDE.md`), so the room to
+plan with is about **8,080 cells**, not 14,368. The FPU, the extra pipeline
+stages and the later stages below share it. Branch `a8-sim` (not merged) has
+9,593 cells and the same block RAMs and multipliers.
+
+## Phase 1: the core
+
 | # | session | ends with | status |
 | --- | --- | --- | --- |
 | S1 | **Specification**, from the manuals only: `docs/SPEC.md`. It covers the programmer's model, every instruction (operation, flags, sizes, addressing modes allowed, encodings as tables in your own words), the addressing modes and extension words, exception processing (causes, priorities, vectors, the stack frame formats a 68020 uses, RTE), interrupts, reset, privilege, trace, MOVEC registers, and what is out of scope. It also lists every point the manual leaves undefined. | A spec a hardware designer can build from without the manuals open. | done (14 December 2026): `docs/SPEC.md` and `docs/spec/*.md`. 34 decisions on undefined points in SPEC.md section 5; the provisional ones are for S2 to confirm against the oracles. |
@@ -40,10 +71,16 @@ the board.
 | A6 | **Control board, boot ROM, MapROM:** board 2 with its registers; `fw/bootrom.s` (adds the 16 MB with `AddMemList`); MapROM load, active, reset rules, reset vectors from the image. Documentation of the Amiga side read for it (DiagArea layout, `AddMemList`) is logged. Full regression; size and timing on the complete design. | Test ROM items 7 and 9 pass; everything of the first plan passes together; the complete design closes at 85.13 MHz on 4 seeds and its size is recorded. | **done** (15 December 2026), in simulation; the boot ROM's first call by a real Kickstart is A7's. Built: board 2 in the autoconfig chain (`b64_zorro.v`: type `$D1`, product 14, boot vector `$2000`, the base from D15 to D8); `rtl/adapter/b64_ctl.v` (the boot ROM in one block RAM, the identification and version words, the MapROM control word and the mode word, keyed word writes only, reads of every size in 5 clocks, load cleared by the RESET line, active and the strict bit kept through every reset, the change signalled to the instruction cache in the first clock of the new map, the reset vectors from the image); `fw/bootrom.s` (74 bytes: a DiagArea whose configuration routine calls `AddMemList` for the 16 MB at priority 10), written from Commodore's documentation, which is listed in the log; the strict mode bit is the board's register. Tests: test ROM items 7 and 9 and the control board in the autoconfig item (26 console lines); the random test drives the real control board (map changes by register writes with fetches in flight, RESET pulses, vector reads); six new fault bits, each with a must-fail run in the test ROM and in the random test. **`make -C tb adapter`: 117 of 117 runs** (43 must fail and do). **bench c from fast RAM: 4.954 clocks per instruction** (36,564 clocks, 7,381 instructions, D0 `$61FEF797`), 5.065 with the caches emptied (37,382 clocks). **Size and timing of the complete design:** 8,587 LUT4 cells, 3,450 flip-flops, 29 block RAMs, 4 DSPs; seeds 1 to 16: 10.57 10.83 10.04 10.21 10.50 10.29 11.68 10.56 10.34 10.60 10.55 11.28 10.65 10.31 10.62 11.00 ns, all meet 11.75 (mean 10.63); see row A5b for the margin. The core was not changed; its regression is unchanged |
 | A7 | **First bitstreams for the owner's board,** in steps, each a `.bit` the owner copies to the iCELink drive and reports on: (1) pins only: LEDs, E on the socket, RESET released, nothing else driven; (2) SDRAM memory test from a small ROM-less program in the FPGA, result on the LEDs and the serial pin, both capture edges; (3) the full adapter: Kickstart 1.3, 2.04, 3.1 and 3.2 boot, fast RAM found, `PHASE_OFS` and `DTACK_LAT` confirmed or adjusted, cold start and warm reset repeated. (MapROM is not part of it: deferred, see the backlog.) Needs the owner's answers to open points O-4 and O-5 first. | **The owner has booted the four Kickstarts on an A500 or A500+** and run the benchmarks of `CLAUDE.md` (SysInfo, AIBB MemTest, xSysInfo); results in the log. | **in progress** (session A7, parts 1 to 3, 15 and 16 December 2026): **steps 0a and 0b have passed on the owner's module** (the core, caches and SDRAM at 85.00 MHz, both capture edges, no error). Steps 1 and 2 are built and wait for the carrier board to be assembled. Step 3 is built and simulated with a debug channel on the serial port, not yet run; it is loaded only after steps 1 and 2 have passed. Part 3: the owner's machine and the WiFi ROM (requirement W-1, specification 8.1, with a test), and the timing margin back by structure: **seeds 1 to 16 of the complete design 9.85 to 10.82 ns, worst margin 0.93 ns** (part 2: 0.08), seeds 17 to 32 9.56 to 10.67, no clock spent; `make -C tb adapter` 159 of 159 runs; all files of steps 2 and 3 rebuilt. The files are in `~/Devel/cleanroom-68020-bitstreams/a7/`. See "A7, step by step" below |
 | A8 | **After the first hardware results:** fixes; the bus cycles compared with a real 68000's where the owner can measure; (caching the ROM is answered: no, O-2); performance tuning against the incumbent's numbers, with the data cache's speed items of O-16 (eight recent-line registers, measured 4.919 against 4.954; one look-up for a read over two long words, about 0.1; the next-line look-up in 3 clocks, about 0.03). (The core part of row A5b, the timing margin, is done.) | Agreed with the owner after A7. | |
-| A9 | Later stage: **the fast RAM served to another bus master** (DMA devices on the expansion connector), if the owner needs it (risk R-6). | | later |
-| A10 | Later stage: **SD card boot.** Depends on the owner's decision on the GPL files and the driver ROM (O-3). | | later |
-| A11 | Later stage: **run-time clock switching** and faster clocks (the core closes at about 91 MHz; 16x needs the core restructured). | | later |
-| A12 | Later stage: **the owner's utilities** (`maprom`, `speed`) against this adapter's control board (O-8). | | later |
+| A9 | **Higher clock** (asked for by the owner, 16 December 2026). First **14x of 7M: 99.3 MHz, 10.07 ns**, by a timing round that spends no clocks, if possible. Then **16x: 113.5 MHz, 8.81 ns**, which probably needs an extra pipeline stage in the slowest paths; what that costs in clocks per instruction is measured before it is accepted. Switching between speeds at run time is considered here (this was a row of its own, the old A11). Where it starts from: seeds 1 to 16 at 9.85 to 10.82 ns, mean 10.22; 5 of the 16 would meet 10.07 ns, none 8.81. The board's clock chip gives 12x; the other multiples would come from the FPGA's PLLs, which cannot take 7M itself (specification 2.1) and so would start from the 12x clock. To settle: the adapter's 7M grid, a counter of 12 steps today, must work at each multiple; with a divider in front of the PLL its phase against 7M may differ from one lock to the next; everything counted in system clocks (SDRAM timing and capture edge, the power-up hold, the serial port) has to follow. Room must be left for A10 | The complete design closes at each multiple over 16 seeds, with a margin agreed beforehand; the regressions of the core and the adapter pass at each; clocks per instruction and speed on bench c before and after; then the owner's board | backlog: waits for A7's hardware results and the merge of `a8-sim` |
+| A10 | **An FPU, as a 68882** (the owner, 16 December 2026: "I'd prefer fpu is a 68882"). To software it must look like a 68882: the instruction set, the data formats with packed decimal, FPCR, FPSR and FPIAR, the exceptions, the conditional instructions, and FSAVE and FRESTORE frames as a 68882's, so that software that tells the 68881 and the 68882 apart sees a 68882. **For the owner to decide before the design:** (a) the transcendental and logarithmic instructions (FSIN to FLOG2, FETOX and its relatives, FSINCOS): inside the FPU, for example as microcoded iterative loops (slow, but all software works), or by a trap to a software package (smaller, but a handler must be loaded); **the coordinator recommends inside the FPU**; (b) how exact: the basic operations exact by IEEE; the transcendental ones within the 68882's documented error, or bit for bit as a real 68882; (c) concurrency (a 68882 can overlap with integer instructions): now or later. Verification: the FPU data of WinUAE's cputest, every difference judged on its own as for the integer core. The coprocessor interface is out of scope in `CLAUDE.md`, and every line-F word traps today (decision D-2 in `SPEC.md`); the specification has to say what changes | First step: a specification and an estimate of size and timing against the budget at the top of this file. **No RTL** before the owner has seen them and decided (a) to (c) | backlog: waits for A7's hardware results and the merge of `a8-sim` |
+| A11 | Later stage: **the fast RAM served to another bus master** (DMA devices on the expansion connector), if the owner needs it (risk R-6). | | later |
+| A12 | Later stage: **SD card boot.** Depends on the owner's decision on the GPL files and the driver ROM (O-3). | | later |
+| A13 | Later stage: **the owner's utilities** (`maprom`, `speed`) against this adapter's control board (O-8). | | later |
+
+Rows A9 and A10 were put in on 16 December 2026. The later stages that had
+those numbers moved: fast RAM for another bus master A9 to A11, SD card boot
+A10 to A12, the utilities A12 to A13; the old A11 (clock switching and faster
+clocks) is part of A9. Log entries before that date use the old numbers.
 
 ### Backlog (no session yet)
 

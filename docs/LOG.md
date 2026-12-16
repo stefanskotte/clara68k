@@ -1,5 +1,44 @@
 # Log (newest first)
 
+## 16 December 2026: the owner's end goal, and rows A9 and A10 (documents only)
+
+**Goal.** Record the owner's end goal as a design priority, with today's
+budget, and add two rows the owner asked for. No RTL, test or build was
+touched or run.
+
+**How the session ran.** One session, no helper agents. The forbidden
+directory was not opened; it is named in `CLAUDE.md`, nothing else about it
+was seen.
+
+**Read.** This repository, the place and route reports in `build/`, and the
+plan and log on branch `a8-sim` (read only). No manual, no oracle, no web
+search, no other HDL.
+
+**Produced.**
+- `docs/PLAN.md`, at the top: the owner's words of 16 December 2026, what
+  they mean for later sessions (speed from the pipeline and the clock, not
+  from larger caches; room kept for an FPU and a deeper pipeline), and the
+  budget: 9,920 of 24,288 LUT4 cells, 32 of 56 block RAMs, 4 of 28
+  multipliers. Left: 14,368, 24 and 24; about 8,080 cells up to the 18,000
+  where routing gets hard. The figures are those of A7, part 3; the device's
+  totals are the ones nextpnr prints, and agree with `CLAUDE.md`.
+- Row **A9**, a higher clock: 14x (99.3 MHz), then 16x (113.5 MHz). Row
+  **A10**, an FPU as a 68882, with three points for the owner to decide
+  before the design. Both wait for A7's hardware results and the merge of
+  `a8-sim`.
+- The numbers A9 to A12 were taken by later stages. Those moved: A9 to A11,
+  A10 to A12, A12 to A13; the old A11 (clock switching, faster clocks) is
+  part of the new A9. Open point O-3 in `docs/ADAPTER_SPEC.md` names the new
+  number. Older log entries keep the old ones.
+
+**Open for the owner**, before A10 starts:
+1. The three points in row A10: the transcendental instructions inside the
+   FPU or by a trap (the coordinator recommends inside), how exact, and
+   concurrency now or later.
+2. The MC68881/MC68882 User's Manual is not among the allowed sources in
+   `CLAUDE.md`. May it be used? `CLAUDE.md` also has the coprocessor
+   interface out of scope; that line would have to change.
+
 ## 16 December 2026: A7 (part 3), the owner's answers, the ROM link, the timing margin back
 
 **Goal.** Record the owner's answers and turn the WiFi ROM's rules into a
