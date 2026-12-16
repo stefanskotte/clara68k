@@ -343,7 +343,7 @@ the cells took several timing rounds, and the FPU takes the device to about 61 %
 and the sequencer, placed with the whole design on 8 seeds at 12x and 14x,
 before any instruction is built.
 
-## 10. As built: the skeleton (session A10, part 2)
+## 10. As built (session A10, parts 2 and 3)
 
 Sections 3 to 9 are the sketch from before the RTL. This section says what exists, and it wins
 where it differs.
@@ -361,9 +361,9 @@ With the FPU these command words run:
 
 | Command class | Runs | Still takes the line-F trap |
 |---|---|---|
-| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST | every other operation, the redundant codes too |
+| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM | the transcendental functions, the redundant codes |
 | 010, EA to register | the same operations, formats B, W, L, S, D, X; Dn for B, W, L, S; immediates | format P, FMOVECR, other operations |
-| 011, register to EA | FMOVE.X to memory | the other formats |
+| 011, register to EA | FMOVE in the formats B, W, L, S, D, X to memory; B, W, L, S to Dn | format P |
 | 100 and 101, control registers | one register to or from Dn, memory, and from an immediate | lists of two or three, the empty list, An for FPIAR |
 | 110, 111 | nothing | FMOVEM of data registers |
 
@@ -382,9 +382,10 @@ build is for measuring and testing. It must not go to the owner's board as an FP
 |---|---|
 | Numbers | sign, 17-bit signed exponent with the bias of extended precision, 72-bit mantissa with the integer bit on top |
 | Register file | 512 x 108 bits, 3 block RAMs; FP0 to FP7, the rest is for constants and temporaries |
-| Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, 221 words used. 4 block RAMs were counted, 3 came out: 48 of the 72 columns are in use |
+| Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, 437 words used after the third step of part 3 (221 in part 2); 4 block RAMs |
 | Multiplier | 72 x 18 bits a clock, 4 blocks, 4 rows for a product |
 | Shifter | one, 72 bits, right; to the left with the bits in reverse order; 2 clocks, sticky bit collected |
+| Divide, root, remainder | `cr_fdiv`: one bit a clock by trial subtraction, 72 bits; the steps follow the precision (25, 54 or 65). FMOD and FREM: one step for each power of two between the operands, then the quotient's seven bits are there. What is taken off (divisor, or root with its next bit) stands in a register |
 | Rounding | 3 clocks: decision, increment, choice of the result (overflow, infinity, zero) |
 | Tiny results | a side path: shift right once more and round at the place the range gives, so no double rounding |
 | Special operands | a table in logic, one micro-word |
@@ -471,3 +472,22 @@ What was saved, and how (no block RAM, about 30 cells):
   takes 27 (48).
 
 A memory operand still costs 7 to 15 clocks more than a register: the address routine, then a word for each long word.
+
+**The third step of part 3: the rest of the arithmetic that does not wait for the probe.** Clocks on the core, measured the same way:
+
+| Register to register | Clocks | FMOVE to | Clocks |
+|---|---|---|---|
+| FDIV, extended | 81 (FDIV.D from (A0): 92) | memory, single | 16 |
+| FSQRT, extended | 80 | memory, double | 23 |
+| FSGLDIV | 41 | memory, long | 22 |
+| FSGLMUL | 18 | Dn, long | 19 |
+| FINT, FINTRZ | 20 | | |
+| FSCALE | 16 | | |
+| FGETEXP, FGETMAN | 18 | | |
+| FMOD, FREM | 13 with a source larger than the destination, up to about 32,800 | | |
+
+- **The divider gives one bit a clock**, not the two of section 4. FDIV takes 81 clocks where 53 were sketched; a 68882 takes 108. For that it needs
+  no table in block RAM and no more multipliers. A faster one can take its place behind the same signals.
+- **FMOD and FREM are one uninterrupted instruction**, as everything in the FPU so far. The worst case, operands 32,767 powers of two apart, holds an
+  interrupt off for about 330 us at 14x. F-33 had counted on about 250 clocks. Such operands are rare; see the log, open points.
+- Size and time of `b64_top`: the table in `docs/LOG.md`, session A10, part 3.

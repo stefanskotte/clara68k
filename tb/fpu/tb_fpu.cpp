@@ -26,24 +26,32 @@ int main(int c, char **v) {
         auto *r = t->rootp; X a = rd(sa), b = rd(sb), e = rd(sr);
         put(0, a); put(1, b); r->cr_fpu__DOT__fpcr = cr >> 4; r->cr_fpu__DOT__fpsr = psr >> 3;
         t->cmd = cmd; t->cmd_v = 1; clk(); t->cmd_v = 0;
+        bool o = cmd >> 13 == 3, qbad = false; unsigned nq = n; if (o) { n = 0; t->q_sel = nq == 2 ? 1 : 2; }       // (a store: the words are the result)
         for (unsigned i = 0; i < n; i++) { clk(); t->op_v = 1; t->op_d = w[i]; t->op_last = i == n - 1; clk(); t->op_v = 0; t->op_last = 0; }
-        int k = 1; while (t->busy && k < 200) { clk(); k++; }
-        hist[n ? 64 + (cmd & 63) : cmd & 63][k]++;
+        int k = 1; while (t->busy && k < 40000) { clk(); k++; }
+        hist[o ? 128 + (cmd >> 10 & 7) : n ? 64 + (cmd & 63) : cmd & 63][k]++;
+        if (o) for (unsigned i = 0; i < nq; i++) {
+            unsigned f = cmd >> 10 & 7, mk = f == 4 ? 0xffff : f == 6 ? 0xff : ~0u;
+            if ((t->q ^ w[i]) & mk) { qbad = true; if (show > 0) printf("word %u: %08x  ", i, t->q); }
+            t->q_sel = 2; clk();
+        }
         for (int i = 0; i < 4; i++) clk();
         auto &q = r->cr_fpu__DOT__rf[0];
         u64 m = (u64)q[2] << 56 | (u64)q[1] << 24 | q[0] >> 8; unsigned se = (q[2] >> 8 & 0x7fff) | (q[2] >> 25 & 1) << 15;
         unsigned ps = r->cr_fpu__DOT__fpsr << 3;
         bool junk = (q[0] & 255) || (q[2] >> 23 & 3) ;
         cnt++;
-        if (m != e.m || se != e.se || ps != xp || junk || k >= 200) {
+        if (m != e.m || se != e.se || ps != xp || junk || qbad || k >= 40000) {
             bad++;
             if (show-- > 0) printf("cmd %04x fpcr %04x a %s b %s w %08x %08x %08x: got %04x%016llx fpsr %08x, want %s %08x%s\n", cmd, cr, sa, sb, w[0], w[1], w[2], se, m, ps, sr, xp, junk ? " JUNK" : "");
         }
     }
     printf("cr_fpu: %ld cases, %ld wrong\n", cnt, bad);
     if (c > 2) for (auto &h : hist) {
-        printf("  op $%02X %s: busy for", h.first & 63, h.first & 64 ? "memory  " : "register");
-        for (auto &p : h.second) printf(" %d (%ld)", p.first, p.second); printf("\n");
+        if (h.first & 128) printf("  out, format %d  : busy for", h.first & 7);
+        else printf("  op $%02X %s: busy for", h.first & 63, h.first & 64 ? "memory  " : "register");
+        int few = 12; for (auto &p : h.second) if (few-- > 0) printf(" %d (%ld)", p.first, p.second); else { printf(" ... %d", h.second.rbegin()->first); break; }
+        printf("\n");
     }
     return bad != 0;
 }

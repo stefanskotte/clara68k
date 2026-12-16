@@ -27,10 +27,44 @@ t "enabled OPERR holds"    "wire        hold = (q_exc & fpcr[15:8]) != 8'd0" "wi
 t "accrued INEX"           'x_exc[4] | x_exc[1] | x_exc[0]}' 'x_exc[1] | x_exc[0]}'
 t "accrued UNFL needs INEX2" 'x_exc[3] & x_exc[1]' 'x_exc[3]'
 t "denormal single"        "ow2[23] | (ow2[30:24] == 7'd0)" 'ow2[23]'
-t "negative integer"       "+ {31'd0, ix[31]}" ''
+t "negative integer"       "+ {31'd0, ineg}" ''
 t "FCMP of equal magnitudes" '(sa ^ ~age)' '~age'
 t "a zero is the smaller one" 'age <= zrob | (~zroa & ~cmpd[89])' 'age <= ~cmpd[89]'
-t "zero without counting"  'if (uw[U_SH1] & (uw[U_EN +: 2] == EN_B)) rz <= zrob' "if (1'b0) rz <= zrob"
-t "zero product"           'rz <= zroa | zrob' 'rz <= zrob'
+t "zero without counting"  'if (uw[U_SH1] & (uw[U_EN +: 3] == EN_B)) rz <= zrob' "if (1'b0) rz <= zrob"
+t "zero product"           'rz <= (zroa | zrob) & o_mul' 'rz <= zrob & o_mul'
+# (session A10, part 3: divide, square root, remainder, integers, the output formats)
+t "quotient's sticky"      '(dv_nz & ~o_mod & ~o_mul)' "1'b0"
+t "kept if equal"          'wire        b = ~t[72];' "wire        b = ~t[72] & (t[71:0] != 72'd0);"
+t "quotient's exponent"    "o_div ? 17'd16382" "o_div ? 17'd16383"
+t "steps for single"       "p_s ? 17'd25" "p_s ? 17'd23"
+t "steps for double"       "17'd25 : 17'd54" "17'd25 : 17'd52"
+t "odd exponent of a root" '(cs == CNT_ODD) & eb[0]' "1'b0"
+t "root's exponent"        '{16'"'"'d0, o_sqrt & eb[0]}' "17'd0"
+t "cut to 24 bits"         'uw[U_T24] & o_sgl & ja' "1'b0 & ja"
+t "dividend cut too"       'n[47:1] & {47{~sgl}}' 'n[47:1]'
+t "two rows"               "(dg == {o_sgl, 1'b0})" "(dg == 2'd0)"
+t "FSGLDIV's range"        "emax <= (b_x | o_sgl)" "emax <= b_x"
+t "smallest, 24 bits"      'o_sgl & ((tm1[15:6]' "1'b0 & ((tm1[15:6]"
+t "FREM: a tie"            'dv_ge & (dv_nz | dv_q7[0])' 'dv_ge'
+t "FREM: below a half"     'dab[16] & ~(o_rem & (&dab))' 'dab[16]'
+t "FREM: quotient"         "dv_q7 + {6'd0, rup}" 'dv_q7'
+t "FREM: sign"             'o_mod ? sa ^ rup' 'o_mod ? sa'
+t "small destination: quotient" "if (cmd_v) begin rup <= 1'b0; quo <= 7'd0; end" "if (cmd_v) rup <= 1'b0;"
+t "quotient kept if invalid" 'x_qw <= o_mod & ~q_nan & ~q_oe' 'x_qw <= o_mod & ~q_nan'
+t "FINTRZ"                 'r_rz <= iph & o_irz' "r_rz <= 1'b0"
+t "bits lost by FINT"      '(inex & ~rzx) | inx0' '(inex & ~rzx)'
+t "FSCALE, 2^14"           '(eb[3] & eb[2] & (eb[1] | eb[0]))' '(eb[3] & eb[2] & eb[1])'
+t "FSCALE, source 0"       'sc_far = ~zrob &' 'sc_far ='
+t "divide by zero"         'o_div & zrob & ~zroa & ~xa' 'o_div & zrob & ~zroa'
+t "root: the bit tried"    "{3'd0, w[71:3]}" "72'd0"
+t "root of a negative"     '(o_sqrt & sb & ~zrob)' "1'b0"
+t "root of -0"             '(zrob & (o_sqrt | o_gexp | o_gman)) | (sb & o_sqrt)' '(zrob & (o_gexp | o_gman)) | (sb & ~zrob & o_sqrt)'
+t "integer out: range"     '(iz | (im_s == sb))' "1'b1"
+t "integer out: -2^n"      '(im_s == sb)' '(im_s & ~im_s | ~im_s)'
+t "integer out: word"      '((fmt == 3'"'"'d4) | hz3)' "1'b1"
+t "integer out: saturated" 'i_sat ?' "1'b0 ?"
+t "integer out: no INEX2 with OPERR" 'inx0 & ~nanb & ~i_ov' 'inx0 & ~nanb'
+t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
+t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"
 tb/fpu/run.sh $N 1
 exit $miss

@@ -130,7 +130,7 @@ int main(int argc, char **argv) {
         }
         // the processor has stopped when both ports stay quiet: raise the level asked for
         if (top->i_req || top->d_req) idle_clocks = 0;
-        else if (++idle_clocks == 200 && prog) {
+        else if ((++idle_clocks == 200 && mem[DEV + 3 - BASE] || idle_clocks == 50000) && prog) {     // (an FREM can take 32,900 clocks)
             if (!mem[DEV + 3 - BASE]) { printf("FAIL: stopped and nothing will wake it\n"); return 1; }
             mem[DEV - BASE] = mem[DEV + 3 - BASE]; mem[DEV + 3 - BASE] = 0;
         }

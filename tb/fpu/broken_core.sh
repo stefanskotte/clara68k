@@ -31,5 +31,10 @@ t "returns by the direction"    "UA_FPX[9:3], 1'b0, ew[13]," "UA_FPX[9:3], 1'b0,
 t "returns by the length"       "~ew[13] & (fp_x3 | fp_x2)" "1'b0"
 t "no read before an output"    "& ~(fp_row & fp_out_q & dabs)" ""
 t "the FPU's row ends"         "fp_row <= (irs[15:6] == 10'h3C8)" "fp_row <= (irs[15:6] == 10'h3C8) | (ir[15:6] == 10'h3C8)"
+t "output: packed decimal"     "(fp_fm != 3'd3) & (fp_fm != 3'd7) & (fp_memw" "(fp_memw"
+t "output: no long format to Dn" "(fp_dn & ~fp_big))" "fp_dn)"
+t "output: Dn at all"           "(fp_memw | (fp_dn & ~fp_big))" "fp_memw"
+t "an operation left out"        ": (ew[6:3] == 4'd4) | (ew" ": ((ew[6:3] == 4'd4) & (ew[2:0] != 3'd5)) | (ew"
+t "a transcendental let in"     "~ew[2] & (ew[1:0] != 2'd2) | (ew[2:0] == 3'd4)" "~ew[2] | (ew[2:0] == 3'd4)"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss

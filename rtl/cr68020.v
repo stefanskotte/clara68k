@@ -1989,15 +1989,17 @@ module cr68020 (
     wire        fp_ubusy_nx;
     // the command word, checked in the ALU clock of the instruction's first word
     wire [2:0]  fp_cl = ew[15:13], fp_fm = ew[12:10];
-    wire        fp_opok = (ew[6:0] == 7'h00) | (ew[6:0] == 7'h18) | (ew[6:0] == 7'h1A) | (ew[6:0] == 7'h22) | (ew[6:0] == 7'h23)
-                     | (ew[6:0] == 7'h28) | (ew[6:0] == 7'h38) | (ew[6:0] == 7'h3A);
+    // (all but the transcendental functions: $00 $01 $03 $04 $18 $1A $1E $1F $20-$28 $38 $3A)
+    wire        fp_opok = (ew[6:3] == 4'd0) ? ~ew[2] & (ew[1:0] != 2'd2) | (ew[2:0] == 3'd4)
+                     : (ew[6:3] == 4'd3) ? ~ew[0] & (ew[2] == ew[1]) | (ew[2:0] == 3'd2) | (ew[2:0] == 3'd7)
+                     : (ew[6:3] == 4'd4) | (ew[6:0] == 7'h28) | (ew[6:0] == 7'h38) | (ew[6:0] == 7'h3A);
     wire        fp_one  = (fp_fm == 3'd1) | (fp_fm == 3'd2) | (fp_fm == 3'd4);          // one control register
     wire        fp_dn = (mc == 4'd0), fp_an = (mc == 4'd1), fp_memw = (mc >= 4'd2) & (mc <= 4'd8);
     wire        fp_big  = (fp_fm == 3'd2) | (fp_fm == 3'd5);                         // X and D
     wire        fp_ok   = (fp_cl == 3'd0) ? fp_opok
                      : fp_an ? 1'b0
                      : (fp_cl == 3'd2) ? fp_opok & (fp_fm != 3'd3) & (fp_fm != 3'd7) & ~(fp_dn & fp_big)
-                     : (fp_cl == 3'd3) ? (fp_fm == 3'd2) & fp_memw
+                     : (fp_cl == 3'd3) ? (fp_fm != 3'd3) & (fp_fm != 3'd7) & (fp_memw | (fp_dn & ~fp_big))
                      : (fp_cl == 3'd4) ? fp_one
                      : (fp_cl == 3'd5) & fp_one & (fp_dn | fp_memw);
     wire        fp_byt = ~fp_cl[2] & (fp_fm == 3'd6), fp_wrd = ~fp_cl[2] & (fp_fm == 3'd4);

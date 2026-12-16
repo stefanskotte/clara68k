@@ -11,27 +11,32 @@ import os, sys
 
 WIDTH, DEPTH = 72, 1024
 FIELDS = [                     # name, bits
-    ('NEXT', 10), ('JC', 4),    # jump target and condition (J_*)
+    ('NEXT', 10), ('JC', 5),    # jump target and condition (J_*)
     ('END', 1),                 # the core may go on (the rest of the program still runs)
     ('LDB', 1), ('LDA', 1),     # operand registers from the register file (B: or from the format input)
     ('WBB', 1), ('WBA', 1),     # ... or from the normalised result N
     ('IABS', 1),                # integer operand: sign and magnitude
     ('CMP', 1),                 # compare magnitudes
-    ('SH1', 1), ('SIN', 2), ('CNT', 3), ('SH2', 1),
-    ('EN', 2),                  # what eN becomes
+    ('SH1', 1), ('SIN', 3), ('CNT', 3), ('SH2', 1),
+    ('EN', 3),                  # what eN becomes
     ('ADD', 1), ('XSEL', 3), ('YEN', 1), ('ER', 3),
     ('LZ', 1), ('MGO', 1), ('MDIG', 2),
     ('RND1', 1), ('RND2', 1), ('NORUP', 1), ('UNFL', 1),
     ('WR', 1), ('SPEC', 1), ('CC', 1), ('OUT', 1), ('CTL', 1),
     ('RADR', 1), ('RAC', 9),    # register file address from the word (constants, temporaries)
+    ('T24', 1),                 # FSGLMUL, FSGLDIV: both operands cut to 24 bits
+    ('DVLD', 1), ('DVGO', 1),   # divider: start with N; one step more
+    ('SUBF', 1),                # subtract, whatever the signs say
+    ('IPC', 1),                 # rounding to an integer is over
+    ('IEXP', 1), ('ICAP', 1),   # integer operand: the source's exponent; the rounded result, to be stored
 ]
 CODES = dict(
-    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'INTF'],
-    SIN=['B', 'SMALL', 'R', 'N'],          # what is shifted (SMALL: the operand with the smaller magnitude)
-    CNT=['DIFF', 'LZ', 'TINY', 'TOP', 'ZERO'],   # by how much: exponent difference, leading zeros, below the range, 0 or 1 by R's top bit
-    EN=['HOLD', 'B', 'NORM', 'MIN'],
+    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP'],
+    SIN=['B', 'SMALL', 'R', 'N', 'A'],          # what is shifted (SMALL: the operand with the smaller magnitude)
+    CNT=['DIFF', 'LZ', 'TINY', 'TOP', 'ZERO', 'ODD'],   # by how much: exponent difference, leading zeros, below the range, 0 or 1 by R's top bit
+    EN=['HOLD', 'B', 'NORM', 'MIN', 'A', 'SCL'],
     XS=['A', 'B', 'Q', 'ACC', 'BIG'],
-    ER=['A', 'B', 'N', 'MUL', 'BIG'],
+    ER=['A', 'B', 'N', 'X', 'BIG'],
 )
 OFF = {}
 _o = 0
@@ -52,8 +57,14 @@ def fixup(x):
     w(SH2=1)
     w(**{'WB' + x: 1})
 
-def finish(p):
-    """N and eN hold the result before rounding, loaded one clock ago or more."""
+def finish():
+    """N and eN hold the result before rounding, loaded one clock ago or more.  One copy for all: the word before the last
+    one jumps there if it has no other jump, which costs no clock."""
+    n = len(prog)
+    if 'finish' in labels and prog[-2][0] is prog[-1][0] is None and not {n, n - 1} & set(labels.values()):
+        prog[-2] = ('ALWAYS', 'finish', prog[-2][2])
+        return
+    if 'finish' not in labels: L('finish')
     w('TINY', 'tiny', RND1=1, END=1)
     w(RND2=1)
     w('ALWAYS', 'idle', WR=1)
@@ -64,75 +75,123 @@ def normalise(top=False):
     w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_TOP' if top else 'CNT_LZ'], EN=VAL['EN_NORM'])
     w(SH2=1)
 
-def mono(fast):
-    """FMOVE, FABS, FNEG: B is loaded."""
-    if fast:
-        w('SLOWB', 'mono_slow', SH1=1, SIN=VAL['SIN_B'], CNT=VAL['CNT_ZERO'], EN=VAL['EN_B'])
-        w(SH2=1)
-    else:
-        w(SH1=1, SIN=VAL['SIN_B'], CNT=VAL['CNT_ZERO'], EN=VAL['EN_B'])
-        w(SH2=1)
-    finish('mono')
+def move(x, en, *jump, **f):
+    """operand x to N as it is"""
+    w(*jump, SH1=1, SIN=VAL['SIN_' + x], CNT=VAL['CNT_ZERO'], EN=VAL['EN_' + en], **f)
 
-def add(fast):
-    if fast: w('SLOW', 'add_slow', CMP=1)
-    else: w(CMP=1)
-    w(SH1=1, SIN=VAL['SIN_SMALL'], CNT=VAL['CNT_DIFF'])
+# The operations.  Each body starts in the clock after the operands were loaded, and starts there again when the slow way
+# has normalised them.  `slow` in the first word asks whether that is needed.
+TWO = ('add', 'mul', 'smul', 'cmp', 'div', 'mod', 'scale')          # operations with two operands
+def body(o):
+    slow = ('SLOW' if o in TWO else 'SLOWB', o + '_slow')
+    if o == 'mono':                                                 # FMOVE, FABS, FNEG
+        move('B', 'B', *slow); w(SH2=1); finish()
+    elif o == 'add':
+        w(*slow, CMP=1)
+        w(SH1=1, SIN=VAL['SIN_SMALL'], CNT=VAL['CNT_DIFF'])
+        w(SH2=1)
+        w(ADD=1, XSEL=VAL['XS_BIG'], YEN=1, ER=VAL['ER_BIG'])
+        normalise(); finish()
+    elif o in ('mul', 'smul'):                                      # FSGLMUL: 24 bits of each, two rows
+        if o == 'mul': w(*slow, MGO=1, MDIG=0); w(MGO=1, MDIG=1)
+        else: w(*slow, T24=1)
+        for d in (2, 3): w(MGO=1, MDIG=d)
+        for _ in range(3): w()
+        w(ADD=1, XSEL=VAL['XS_ACC'], ER=VAL['ER_X'])
+        normalise(top=True); finish()
+    elif o == 'cmp':
+        w(*slow, CMP=1); w(); w('ALWAYS', 'idle', CC=1, END=1); w()
+    elif o == 'tst':
+        w(); w('ALWAYS', 'idle', SPEC=1, END=1); w()
+    elif o == 'div':                                                # FDIV, FSGLDIV
+        move('A', 'HOLD', *slow, CMP=1, T24=1); w(SH2=1)
+        divider()
+        w(ADD=1, XSEL=VAL['XS_ACC'], ER=VAL['ER_X'])
+        normalise(top=True); finish()
+    elif o == 'sqrt':                                               # the argument between 1/4 and 1, with an even exponent
+        w(*slow, SH1=1, SIN=VAL['SIN_B'], CNT=VAL['CNT_ODD']); w(SH2=1)
+        divider()
+        w(ADD=1, XSEL=VAL['XS_ACC'], ER=VAL['ER_X'])
+        normalise(top=True); finish()
+    elif o == 'mod':                                                # FMOD, FREM
+        move('A', 'A', *slow, CMP=1); w(SH2=1)
+        divider('MODA', 'mod_a')
+        w(ADD=1, XSEL=VAL['XS_ACC'], ER=VAL['ER_X'], DVGO=1)        # (the step for FREM: is it more than half?)
+        w(LZ=1)
+        w('RUP', 'mod_up', SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM'])
+        w(SH2=1)
+        finish()
+        L('mod_up')                                                 # the next multiple is nearer: divisor less remainder
+        w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_ZERO']); w(SH2=1)
+        w(ADD=1, XSEL=VAL['XS_B'], YEN=1, SUBF=1, ER=VAL['ER_B'])
+        normalise(); finish()
+        L('mod_a'); finish()                                        # the destination is its own remainder: it is in N
+    elif o == 'scale':                                              # FSCALE: the source cut to an integer, added to the exponent
+        move('B', 'B', *slow); w(SH2=1)
+        w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], IPC=1); w(SH2=1)
+        w()
+        move('A', 'SCL'); w(SH2=1); finish()
+    elif o == 'int':                                                # FINT, FINTRZ
+        move('B', 'B', *slow); w(SH2=1)
+        w('TINY', 'int_sh'); w()
+        w(IPC=1); w(); w(); finish()                                # it is one already
+        L('int_sh')
+        to_integer()
+        w(ADD=1, XSEL=VAL['XS_Q'], ER=VAL['ER_N'], IPC=1)
+        normalise(); finish()
+    elif o == 'gexp':                                               # FGETEXP: the exponent as an integer
+        w(*slow, RADR=1, RAC=ONE); w()
+        w(LDA=1); w(CMP=1); w(IABS=1, IEXP=1); w(LDB=1)
+        w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B'])
+        normalise(); finish()
+    elif o == 'gman':                                               # FGETMAN: the mantissa with the exponent of 1
+        w(*slow, RADR=1, RAC=ONE); w()
+        w(LDA=1); move('B', 'A'); w(SH2=1); finish()
+    else: assert 0, o
+
+def divider(*jump):
+    """what is to be divided is in N; the result is there for the word after this"""
+    w(DVLD=1) if not jump else w(*jump, DVLD=1)
+    for i in (0, 1):                                                # (a loop of one word: it jumps to itself, and so does its slot)
+        L('dv%d' % len(prog)); w('DVW', 'dv%d' % (len(prog) if i else len(prog) + 1))
+
+def to_integer():
+    w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN'])
     w(SH2=1)
-    w(ADD=1, XSEL=VAL['XS_BIG'], YEN=1, ER=VAL['ER_BIG'])
-    normalise()
-    finish('add')
+    w(RND1=1)
+    w(RND2=1)
 
-def mul(fast):
-    if fast: w('SLOW', 'mul_slow', MGO=1, MDIG=0)
-    else: w(MGO=1, MDIG=0)
-    for d in (1, 2, 3): w(MGO=1, MDIG=d)
-    for _ in range(3): w()
-    w(ADD=1, XSEL=VAL['XS_ACC'], ER=VAL['ER_MUL'])
-    normalise(top=fast)
-    finish('mul')
+ONE = 16                                                            # constant in the register file: 1.0
 
 L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 
-OPS = ('mono', 'add', 'mul', 'cmp', 'tst')
-# An integer: sign and magnitude first, then normalised as it is loaded.
+OPS = ('mono', 'add', 'mul', 'cmp', 'tst', 'div', 'smul', 'mod', 'scale', 'sqrt', 'int', 'gexp', 'gman')
+for o in OPS:
+    L('m_' + o); L('r_' + o)
+    w(LDB=1)
+    if o in TWO: w(LDA=1)
+    L('b_' + o); body(o)
+# An integer: sign and magnitude first, then normalised as it is loaded.  The common ones go straight on.
 for o in OPS:
     L('i_' + o)
     w(IABS=1); w(LDB=1)
     w(LDA=1, ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B'])
     w(LZ=1)
     w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM'])
-    w(SH2=1)
-    if o == 'mono': finish('mono'); continue
-    if o == 'tst': w(WBB=1); w(); w('ALWAYS', 'idle', SPEC=1, END=1); w(); continue
-    w(WBB=1)
-    if o == 'add': add(True)
-    elif o == 'mul': mul(True)
-    else: w('SLOW', 'cmp_slow', CMP=1); w(); w('ALWAYS', 'idle', CC=1, END=1); w()
-for o in OPS:
-    L('m_' + o); L('r_' + o)
-    w(LDB=1)
-    if o == 'mono': mono(True)
-    elif o == 'tst':
-        w(); w('ALWAYS', 'idle', SPEC=1, END=1); w()
-    else:
-        w(LDA=1)
-        if o == 'add': add(True)
-        elif o == 'mul': mul(True)
-        else:                                       # FCMP
-            w('SLOW', 'cmp_slow', CMP=1); w(); w('ALWAYS', 'idle', CC=1, END=1); w()
+    if o == 'mono': w(SH2=1); finish()
+    else: w('ALWAYS', 'b_' + o, SH2=1); w(WBB=1)
 
-for o in ('mono', 'add', 'mul', 'cmp'):
+# Operands that are not normalised, infinities, NaNs, and zeros where they are special.
+for o in OPS:
+    if o == 'tst': continue
     L(o + '_slow')
-    w('SPECB' if o == 'mono' else 'SPECIAL', 'special'); w()
-    if o != 'mono':
-        fixup('A')
+    w('SPECIAL' if o in TWO else 'SPECB', 'special'); w()
+    if o in TWO: fixup('A')
+    if o == 'mod': w('SPECB', 'mod_inf'); w()                       # (an infinite source)
     fixup('B')
-    w()
-    if o == 'mono': mono(False)
-    elif o == 'add': add(False)
-    elif o == 'mul': mul(False)
-    else: w(CMP=1); w(); w('ALWAYS', 'idle', CC=1, END=1); w()
+    w('ALWAYS', 'b_' + o); w()
+
+L('mod_inf'); move('A', 'A'); w(SH2=1); finish()
 
 L('special'); w('ALWAYS', 'idle', SPEC=1, END=1); w()
 
@@ -149,7 +208,35 @@ w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM'])
 w(SH2=1)
 w(RND2=1, NORUP=1, END=1)
 w('ALWAYS', 'idle', WR=1); w()
-L('tinyx'); w('ALWAYS', 'idle', WR=1, END=1); w()
+L('tinyx'); w(WR=1); w('ALWAYS', 'idle', END=1); w()
+
+# FMOVE to an EA in the formats S and D: rounded as a result is, but a number below the range stays as it is.
+L('outs'); w(LDB=1)
+L('b_outs')
+move('B', 'B', 'SLOWB', 'outs_slow'); w(SH2=1)
+w('TINY', 'tiny', RND1=1); w(RND2=1)
+L('outs_w'); w(WR=1); w('ALWAYS', 'idle', END=1); w()
+L('outs_slow')
+w('SPECB', 'outs_sp'); w()
+fixup('B')
+w('ALWAYS', 'b_outs'); w()
+L('outs_sp'); w(SPEC=1); w('ALWAYS', 'idle', END=1); w()
+
+# ... in the formats B, W and L
+L('outi'); w(LDB=1)
+L('b_outi')
+move('B', 'B', 'SLOWB', 'outi_slow'); w(SH2=1)
+w('TINY', 'outi_sh'); w()
+w('ALWAYS', 'outi_r'); w()
+L('outi_sh')
+w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN']); w(SH2=1)
+L('outi_r')
+w(RND1=1); w(RND2=1)
+w('ALWAYS', 'outs_w', IABS=1, ICAP=1); w()
+L('outi_slow')
+w('SPECB', 'outs_w'); w()
+fixup('B')
+w('ALWAYS', 'b_outi'); w()
 
 # FMOVE.X and FMOVE of a control register, outwards: the operand is ready two clocks later
 L('outx'); w(LDB=1); w('ALWAYS', 'idle', OUT=1, END=1); w()
@@ -170,7 +257,7 @@ def main():
     with open(os.path.join(d, 'fpu_ucode.hex'), 'w') as f: f.write(''.join('%018x\n' % v for v in words))
     with open(os.path.join(d, 'fpu_rf.hex'), 'w') as f:
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
-        f.write(''.join('%027x\n' % (nan if i < 8 else 0) for i in range(512)))
+        f.write(''.join('%027x\n' % (nan if i < 8 else 16383 << 72 | 1 << 71 if i == ONE else 0) for i in range(512)))
     with open(os.path.join(d, 'fpu_fields.vh'), 'w') as f:
         f.write('// written by tools/ucode/fpucode.py: do not edit\n')
         for n, (o, width) in OFF.items(): f.write('localparam U_%s = %d;\n' % (n, o))

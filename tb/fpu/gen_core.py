@@ -13,7 +13,7 @@ import fpu_model as M
 N, R, OUT = int(sys.argv[1]), random.Random(int(sys.argv[2])), sys.argv[3]
 FAULTS = len(sys.argv) > 4 and sys.argv[4] == 'faults'      # operands in the bench's bus error region
 F64 = (1 << 64) - 1
-OPS = [0x22] * 4 + [0x28] * 3 + [0x23] * 3 + [0] * 3 + [0x18, 0x1A, 0x38, 0x3A]
+OPS = [0x22] * 4 + [0x28] * 3 + [0x23] * 3 + [0] * 3 + [0x18, 0x1A, 0x38, 0x3A, 0x20, 0x20, 0x24, 0x27, 0x04, 0x01, 0x03, 0x1E, 0x1F, 0x21, 0x25, 0x26]
 SIZE = dict(L=4, S=4, X=12, W=2, D=8, B=1)
 code, data, exp, lab = [], [], [], [0]
 fp = [0] * 8
@@ -142,18 +142,21 @@ for n in range(N):
         if cr['cr'] & 0x7f00: iarl, cr['iar'] = l, 0
         note = 'after op $%02X.%s EA $%02X' % (op, f, e)
         show(d, note); status(note)
-    elif k < .85:                                                                  # FMOVE.X to memory
-        e, x, t, c, where_ = where(12, b'', out=True, dn=False)
-        b, exc = M.store('X', fp[s], cr['cr'])
+    elif k < .85:                                                                  # FMOVE to memory or a data register
+        f = R.choice('XXLSWDBSD'); z = SIZE[f]
+        e, x, t, c, where_ = where(z, b'', out=True)
+        b, exc = M.store(f, fp[s], cr['cr'])
         if FAULTS: emit('        clr.l   rdf')
-        l = instr(0xf200 | e, 0x6800 | s << 7, x, t); chk(c)
+        if e < 8: emit('        move.l  #0x5a5a5a5a,%' + where_)
+        l = instr(0xf200 | e, 0x6000 | 'LSXPWDB'.index(f) << 10 | s << 7, x, t); chk(c)
         if FAULTS and not (len(x) == 3 and x[0] & 0xfff == 0x0d26):          # no read there before the write
             emit('        move.l  rdf,(%a6)+'); want(0, 'bus errors on a read')
         cr['sr'] = M.fpsr_after(cr['sr'], M.R(None, None, exc, None))
         if cr['cr'] & 0x7f00: iarl, cr['iar'] = l, 0
-        for i in range(3):
-            emit('        move.l  %s+%d,(%%a6)+' % (where_, 4 * i)); want(int.from_bytes(b[4 * i:4 * i + 4], 'big'), 'FMOVE.X FP%d to EA $%02X word %d' % (s, e, i))
-        status('after FMOVE.X out')
+        if e < 8: emit('        move.l  %%%s,(%%a6)+' % where_); want(0x5a5a5a5a >> 8 * z << 8 * z | int.from_bytes(b, 'big'), 'FMOVE.%s FP%d to Dn' % (f, s))
+        for i in range((z + 3) // 4 if e > 7 else 0):                     # (the bytes after it stay 0)
+            emit('        move.l  %s+%d,(%%a6)+' % (where_, 4 * i)); want(int.from_bytes((b + bytes(3))[4 * i:4 * i + 4], 'big'), 'FMOVE.%s FP%d to EA $%02X word %d' % (f, s, e, i))
+        status('after FMOVE out')
     elif k < .93:                                                                  # a control register in
         w = R.choice(('cr', 'cr', 'cr', 'sr', 'iar')); v = R.getrandbits(32)
         if w == 'cr': v = R.choice((0, 0, 0x40, 0x80)) | R.choice((0, 0x10, 0x20, 0x30)) | (R.choice((0x4000, 0x2000, 0x1000, 0x7f00)) if R.random() < .25 else 0) | R.getrandbits(16) << 16
@@ -166,9 +169,10 @@ for n in range(N):
         instr(0xf200 | e, 0xa000 | bit, x, t); chk(c)
         emit('        move.l  %s,(%%a6)+' % ('%' + p if e < 8 else p)); want(cr[w], w + ' out to EA $%02X' % e)
     elif k < .97:                                                                  # not built (yet), or never: line F
-        cmd = R.choice((0x4c00 | d << 7, 0x5c00 | 0x32, 0x4004, 0x4020, 0x6400, 0x7000, 0x6c00, 0x9800, 0xb800, 0xbc00, 0x8000, 0xd0ff, 0xf0ff, 0xd01c, 0xc000, 0x2000, 0x0004, 0x043f))
+        cmd = R.choice((0x4c00 | d << 7, 0x5c00 | 0x32, 0x400e, 0x4010, 0x6c00, 0x7c00, 0x6800, 0x7480, 0x4822, 0x5400, 0x9800, 0xb800, 0xbc00, 0x8000, 0xd0ff, 0xf0ff, 0xd01c, 0xc000, 0x2000, 0x0002, 0x043f))
         a = R.randrange(4); l = label()
         ea = R.choice((0x18 | a, 0x20 | a, 0x18 | a, 0x20 | a, 0x08 | a, 0x3d)) if cmd & 0xe000 else 0                     # (An)+ and -(An): An must not change
+        if cmd in (0x6800, 0x7480, 0x4822, 0x5400): ea = R.randrange(8)                  # a long format and a data register
         emit('        lea     %sn,%%a5\n        lea     logtrap,%%a%d\n%s:' % (l, a, l)); words(0xf200 | ea, cmd); emit('%sn:' % l)
         emit('        sub.l   #logtrap,%%a%d\n        move.l  %%a%d,(%%a6)+\n        sub.l   #%s,%%d7\n        move.l  %%d7,(%%a6)+\n        move.l  %%d6,(%%a6)+' % (a, a, l))
         want(0, 'An after the trap of $%04X' % cmd); want(0, 'stacked PC'); want(0x2c, 'format word')

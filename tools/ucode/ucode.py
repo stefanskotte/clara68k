@@ -893,14 +893,14 @@ def build(fpu=False):
         K4 = dict(asel='MAR', bsel='IMM', src='K', k=4, fn='SUM', mar='ALU')
         w('fp_w', at=FPW_ENTRY, bsel='XBUS', src='DQ', fn='PASSB', sz='L', last=1)       # wait for the FPU
         w('fp_d', rb='RY_D', bsel='RFB', fn='PASSB', sz='L', sp='DIVHI', cond='DCSAME', next=('fp_w', 'fp_do'))
-        w('fp_do', wa='RY_D', we=1, bsel='XBUS', src='DQ', fn='PASSB', sz='L', last=1)
+        w('fp_do', wa='RY_D', we=1, bsel='XBUS', src='DQ', fn='PASSB', sz='ISZ', last=1)
         # Memory.  The address routine has started the first read (the core keeps it back if the FPU is the source) and
         # returns to one of these, chosen by the core from the command word (xbase).
         # From memory: the next read starts while a word is handed over.
         w('fp_rn', at=FPX_ENTRY + 1, bus='READ', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('fp_rl', 'fp_rn'), **K4)
         w('fp_rl', at=FPX_ENTRY, asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', next='fp_w')
         # to memory
-        w('fp_o', at=FPX_ENTRY + 2, bsel='XBUS', src='DQ', fn='PASSB', dsel='RES', bus='WRITE', sz='L', sp='DIVHI', cond='RSTBUSY', next=('done', 'fp_on'))
+        w('fp_o', at=FPX_ENTRY + 2, bsel='XBUS', src='DQ', fn='PASSB', dsel='RES', bus='WRITE', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('done', 'fp_on'))
         w('fp_on', sz='L', next='fp_o', **K4)
         # immediate: one word, or one to three long words
         w('fp_i', cond='DCSAME', next=('fp_il', 'fp_iw'))
