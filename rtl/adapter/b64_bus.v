@@ -123,7 +123,7 @@ module b64_bus #(
     output wire [23:1] dbg_a,
     output wire        dbg_uds_n, dbg_lds_n,
     output wire [15:0] dbg_d,
-    input  wire [7:0]  fault             // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
+    input  wire [8:0]  fault             // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
 );
     localparam [3:0] B_IDLE = 4'd0, B_S0 = 4'd1, B_S1 = 4'd2, B_S2 = 4'd3, B_S3 = 4'd4, B_S4 = 4'd5,
                      B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10, B_ST = 4'd11;
@@ -134,6 +134,7 @@ module b64_bus #(
     reg       cap = 1'b0;                // the data pins' flip-flops hold this cycle's read data
     reg       viae = 1'b0;               // this cycle was answered with VPA
     reg [1:0] stc = 2'd0;                // clocks of 7M left to let the IPL lines settle
+    reg       rep = 1'b0;                // (test bench, fault[8]: the one repeated cycle has been run)
     initial begin
         as_n_o = 1'b1; uds_n_o = 1'b1; lds_n_o = 1'b1; rw_o = 1'b1; vma_n_o = 1'b1; d_oe = 1'b0; dsw_on = 1'b0;
         fc_o = 3'b000; done = 1'b0; berr = 1'b0; avec = 1'b0; ipl = 3'd0; bg_n_o = 1'b1; own = 1'b0;
@@ -275,7 +276,9 @@ module b64_bus #(
         B_S7: if (tick_r) begin
             rw_o <= 1'b1; d_oe <= 1'b0; vma_n_o <= 1'b1;
             if (kill || abort) begin kill <= 1'b0; pos <= 2'd0; dsw_on <= 1'b0; st <= B_IDLE; end
-            else if (bfault || last) begin
+            else if (fault[8] && !rep && !we && last && fc[1:0] == 2'b01 && cur[23:16] == 8'hFA) begin
+                rep <= 1'b1; st <= B_S0;                   // (test bench: one data read of the ROM is run twice)
+            end else if (bfault || last) begin
                 dsw_on <= 1'b0;
                 if (settle && !bfault) begin stc <= IPL_SETTLE - 2'd1; st <= B_ST; end
                 else begin done <= 1'b1; berr <= bfault; avec <= viae; pos <= 2'd0; st <= B_IDLE; end

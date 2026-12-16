@@ -131,7 +131,7 @@ $(ROOT)/fw/bootrom.hex: $(ROOT)/fw/bootrom.s $(ROOT)/fw/mkhex.py
 $(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/dbg_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null
@@ -185,14 +185,14 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
-$(A)/dbg.bin: adapter/rom/dbg.s adapter/rom/rom.ld
+$(A)/dbg.bin $(A)/link.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
 	mkdir -p $(A)
-	m68k-elf-as -m68020 adapter/rom/dbg.s -o $(A)/dbg.o
-	m68k-elf-ld -T adapter/rom/rom.ld $(A)/dbg.o -o $(A)/dbg.elf
-	m68k-elf-objcopy -O binary $(A)/dbg.elf $@
+	m68k-elf-as -m68020 adapter/rom/$*.s -o $(A)/$*.o
+	m68k-elf-ld -T adapter/rom/rom.ld $(A)/$*.o -o $(A)/$*.elf
+	m68k-elf-objcopy -O binary $(A)/$*.elf $@
 
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(VBIN) $(A)/dbg.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/rom.bin
+adapter: $(A)/tb_adapter $(VBIN) $(A)/dbg.bin $(A)/link.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
 

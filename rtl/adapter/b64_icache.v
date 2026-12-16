@@ -247,6 +247,19 @@ module b64_icache (
         else if (ist == I_CLRE) begin it_we = 1'b1; it_wa = clre_idx; end
     end
 
+    // (A7) A line joins the recent ones after a fast hit in the next line and after an ordinary hit.
+    // The hit's decision is late in the clock, and the recent lines are 112 flip-flops whose own
+    // compares it comes from: so the line is written one clock later, in the clock of the
+    // acknowledge, in which no fetch is looked up.  add_no: the place the line goes to was dropped by
+    // a write's index in the clock of the hit (it then stays empty, as it always did), or a reset came.  A fill may end in the
+    // same clock: its line takes the place after.
+    reg         add_q = 1'b0, add_no;
+    reg  [27:0] add_la;
+    wire        add_f  = ist == I_FT && (!ft_ok || !sn_wr) && ft_ok && !norec;
+    wire        add_n  = (i_fast && in_hit && !(|im_hit) && !drop_now && !add_f) ||
+                         (ist == I_NXT && i_live && !wr_act_i && !i_hold && it_m && hits_on);
+    wire [1:0]  im_nxq = im_next + {1'b0, add_q};
+
     integer k;
     always @(posedge clk) begin
         i_ack <= 1'b0; i_berr <= 1'b0; ib_sel <= 1'b0;
@@ -263,9 +276,7 @@ module b64_icache (
         if (i_fast) begin
             i_ack <= 1'b1;
             nx_la <= i_la + 28'd1; nx_lap <= nx_la; nx_sl <= i_sda[22:2]; nxv1 <= 1'b1;
-            if (in_hit && !(|im_hit) && !drop_now) begin        // (not in a clock that drops lines: see below)
-                im_la[im_next] <= i_la; im_v[im_next] <= 1'b1; im_next <= im_next + 2'd1; in_v <= 1'b0;
-            end
+            if (in_hit && !(|im_hit) && !drop_now) in_v <= 1'b0;     // the line joins the recent ones: add_q
         end
 
         // ---- the state machine
@@ -293,8 +304,7 @@ module b64_icache (
             else if (it_m && hits_on) begin                      // an ordinary hit
                 i_ack <= 1'b1;
                 nx_la <= i_aq[31:4] + 28'd1; nx_lap <= nx_la; nx_sl <= i_sdq[22:2]; nxv1 <= 1'b1;
-                im_la[im_next] <= i_aq[31:4]; im_v[im_next] <= 1'b1; im_next <= im_next + 2'd1;
-                ist <= I_IDLE;
+                ist <= I_IDLE;                                   // (the line joins the recent ones: add_q)
             end else if (fills_on && !it_m) begin fw_t <= 1'b0; poi <= 1'b0; ist <= I_FW; end
             else begin poi <= 1'b0; ist <= I_RW; end
         end
@@ -309,7 +319,6 @@ module b64_icache (
             if (rd_done) ist <= I_FT;
         end
         I_FT: if (!ft_ok || !sn_wr) begin                        // the tag is written in this clock, if the fill is good
-            if (ft_ok && !norec) begin im_la[im_next] <= i_aq[31:4]; im_v[im_next] <= 1'b1; im_next <= im_next + 2'd1; end
             ist <= I_IDLE;
         end
         // one long word from the SDRAM, past the cache
@@ -341,6 +350,13 @@ module b64_icache (
         default: ist <= I_IDLE;
         endcase
 
+        // ---- the line of a hit joins the recent ones (see add_q), and the line just filled
+        add_q  <= add_n;
+        add_la <= i_la;
+        add_no <= rst || (s1_v && !fault[0] && im_la[im_next][9:0] == s1_la[9:0]);
+        if (add_f) begin im_la[im_nxq] <= i_aq[31:4]; im_v[im_nxq] <= 1'b1; end
+        im_next <= im_nxq + {1'b0, add_f};
+
         // ---- registers that must go (after the additions above, so that going wins)
         // a write's index (stage 1), the line a fill replaces, a cleared entry
         if (s1_v && !fault[0]) begin
@@ -352,6 +368,11 @@ module b64_icache (
         if (drop_now) begin
             for (k = 0; k < 4; k = k + 1) if (im_la[k][9:0] == drop_idx) im_v[k] <= 1'b0;
             if (in_la[9:0] == drop_idx) in_v <= 1'b0;
+        end
+        // (the line that joins in this clock: its own index is compared, not the old one's)
+        if (add_q) begin
+            im_la[im_next] <= add_la;
+            im_v[im_next]  <= !add_no && !(s1_v && !fault[0] && s1_la[9:0] == add_la[9:0]) && !(drop_now && drop_idx == add_la[9:0]);
         end
         // (a fill that was in progress when the clear came may have added its line since: the
         // registers are emptied through the whole clearing loop as well)

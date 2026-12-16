@@ -54,33 +54,23 @@ function pre_privx(input [15:0] w);
     default: pre_privx = 1'b0;
   endcase
 endfunction
+// which addressing modes a validity class allows
 function vmask(input [4:0] vc, input [3:0] mc);
   reg [12:0] m;
   begin
-    case (vc)
-      5'd0: m = 13'h1fff;
-      5'd1: m = 13'h0fff;
-      5'd2: m = 13'h0ffd;
-      5'd3: m = 13'h0ffc;
-      5'd4: m = 13'h07e4;
-      5'd5: m = 13'h01ff;
-      5'd6: m = 13'h01fd;
-      5'd7: m = 13'h01fc;
-      5'd8: m = 13'h01e4;
-      5'd9: m = 13'h07ec;
-      5'd10: m = 13'h01f4;
-      5'd11: m = 13'h0001;
-      5'd12: m = 13'h07fd;
-      5'd13: m = 13'h0003;
-      5'd14: m = 13'h07ff;
-      5'd15: m = 13'h07e5;
-      5'd16: m = 13'h09fd;
-      5'd17: m = 13'h01f5;
-      5'd18: m = 13'h07e7;
-      5'd19: m = 13'h09fc;
-      5'd20: m = 13'h01e5;
-      default: m = 13'h0000;
-    endcase
+    m[0] = (~vc[4] & ~vc[3] & ~vc[1] & vc[0]) | (~vc[4] & ~vc[3] & vc[1] & ~vc[0]) | (~vc[4] & vc[3] & vc[2]) | (~vc[4] & vc[3] & vc[1] & vc[0]) | (vc[4] & ~vc[3] & ~vc[1] & ~vc[0]) | (~vc[3] & ~vc[2] & ~vc[1]) | (~vc[3] & ~vc[2] & ~vc[0]);
+    m[1] = (~vc[4] & ~vc[3] & ~vc[2] & ~vc[1]) | (~vc[4] & ~vc[3] & ~vc[1] & vc[0]) | (~vc[4] & vc[3] & vc[2] & vc[1] & ~vc[0]) | (~vc[4] & vc[2] & ~vc[1] & vc[0]) | (vc[4] & ~vc[3] & ~vc[2] & vc[1] & ~vc[0]);
+    m[2] = (~vc[4] & ~vc[3]) | (~vc[4] & ~vc[2] & ~vc[1]) | (~vc[4] & vc[2] & vc[1]) | (~vc[4] & ~vc[0]) | (~vc[3] & ~vc[2]) | (~vc[3] & ~vc[1] & ~vc[0]);
+    m[3] = (~vc[4] & ~vc[3] & ~vc[2]) | (~vc[4] & ~vc[3] & vc[1]) | (~vc[4] & ~vc[3] & vc[0]) | (~vc[4] & vc[3] & vc[2] & ~vc[0]) | (~vc[4] & ~vc[2] & ~vc[1] & vc[0]) | (~vc[3] & ~vc[2] & ~vc[1] & ~vc[0]) | (~vc[3] & ~vc[2] & vc[1] & vc[0]);
+    m[4] = (~vc[4] & ~vc[3] & ~vc[2]) | (~vc[4] & ~vc[3] & vc[1]) | (~vc[4] & ~vc[3] & vc[0]) | (~vc[4] & vc[3] & vc[2] & ~vc[0]) | (~vc[4] & vc[1] & ~vc[0]) | (~vc[3] & ~vc[2] & ~vc[1]) | (~vc[3] & ~vc[2] & vc[0]);
+    m[5] = (~vc[4] & ~vc[3]) | (~vc[4] & ~vc[2] & ~vc[1]) | (~vc[4] & vc[2] & vc[1]) | (~vc[4] & ~vc[0]) | (~vc[3] & ~vc[2]) | (~vc[3] & ~vc[1] & ~vc[0]);
+    m[6] = (~vc[4] & ~vc[3]) | (~vc[4] & ~vc[2] & ~vc[1]) | (~vc[4] & vc[2] & vc[1]) | (~vc[4] & ~vc[0]) | (~vc[3] & ~vc[2]) | (~vc[3] & ~vc[1] & ~vc[0]);
+    m[7] = (~vc[4] & ~vc[3]) | (~vc[4] & ~vc[2] & ~vc[1]) | (~vc[4] & vc[2] & vc[1]) | (~vc[4] & ~vc[0]) | (~vc[3] & ~vc[2]) | (~vc[3] & ~vc[1] & ~vc[0]);
+    m[8] = (~vc[4] & ~vc[3]) | (~vc[4] & ~vc[2] & ~vc[1]) | (~vc[4] & vc[2] & vc[1]) | (~vc[4] & ~vc[0]) | (~vc[3] & ~vc[2]) | (~vc[3] & ~vc[1] & ~vc[0]);
+    m[9] = (~vc[4] & ~vc[3] & ~vc[2]) | (~vc[4] & ~vc[3] & ~vc[1] & ~vc[0]) | (~vc[4] & vc[3] & vc[2] & vc[1]) | (~vc[4] & vc[3] & vc[2] & ~vc[0]) | (~vc[4] & ~vc[2] & ~vc[1] & vc[0]) | (~vc[3] & ~vc[2] & vc[1] & ~vc[0]);
+    m[10] = (~vc[4] & ~vc[3] & ~vc[2]) | (~vc[4] & ~vc[3] & ~vc[1] & ~vc[0]) | (~vc[4] & vc[3] & vc[2] & vc[1]) | (~vc[4] & vc[3] & vc[2] & ~vc[0]) | (~vc[4] & ~vc[2] & ~vc[1] & vc[0]) | (~vc[3] & ~vc[2] & vc[1] & ~vc[0]);
+    m[11] = (~vc[4] & ~vc[3] & ~vc[2]) | (~vc[3] & ~vc[2] & ~vc[1] & ~vc[0]) | (~vc[3] & ~vc[2] & vc[1] & vc[0]);
+    m[12] = (~vc[4] & ~vc[3] & ~vc[2] & ~vc[1] & ~vc[0]);
     vmask = (mc <= 4'd12) ? m[mc] : 1'b0;
   end
 endfunction

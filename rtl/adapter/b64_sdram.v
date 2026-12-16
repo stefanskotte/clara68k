@@ -152,6 +152,16 @@ module b64_sdram #(
     wire        rd_go   = rd_req && ((wb_empty && !wb_push) || fault[2]);
     assign wb_take = st == S_IDLE && !ref_due && !wb_empty && !(fault[2] && rd_req);
 
+    // The moments of the power-up sequence, each compared one clock early into a register: the
+    // commands end in the pins' flip-flops and must not wait for a compare of 16 bits.
+    reg         in_pre = 1'b0, in_ref = 1'b0, in_mrs = 1'b0, in_end = 1'b0;
+    always @(posedge clk) begin
+        in_pre <= init_cnt == INIT_CLKS - 1;
+        in_ref <= init_cnt == INIT_CLKS + 1 || init_cnt == INIT_CLKS + 7;
+        in_mrs <= init_cnt == INIT_CLKS + 13;
+        in_end <= init_cnt == INIT_CLKS + 15;
+    end
+
     always @(posedge clk) begin
         {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_NOP;
         rd_beat <= 1'b0; rd_done <= 1'b0; dq_oe <= 1'b0; sdram_dqm <= 2'b00;
@@ -164,10 +174,10 @@ module b64_sdram #(
         // 200 us without a command; precharge all; 2 clocks; refresh; 6; refresh; 6; mode register; 2
         S_INIT: begin
             init_cnt <= init_cnt + 16'd1;
-            if (init_cnt == INIT_CLKS) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b1; end
-            if (init_cnt == INIT_CLKS + 2 || init_cnt == INIT_CLKS + 8) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF;
-            if (init_cnt == INIT_CLKS + 14) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_MRS; sdram_ba <= 2'b00; sdram_a <= MODE; end
-            if (init_cnt == INIT_CLKS + 16) begin ready <= 1'b1; st <= S_IDLE; end
+            if (in_pre) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b1; end
+            if (in_ref) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF;
+            if (in_mrs) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_MRS; sdram_ba <= 2'b00; sdram_a <= MODE; end
+            if (in_end) begin ready <= 1'b1; st <= S_IDLE; end
         end
 
         S_IDLE: begin

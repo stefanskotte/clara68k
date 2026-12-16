@@ -13,7 +13,7 @@ rtl/gen/:
 Only a starter set of instructions has microcode in S3; every other row
 enters the illegal-instruction sequence.  S4 fills the tables in.
 """
-import os, sys
+import os, sys, tempfile
 
 # ------------------------------------------------------------------ layout
 FIELDS = [  # name, lsb, width
@@ -1281,8 +1281,17 @@ def cubes(rows, bits):
 
 
 def write(outdir):
-    F, erom, P = build()
+    # into a directory of its own first: another make may be reading the old files, and the last of
+    # them takes many seconds to work out.  Each file then changes in one step.
     os.makedirs(outdir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=outdir, prefix='.new') as tmp:
+        write_files(tmp)
+        for n in sorted(os.listdir(tmp)):
+            os.replace(os.path.join(tmp, n), os.path.join(outdir, n))
+
+
+def write_files(outdir):
+    F, erom, P = build()
     with open(os.path.join(outdir, 'erom.hex'), 'w') as f:
         f.write(''.join('%018x\n' % (v & ((1 << UW) - 1)) for v in erom))
     with open(os.path.join(outdir, 'from.hex'), 'w') as f:
@@ -1420,11 +1429,17 @@ def write(outdir):
         f.write('function pre_privx(input [15:0] w);\n  (* parallel_case *) casez (w)\n')
         f.write('    %s: pre_privx = 1\'b1;\n' % ', '.join("16'b" + c for c in cubes(PRIV_WORDS, 16)))
         f.write('    default: pre_privx = 1\'b0;\n  endcase\nendfunction\n')
-        f.write('function vmask(input [4:0] vc, input [3:0] mc);\n  reg [12:0] m;\n  begin\n    case (vc)\n')
-        for name, v in CODES['vclass'].items():
-            f.write("      5'd%d: m = 13'h%04x;\n" % (v, VMASK[name]))
-        f.write("      default: m = 13'h0000;\n")
-        f.write('    endcase\n    vmask = (mc <= 4\'d12) ? m[mc] : 1\'b0;\n  end\nendfunction\n')
+        # (equations again, not a case table: yosys makes a ROM of a table, finds the register in front
+        # of its address (pvc) and moves that register behind the table, so the table's logic lands at
+        # the end of the early decode's path.  That was the worst path of most seeds in session A7.)
+        f.write('// which addressing modes a validity class allows\n')
+        f.write('function vmask(input [4:0] vc, input [3:0] mc);\n  reg [12:0] m;\n  begin\n')
+        for bit in range(13):
+            on = [v for name, v in CODES['vclass'].items() if (VMASK[name] >> bit) & 1]
+            f.write('    m[%d] = %s;\n' % (bit, ' | '.join(
+                '(%s)' % (' & '.join(('' if ch == '1' else '~') + 'vc[%d]' % (4 - i) for i, ch in enumerate(c) if ch != '?') or "1'b1")
+                for c in cubes(on, 5)) or "1'b0"))
+        f.write('    vmask = (mc <= 4\'d12) ? m[mc] : 1\'b0;\n  end\nendfunction\n')
     n_e = sum(1 for r in range(1024) if erom[r] != erom[0x3FF] and (r >> 6) not in (0xA,))
     print('flow words used: %d, highest address %d; entry rows with microcode: %d of 1024'
           % (len(F.words), max(F.addr.values()), n_e))

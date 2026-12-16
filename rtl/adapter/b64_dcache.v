@@ -250,16 +250,19 @@ module b64_dcache (
         if (flushing) begin fl_cnt <= fl_cnt + 10'd1; if (&fl_cnt) flushing <= 1'b0; end
 
         case (st)
+        // (A7) The registers of the access are loaded in every idle clock, whether an access is taken or
+        // not: nothing looks at them before the state has changed (wb_din: before wb_push is high).  So
+        // the decision to take it, which comes through the address decoder, does not go to the enables
+        // of some 150 flip-flops.  (end_q is still the old one in the clock of the acknowledge.)
         S_IDLE: begin
+            wb_din <= {d_sda, d_be8[7:4], d_w64[63:32]};
+            sda0 <= d_sda; be1_q <= d_be8[3:0]; w1_q <= d_w64[31:0]; lw1 <= d_addr[13:2] + 12'd1;
+            end_q <= d_end; cross_q <= d_cross; xl_q <= d_cross && d_addr[3:2] == 2'b11;
+            pass2 <= 1'b0; acked <= 1'b0;
             if (take_w) begin
-                wb_push <= 1'b1; wb_din <= {d_sda, d_be8[7:4], d_w64[63:32]};
-                sda0 <= d_sda; be1_q <= d_be8[3:0]; w1_q <= d_w64[31:0]; lw1 <= d_addr[13:2] + 12'd1;
+                wb_push <= 1'b1;
                 if (d_cross) begin sec <= 1'b1; st <= S_WR2; end
-            end else if (take_r) begin
-                sda0 <= d_sda; end_q <= d_end; cross_q <= d_cross; xl_q <= d_cross && d_addr[3:2] == 2'b11;
-                lw1 <= d_addr[13:2] + 12'd1; pass2 <= 1'b0; acked <= 1'b0;
-                st <= S_CHK;
-            end
+            end else if (take_r) st <= S_CHK;
         end
         S_WR2: begin                                             // the second long word of a write
             wb_push <= 1'b1; wb_din <= {sda0 + 23'd1, be1_q, w1_q};

@@ -857,15 +857,30 @@ module cr68020 (
         if (pfb[0]) begin pr0 <= {wf0, pa0}; pr1 <= {wf1, pa1}; end
         if (pfb[1]) begin pr2 <= {wf0, pa0}; pr3 <= {wf1, pa1}; end
     end
-    wire [33:0] rcs = (spc[2:1] == 2'd0) ? pr0 : (spc[2:1] == 2'd1) ? pr1 : (spc[2:1] == 2'd2) ? pr2 : pr3;
-    wire        rok = spc[2] ? ~(pfa[1] | pfb[1]) : ~(pfa[0] | pfb[0]);
+    // (A7) The slot choice has its own copy of the stream pointer's two low bits, kept inverted so
+    // that the synthesis does not merge it with them: the pointer is a counter with the stall logic
+    // at its enable, this choice belongs beside the decode, and one register cannot be near both.
+    reg  [2:1]  spn;          // ~spc[2:1]
+    wire [1:0]  slot = ~spn;
+    wire [33:0] rcs = (slot == 2'd0) ? pr0 : (slot == 2'd1) ? pr1 : (slot == 2'd2) ? pr2 : pr3;
+    wire        rok = slot[1] ? ~(pfa[1] | pfb[1]) : ~(pfa[0] | pfb[0]);
     reg         pdw;          // the early decode of the word in IRD has not been taken yet
     reg  [52:0] pd;
     reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
     wire [36:0] ptn = pre_tup(rcs[17:12]);
     wire [52:0] pd_n = pdec(pfact(rcs[33:18], rcs[17:0]), ptn);
     wire [4:0]  pvc_n = ptn[36:32];
+    // (A7) pd_n[12], the built-in indexed step, is the one decode bit that the dispatch decision of
+    // this same clock waits for (dok_n).  It is worked out beside each slot and chosen last, so the
+    // late slot choice does not go through the whole decode first.
+    function slidx(input [33:0] c);            // the same as pfact's `has & index`
+        slidx = (c[4:2] != EAK_NONE) & ~c[5] & ~c[27] & c[25];
+    endfunction
+    wire [3:0]  sx = {slidx(pr3), slidx(pr2), slidx(pr1), slidx(pr0)};
+    wire        idx_n = sx[slot];
 `ifdef CR_CHECK
+    always @(posedge clk) if (!rst && slot !== spc[2:1]) $display("CHECK spn");
+    always @(posedge clk) if (!rst && pdw && rok && ird_v && idx_n !== pd_n[12]) $display("CHECK idx_n %h", ird);
     function [52:0] pdec_ref(input [15:0] w, input [17:0] rc);
         reg [4:0] pre;
         reg [3:0] m, asrc, osrc, fsrc, fra, frb, fwa;
@@ -1444,17 +1459,17 @@ module cr68020 (
     wire [1:0] nrel = {fpc[2] ^ fok, 1'b0} - spc[2:1];   // pair the next fetch would fill
     always @(posedge clk) disp_q <= disp_now & ~hrst;
     wire        irq_n = ((ipl_s > sr_i) | nmi_p) & ~pc0 & ~(redir & r0[0]);     // irq_p in the next clock
-    wire        dok_n = ird_v & ~ird_load & (~pdw | rok) & ~((pdw ? pd_n[12] : pd[12]) & ~rv[1]) & ~df_p & ~(dacc & dfault);
+    wire        dok_n = ird_v & ~ird_load & (~pdw | rok) & ~((pdw ? idx_n : pd[12]) & ~rv[1]) & ~df_p & ~(dacc & dfault);
     always @(posedge clk) dgo <= ~hrst & ~redir & dok_n & ~irq_n;
     always @(posedge clk) begin
         if (hrst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 53'd0; pc0 <= 1'b0; pdv <= 1'b0;
+            spc <= 31'd0; spn <= 2'b11; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 53'd0; pc0 <= 1'b0; pdv <= 1'b0;
             dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; ipc0 <= 1'b0; evx <= 1'b0; aej <= 1'b0; pdw <= 1'b1; pfa <= 2'd0; pfb <= 2'd0;
         end else if (redir) begin
             aej <= r0[0] & ~exf;
             rpc <= spc;             // the stream words were taken in the operand clock
-            spc <= r0[31:1]; fpc <= r0[31:2]; fskip <= r0[1]; pc0 <= r0[0];
+            spc <= r0[31:1]; spn <= ~r0[2:1]; fpc <= r0[31:2]; fskip <= r0[1]; pc0 <= r0[0];
             rv <= 4'd0; ird_v <= 1'b0; freq <= ~r0[0]; farm <= 1'b0; fen <= ~r0[0];
             dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; pdw <= 1'b1; pfa <= 2'd0; pfb <= pfa;
         end else begin
@@ -1480,6 +1495,7 @@ module cr68020 (
             // (only after a fetch fault, where a clock does not matter: from the registered decode)
             istarve <= fbad & ((~ird_v & ~rv[0]) | (ird_v & ~ird_load & pdv & pd[12] & ~rv[1]));
             spc <= (take == 2'd2) ? spc_p2 : (take == 2'd1) ? spc_p1 : spc;
+            spn <= (take == 2'd2) ? ~spc_p2[2:1] : (take == 2'd1) ? ~spc_p1[2:1] : spn;
             // (an exception between instructions, and a fault at a boundary, belong to the next one;
             // a stopped processor stays with its STOP)
             // (a JMP with an indexed mode stacks the address two words further: the 68020's prefetch

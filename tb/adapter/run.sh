@@ -123,6 +123,16 @@ echo "debug_bus_kept_by_another_master phase=9 bin=wd rom=dbg sel=4 trig=G" >> $
 echo "debug_address_error phase=11 bin=wd rom=dbg sel=5 trig=E" >> $L
 # a bitstream loaded while the Amiga runs: everything let go for 1 ms in the middle of the work
 for c in 1500007 3000000 6000011 9000005; do echo "loaded_under_a_running_amiga_at_$c phase=$((c % 12)) reload=$c waits=1" >> $L; done
+# the ROM link (specification 8.1, W-1): a device in the Kickstart socket that counts reads.  Every bus
+# cycle in the ROM space is compared with a list, in number and order, with interrupts arriving
+echo "rom_link phase=0 rom=link link=1" >> $L
+echo "rom_link_random_waits phase=5 waits=3 seed=41 rom=link link=1" >> $L
+echo "rom_link_second_master phase=9 waits=1 brrand=20 seed=42 rom=link link=1" >> $L
+echo "rom_link_dtack_60ns phase=7 dtack=60 data=160 rom=link link=1" >> $L
+echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=32C1" >> $L
+echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=34C1" >> $L
+echo "%rom_link_one_read_of_the_rom_run_twice phase=0 fault=67108864 rom=link link=1 expect=fail" >> $L
+echo "%rom_link_a_data_cache_over_the_rom phase=0 fault=134217728 rom=link link=1 expect=fail" >> $L
 # the PLAIN build finds no board: the failure number of the first autoconfig test
 (head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
 # eight runs at a time

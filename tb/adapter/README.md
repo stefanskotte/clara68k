@@ -18,6 +18,7 @@ step 3 and a bitstream loaded in the middle of a run.
 | `sdram_model.h` | The model of the SDRAM and its rule checks |
 | `rom/rom.s`, `rom/rom.ld` | The test ROM, a program of this project's own at `$F80000` |
 | `rom/rom.exp` | The text the test ROM must print |
+| `link_check.h`, `rom/link.s` | The ROM link (specification 8.1): a small ROM that reads a window of the ROM space in every way a program does, with interrupts arriving, and the list the bus cycles must equal |
 | `rom/dbg.s` | A small ROM that brings the machine into the situations that stop the debug channel's trace |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
 | `tb_cache_rt.cpp`, `cache_rt.v` | The random test of the caches: the two ports without the core (section below) |
@@ -89,7 +90,7 @@ specification, section 12.4.
 | Second bus master | A device as the 68000's manual describes one: BR low, waits for BG and for AS and DTACK high, BGACK low, BR high, its cycles (4 clocks of 7M each, not modelled pin by pin), BGACK high. Started by the test ROM (it writes `$A500`+n to `$034010`+2n), or at random moments through the whole run (`brrand=N`: about every N clocks of 7M; it then counts up the word at `$034000`). One random request in eight is withdrawn without BGACK. `brearly=1` makes it take the bus without waiting for BG (a must-fail run) |
 | Expansion board | A board of the model's own behind the adapter in the autoconfig chain: it answers at `$E80000` while the adapter's `cfgout_n` is low and it is neither configured nor shut up (type `$C1`, product `$42`, manufacturer `$07DB`). Configured, it reads `$B64A` at its base and has a writable word at base+2. A cycle on the bus to `$E8xxxx` while `cfgout_n` is high is an error (the adapter's own registers must not appear on the bus) |
 | RESET, HALT | Open drain with pull-ups. A low RESET resets the CIAs and custom chip registers and makes the second master let go. The model can pull RESET (and HALT) itself, HALT alone, and HALT together with BERR |
-| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word `$F0003A` r: the bench's setting `sel`, for the small ROM. `$F00038` r: read cycles the ROM has answered (low 16 bits; the MapROM test sees that there are none while the image is active) |
+| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word `$F0003A` r: the bench's setting `sel`, for the small ROM. `$F0003C` w: the ROM link's phase (small ROM `link.s`; 0: the end of one). `$F00038` r: read cycles the ROM has answered (low 16 bits; the MapROM test sees that there are none while the image is active) |
 
 ## What the bus checker checks
 
@@ -203,6 +204,21 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   small ROM once for each of the reasons H, S, W, G and E (B happens in
   every run of the test ROM, C at the end of every run). After the trace
   has stopped the bench resets the machine and the trace must run again.
+- The ROM link (specification 8.1, requirement W-1): six runs of
+  `rom/link.s` (plain, random waits, the second master, an early DTACK,
+  `DTACK_LAT` 2 and 4) and two that must fail. The program reads the
+  window `$FA0000`-`$FBFFFF` and the other ROM area at `$E04000` with
+  byte, word and long word reads, even and odd, MOVEM, CMPM and memory to
+  memory moves: from loops in fast RAM that hit the instruction cache,
+  the same loops with the cache cleared in every round, and from loops in
+  the ROM itself, with CIA-A's timer interrupting all the time, and with
+  bus errors between the reads. `link_check.h` compares every cycle in
+  the ROM space with its own list: address, strobes, number, order,
+  nothing between the two halves of a long word; no fetch from the ROM
+  while the program runs in fast RAM, never one from the window; and in
+  straight code in the ROM every word fetched once. The model answers a
+  read of the window with the number of reads before it, and the program
+  checks that as well. A run needs at least 300 interrupts.
 - A bitstream loaded under a running Amiga, at four moments: the adapter
   lets go of every pin for 1 ms (E stands still, a cycle may be cut off,
   an SDRAM row stays open), then a new adapter starts. Chip RAM keeps its
@@ -300,6 +316,8 @@ the constant zero and costs nothing.
 | 23 | 8388608 | The RESET line clears the active bit | random test; the test ROM (the image's mark is not read after the RESET instruction) |
 | 24 | 16777216 | A control register write needs no key | random test (a write that must do nothing changes a bit); the test ROM |
 | 25 | 33554432 | Writes to the ROM's addresses go to the image while it is active without load | random test (the image changes); the test ROM (the mark is overwritten) |
+| 26 | 67108864 | One data read of the window `$FA0000` is run twice on the bus (the first one, once) | the ROM link's list: a cycle too many |
+| 27 | 134217728 | The last data read of the ROM is kept and answers the next one of the same address, as a data cache over the ROM would | the ROM link's list: cycles missing |
 | 15 | 32768 | The interrupt level is not hidden in the first clock of a data access (only from the second, through the registered decode) | **nobody: every run passes.** The first clock is margin that no test can show with this core (session A6); the bit is kept so that this stays visible. It is in no run of the regression |
 
 ## The random test of the caches (`tb_cache_rt`)

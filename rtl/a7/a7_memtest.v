@@ -117,7 +117,7 @@ module a7_memtest #(
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
         .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq),
         .i_sd(i_sd), .i_sda(i_addr[24:2]), .d_sd(d_sd), .d_sda(d_addr[24:2]), .d_acfg(1'b0),
-        .hold_new(1'b0), .quiet(), .fault(24'd0), .ev(), .own(1'b1),
+        .hold_new(1'b0), .quiet(), .fault(25'd0), .ev(), .own(1'b1),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .strict(1'b1), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),

@@ -87,7 +87,7 @@ module b64_ports (
     input  wire        cache_en, cache_frz, cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
     input  wire        map_chg,
-    input  wire [23:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
+    input  wire [24:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
     output wire        dbg_qf,           // debug channel: the Chip RAM queue is full,
     output wire [31:2] dbg_fa,           // ... and the address of the fetch taken last
     output wire [9:0]  ev,               // test bench only: cache events, one clock each (see the end of this file)
@@ -127,7 +127,7 @@ module b64_ports (
     input  wire        ab_avec,
     input  wire [31:0] ab_rdata
 );
-    localparam [2:0] P_IDLE = 3'd0, P_BUS = 3'd1, P_ZERO = 3'd2, P_OWN = 3'd4, P_ACF = 3'd5;
+    localparam [2:0] P_IDLE = 3'd0, P_BUS = 3'd1, P_ZERO = 3'd2, P_OWN = 3'd4, P_ACF = 3'd5, P_FLT = 3'd3;
     reg [2:0]  dst = P_IDLE;
     reg        d_iq;                     // the access is an interrupt acknowledge
     reg [31:0] d_od;                     // read data that does not come from the data cache's memory
@@ -145,6 +145,13 @@ module b64_ports (
     wire       q_take  = d_req && !d_ack && !d_berr && d_queue && !q_full && !hold_new;
     assign quiet = q_empty && !ab_req;
     assign dbg_qf = q_full;
+    // (test bench, fault[24]: the last data read of the ROM is kept and answers the next one of the same
+    // address and size, as a data cache over the ROM would.  Nothing of it is in a real build.)
+    reg        fr_v = 1'b0;
+    reg [25:0] fr_a;
+    reg [31:0] fr_d;
+    wire       fr_rom = d_bus && !d_iack && !d_we && d_addr[23:19] == 5'h1F;
+    wire       fr_hit = fault[24] && fr_v && fr_rom && fr_a == {d_size, d_addr[23:0]};
     initial begin
         d_ack = 1'b0; d_berr = 1'b0; d_avec = 1'b0; ab_req = 1'b0; sd_rd_req = 1'b0; ac_wr = 1'b0;
     end
@@ -265,7 +272,7 @@ module b64_ports (
                 dst <= P_OWN;
             end else begin
                 d_iq <= d_iack;
-                dst  <= (d_bus || d_iack) ? P_BUS : P_ZERO;
+                dst  <= fr_hit ? P_FLT : (d_bus || d_iack) ? P_BUS : P_ZERO;
             end
         end
         P_ZERO: begin
@@ -284,8 +291,9 @@ module b64_ports (
         P_BUS: if (ab_done && ab_for == F_D) begin
             d_od <= ab_rdata; d_ack <= !ab_berr; d_berr <= ab_berr; d_avec <= d_iq && ab_avec && !ab_berr;
             dst <= P_IDLE;
+            if (fr_rom) begin fr_v <= !ab_berr; fr_a <= {d_size, d_addr[23:0]}; fr_d <= ab_rdata; end
         end
-        default: dst <= P_IDLE;
+        default: begin dst <= P_IDLE; if (fault[24]) begin d_od <= fr_d; d_ack <= 1'b1; end end
         endcase
 
         // ----------------- one access at a time: the queue, then the data port, then fetches

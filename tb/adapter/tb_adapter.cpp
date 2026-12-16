@@ -32,6 +32,7 @@
 //     cmds=1        send commands to the debug channel while the test ROM runs
 //     id=hhhh       the build's number the debug channel must show       (default 33C1)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
+//     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
 //     reload=N      after N clocks a bitstream is loaded: all pins let go for 1 ms, then a new start
 //     trace=1       print every instruction's address;  v=1  model messages
@@ -65,6 +66,8 @@
 #include "amiga_model.h"
 #include "sdram_model.h"
 #include "dbg_check.h"
+#include "link_check.h"
+#include <memory>
 #include <algorithm>
 #include <deque>
 #include <map>
@@ -122,6 +125,7 @@ int main(int argc, char **argv) {
     const double P = m.period7 / 12.0;
     m.plain = num("plain", 0) != 0; m.sel = (int)num("sel", 0);
     DbgCheck dbg(m);
+    std::unique_ptr<LinkCheck> lnk; if (num("link", 0) != 0) lnk.reset(new LinkCheck(m));
     const bool dbg_on = num("dbg", 1) != 0, cmds = num("cmds", 0) != 0;
     long reload = (long)num("reload", 0), k_cfg = 0, k_clr = -1; bool trig_seen = false;     // k_cfg: the clock the (last) configuration ended at
 
@@ -265,6 +269,7 @@ int main(int argc, char **argv) {
     if (std::labs(m.n_e - k / 60) > 2) { fprintf(stderr, "FAIL: E made %ld edges in %ld clocks\n", m.n_e, k); bad = 1; }
     if (top->led_r && !(kv.count("trig") && kv["trig"] == "H" && !top->rootp->b64_top__DOT__halted)) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
     sd_dq(k * P + 1e9); sd.finish(k * P);
+    if (lnk) lnk->finish();
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
     if (bc_end > 0) fprintf(stderr, "bench c from fast RAM%s: instructions=%ld clocks=%ld cpi=%.3f\n", cold ? ", caches emptied at its start" : "", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);

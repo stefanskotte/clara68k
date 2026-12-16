@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -91,6 +92,9 @@ public:
     uint32_t last_berr = 0; uint16_t last_col = 0; uint8_t last_pra = 0;
     bool   plain = false;                                     // the adapter is the PLAIN build
     int    sel = 0;                                           // what the small ROM is to do (register $3A)
+    // the ROM link's check (link_check.h): told of every cycle's end, and of the program's phases (register $3C)
+    std::function<void(const Cyc&)> on_cycle; std::function<void(int)> on_phase;
+    uint16_t link_n = 0;                                      // reads of the windows so far
     bool   bus_away() const { return bgack_low; }
     void   bench_err(double t, const char *msg) { err(t, "%s", msg); }
     std::string console;
@@ -654,6 +658,7 @@ private:
         q.g = t_as_rise > 0 ? (int)std::lround((t_as_fall - t_as_rise) / period7 - 1.5) : -1;
         if (log.size() >= 2048) { log.erase(log.begin(), log.begin() + 1024); log_base += 1024; }
         log.push_back(q); log_n++;
+        if (on_cycle) on_cycle(q);
         kn[q.how == 'X' ? 5 : q.fc == 7 ? 3 : q.how == 'B' ? 4 : q.how == 'V' ? 2 : q.we ? 1 : 0]++;
         if (q.how == 'D' && !q.we && (q.fc & 3) == 2) kn_pf++;
         if (q.how == 'B' && q.fc != 7) last_berr = q.a;
@@ -712,7 +717,7 @@ private:
         a &= 0xFFFFFE;
         switch (cyc_kind) {
         case K_RAM: return (chip[a] << 8) | chip[a + 1];
-        case K_ROM: { uint32_t o = a & rom_mask; n_rom++; return (rom[o] << 8) | rom[o + 1]; }
+        case K_ROM: { uint32_t o = a & rom_mask; n_rom++; if (on_cycle && a >= 0xFA0000 && a < 0xFC0000) return link_n++; return (rom[o] << 8) | rom[o + 1]; }
         case K_CUSTOM:
             switch (a & 0x1FE) {
             case 0x01C: return intena;
@@ -746,7 +751,7 @@ private:
             return (uint16_t)((((o & 1) ? v & 15 : v >> 4) << 12) | 0x0FFF); }
         case K_XBOARD: return (a & 0xFFFE) == 0 ? 0xB64A : (a & 0xFFFE) == 2 ? x_reg : 0;
         case K_IACK: return (uint16_t)((rnd() << 8) | (iack_vector & 0xFF));
-        default: return (uint16_t)rnd();
+        default: return (on_cycle && a >= 0xE00000 && a < 0xE80000) ? link_n++ : (uint16_t)rnd();
         }
     }
     void setclr(uint16_t &r, uint16_t v) { if (v & 0x8000) r |= v & 0x7FFF; else r &= ~v; }
@@ -775,6 +780,7 @@ private:
                 sc_cycles = (v & 0xFF) ? (v & 0xFF) : 1; sc_noack = v >> 15;
                 sc_at = now + (1 + ((v >> 8) & 0x7F)) * period7; break;
             case 0x22: rmw_win = v & 1; rmw_open = false; break;
+            case 0x3C: if (on_phase) on_phase(v); break;
             case 0x30: snap = (uint16_t)((chip[SNAP_ADDR] << 8) | chip[SNAP_ADDR + 1]); break;   // what Chip RAM holds at this moment
             case 0x24: br_rom = v & 0xFF; break;
             case 0x28: halt_at = now + 8 * period7; halt_until = halt_at + ((v & 0xFF) ? (v & 0xFF) : 1) * period7; break;   // HALT alone
