@@ -1,5 +1,36 @@
 # Log (newest first)
 
+## 16 December 2026: the owner's answers to A9's open points (documents only)
+
+**Goal.** Record the owner's answers to the open points of A9, part 1. No RTL,
+test or build was touched or run.
+
+**How the session ran.** One session, no helper agents. The forbidden
+directory was not opened; it is named in `CLAUDE.md`, nothing else about it
+was seen.
+
+**Read.** This repository's documents only. No manual, no oracle, no web
+search, no other HDL.
+
+**The owner's answers**, in their words:
+1. O-19, speed chosen at build time or switched at run time: "for now, switch
+   it while running later". The speed stays chosen at build time for now. A
+   switch at run time is wanted later; it is a backlog item, and the design
+   should not rule it out.
+2. O-20, SDRAM CAS latency 3 at 14x: "yes its fine".
+3. Whether 16x is worth a reorganised pipeline: "no, wait atleast for the
+   fpu". No pipeline work for 16x before A10 (the FPU); it is looked at again
+   after it.
+
+**Produced.**
+- `docs/PLAN.md`: the answers in row A9; new backlog row B-3, switching the
+  speed while running.
+- `docs/ADAPTER_SPEC.md`, section 18: O-19 and O-20 marked answered. The 16x
+  question had no number; it is now O-23, answered. Section 3.1 points to B-3.
+
+**Open.** O-21 (the phase against 7M at 14x) and O-22 (SDRAM capture at about
+100 MHz): both wait for the owner's hardware, after A7's steps 1 to 3.
+
 ## 16 December 2026: session A9, part 1: the clock above 12x (simulation and builds only)
 
 **Goal.** Row A9 for 14x: the clock design, a timing round that spends no
