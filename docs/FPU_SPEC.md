@@ -75,15 +75,15 @@ What a designer is most likely to get wrong:
 **Where a suggestion in a part file differs from this section, this section wins.**
 Status as in `SPEC.md`: fixed, provisional (a reasoned default, to be confirmed or
 changed), design (the designer's choice). **Owner** marks a decision that changes what software
-can see, or where the printed manual is set aside; a recommendation stands in its place until the
-owner answers. Those are also in the log.
+can see, or where the printed manual is set aside. The owner answered all of them on 16 December 2026,
+as recommended (the log of that day, O-24 to O-26).
 
 ### 4.1 Attachment and decoding
 
 | id | Decision | Status | Covers |
 |---|---|---|---|
-| F-1 | **The FPU is built into the core. There are no coprocessor interface registers (CIRs)** and no coprocessor cycles in CPU space. Everything in FE part C.1 is reproduced. Reasons: nothing the manuals tell software to do for normal use, detection, context switches or exception handling needs the CIRs; their only uses on an MC68020 are to diagnose a protocol violation and to look for a suspended FSAVE or FRESTORE, and neither can arise; and a separate unit costs clocks in every FP instruction and several hundred cells (`FPU_ARCH.md` 2). | provisional, **owner** | |
-| F-2 | MOVES with function code 7 to `$00022000`-`$0002201F` gets a bus error, as from a machine without a coprocessor there. The adapter must do this; what it does with such an address today was not examined, part 2 checks it. | provisional, **owner** (with F-1) | U-FE-10 |
+| F-1 | **The FPU is built into the core. There are no coprocessor interface registers (CIRs)** and no coprocessor cycles in CPU space. Everything in FE part C.1 is reproduced. Reasons: nothing the manuals tell software to do for normal use, detection, context switches or exception handling needs the CIRs; their only uses on an MC68020 are to diagnose a protocol violation and to look for a suspended FSAVE or FRESTORE, and neither can arise; and a separate unit costs clocks in every FP instruction and several hundred cells (`FPU_ARCH.md` 2). | fixed (**owner**, 16 December 2026, O-24) | |
+| F-2 | MOVES with function code 7 to `$00022000`-`$0002201F` gets a bus error, as from a machine without a coprocessor there. The adapter must do this; what it does with such an address today was not examined, part 2 checks it. | fixed (**owner**, with F-1) | U-FE-10 |
 | F-3 | Coprocessor number 1 goes to the FPU; all others stay as `SPEC.md` D-2 says. Illegal first words, EA modes and command words take vector 11, frame `$0`, before anything has changed, as FE A.7. | fixed | |
 | F-4 | The 19 redundant extension codes do not trap. Each does the operation of the last column of FE A.4; that column is a guess, so the decoder may choose another if it is cheaper. | design | U-FE-1 |
 | F-5 | Odd FMOVEM forms: control register list 000 acts as FPIAR; a mode that does not fit the EA gives the order and the list layout while the EA gives the addresses; spare bits are ignored; an empty data register list moves nothing and leaves An. | provisional | U-FE-2, U-FE-3, U-FE-4, U-FI-14 |
@@ -116,14 +116,14 @@ owner answers. Those are also in the log.
 | F-22 | Transcendental functions: the limit is the manual's, one unit in the last place of double precision (2,048 units of extended; the manual misprints 4,096). The design aims at 1 unit of extended. INEX2 is set for every in-range non-zero operand; the special operands of the tables are exact. pi and pi/2 as results are rounded by FPCR. | design | U-FM-25, U-FI-7, U-FI-8, U-FI-10 |
 | F-23 | FSIN, FCOS, FTAN and FSINCOS of an argument above about 10^20: any value in the function's range, INEX2 set. | design | U-FI-9 |
 | F-24 | FMOVECR: the exact constant rounded once. Offsets not in the table give +0. | provisional | U-FI-11, U-FI-13, U-FE-12 |
-| F-25 | **FATANH of +1 is plus infinity, of -1 minus infinity** (DZ set in both). FPUM 4-26, FPUM 6-13 and PRM 5-20 print it the other way round; that contradicts the function itself, and the three texts read like one text reprinted. | provisional, **owner** | E-FI-3, E-FX-1 |
+| F-25 | **FATANH of +1 is plus infinity, of -1 minus infinity** (DZ set in both). FPUM 4-26, FPUM 6-13 and PRM 5-20 print it the other way round; that contradicts the function itself, and the three texts read like one text reprinted. | **owner**, 16 December 2026 (O-26): the mathematical sign. Provisional until the probe has run on the owner's 68882 (section 6) | E-FI-3, E-FX-1 |
 | F-26 | FLOGNP1 of -1 is minus infinity with DZ, as FPUM 6-13 says for the logarithms; its own page says NaN. | provisional | E-FI-4 |
 
 ### 4.4 Exceptions and state frames
 
 | id | Decision | Status | Covers |
 |---|---|---|---|
-| F-27 | **A pending exception is cleared only as on a 68882:** by FSAVE (which saves it), by FRESTORE of a null frame, or of an idle frame with bit 27 set. A handler that only does RTE comes back for ever. The other choice, to clear it when the trap is taken as a 68881 does, would be kinder to old 68881 handlers, but it is not a 68882, and it would break a nested handler that saves the state in between. | provisional, **owner** | U-FX-16 |
+| F-27 | **A pending exception is cleared only as on a 68882:** by FSAVE (which saves it), by FRESTORE of a null frame, or of an idle frame with bit 27 set. A handler that only does RTE comes back for ever. The other choice, to clear it when the trap is taken as a 68881 does, would be kinder to old 68881 handlers, but it is not a 68882, and it would break a nested handler that saves the state in between. | fixed (**owner**, 16 December 2026, O-25) | U-FX-16 |
 | F-28 | A pending exception is always reported before the next instruction (frame `$0`), and FMOVE to memory or Dn reports its own after the store (frame `$9`, +`$0C` zero, +`$10` zero for Dn). If nothing is both set and enabled any more when it would be reported, it is dropped. | design | U-FE-6, U-FE-8, U-FX-1, U-FX-12, U-FX-14 |
 | F-29 | **RTE accepts frame `$9`** and goes on at the stacked PC. This changes `SPEC.md` D-30. | fixed | |
 | F-30 | FSAVE writes null and idle frames only. Null until the first instruction that reaches the FPU (FSAVE and illegal command words do not count); its format word is `$0038`: the manual leaves the size undefined, and so even a program that skips the FNOP finds a 68882. FRESTORE accepts version 0 of any size and `$1F38`; every other word, busy frames included, takes the format error, with An unchanged and nothing pending. | provisional | U-FX-6, U-FX-7, U-FX-8, U-FX-10, U-FE-13 |
@@ -169,4 +169,5 @@ Only a real 68882 could tell, or an owner of one:
 - condition codes and quotient byte after a result that was held back (F-13, F-14);
 - INEX2 together with OPERR (F-19).
 
-If the owner can get at a machine with a 68882, a small test program could settle most of them.
+The owner has a 68882, on an accelerator board in an A1200 (16 December 2026, O-30). The program
+`tools/fpu/probe/` asks it these questions. Until its results are back, everything here stays provisional.

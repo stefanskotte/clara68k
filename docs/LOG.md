@@ -1,5 +1,23 @@
 # Log (newest first)
 
+## 16 December 2026: the owner's answers to O-24 to O-30 (documents only)
+
+**Goal.** Record the owner's answers to the open points of A10, part 1. No RTL, test or build was touched or run.
+
+**The owner's words:** "I agree with all, I have an accelerator board for this A1200 that has an onboard 68882 fpu". The session's brief spells out what "all" covers:
+
+| | Decided |
+|---|---|
+| O-24 | The FPU is built into the core, without the coprocessor interface registers; a bus error at their addresses (F-1, F-2) |
+| O-25 | A pending exception is cleared only the 68882's way (F-27) |
+| O-26 | FATANH of +1 and -1 with the mathematical sign (F-25); the probe will show what a real chip does |
+| O-27 | The size, about 4,600 cells, is accepted |
+| O-28 | If the design with the FPU misses 14x: another timing round first, and meanwhile two builds, 12x with the FPU and 14x without it |
+| O-29 | Part 2 starts now; it does not wait for A7 |
+| O-30 | The owner has a real 68882, on an accelerator board in an A1200 |
+
+**Produced.** The status of F-1, F-2, F-25 and F-27 and section 6 in `docs/FPU_SPEC.md`; row A10 in `docs/PLAN.md`.
+
 ## 16 December 2026: session A10, part 1: the FPU's specification and estimate (documents only)
 
 **Goal.** Row A10, first step: what an FPU as a 68882 must do, what it would cost in cells and
