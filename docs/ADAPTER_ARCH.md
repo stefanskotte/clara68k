@@ -305,6 +305,35 @@ Direct mapped, 1,024 lines of 4 long words.
 - The four byte lanes are four memories of 4,096 x 8 (two block RAMs
   each), written by lane.
 
+### 6.2 Session A8 (simulation): the recent lines are a table
+
+**What.** The four recent-line registers are replaced by a table of 16
+entries in distributed RAM, addressed by the four low bits of the line.
+An entry holds a valid bit and the other 17 bits of one line's address,
+and means "this line is in the cache".
+
+**Timing.** The table is read in the request's clock, straight from the
+core's address register (these bits are the same before and after the
+address decoder), into a register. In the next clock one compare of 18
+bits decides the 3-clock hit. The four registers needed four compares of
+21 bits there, eight would need eight.
+
+**Why it is correct.** A line can leave the cache in two ways only: a
+fill puts another line with the same ten index bits in its place, or a
+reset clears all tags. Lines with the same index have the same entry, so
+the fill's own line, written into the table in the clock in which its tag
+is written, overwrites the old one; no read is taken between the start of
+a fill and that clock. The clearing after a reset goes through the
+table's entries beside the tags. So no search for an entry to drop is
+needed. Writes do not matter: a write never loads or removes a line. An
+entry is written by a fill and by an ordinary hit, both at the end of an
+access, and read at the start of the next.
+
+**Tests.** The random test compares every read with the plain memory
+model; its addresses collide in the index all the time. Must-fail run:
+fault bit 28, a fill that does not write the table (the old entry then
+gives a 3-clock hit on the wrong line).
+
 ## 7. SDRAM controller and write buffer
 
 A state machine with these sequences (system clocks; CAS latency 2):

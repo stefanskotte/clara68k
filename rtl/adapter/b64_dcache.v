@@ -21,7 +21,7 @@
 // with `ld`, which b64_ports.v puts into its own data register.
 //
 // Reads (clocks counted from the core's request to its acknowledge):
-//  - The line is one of the four used most recently (registers): 3 clocks.
+//  - The line is among the recent ones (a table of 16, below): 3 clocks.
 //    Request; the comparison, while the memory's output goes into its
 //    register; acknowledge.
 //  - Else the tag memory decides (its output is registered, then compared
@@ -115,7 +115,8 @@ module b64_dcache (
     output wire        busy,             // a write is in stages 1 to 3, or the port is at work
     // test bench: events, and rules that can be taken away
     output wire        ev_fast, ev_hit, ev_fill, ev_upd,
-    input  wire [1:0]  fault             // [0] reads do not wait for pending writes; [1] writes do not update the cache
+    input  wire [2:0]  fault             // [0] reads do not wait for pending writes; [1] writes do not update the cache;
+                                         // [2] a line fill leaves the line it replaces among the recent ones
 );
     localparam [3:0] S_IDLE = 4'd0, S_WR2 = 4'd1, S_CHK = 4'd2, S_T1 = 4'd3, S_T2 = 4'd4, S_SW0 = 4'd5, S_SW1 = 4'd6,
                      S_FW = 4'd7, S_FILL = 4'd8, S_FT = 4'd9, S_XA = 4'd11, S_XB = 4'd12, S_XC = 4'd13,
@@ -197,12 +198,21 @@ module b64_dcache (
     end
     wire        upd = s3_v && wm && !fault[1];
 
-    // ---- the four lines used most recently
-    reg  [20:0] dm_la [0:3];
-    reg  [3:0]  dm_v = 4'd0;
-    reg  [1:0]  dm_next = 2'd0;
-    wire        rhit = (dm_v[0] && dm_la[0] == sda0[22:2]) || (dm_v[1] && dm_la[1] == sda0[22:2]) ||
-                       (dm_v[2] && dm_la[2] == sda0[22:2]) || (dm_v[3] && dm_la[3] == sda0[22:2]);
+    // ---- the recent lines (A8): a table of 16 lines, in distributed RAM, addressed by the low bits of
+    // the line.  It is read in the request's clock straight from the core's address register (those bits
+    // are the same in the SDRAM), into a register; so one compare is left for the next clock, however
+    // many lines there are.  An entry says "this line is in the cache".  A line can leave the cache only
+    // when a fill puts another one with the same index there, which has the same entry: the fill's own
+    // line overwrites it.
+    localparam RB = 4;
+    reg  [21-RB:0] rl_mem [0:(1<<RB)-1];  // valid, and the line's other bits
+    reg  [21-RB:0] rl_q;
+    reg         rl_we;
+    reg  [RB-1:0] rl_wa;
+    reg  [21-RB:0] rl_wd;
+    wire [21-RB:0] rl_rd = rl_mem[d_addr[3+RB:4]];
+    always @(posedge clk) if (rl_we) rl_mem[rl_wa] <= rl_wd;
+    wire        rhit = rl_q == {1'b1, sda0[22:2+RB]};
     reg         dt_mr;                    // the registered tag is the line's
     always @(posedge clk) dt_mr <= dt_qr == {1'b1, cur[22:12]};
 
@@ -240,9 +250,12 @@ module b64_dcache (
         else begin dc_we = upd ? s3_be : 4'b0000; dc_wa = s3_a; dc_wd = s3_d; end
         if (flushing) begin dt_we = 1'b1; dt_wa = fl_cnt; dt_wd = 12'd0; end
         else begin dt_we = st == S_FT; dt_wa = cur[11:2]; dt_wd = {1'b1, cur[22:12]}; end
+        // the recent lines: the line of an ordinary hit, or the line just filled
+        rl_we = flushing || (st == S_T2 && dt_mr) || (st == S_FT && !fault[2]);
+        rl_wa = flushing ? fl_cnt[RB-1:0] : cur[1+RB:2];
+        rl_wd = {!flushing, cur[22:2+RB]};
     end
 
-    integer k;
     always @(posedge clk) begin
         wb_push <= 1'b0;
         rsel <= chk_hit || (st == S_T2 && dt_mr && !cross_q);
@@ -258,7 +271,7 @@ module b64_dcache (
             wb_din <= {d_sda, d_be8[7:4], d_w64[63:32]};
             sda0 <= d_sda; be1_q <= d_be8[3:0]; w1_q <= d_w64[31:0]; lw1 <= d_addr[13:2] + 12'd1;
             end_q <= d_end; cross_q <= d_cross; xl_q <= d_cross && d_addr[3:2] == 2'b11;
-            pass2 <= 1'b0; acked <= 1'b0;
+            pass2 <= 1'b0; acked <= 1'b0; rl_q <= rl_rd;
             if (take_w) begin
                 wb_push <= 1'b1;
                 if (d_cross) begin sec <= 1'b1; st <= S_WR2; end
@@ -279,7 +292,6 @@ module b64_dcache (
         S_T1: st <= S_T2;                                        // the registered tag is compared in this clock
         S_T2: begin
             if (dt_mr) begin
-                if (!pass2) begin dm_la[dm_next] <= sda0[22:2]; dm_v[dm_next] <= 1'b1; dm_next <= dm_next + 2'd1; end
                 if (!cross_q)              st <= S_IDLE;                             // acknowledged with `rot`
                 else if (xl_q && !pass2)   begin pass2 <= 1'b1; sec <= 1'b1; st <= S_SW0; end
                 else                       begin sec <= 1'b0; st <= S_XA; end
@@ -289,16 +301,12 @@ module b64_dcache (
         S_SW1: st <= S_T1;                                       // ... and registered
 
         // a line fill: 4 long words, the one wanted first
-        S_FW: if (rd_go) begin
-            for (k = 0; k < 4; k = k + 1) if (dm_la[k][9:0] == cur[11:2]) dm_v[k] <= 1'b0;
-            st <= S_FILL;
-        end
+        S_FW: if (rd_go) st <= S_FILL;
         S_FILL: begin
             if (rd_beat) acked <= 1'b1;
             if (rd_done) st <= S_FT;
         end
         S_FT: begin                                              // the tag is written in this clock
-            dm_la[dm_next] <= cur[22:2]; dm_v[dm_next] <= 1'b1; dm_next <= dm_next + 2'd1;
             if (!cross_q)              st <= S_IDLE;
             else if (xl_q && !pass2)   begin pass2 <= 1'b1; sec <= 1'b1; st <= S_SW0; end
             else                       begin sec <= 1'b0; st <= S_XA; end
@@ -314,7 +322,7 @@ module b64_dcache (
         endcase
 
         if (rst) begin
-            st <= S_IDLE; sec <= 1'b0; wb_push <= 1'b0; dm_v <= 4'd0; flushing <= 1'b1; fl_cnt <= 10'd0; rsel <= 1'b0;
+            st <= S_IDLE; sec <= 1'b0; wb_push <= 1'b0; flushing <= 1'b1; fl_cnt <= 10'd0; rsel <= 1'b0;
         end
     end
 endmodule

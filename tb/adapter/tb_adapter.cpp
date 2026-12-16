@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
     top->cpu_ipl_n = 7; top->cpu_dtack_n = 1; top->cpu_vpa_n = 1; top->cpu_berr_n = 1; top->cpu_reset_n = 0; top->cpu_halt_n = 0;
     top->eval();
 #ifdef B64_FAULTS
-    top->rootp->b64_top__DOT__tb_fault = (int)num("fault", 0);     // (after the first evaluation, which runs the initial values)
+    top->rootp->b64_top__DOT__tb_fault = (uint32_t)num("fault", 0);     // (after the first evaluation, which runs the initial values)
     top->eval();
 #else
     if (kv.count("fault")) { fprintf(stderr, "fault= needs the build with B64_FAULTS\n"); return 2; }
@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
                         r->b64_top__DOT__u_ports__DOT__u_dc__DOT__dt_mem[i] = 0;
                     }
                     r->b64_top__DOT__u_ports__DOT__u_ic__DOT__im_v = 0; r->b64_top__DOT__u_ports__DOT__u_ic__DOT__in_v = 0;
-                    r->b64_top__DOT__u_ports__DOT__u_dc__DOT__dm_v = 0;
+                    for (auto &e : r->b64_top__DOT__u_ports__DOT__u_dc__DOT__rl_mem.m_storage) e = 0;
                 }
             }
         }

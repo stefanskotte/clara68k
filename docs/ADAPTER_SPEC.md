@@ -977,8 +977,12 @@ O-2 is answered with "no".
   written by byte. An access inside one long word is one read; an
   access that crosses a long word boundary is done as two (3 clocks
   more).
-- A hit in one of the four most recently used lines takes 3 clocks, any
-  other hit 5 (the first plan said 6). (One clock more than the instruction cache: the read data
+- A hit in a recent line takes 3 clocks, any other hit 5 (the first
+  plan said 6). Since session A8 the recent lines are a table of 16, one
+  for each value of the four low bits of the line's index: the line of
+  that group that was last filled, or last read by an ordinary hit. A
+  line in the table is always in the cache. (Until then: the four most
+  recently used lines.) (One clock more than the instruction cache: the read data
   passes a register before the core. `docs/ADAPTER_ARCH.md` section 6.)
 - Read miss: fills the line, as the instruction cache does.
 - Write: in every case the write goes into a write buffer of 8 long
