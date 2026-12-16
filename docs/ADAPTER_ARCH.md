@@ -208,7 +208,7 @@ clocks, during which fetches wait). `cache_clre`: one tag.
 
 - **The next-line register** is filled by a look-up that starts with
   every acknowledge of a fetch from the cache and takes 4 clocks (tag
-  RAM, register, compare, register). It uses the tag RAM's read port
+  RAM, register, compare, register; 3 since session A8, see 5.4). It uses the tag RAM's read port
   when no ordinary look-up needs it. Code that enters the next line
   before the look-up is done waits for it: such a fetch takes 3 or 4
   clocks.
@@ -246,6 +246,41 @@ clocks, during which fetches wait). `cache_clre`: one tag.
   starts the full clear; a fetch in flight across it is taken again
   under the new map.
 
+### 5.4 Session A8 (simulation): the next-line look-up in 3 clocks
+
+**What.** The compare's result is used in the clock after the compare, and
+not first copied into the next-line register's valid bit.
+
+| Clock | | |
+|---|---|---|
+| `nxv1` | the acknowledge that starts it | the tag memory is read for the next line |
+| `nxv2` | | the tag arrives |
+| `nxv3` | | the tag, registered, is compared (`in_m`); the line's address goes into the next-line register `in_la`, whose valid bit is cleared |
+| `nxv4` | **the line can be hit** | "valid" is the valid bit or `in_m`; the valid bit takes `in_m` over |
+
+**What stops a look-up.** In `nxv1` to `nxv3`: a write that may be to its
+line in stages 1 to 3 (four address bits), any write to the tags, a clear,
+a change of the map. From `nxv4` on the address is in `in_la`, so the rules
+that drop a line from that register (a write's index in stage 1, a line a
+fill replaces, a cleared entry, a clear, a map change) cover it, and the
+rules that hold a fetch while a write is on its way cover the hit itself.
+Two look-ups can overlap: one in `nxv1` while the one before is in `nxv2`
+or `nxv3`. Each has its own compare with the writes. (The first version had
+one compare for both, which looked at the new line only; a write to the old
+one was missed and the line stayed. The random test found it within
+0.9 million clocks.) If the new look-up is for
+another line and the old one is in `nxv2`, the old one is given up, because
+its tag to compare with is replaced.
+
+**The registers no longer wait for the hit.** The next line's address and
+the acknowledged line's place in the SDRAM follow the core's address in
+every clock, and `nxv1` picks them up one clock later. Until then about 77
+flip-flops had the fast hit's decision (five compares of 28 bits) on their
+enables; that was the worst path of item 2's netlist.
+
+**Tests.** The random test; must-fail run: fault bit 31, a write does not
+stop a look-up.
+
 ## 6. The data cache
 
 Direct mapped, 1,024 lines of 4 long words.
@@ -273,6 +308,7 @@ Direct mapped, 1,024 lines of 4 long words.
 - **Tags:** 1,024 x 12 in one block RAM.
 - **Fast and ordinary hits** are told apart as in the instruction
   cache, with four recent-line registers (no next-line register).
+  *(Since session A8 a table of 16 lines: 6.2.)*
 - A read that crosses a long word boundary (a misaligned word or long
   word) is done as two reads of the RAM and put together in the
   register: 3 clocks more. On bench c 246 of 3,292 data reads do this.
@@ -289,6 +325,9 @@ Direct mapped, 1,024 lines of 4 long words.
 
 ### 6.1 As built (session A5, `rtl/adapter/b64_dcache.v`)
 
+(The recent lines and the reads over two long words are different since
+session A8: 6.2 and 6.3.)
+
 - Read hit on a recent line: 3 clocks; other hit: 5 (the plan said 6);
   a read over two long words: 6 when both are in recent lines,
   otherwise the two halves are done one after the other, 9 to 13.
@@ -304,6 +343,82 @@ Direct mapped, 1,024 lines of 4 long words.
   is empty.
 - The four byte lanes are four memories of 4,096 x 8 (two block RAMs
   each), written by lane.
+
+### 6.2 Session A8 (simulation): the recent lines are a table
+
+**What.** The four recent-line registers are replaced by a table of 16
+entries in distributed RAM, addressed by the four low bits of the line.
+An entry holds a valid bit and the other 17 bits of one line's address,
+and means "this line is in the cache".
+
+**Timing.** The table is read in the request's clock, straight from the
+core's address register (these bits are the same before and after the
+address decoder), into a register. In the next clock one compare of 18
+bits decides the 3-clock hit. The four registers needed four compares of
+21 bits there, eight would need eight.
+
+**Why it is correct.** A line can leave the cache in two ways only: a
+fill puts another line with the same ten index bits in its place, or a
+reset clears all tags. Lines with the same index have the same entry, so
+the fill's own line, written into the table in the clock in which its tag
+is written, overwrites the old one; no read is taken between the start of
+a fill and that clock. The clearing after a reset goes through the
+table's entries beside the tags. So no search for an entry to drop is
+needed. Writes do not matter: a write never loads or removes a line. An
+entry is written by a fill and by an ordinary hit, both at the end of an
+access, and read at the start of the next.
+
+**Tests.** The random test compares every read with the plain memory
+model; its addresses collide in the index all the time. Must-fail run:
+fault bit 28, a fill that does not write the table (the old entry then
+gives a 3-clock hit on the wrong line).
+
+### 6.3 Session A8 (simulation): one pass for a read over two long words
+
+**What.** The memories (data and tags) are addressed with the first long
+word in the request's clock, as for every read, and with the second one
+in the next clock. Both answers then follow each other through the same
+registers. There is no second look-up and no second reading of the data.
+
+| Clock | State | Memories addressed with | First long word | Second long word |
+|---|---|---|---|---|
+| 1 | S_IDLE | first | | |
+| 2 | S_CHK | second | memory output | |
+| 3 | S_T1 | second | in the register; its tag is compared; goes to `xa` | memory output |
+| 4 | S_T2 | | hit or miss known | in the register; its tag is compared |
+| 5 | S_T3 (two lines only) | | | hit or miss known |
+
+The acknowledge is in clock 5 if both long words are in one line (one tag
+decides), in clock 6 if they are in two. Before: 6 or 9 for one line (6 if
+it was a recent one), 11 or 13 for two. A wait for a pending write comes
+on top, then as now.
+
+**A miss** in S_T2 fills the first line, a miss in S_T3 the second; then
+the pass is made again from the start (state S_XW, which addresses the
+first long word). The two lines follow each other, so their indexes
+differ and the second fill cannot remove the first line: at most two
+fills and three passes. A pass after a fill costs up to 5 clocks beside
+the fill.
+
+**Pending writes.** The pass is right only if every write to either long
+word is in the memory before the clock of the first reading. The write of
+stage 3 is in the memory for a reading in stage 4 or later. In S_CHK the
+first reading was one clock ago, so no write may be in stages 1 to 4
+then; stage 5 is safe. If one is, the pass starts again from S_XW, as
+soon as stages 1 to 3 are empty. No address is compared. No new write
+can come meanwhile: the port is busy with the read.
+
+**The recent lines** (6.2) are not asked: the tag memory decides in the
+same time. Lines found or filled by such a read do go into the table.
+
+**The choice of address** ("second") comes from the state and the
+registered "over two" bit only. A first version had it in a register set
+by the decision to take the access, which comes through the address
+decoder; that left 0.73 ns on the worst seed.
+
+**Tests.** The random test makes reads of every size at every offset, at
+line ends and behind writes. Must-fail runs: bit 29 (the second line's
+tag is not looked at), bit 30 (only these reads do not wait for writes).
 
 ## 7. SDRAM controller and write buffer
 
@@ -1127,6 +1242,68 @@ request clock, 1 from the SDRAM controller into a data mask pin). No
 group stands out any more. The pointer's enable, with its long wires, is
 the next thing to look at.
 
+### 9.12 Session A8, simulation part: the caches' speed
+
+Branch `a8-sim`, 16 December 2026, merged into `main` the same day (the
+merged design gives the same figures). Each row has the rows above it in.
+**Nothing here has run on hardware**; the bitstreams of A7 are built from
+the design before it. bench c from fast RAM, 7,381 instructions; the core
+alone stays at 31,021 clocks, 4.202:
+
+| | clocks, caches warm | per instruction | clocks, caches emptied | per instruction | Gain (warm) |
+|---|---|---|---|---|---|
+| A7, part 3 | 36,564 | 4.954 | 37,382 | 5.065 | |
+| **Item 1:** recent lines of the data cache, a table of 16 | 35,895 | 4.863 | 36,749 | 4.979 | 669 clocks, 0.091 |
+| **Item 2:** one pass for a read over two long words | 34,980 | 4.739 | 35,931 | 4.868 | 915 clocks, 0.124 |
+| **Item 3:** next-line look-up in 3 clocks | 34,967 | **4.737** | 35,940 | **4.869** | 13 clocks, 0.002 |
+
+| `b64_top`, seeds 1 to 16 | LUT4 cells | Flip-flops | Block RAMs | DSPs | Mean | Worst | Worst margin |
+|---|---|---|---|---|---|---|---|
+| A7, part 3 (placed again: the same figures) | 9,920 | 4,751 | 32 | 4 | 10.22 ns | 10.82 ns | 0.93 ns |
+| after item 1 | 9,967 | 4,679 | 32 | 4 | 10.15 | 10.56 | 1.19 |
+| after item 2 | 9,908 | 4,678 | 32 | 4 | 10.09 | 10.98 | 0.77 |
+| **after item 3** | **9,593** | 4,664 | 32 | 4 | 10.19 | 10.79 | **0.96** |
+
+Seeds 1 to 16 of the last row: 10.13 10.44 10.16 10.04 9.78 9.84 9.93
+10.59 9.83 10.22 9.64 10.38 10.49 10.79 10.21 10.61 ns.
+
+**What was tried and not kept, in the same measure:**
+
+| Version | bench c | Mean, worst (ns) | Margin |
+|---|---|---|---|
+| Item 1 as planned: eight recent-line registers | 4.923 | 10.51, 11.29 | 0.46: too little. The worst path ended in the data port's acknowledge, which the compares feed, on 4 seeds, the 11.29 among them |
+| Item 1, table of 8 lines | 4.895 | not placed | |
+| Item 1, table of 32 lines | 4.846 | 10.23, 11.15 | 0.60: too little for 0.017 |
+| Item 2, first version: the second address chosen by a register that the address decoder sets | 4.739 | 10.41, 11.02 | 0.73; restructured (6.3) |
+
+The differences of a few tenths between netlists are partly the mapper's
+and the placer's (9.11): the worst seed of most rows is a path of the
+core, which did not change.
+
+**What each item did.** Data reads in the timed pass, by clocks:
+
+| | 3 | 5 | 6 | 7 | 9 to 13 |
+|---|---|---|---|---|---|
+| A7, part 3 | 1,054 | 253 | 77 | 48 | 214 |
+| after item 1 | 1,231 | 76 | 140 | 84 | 115 |
+| after item 2 | 1,231 | 322 | 93 | 0 | 0 |
+
+Even a table of 8 was better than eight registers, although each line has
+only one place in it. One reason is in the logic: the second line of a read
+over two long words goes into the table as well, which the registers did
+not do. Whether the way lines share places also plays a part was not
+looked into.
+
+**Item 3 gave 13 clocks, not the 200 or so (0.03) that were estimated**,
+and with empty caches it is 9 clocks slower. The estimate took every fetch
+of 3 or 4 clocks for one that waits for this look-up. Only 57 of
+those 429 were (they take 2 clocks now), and 54 of the 5-clock ones (4
+now); the rest did not change. What they wait for was not traced.
+All fetches together are 111 clocks shorter, and the core's prefetch hides
+nearly all of that. The item is kept for what it did to the structure:
+315 cells fewer, and the registers that were the worst path after item 2
+no longer depend on the hit (5.4).
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
@@ -1146,7 +1323,7 @@ the next thing to look at.
 | R-11 | Interrupt settling (specification section 6, open point O-13): the 3 clocks of 7M are chosen from the model, not measured. Too short on the real machine, and a handler could be entered twice for one request; too long only costs time | `IPL_SETTLE` is a parameter (0 to 3); A7 measures the real delay from a write to INTREQ or a CIA to the IPL lines; the must-fail runs show the bench notices a missing wait |
 | R-12 | The core runs on while a write is pending, so the order "write to the hardware, then the next instruction" holds only where the adapter makes it hold (the level hidden during interrupt-register accesses; everything else waits for the queue). Another access with a side effect the next instruction depends on within a few clocks would not be covered | None is known in an A500. If one appears, its address range is added to the same rule in `b64_ports.v` |
 | R-13 | While HALT is low the adapter keeps driving the address and data lines (a 68000 lets them go). A device that halts the processor in order to drive the bus without BR/BG would collide | Nothing in an A500 or the documented expansion bus does this; such a device must use bus arbitration |
-| R-16 | The fetch-after-write rule (specification 13.4) rests on timing between the two ports that only the random test exercises in full; the hole found in session A5 (section 5.3) was one clock wide | The random test runs in `make -C tb adapter` (7 runs, 130 million clocks) with one must-fail run per rule; 16 seeds of 20 million clocks were run on the final RTL. Any change to `b64_icache.v`, `b64_dcache.v` or `b64_ports.v` must be followed by more seeds than the regression's |
+| R-16 | The fetch-after-write rule (specification 13.4) rests on timing between the two ports that only the random test exercises in full; the hole found in session A5 (section 5.3) was one clock wide | The random test runs in `make -C tb adapter` (7 runs, 130 million clocks) with one must-fail run per rule; 16 seeds of 20 million clocks were run on the final RTL. Any change to `b64_icache.v`, `b64_dcache.v` or `b64_ports.v` must be followed by more seeds than the regression's. Session A8 changed both caches: 16 seeds of 20 million clocks after each of its three items; its third item had such a hole at first, and the test found it (5.4) |
 | R-17 | `map_chg` must come no later than the first clock of a new memory map (specification 13.4) | **Built in session A6** (`b64_ctl.v`): a register write is applied two clocks after the request and `map_chg` is high in that clock. The random test now makes every map change by a register write through the data port, with fetches in flight, and checks which map each fetch is answered from; a build that does not signal the change fails in the random test and in the test ROM. What remains: the rule is one of timing between the two ports, like R-16, and rests on the random test |
 | R-18 | The boot ROM is called by a stand-in in simulation, not by a Kickstart. What expansion.library really does with the image (the boot vector's unit, word-wide reading under Kickstart 1.3, the registers at the call) is taken from documentation that disagrees with itself in one place (specification 9.2) | The vector and the repeated ROM are chosen so that both readings work, and they are the values the reference board uses on hardware. A7's third bitstream is the test: if the 16 MB do not appear, the control board still works and the memory can be added by a small program (`AddMemList` from the CLI) while the cause is found |
 | R-19 | A program that turns MapROM on or off under its own feet runs a few already-fetched instructions from the old map (specification 11) | The intended use is load, set active, reset. The test ROM does switch under itself (its image is a copy of the ROM, so the old and new instructions are the same) |

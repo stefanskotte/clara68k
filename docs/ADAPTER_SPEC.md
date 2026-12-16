@@ -966,19 +966,26 @@ O-2 is answered with "no".
 - Hits in one of the four most recently used lines, and in the line
   that follows the last one fetched from, are answered in 2 clocks. Any
   other hit takes 5. (`docs/ADAPTER_ARCH.md` section 5 says why.)
-- As built in A5: the look-up of the following line takes 4 clocks
-  from the acknowledge that starts it, so a run of code that enters a
+- The look-up of the following line takes 3 clocks from the acknowledge
+  that starts it (4 until session A8), so a run of code that enters a
   new line sooner than that waits for it (3 or 4 clocks for that
   fetch instead of 2).
 
 ### 13.3 Data cache
 
 - Direct mapped, 16 KB: 1,024 lines of 16 bytes. Data in 8 block RAMs,
-  written by byte. An access inside one long word is one read; an
-  access that crosses a long word boundary is done as two (3 clocks
-  more).
-- A hit in one of the four most recently used lines takes 3 clocks, any
-  other hit 5 (the first plan said 6). (One clock more than the instruction cache: the read data
+  written by byte. An access inside one long word is one read. A read
+  that crosses a long word boundary takes the two long words and their
+  tags one clock apart in one pass (session A8): 5 clocks if both are in
+  one line, 6 if they are in two, when they are in the cache. A line
+  that is missing is filled, and the pass is made again. (Until A8 the
+  two halves were looked up one after the other, 6 to 13 clocks.)
+- A hit in a recent line takes 3 clocks, any other hit 5 (the first
+  plan said 6). Since session A8 the recent lines are a table of 16, one
+  for each value of the four low bits of the line's index: the line of
+  that group that was last filled, or last read by an ordinary hit. A
+  line in the table is always in the cache. (Until then: the four most
+  recently used lines.) (One clock more than the instruction cache: the read data
   passes a register before the core. `docs/ADAPTER_ARCH.md` section 6.)
 - Read miss: fills the line, as the instruction cache does.
 - Write: in every case the write goes into a write buffer of 8 long
@@ -986,7 +993,8 @@ O-2 is answered with "no".
   the line is in the cache, the cache is updated three clocks after
   the request; a read of the same line in those clocks is held until
   the update is done (the pending-write comparator), so it never sees
-  the old bytes. A write miss does not load the line.
+  the old bytes; a read over two long words waits for every write that
+  is on its way. A write miss does not load the line.
 - The 68020 has no data cache. This one is invisible to software: see
   13.4.
 
@@ -1300,6 +1308,6 @@ experience is.
 | O-13 | (Session A3.) Interrupt settling (section 6): every write to INTENA or INTREQ and every CIA access is held 3 clocks of 7M (0.42 microseconds) longer, so that the core cannot take an interrupt again whose request it has just cleared. Is that cost acceptable as the default? The real delay from those writes to the IPL lines is not documented; A7 can measure it on the board (the parameter `IPL_SETTLE` goes down to 0), and if 1 or 2 clocks prove enough the default can drop. The alternative, no settling, risks a second, spurious pass through an interrupt handler on real hardware. **Answered (coordinator, session A4): keep 3 clocks of 7M as the default, as the parameter `IPL_SETTLE`; the owner's hardware test in A7 decides** |
 | O-14 | (Session A4.) SDRAM capture edge: make the rising edge the default on the strength of the calculation (12.4), or wait for the board? **Answered (coordinator, session A5): keep the parameter and the current default (falling edge); the memory-test bitstream of A7 must try both edges on the board, and the owner's result decides** |
 | O-15 | (Session A4.) A second core timing round (plan row A4b) before the caches? **Answered (coordinator, session A5): not then; the caches first, the timing round afterwards in the real context.** Session A5 measured the real context (`docs/ADAPTER_ARCH.md` 9.7): 15 of 16 seeds have 0.94 ns of margin or more, one has 0.21; the round is plan row A5b. **Done in session A5b:** 16 seeds of the complete design with 1.01 ns of margin or more, no clock spent (`docs/ADAPTER_ARCH.md` 9.9) |
-| O-16 | (Session A5.) Speed against logic in the caches: bench c runs at 4.954 clocks per instruction from fast RAM. Two known steps would bring it to about 4.8: eight recent-line registers in the data cache (measured: 4.919) and a faster path for data reads over two long words. Each adds compare logic to the data port's request clock. Wanted now, after the first hardware results (A8), or not? **Answered (coordinator, session A6): not now; it is noted for A8's tuning** |
+| O-16 | (Session A5.) Speed against logic in the caches: bench c runs at 4.954 clocks per instruction from fast RAM. Two known steps would bring it to about 4.8: eight recent-line registers in the data cache (measured: 4.919) and a faster path for data reads over two long words. Each adds compare logic to the data port's request clock. Wanted now, after the first hardware results (A8), or not? Answered (coordinator, session A6): not now; it is noted for A8's tuning. **Done in simulation (session A8, 16 December 2026, branch `a8-sim`, since merged into `main`): 4.737** (4.869 with empty caches), with 0.96 ns of margin on the worst of 16 seeds. The eight registers became a table of 16 lines (13.3). Not on hardware: the owner's A7 steps come first (`docs/ADAPTER_ARCH.md` 9.12) |
 | O-17 | **Answered (owner, 15 December 2026): fine as they are.** (Session A6.) The boot ROM's choices, for the owner to confirm or change before A7's third bitstream: priority 10 for the 16 MB (above Zorro II fast RAM at 0); the memory's name `base64 fast memory`; the version word `$0100` at `$F002`; zeros at `$F004` and `$F006` where the reference gateware has counters (does an existing utility read them?) |
 | O-18 | (Session A6.) The control board answers only keyed **word** writes. Do the owner's `maprom` and `speed` utilities write the registers as words with `$5A` in the upper byte, and nothing else? (That is what the reference gateware's own comment shows.) |

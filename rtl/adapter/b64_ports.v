@@ -87,7 +87,7 @@ module b64_ports (
     input  wire        cache_en, cache_frz, cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
     input  wire        map_chg,
-    input  wire [24:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
+    input  wire [28:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
     output wire        dbg_qf,           // debug channel: the Chip RAM queue is full,
     output wire [31:2] dbg_fa,           // ... and the address of the fetch taken last
     output wire [9:0]  ev,               // test bench only: cache events, one clock each (see the end of this file)
@@ -185,7 +185,7 @@ module b64_ports (
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .busy(dc_busy),
         .ev_fast(dc_ev_fast), .ev_hit(dc_ev_hit), .ev_fill(dc_ev_fill), .ev_upd(dc_ev_upd),
-        .fault({fault[19], fault[7]}));
+        .fault({fault[27:25], fault[19], fault[7]}));
     assign d_rdata = dc_rsel ? dc_rot : d_od;
 
     wire        ib_want, ib_super;
@@ -215,7 +215,7 @@ module b64_ports (
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .ev_fast(ic_ev_fast), .ev_hit(ic_ev_hit), .ev_fill(ic_ev_fill), .ev_one(ic_ev_one), .ev_inv(ic_ev_inv),
         .ev_poi(ic_ev_poi),
-        .fault({fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
+        .fault({fault[28], fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
 
     // ---- the autoconfig registers: D15-D8 of the bus cycle a 68000 would run
     assign ac_wr_byte = (d_size == 2'd0) ? d_wdata[7:0] : (d_size == 2'd1) ? d_wdata[15:8] :

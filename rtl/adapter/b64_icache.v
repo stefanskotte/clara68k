@@ -113,9 +113,9 @@ module b64_icache (
     input  wire [20:0] s3_la,
     // test bench: events, and rules that can be taken away
     output wire        ev_fast, ev_hit, ev_fill, ev_one, ev_inv, ev_poi,
-    input  wire [5:0]  fault             // [0] no snoop  [1] cache_clr ignored  [2] strict mode ignored
+    input  wire [6:0]  fault             // [0] no snoop  [1] cache_clr ignored  [2] strict mode ignored
                                          // [3] a poisoned fill is kept  [4] hits are not held during a write
-                                         // [5] cache_clre ignored
+                                         // [5] cache_clre ignored  [6] a write does not stop the next line's look-up
 );
     localparam [3:0] I_IDLE = 4'd0, I_TAG = 4'd1, I_T2 = 4'd2, I_NXT = 4'd3, I_FW = 4'd4, I_FILL = 4'd5, I_FT = 4'd6,
                      I_RW = 4'd7, I_R1 = 4'd8, I_BUS = 4'd9, I_ZERO = 4'd10, I_CLR = 4'd11, I_CLRE = 4'd12;
@@ -167,16 +167,26 @@ module b64_icache (
     reg         in_v = 1'b0;
     wire [3:0]  im_hit = {im_v[3] && im_la[3] == i_la, im_v[2] && im_la[2] == i_la,
                           im_v[1] && im_la[1] == i_la, im_v[0] && im_la[0] == i_la};
-    wire        in_hit = in_v && in_la == i_la;
 
-    // the look-up of the next line: started with every acknowledge of a fetch from the cache
-    reg  [27:0] nx_la, nx_lap;           // the line after the one acknowledged; the value before
-    reg  [20:0] nx_sl;                   // the acknowledged line in the SDRAM
+    // The look-up of the next line (A8: 3 clocks).  It starts with every acknowledge of a fetch from
+    // the cache, and the line can be hit in the third clock after that one:
+    //   nxv1  (the clock of the acknowledge) the tag memory is read
+    //   nxv2  the tag arrives
+    //   nxv3  the tag, registered, is compared into in_m; the line's address goes into in_la
+    //   nxv4  in_m says whether in_la is in the cache, until in_v has taken it over
+    // nx_pre and nx_psl follow the core's address in every clock.  In the clock before an acknowledge
+    // the core shows the acknowledged fetch's line, so nothing of the hit's decision goes to the
+    // enables of these registers.
+    reg  [27:0] nx_pre;                  // the line after the one the core showed in the clock before
+    reg  [20:0] nx_psl;                  // ... and the line it showed, in the SDRAM
+    reg  [27:0] nx_la;                   // the line looked up (from nxv2 on)
     reg  [11:0] nx_tag;
-    reg         nx_okr;
+    reg         nx_okr, in_ok;
     reg         nxv1 = 1'b0, nxv2 = 1'b0, nxv3 = 1'b0, nxv4 = 1'b0;
     reg         it_m, in_m, is_m;
-    assign it_ra = nxv1 ? nx_la[9:0] : i_addr[13:4];
+    wire        in_ve  = in_v || (nxv4 && in_m && in_ok);
+    wire        in_hit = in_ve && in_la == i_la;
+    assign it_ra = nxv1 ? nx_pre[9:0] : i_addr[13:4];
     always @(posedge clk) begin
         it_m <= it_qr == {1'b1, i_sdq[22:12]};
         in_m <= it_qr == nx_tag;
@@ -196,8 +206,10 @@ module b64_icache (
     wire        wr_act_i = !fault[4] && !fault[0] &&
                            ((d_wlive && (d_wxl || d_widx == i_addr[7:4])) || (s1_v && s1_la[3:0] == i_addr[7:4]) ||
                             (s2_v && s2_la[3:0] == i_addr[7:4]) || (s3_v && s3_la[3:0] == i_addr[7:4]));
+    wire        wr_act_p = (s1_v && s1_la[3:0] == nx_pre[3:0]) || (s2_v && s2_la[3:0] == nx_pre[3:0]) ||
+                           (s3_v && s3_la[3:0] == nx_pre[3:0]);             // (the look-up in nxv1)
     wire        wr_act_n = (s1_v && s1_la[3:0] == nx_la[3:0]) || (s2_v && s2_la[3:0] == nx_la[3:0]) ||
-                           (s3_v && s3_la[3:0] == nx_la[3:0]);
+                           (s3_v && s3_la[3:0] == nx_la[3:0]);              // (the one in nxv2 or nxv3: both can run)
     wire        poi_now  = s1_v && s1_la == i_sdq[22:2];
     wire        poi_live = d_wlive && (d_wxl || d_widx == i_aq[7:4]);
     // A write asked for in the very clock that a fill writes its tag: the snoop copy was read with
@@ -215,8 +227,13 @@ module b64_icache (
     wire        i_beat   = ist == I_FILL && rd_beat && i_req && !i_ack && i_addr == {i_aq[31:4], rd_idx} && !norec && !map_chg &&
                            ((!poi && !poi_now && !wr_act_i) || fault[3]);
     wire        r1_ok    = (!poi && !poi_now && !wr_act_i) || fault[3];
-    wire        nx_chg   = nxv1 && nx_la != nx_lap;
-    wire        nx_kill  = wr_act_n || it_we || clr_p || map_chg;
+    // A look-up is given up if a write to its line may be on its way, if any tag is written, at a clear
+    // and at a change of the map (nxv1 to nxv3; from nxv4 on in_la holds the line, and what drops a line
+    // from in_la below drops this one); and in nxv2 if the look-up of another line starts (it replaces
+    // nx_tag before the compare).
+    wire        nx_chg   = nxv1 && nx_pre != nx_la;
+    wire        nx_killp = ((wr_act_p || it_we) && !fault[6]) || clr_p || map_chg;
+    wire        nx_kill  = ((wr_act_n || it_we) && !fault[6]) || clr_p || map_chg;
 
     assign bus_want  = ist == I_BUS;
     assign bus_addr  = i_aq;
@@ -266,16 +283,20 @@ module b64_icache (
 
         // ---- the next line's look-up: tag read, registered, compared, noted
         nxv1 <= 1'b0;
-        nxv2 <= nxv1 && !nx_kill;
+        nxv2 <= nxv1 && !nx_killp;
         nxv3 <= nxv2 && !nx_kill && !nx_chg;
-        nxv4 <= nxv3 && !nx_kill && !nx_chg;
-        if (nxv1) begin nx_tag <= {1'b1, nx_sl[20:10] + {10'd0, &nx_sl[9:0]}}; nx_okr <= nx_la[14:0] != 15'd0; end
-        if (nxv4 && !nx_kill && !nx_chg) begin in_la <= nx_la; in_v <= in_m && nx_okr; end
+        nxv4 <= nxv3 && !nx_kill;
+        nx_pre <= i_la + 28'd1; nx_psl <= i_sda[22:2];
+        if (nxv1) begin
+            nx_la <= nx_pre; nx_tag <= {1'b1, nx_psl[20:10] + {10'd0, &nx_psl[9:0]}}; nx_okr <= nx_pre[14:0] != 15'd0;
+        end
+        if (nxv4) in_v <= in_m && in_ok;
+        if (nxv3 && !nx_kill) begin in_la <= nx_la; in_ok <= nx_okr; in_v <= 1'b0; end
 
         // ---- fast hits
         if (i_fast) begin
             i_ack <= 1'b1;
-            nx_la <= i_la + 28'd1; nx_lap <= nx_la; nx_sl <= i_sda[22:2]; nxv1 <= 1'b1;
+            nxv1 <= 1'b1;
             if (in_hit && !(|im_hit) && !drop_now) in_v <= 1'b0;     // the line joins the recent ones: add_q
         end
 
@@ -303,7 +324,7 @@ module b64_icache (
             if (!i_live || wr_act_i || i_hold) ist <= I_IDLE;    // (i_hold: a clear waits; it goes first)
             else if (it_m && hits_on) begin                      // an ordinary hit
                 i_ack <= 1'b1;
-                nx_la <= i_aq[31:4] + 28'd1; nx_lap <= nx_la; nx_sl <= i_sdq[22:2]; nxv1 <= 1'b1;
+                nxv1 <= 1'b1;
                 ist <= I_IDLE;                                   // (the line joins the recent ones: add_q)
             end else if (fills_on && !it_m) begin fw_t <= 1'b0; poi <= 1'b0; ist <= I_FW; end
             else begin poi <= 1'b0; ist <= I_RW; end
@@ -314,7 +335,7 @@ module b64_icache (
             if (rd_beat) ib_data <= rd_data;                     // (whether the core takes it or not: only
             if (i_beat) begin                                    // the acknowledge depends on its address)
                 ib_sel <= 1'b1; i_ack <= 1'b1;
-                nx_la <= i_aq[31:4] + 28'd1; nx_lap <= nx_la; nx_sl <= i_sdq[22:2]; nxv1 <= 1'b1;
+                nxv1 <= 1'b1;
             end
             if (rd_done) ist <= I_FT;
         end
@@ -380,7 +401,6 @@ module b64_icache (
         if (clr_p) clr_pend <= 1'b1;
         if (clre_p) begin clre_pend <= 1'b1; clre_idx <= cache_caar[13:4]; end
         if (map_chg) begin im_v <= 4'd0; in_v <= 1'b0; norec <= 1'b1; end
-        if (nx_kill) begin nxv1 <= 1'b0; end
         if (rst) begin
             ist <= I_CLR; clr_cnt <= 10'd0; clr_pend <= 1'b0; clre_pend <= 1'b0; im_v <= 4'd0; in_v <= 1'b0;
             nxv1 <= 1'b0; nxv2 <= 1'b0; nxv3 <= 1'b0; nxv4 <= 1'b0; i_ack <= 1'b0; ib_sel <= 1'b0;
