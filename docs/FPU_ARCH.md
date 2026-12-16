@@ -342,3 +342,78 @@ the cells took several timing rounds, and the FPU takes the device to about 61 %
 **So part 2 should start as S3 did:** a skeleton of the data path, the register file
 and the sequencer, placed with the whole design on 8 seeds at 12x and 14x,
 before any instruction is built.
+
+## 10. As built: the skeleton (session A10, part 2)
+
+Sections 3 to 9 are the sketch from before the RTL. This section says what exists, and it wins
+where it differs.
+
+### 10.1 What runs and what traps
+
+With the core's parameter `FPU` set to 1 (the default is 0: no FPU, every line-F word takes the line-F
+trap, as before) these command words run:
+
+| Command class | Runs | Still takes the line-F trap |
+|---|---|---|
+| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST | every other operation, the redundant codes too |
+| 010, EA to register | the same operations, formats B, W, L, S, D, X; Dn for B, W, L, S; immediates | format P, FMOVECR, other operations |
+| 011, register to EA | FMOVE.X to memory | the other formats |
+| 100 and 101, control registers | one register to or from Dn, memory, and from an immediate | lists of two or three, the empty list, An for FPIAR |
+| 110, 111 | nothing | FMOVEM of data registers |
+
+Types other than 000 of the operation word (FScc, FDBcc, FTRAPcc, FBcc, FNOP, FSAVE, FRESTORE) trap
+as before. A trap is taken before An or anything else has changed: vector 11, frame `$0`, the PC of
+the first word. One difference to the specification is left for part 3: a register to register
+command whose EA field holds An or an unused mode 7 code traps, where the specification ignores the field.
+
+Exceptions are recorded in FPSR, and an enabled SNAN or OPERR keeps the destination and the condition
+codes as they were, but **none is reported yet**: there is no pending exception. So this
+build is for measuring and testing. It must not go to the owner's board as an FPU.
+
+### 10.2 The unit, `rtl/cr_fpu.v`
+
+| Part | As built |
+|---|---|
+| Numbers | sign, 17-bit signed exponent with the bias of extended precision, 72-bit mantissa with the integer bit on top |
+| Register file | 512 x 108 bits, 3 block RAMs; FP0 to FP7, the rest is for constants and temporaries |
+| Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, 221 words used. 4 block RAMs were counted, 3 came out: 48 of the 72 columns are in use |
+| Multiplier | 72 x 18 bits a clock, 4 blocks, 4 rows for a product |
+| Shifter | one, 72 bits, right; to the left with the bits in reverse order; 2 clocks, sticky bit collected |
+| Rounding | 3 clocks: decision, increment, choice of the result (overflow, infinity, zero) |
+| Tiny results | a side path: shift right once more and round at the place the range gives, so no double rounding |
+| Special operands | a table in logic, one micro-word |
+
+**Rules of the microcode:** a jump acts one word late (one delay slot). `END` may stand
+before the word that writes the result: with `END` in clock k the result can be read by a
+command that arrives in clock k+4 or later. The core's earliest next command is at k+5.
+
+### 10.3 The border to the core
+
+The core hands over the command word once it is known to be one that runs, then the operand in long words,
+the most significant first (bytes and words right-justified), and marks the last one. A command without an
+operand starts at once, the others with the last word. `busy` holds the core's last micro-word of
+the instruction, so for now there is no overlap: the core waits for the result.
+
+The core's micro-word is full: every code of `sp`, `xbus` and `cond` is in use. In the row of the
+general FP instructions (`$F200` to `$F23F`) some codes mean something else, because their usual
+user can't be running there:
+
+| Code | Usual meaning | In the FP row |
+|---|---|---|
+| `sp = DIVHI` | load the divider's high half | hand a word to the FPU (the read data if port A selects MAR, else the ALU's result) |
+| `xbus = DQ` | quotient, waits for the divider | the FPU's output word, waits for the FPU |
+| `cond = RSTBUSY` | the RESET pulse runs | there are more words of this operand |
+| `cond = DCSAME` | CAS2 with one compare register | the FPU is the source; with an immediate: the operand is one word long |
+| immediate `SIZE` | 1, 2, 4 | the operand's length, 1 to 12 (2 for a byte at A7) |
+
+The legality check uses the command word, which is latched by the first micro-word, so its answer comes
+after the address routine has been started. It is a registered event of its own that drops the routine's first word before it acts
+and sends the flow to the trap (or, for a register to register command, past the address routine). It costs no
+time on the core's dispatch path.
+
+The FP microcode needs its own images of the core's three ROMs: `erom_fpu.hex`, `from_fpu.hex`, `prom_fpu.hex`.
+`predecode.vh` and `ufields.vh` are shared, so with `FPU = 0` the core is the one from before.
+
+A bus error during the operand transfer needs nothing new: the FPU changes nothing before its last
+operand word, so the instruction runs again from its start, with An put back by the undo log (12 fits its
+four bits).
