@@ -437,7 +437,9 @@ session (the same file once source line numbers are taken out) and every seed gi
 | 14x (10.07 ns), without | 10,101 | 4,780 | 32 | 4 | 9.20 9.35 9.18 9.60 9.63 9.07 9.81 9.36 | 0.26 |
 | 14x, **with** | 13,892 | 6,531 | 38 | 8 | 9.63 9.55 10.15 10.10 9.82 10.68 9.34 9.21 | **-0.61: 3 of 8 seeds miss** |
 
-- **12x closes with room. 14x does not close** on seeds 3, 4 and 6.
+- **12x closes with room. 14x does not close** on seeds 3, 4 and 6. *(Part 3, first step: it does now, 16 of 16 seeds, worst 9.52 ns:
+  `ADAPTER_ARCH.md` 9.15. One rule for the microcode came out of it: the larger operand and the two signs stand one clock before
+  the word that adds.)*
 - The three misses are not in the FPU. They are the register file to the divider's input (10.15), the data address to the port's queue (10.10),
   and the stall logic, from the divider's busy flag to the prefetch queue's pointer (10.68). They have 5 or 6 levels, and 8.2 to 8.9 ns of the time is wire. The
   stall logic is the one path that the FPU itself made longer (its busy flag joins the divider's there). The FPU has the worst

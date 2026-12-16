@@ -23,7 +23,7 @@ t "overflow by rounding"   'rq[64] ? ov1 : ov0' 'ov0'
 t "overflow to infinity"   "(rmode == 2'd0) | (rmode[1] & (rs ^ rmode[0]))" "1'b1"
 t "signalling NaN"         '(nanb & ~qb) | (dy & nana & ~qa)' '(nanb & ~qb)'
 t "infinity minus infinity" '((o_add | o_sub) & infa & infb & (sa ^ sbe))' "1'b0"
-t "enabled OPERR holds"    "wire        hold = (ex_sp & fpcr[15:8]) != 8'd0" "wire        hold = 1'b0"
+t "enabled OPERR holds"    "wire        hold = (q_exc & fpcr[15:8]) != 8'd0" "wire        hold = 1'b0"
 t "accrued INEX"           'x_exc[4] | x_exc[1] | x_exc[0]}' 'x_exc[1] | x_exc[0]}'
 t "accrued UNFL needs INEX2" 'x_exc[3] & x_exc[1]' 'x_exc[3]'
 t "denormal single"        "ow2[23] | (ow2[30:24] == 7'd0)" 'ow2[23]'

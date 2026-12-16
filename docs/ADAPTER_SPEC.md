@@ -825,6 +825,9 @@ made to work (open point O-8 asks how far that compatibility must go):
 
 Writes are decoded only inside the board's configured 64 KB.
 
+A base address below `$200000` or in `$F80000`-`$FFFFFF` is refused, as if the board had been shut up (session A10: the
+address decoder relies on it). The system does not give one: the board asks for I/O space.
+
 As built in session A6 (`rtl/adapter/b64_ctl.v`):
 - A write changes a register only when it is a **word** write to
   `$F008` or `$F00A` with **`$5A` in the upper byte** of the word (as

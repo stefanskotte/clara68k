@@ -115,8 +115,8 @@ module a7_memtest #(
         .i_req(i_req && !i_rom), .i_addr(i_addr), .i_super(i_super), .i_ack(p_ack), .i_rdata(p_rdata), .i_berr(p_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
-        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq), .d_ami(d_bus),
-        .i_sd(i_sd), .i_sda(i_addr[24:2]), .d_sd(d_sd), .d_sda(d_addr[24:2]), .d_acfg(1'b0),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_none(!d_iack && !d_sd && !d_bus), .d_chipq(d_chipq), .d_ami(d_bus),
+        .i_sd(i_sd), .i_sda(i_addr[24:2]), .d_sd(d_sd), .d_sdw(d_sd), .d_sda(d_addr[24:2]), .d_acfg(1'b0),
         .hold_new(1'b0), .quiet(), .fault(29'd0), .ev(), .own(1'b1),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
@@ -125,7 +125,8 @@ module a7_memtest #(
         .ac_rd_w(16'hFFFF), .ac_wr(), .ac_wr_byte(),
         .d_own(1'b0), .ctl_start(), .ctl_ld(1'b0), .ctl_ld_data(32'd0),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(),
-        .ab_iack(ab_iack), .ab_stl(), .ipl_gate(), .ab_done(ab_done), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
+        .ab_iack(ab_iack), .ab_stl(), .ipl_gate(), .ab_done(ab_done),
+        .ab_ok_nx(ab_req && !ab_done && ac == 3'd5 && (ab_iack || is_mem || (is_io && ab_size == 2'd2 && ab_addr[1:0] == 2'd0))), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 
     // ------------------------------------- the block RAM and the registers
     (* ram_style = "block" *) reg [31:0] mem [0:2047];

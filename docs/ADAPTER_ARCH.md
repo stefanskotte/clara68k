@@ -1460,6 +1460,49 @@ next, with bypasses), which is a change of the core's organisation and not a
 timing round. The figures not marked "measured" are counts times one clock; they are
 upper estimates where a wait is already there for another reason.
 
+### 9.15 Session A10, part 3: the timing round with the FPU in the core
+
+Simulation and placement only. The aim (O-28): `b64_top` with the FPU at 14x (10.07 ns) on 16 of 16 seeds with about
+0.5 ns of margin. Before: 13 of 16 passed, mean 9.75 ns, worst 10.68. **After: 16 of 16, mean 9.05, worst 9.52**
+(0.55 ns). No clock was spent: every result line of the benches is the same to the clock.
+
+**What the mapper does, and what follows for the RTL.** (Yosys 0.70, abc9.)
+- It believes that every block RAM output arrives at the start of the clock. The real figure is 5.6 ns. So it puts its extra
+  levels there as gladly as anywhere else. Giving the memory an arrival time (a `specify` block, or a delay box behind it) changes nothing:
+  the value is not used. `syn/ramlev.py` counts the levels behind block RAM outputs in a netlist.
+- It leaves instantiated `LUT4` cells alone. So the gates that must be last, or alone, behind a memory are instantiated (`cr_mux2` in
+  `cr68020.v`): the choice between the two words of the flow ROM, and the gate in front of the micro-word register.
+- A hold (`if (x) r <= d`) becomes a clock enable and a zero a synchronous reset, each with a route of its own to the far side of
+  the device. Where the enable was the late signal, the register is now written without one (as a sum, an AND-OR, or loaded always).
+- Two registers with the same input are merged. Copies need `(* keep *)`.
+- Relaxing the target of the mapper (`abc9 -D`) saves about 1,000 cells and loses 0.4 to 1.6 ns on the mean. Not used.
+
+**The cuts.**
+
+| Where | Cut |
+|---|---|
+| Core, stall | the divider's and the FPU's busy flags are one register, worked out one clock ahead |
+| Core, operand B | the register file joins last; the shift count has a small copy of the register file of its own |
+| Core, micro-word | one gate behind the entry ROM and one behind the flow ROM |
+| Core, prefetch pointer | a sum without an enable |
+| FPU, adder | its controls are decoded a clock early and doubled. So the larger operand and the signs must be known **one clock before the word that adds** |
+| FPU, special operands and precision | from registers |
+| Data port | one flip-flop per state, each set from its own line of the address decoder (there was a chain of choices); the end of a bus access is known a clock ahead |
+| Address decoder | copies of the boards' places beside it; a separate line "this write goes to the SDRAM"; **the control board is taken for granted not to lie in Chip RAM or in the ROM** |
+| `b64_zorro.v` | makes that true: a base below `$200000` or in `$F80000`-`$FFFFFF` is refused for the control board (the system never gives one: the board is in the I/O space) |
+| Bus master | address pins and everything asked about the cycle (size, last, odd) from registers: they stand for half a clock of 7M |
+| SDRAM pins, debug counters | no enables or resets on the pins' registers; counters written one clock later |
+
+| `b64_top`, seeds 1 to 16 | Cells | Flip-flops | Block RAMs | Multipliers | Mean | Worst | Margin |
+|---|---|---|---|---|---|---|---|
+| 12x, without the FPU | 10,228 | 4,793 | 32 | 4 | 9.38 | 10.09 | 1.66 |
+| 14x, without the FPU | 10,290 | 4,836 | 32 | 4 | 9.24 | 9.79 | 0.28 |
+| 12x, with the FPU | 13,734 | 6,558 | 38 | 8 | 9.64 | 10.28 | 1.47 |
+| 14x, with the FPU | 13,845 | 6,601 | 38 | 8 | 9.05 | 9.52 | **0.55** |
+
+Without the FPU both speeds keep their result (16 of 16; before: 12x worst 9.84, 14x 9.81) for about 170 cells.
+The worst paths are now spread over the whole design and are three quarters wire. `syn/worst.py` prints them.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |

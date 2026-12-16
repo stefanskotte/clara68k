@@ -109,7 +109,12 @@ module b64_zorro (
                 if (wr_a == 7'h24) begin z2_on <= 1'b1; z2_base <= wr_byte[7:4]; z2_map <= map_n; end
                 else if (wr_a[7:2] == 6'h13) step <= step + 3'd1;      // $4C (and $4E): shut up
             end else begin
-                if (wr_a == 7'h24) begin io_on <= 1'b1; io_base <= wr_byte; end
+                // (A10) A base below $200000 (Chip RAM) or in $F80000-$FFFFFF (the ROM) is none the system gives:
+                // the board then stays away, so the decoders need not ask for it there.
+                if (wr_a == 7'h24) begin
+                    if (wr_byte[7:5] == 3'd0 || wr_byte[7:3] == 5'h1F) io_gone <= 1'b1;
+                    else begin io_on <= 1'b1; io_base <= wr_byte; end
+                end
                 else if (wr_a[7:2] == 6'h13) io_gone <= 1'b1;
             end
         end

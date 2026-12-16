@@ -25,6 +25,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     input  wire        op_last,      // ... and it is the last one
     input  wire [31:0] op_d,         // (bytes and words right-justified)
     output reg         busy,         // the core has to wait
+    output wire        busy_nx,      // the same for the next clock (A10: the core keeps it in a register of its own)
     input  wire [1:0]  q_sel,        // which word of the result the core wants: 0 to 2 of an extended number
     output reg  [31:0] q
 );
@@ -85,7 +86,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg  [27:3] fpsr;
     reg  [31:0] fpiar;
     wire [1:0]  rmode = fpcr[5:4];
-    wire        p_x = (fpcr[7:6] == 2'd0), p_s = (fpcr[7:6] == 2'd1);      // (3 is double, F-9)
+    reg         p_x, p_s;                                                  // (3 is double, F-9)
+    always @(posedge clk) begin p_x <= (fpcr[7:6] == 2'd0); p_s <= (fpcr[7:6] == 2'd1); end
 
     // ---- operands from memory: shifted in, so that the last word is always in ow2 -----------------------------------
     reg  [31:0] ow0, ow1, ow2;
@@ -135,6 +137,13 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire [16:0] bie = f_rf ? rfq[88:72] : be;
     wire [71:0] bim = f_rf ? rfq[71:0] : {bm, 8'd0};
 
+    // (A10) "The exponent is all ones" and "the fraction is zero" for every format by itself: behind the conversion
+    // above they were eight levels.
+    wire        w2z = ow2[22:0] == 23'd0, w2zz = w2z & (ow2[31:23] == 9'd0), w1z = ow1[19:0] == 20'd0;
+    wire        xbi = f_rf ? &rfq[86:72] : f_int ? 1'b0 : f_s ? &ow2[30:23] : f_d ? &ow1[30:20] : &ow0[30:16];
+    wire        zbi = f_rf ? rfq[70:8] == 63'd0 : f_int ? i_m[30:0] == 31'd0 : f_s ? w2z
+                    : w2zz & w1z & (f_d | (ow1[30:20] == 11'd0));
+
     reg  [71:0] n;                     // shifter result, and what did not fit
     reg         nst;
     reg  [16:0] en;
@@ -146,7 +155,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         end else if (uw[U_WBA]) begin ma <= n; ea <= rz ? 17'h10000 : en; ja <= n[71]; za <= rz; end
         if (uw[U_LDB]) begin
             sb <= f_rf ? rfq[89] : bs; eb <= bie; mb <= bim;
-            xb <= &bie[14:0]; zb <= (bim[70:8] == 63'd0); jb <= bim[71]; qb <= bim[70];
+            xb <= xbi; zb <= zbi; jb <= bim[71]; qb <= bim[70];
         end else if (uw[U_WBB]) begin mb <= n; eb <= rz ? 17'h10000 : en; jb <= n[71]; zb <= rz; end
     end
     wire nana = xa & ~za, infa = xa & za, zroa = ~xa & za & ~ja;
@@ -173,13 +182,25 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg  [64:0] rq;                    // rounded mantissa with its carry
     reg  [89:0] acc;
     reg         accst;
-    wire [2:0]  xs = uw[U_XSEL +: 3], es = uw[U_ER +: 3];
-    wire [1:0]  xm = (xs == XS_BIG) ? {1'b0, ~age} : xs[1:0];
-    wire [71:0] xv = (xm == 2'd0) ? {1'b0, ma[71:1]} : (xm == 2'd1) ? {1'b0, mb[71:1]} : (xm == 2'd2) ? {1'b0, rq[63:0], 7'd0} : acc[89:18];
-    wire        esub = (sa ^ sbe) & uw[U_YEN];
-    wire        yst = (n[0] | nst) & uw[U_YEN];
-    wire [71:0] yv = uw[U_YEN] ? {1'b0, n[71:1]} : 72'd0;
-    wire [72:0] sum = {xv, 1'b1} + {yv ^ {72{esub}}, esub & ~yst};
+    wire [2:0]  es = uw[U_ER +: 3];
+    // (A10) The adder's controls are decoded one clock early, from the microcode memory's output, and each half of the
+    // adder has its own: they were 72 loads behind two levels, in front of the carry chain.  So the larger operand
+    // and the signs have to be known one clock before the word that adds (they are known three clocks before).
+    (* keep *) reg [1:0] xm, xmh;
+    (* keep *) reg       yen, yenh, esub, esubh;
+    wire [1:0]  xm_n = {uo[U_XSEL + 1], uo[U_XSEL + 2] ? ~age : uo[U_XSEL]};      // (XS_BIG is the only code with bit 2)
+    always @(posedge clk) begin
+        xm <= xm_n; xmh <= xm_n;
+        yen <= uo[U_YEN]; yenh <= uo[U_YEN];
+        esub <= uo[U_YEN] & (sa ^ sbe); esubh <= uo[U_YEN] & (sa ^ sbe);
+    end
+    wire [71:0] xv1 = {1'b0, ma[71:1]}, xv2 = {1'b0, mb[71:1]}, xv3 = {1'b0, rq[63:0], 7'd0};
+    wire [71:0] xv;
+    assign      xv[35:0]  = (xm  == 2'd0) ? xv1[35:0]  : (xm  == 2'd1) ? xv2[35:0]  : (xm  == 2'd2) ? xv3[35:0]  : acc[53:18];
+    assign      xv[71:36] = (xmh == 2'd0) ? xv1[71:36] : (xmh == 2'd1) ? xv2[71:36] : (xmh == 2'd2) ? xv3[71:36] : acc[89:54];
+    wire        yst = (n[0] | nst) & yen;
+    wire [71:0] yv = {{1'b0, n[71:37]} & {36{yenh}}, n[36:1] & {36{yen}}};
+    wire [72:0] sum = {xv, 1'b1} + {yv ^ {{36{esubh}}, {36{esub}}}, esub & ~yst};
     always @(posedge clk) if (uw[U_ADD]) begin
         r <= sum[72:1];
         rst_ <= yst | ((xm == 2'd3) & (accst | acc[17:0] != 18'd0));
@@ -317,6 +338,17 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire        c_zz = zroa & zrob;
     wire        c_eq = c_zz | (aeq & (sa == sb));
     wire        c_lt = ~c_eq & ((sa != sb) ? sa : (sa ^ ~age));
+    // (A10) All of this through registers: the operands, and the compare, stand for a clock before the word that uses it.
+    reg         q_nan, q_oe, q_a, q_rs;
+    reg  [7:0]  q_exc;
+    reg  [3:0]  q_cc, q_ccn;           // condition codes of a special operand, of a compare of numbers
+    always @(posedge clk) begin
+        q_nan <= sp_nan; q_oe <= sp_oe; q_a <= sp_a; q_rs <= rs_sp;
+        q_exc <= {1'b0, sp_sn, sp_oe, 5'd0};
+        q_cc  <= sp_nan ? {sp_a ? sa : sb, 3'b001} : sp_oe ? 4'b0001
+               : o_cmp ? {sp_lt | (sp_eq & sa), sp_eq, 2'b00} : o_tst ? {sb, zrob, infb, 1'b0} : {rs_sp, 3'b010};
+        q_ccn <= {c_lt | (c_eq & sa), c_eq, 2'b00};
+    end
 
     // ---- result, registers and status ------------------------------------------------------------------------------------------------------------------------
     wire        over = ~rz & (rq[64] ? ov1 : ov0);
@@ -326,24 +358,18 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg  [7:0]  x_exc;                 // exceptions of this instruction, its condition codes
     reg  [3:0]  x_cc;
     reg         x_ccw, x_we, x_end;
-    wire [7:0]  ex_sp = {1'b0, sp_sn, sp_oe, 5'd0};
-    wire        hold = (ex_sp & fpcr[15:8]) != 8'd0;
+    wire        hold = (q_exc & fpcr[15:8]) != 8'd0;
     always @(posedge clk) begin
         x_we <= 1'b0; x_end <= 1'b0; x_ccw <= 1'b1;
         wadr <= {6'd0, cw[9:7]};
         if (uw[U_SPEC]) begin
-            x_end <= 1'b1; x_exc <= ex_sp; x_we <= ~hold & ~o_cmp & ~o_tst; x_ccw <= ~hold;
-            if (sp_nan) begin
-                wd <= sp_a ? {sa, 17'h07FFF, ma[71], 1'b1, ma[69:0]} : {sb, 17'h07FFF, mb[71], 1'b1, mb[69:0]};
-                x_cc <= {sp_a ? sa : sb, 3'b001};
-            end else if (sp_oe) begin
-                wd <= {1'b0, 17'h07FFF, {64{1'b1}}, 8'd0}; x_cc <= 4'b0001;
-            end else begin
-                wd <= {rs_sp, 17'h07FFF, 72'd0};
-                x_cc <= o_cmp ? {sp_lt | (sp_eq & sa), sp_eq, 2'b00} : o_tst ? {sb, zrob, infb, 1'b0} : {rs_sp, 3'b010};
-            end
+            x_end <= 1'b1; x_exc <= q_exc; x_cc <= q_cc; x_we <= ~hold & ~o_cmp & ~o_tst; x_ccw <= ~hold;
+            if (q_nan)
+                wd <= q_a ? {sa, 17'h07FFF, ma[71], 1'b1, ma[69:0]} : {sb, 17'h07FFF, mb[71], 1'b1, mb[69:0]};
+            else if (q_oe) wd <= {1'b0, 17'h07FFF, {64{1'b1}}, 8'd0};
+            else wd <= {q_rs, 17'h07FFF, 72'd0};
         end else if (uw[U_CC]) begin
-            x_end <= 1'b1; x_exc <= 8'd0; x_cc <= {c_lt | (c_eq & sa), c_eq, 2'b00};
+            x_end <= 1'b1; x_exc <= 8'd0; x_cc <= q_ccn;
         end else if (uw[U_WR]) begin
             x_end <= 1'b1; x_we <= 1'b1;
             x_exc <= {3'b000, over, unfl, 1'b0, inex & ~rzx, 1'b0};
@@ -396,10 +422,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         J_PRECX:   taken = p_x;
         default:   taken = 1'b0;
     endcase
-    always @(posedge clk)
-        if (rst) busy <= 1'b0;
-        else if (start) busy <= 1'b1;
-        else if (uw[U_END] & ~((jc == J_TINY) & tiny)) busy <= 1'b0;
+    assign busy_nx = ~rst & (start | (busy & ~(uw[U_END] & ~((jc == J_TINY) & tiny))));
+    always @(posedge clk) busy <= busy_nx;
 endmodule
 
 // 18 x 18 unsigned multiplier with input and output registers (one DSP block)

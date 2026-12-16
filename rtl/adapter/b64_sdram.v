@@ -144,7 +144,6 @@ module b64_sdram #(
     assign rd_data = {hi_r, dq_p};
 
     wire [1:0]  cur_b   = cur_a[9:8];
-    wire [12:0] a_col   = {4'b0000, cur_a[7:0], 1'b0};          // the column of the first word, no auto precharge
     // Is the row open?  Compared in the clock in which the request is taken (from the write
     // buffer's head or the read address), into registers: the next clock's choice of command,
     // which ends in the pins' flip-flops, starts from them.
@@ -167,6 +166,20 @@ module b64_sdram #(
         in_end <= init_cnt == INIT_CLKS + 15;
     end
 
+    // The address pins are set by the state and the row compare alone, also in a clock without a command: the
+    // memory looks at them only with one, and the timer stays out of 13 pins (A9).  (A10) They are set in
+    // every clock, and are written as ANDs and ORs: with "keep the last value" or a multiplexer here, the
+    // synthesis makes an enable or a reset of it, and that signal went from this state machine to pins on
+    // three sides of the device.  A10 is high in every other state: precharge means all banks.
+    wire        a_row   = (st == S_SEL && !cur_hit) || st == S_PRE;
+    wire        a_colm  = (st == S_SEL && cur_hit) || st == S_ACT || st == S_WR1;
+    wire        a_mode  = st == S_INIT && in_mrs;
+    wire        a_pall  = !a_row && !a_colm && !a_mode;
+    wire [12:0] row_a   = {cur_a[22:21], cur_a[20] && !(st == S_SEL && cur_bopen), cur_a[19:10]};
+    wire [12:0] a_nx    = ({13{a_row}} & row_a) | ({13{a_colm}} & {4'b0000, cur_a[7:0], st == S_WR1}) |
+                          ({13{a_mode}} & MODE) | {2'b00, a_pall, 10'd0};
+    always @(posedge clk) sdram_a <= a_nx;
+
     always @(posedge clk) begin
         {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_NOP;
         rd_beat <= 1'b0; rd_done <= 1'b0; dq_oe <= 1'b0; sdram_dqm <= 2'b00;
@@ -179,9 +192,9 @@ module b64_sdram #(
         // 200 us without a command; precharge all; 2 clocks; refresh; 6; refresh; 6; mode register; 2
         S_INIT: begin
             init_cnt <= init_cnt + 16'd1;
-            if (in_pre) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b1; end
+            if (in_pre) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; end
             if (in_ref) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF;
-            if (in_mrs) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_MRS; sdram_ba <= 2'b00; sdram_a <= MODE; end
+            if (in_mrs) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_MRS; sdram_ba <= 2'b00; end
             if (in_end) begin ready <= 1'b1; st <= S_IDLE; end
         end
 
@@ -189,7 +202,7 @@ module b64_sdram #(
             cur_we <= 1'b0;
             if (ref_due) begin
                 if (row_open != 4'd0) begin
-                    {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b1;
+                    {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE;
                     row_open <= 4'd0; t <= 3'd1; st <= S_PALL;
                 end else begin
                     {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF; ref_due <= 1'b0; t <= 3'd3; st <= S_REF;
@@ -207,9 +220,6 @@ module b64_sdram #(
         // the row: open (go on), another row open in the bank (precharge it), or none (activate)
         S_SEL: begin
             sdram_ba <= cur_b;
-            // (A9) The address pins are set by the state and the row compare alone, also in a clock without
-            // a command: the memory looks at them only with one, and the timer stays out of 13 pins.
-            sdram_a <= cur_hit ? a_col : {cur_a[22:21], cur_a[20] && !cur_bopen, cur_a[19:10]};
             if (cur_hit) begin
                 start;
             end else if (cur_bopen) begin
@@ -219,8 +229,8 @@ module b64_sdram #(
                 activate;
             end
         end
-        S_PRE: begin sdram_a <= cur_a[22:10]; if (t == 3'd0) activate; end
-        S_ACT: begin sdram_a <= a_col; if (t == 3'd0) start; end
+        S_PRE: if (t == 3'd0) activate;
+        S_ACT: if (t == 3'd0) start;
 
         // (CAS latency 2; with 3 every word is one clock later, and so is rc, but for the burst stop.)
         // The read command was at the pins in the clock in which rc was 0.  Word i of the burst is
@@ -237,7 +247,7 @@ module b64_sdram #(
 
         // the second word of a write
         S_WR1: begin
-            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR; sdram_a <= {4'b0000, cur_a[7:0], 1'b1};
+            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR;
             dq_o <= cur_d[15:0]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[1:0];
             st <= S_WRR;
         end

@@ -102,7 +102,7 @@ static uint32_t rnd() { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 
 static void set_reg(Vcr68020 *top, int i, uint32_t v) {
     R(rfa_h)[i] = R(rfb_h)[i] = v >> 16;
     R(rfa_m)[i] = R(rfb_m)[i] = (v >> 8) & 0xFF;
-    R(rfa_l)[i] = R(rfb_l)[i] = v & 0xFF;
+    R(rfa_l)[i] = R(rfb_l)[i] = v & 0xFF; R(rfc_l)[i] = v & 0x3F;
 }
 static uint32_t get_reg(Vcr68020 *top, int i) {
     return ((uint32_t)R(rfa_h)[i] << 16) | ((uint32_t)R(rfa_m)[i] << 8) | R(rfa_l)[i];

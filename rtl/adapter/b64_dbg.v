@@ -117,6 +117,8 @@ module b64_dbg #(
     reg  [4:0]  clr = 5'd16;             // places still to be set to zero
     reg  [23:0] cnt_q = 24'd0, cval = 24'd0;
     reg         cmd_clr = 1'b0;
+    reg  [1:0]  inc_q = 2'd0;
+    reg         clr_q = 1'b1;
     wire [15:0] ev = {x_cfg != q_cfg, e_v23 && c_a[2], x_sdr && !q_sdr, !x_ref && q_ref,
                       !x_lock && q_lock, !x_own && q_own, x_qf && !q_qf, x_ri && !q_ri,
                       x_crst && !q_crst, e_rd && c_fc[1:0] == 2'd2, x_fin && x_how == 2'd3, e_be,
@@ -124,7 +126,10 @@ module b64_dbg #(
     wire [23:0] cnt_r = cnt[si];
     always @(posedge clk) begin
         si <= si + 4'd1; sq <= si; cnt_q <= cnt_r;
-        cnt[si] <= (clr != 5'd0) ? 24'd0 : cnt_r + {22'd0, (si == 4'd13) ? ps : {1'b0, pend[si]}};
+        // (A10: written one clock after it is read, so that the sum starts from registers; a place comes
+        // round again after 16 clocks)
+        inc_q <= (si == 4'd13) ? ps : {1'b0, pend[si]}; clr_q <= clr != 5'd0;
+        cnt[sq] <= clr_q ? 24'd0 : cnt_q + {22'd0, inc_q};
         pend <= (pend & ~(16'd1 << si)) | ev;
         ps <= ((si == 4'd13) ? 2'd0 : ps) + {1'b0, ev[13]};
         if (cmd_clr) clr <= 5'd16; else if (clr != 5'd0) clr <= clr - 5'd1;

@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
         int sel[6] = {d->sel_bus, d->sel_sdram, d->sel_own, d->sel_acfg, d->sel_iack, d->sel_none};
         int ones = 0, got = -1;
         for (int k = 0; k < 6; k++) if (sel[k]) { ones++; got = k; }
-        bool ok = ones == 1 && got == want && (bool)d->chipq == q && (want != SDRAM || d->sd_addr == (sd >> 2));
+        bool ok = ones == 1 && got == want && (bool)d->chipq == q && (!we || d->sdw == d->sel_sdram) && (want != SDRAM || d->sd_addr == (sd >> 2));
         if (!ok) {
             bad++;
             printf("decode: $%08X we=%d fc=%d (z2 %d base %X mbs %d, acfg %d, io %d %02X, load %d on %d vec %d): got %s%s, expected %s; sd %06X / %06X, q %d / %d\n",

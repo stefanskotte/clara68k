@@ -91,7 +91,7 @@ static Vcr68020 *top;
 static void set_reg(int i, u32 v) {
     R(rfa_h)[i] = R(rfb_h)[i] = v >> 16;
     R(rfa_m)[i] = R(rfb_m)[i] = (v >> 8) & 0xFF;
-    R(rfa_l)[i] = R(rfb_l)[i] = v & 0xFF;
+    R(rfa_l)[i] = R(rfb_l)[i] = v & 0xFF; R(rfc_l)[i] = v & 0x3F;
 }
 static u32 get_reg(int i) { return ((u32)R(rfa_h)[i] << 16) | ((u32)R(rfa_m)[i] << 8) | R(rfa_l)[i]; }
 enum { RF_ISP = 16, RF_MSP = 17, RF_VBR = 18, RF_CAAR = 19, RF_USP = 28 };

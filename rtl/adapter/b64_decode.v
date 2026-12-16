@@ -33,6 +33,7 @@ module b64_decode #(
     input  wire        vec,              // reads of $000000-$000007 come from the image (the reset vectors)
     output wire        sel_bus, sel_sdram, sel_own, sel_acfg, sel_iack, sel_none,
     output wire        chipq,
+    output wire        sdw,              // (A10) if it is a write, it goes to the SDRAM: sel_sdram without its reads
     output wire        ami,              // the Amiga's 24-bit space without the control board (b64_ports.v, A9)
     output wire [22:0] sd_addr           // SDRAM byte address bits 24-2
 );
@@ -54,12 +55,16 @@ module b64_decode #(
     assign ami       = a24 && !own_m;
     assign sel_own   = a24 && own_m && !sel_acfg;
     // (A9: none of the three is ever at $E80000, so sel_acfg is not asked; nor the board for the 16 MB.)
-    assign sel_sdram = hi16 || ((z2 || romsd) && !own_m) || romv;
+    // (A10) Nor is the control board in the ROM (b64_zorro.v refuses that base) or on top of the RAM board
+    // (the system gives every board a place of its own).
+    assign sel_sdram = hi16 || z2 || romsd || romv;
+    assign sdw       = hi16 || z2 || (rom && maprom_load);
     assign sel_none  = (!a24 && !hi16 && !sel_iack) || (romdr && !sel_own);
     assign sel_bus   = a24 && !sel_acfg && !sel_own && !z2 && !romsd && !romdr && !romv;
     // (A9) sel_bus && we && addr[23:21] == 0, without the terms that cannot hold there: the RAM board is never
     // below $200000, $E80000 and the ROM are elsewhere, and the reset vectors' image answers reads only.
-    assign chipq     = a24 && we && addr[23:21] == 3'b000 && !own_m;
+    // (A10) The control board is never there either: b64_zorro.v takes no base below $200000.
+    assign chipq     = a24 && we && addr[23:21] == 3'b000;
     // SDRAM layout: Zorro II board at 0, the image of $F80000 at 8 MB, the 32-bit region at 16 MB
     assign sd_addr   = hi16 ? {1'b1, addr[23:2]} :
                        (rom || romv) ? {6'b010000, addr[18:2]} :

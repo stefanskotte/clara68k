@@ -90,6 +90,7 @@ module b64_bus #(
     input  wire        iack,             // the access is the interrupt acknowledge (a byte read)
     input  wire        stl,              // let the IPL lines settle before `done`
     output reg         done,             // one clock
+    output wire        ok_nx,            // (A10) `done` comes in the next clock, without `berr`
     output reg         berr,             // with done
     output reg         avec,             // with done: the cycle was answered with VPA
     output reg  [31:0] rdata,            // with done, right-justified
@@ -159,11 +160,18 @@ module b64_bus #(
     // the cycle at hand
     wire [2:0]  nbytes = (size == 2'd0) ? 3'd1 : (size == 2'd1) ? 3'd2 : (size == 2'd3) ? 3'd3 : 3'd4;
     wire [23:0] cur    = addr + {22'd0, pos};
-    wire [2:0]  left   = nbytes - {1'b0, pos};
-    wire        odd    = cur[0];
-    wire        two    = !odd && left >= 3'd2;
+    reg  [23:1] cur_q;                           // (A10) for the address pins: `addr` and `pos` stand half an Amiga clock before B_S0 ends
+    always @(posedge clk) cur_q <= cur[23:1];
+    // (A10) ... and so is everything the state machine wants to know about the cycle: from registers, one clock
+    // behind `pos`, which moves at one edge of 7M and is asked about at a later one.
+    wire [2:0]  left_n = nbytes - {1'b0, pos};
+    wire        two_n  = !cur[0] && left_n >= 3'd2;
+    reg  [2:0]  left;
+    reg         odd, two, last;
     wire [1:0]  step   = two ? 2'd2 : 2'd1;
-    wire        last   = left == {1'b0, step};
+    always @(posedge clk) begin
+        left <= left_n; odd <= cur[0]; two <= two_n; last <= left_n == (two_n ? 3'd2 : 3'd1);
+    end
     // byte i of the access (0 at the lowest address) is wdata[8*(nbytes-1-i) +: 8]
     wire [1:0]  sh     = left[1:0] - 2'd1;
     wire [7:0]  wb0    = wdata[{sh, 3'b000} +: 8];
@@ -213,6 +221,12 @@ module b64_bus #(
         if (fault[0]) begin ipl <= ~s_ipl_b; ipl7 <= s_ipl_b == 3'b000; end
     end
 
+    // (A10) The end of an access without a bus error, one clock before `done`: the data port makes its
+    // acknowledge from it, in a register of its own.
+    assign ok_nx = tick_r && !abort && ((st == B_S7 && !kill && last && !bfault && !settle &&
+                       !(fault[8] && !rep && !we && fc[1:0] == 2'b01 && cur[23:16] == 8'hFA)) ||
+                                        (st == B_ST && stc == 2'd0));
+
     always @(posedge clk) begin
         done <= 1'b0;
         cap  <= 1'b0;
@@ -245,7 +259,7 @@ module b64_bus #(
                 st <= B_S0;
             end
         end
-        B_S0: if (tick_f) begin a_o <= cur[23:1]; st <= B_S1; end
+        B_S0: if (tick_f) begin a_o <= cur_q; st <= B_S1; end
         B_S1: if (tick_r) begin
             as_n_o <= 1'b0;
             if (we) rw_o <= 1'b0; else begin uds_n_o <= uds_n; lds_n_o <= lds_n; end

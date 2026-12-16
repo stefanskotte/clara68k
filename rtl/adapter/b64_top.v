@@ -179,18 +179,26 @@ module b64_top #(
     // (an instruction fetch from $E80000 while a board waits there, or from the control board,
     // goes to the Amiga bus: nothing runs code from the autoconfig registers, and the boot ROM's
     // code is run from the copy that the system makes of it)
-    wire        i_bus, d_bus, d_iack, d_chipq, d_ami, i_sd, d_sd, d_acfg;
+    wire        i_bus, d_bus, d_iack, d_chipq, d_ami, i_sd, d_sd, d_sdw, d_acfg, d_none;
     wire [22:0] i_sda, d_sda;
     b64_decode #(.PLAIN(PLAIN)) u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
         .z2_map(z2_map), .z2_base(z2_base), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
         .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
-        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .ami(), .sd_addr(i_sda));
+        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .sdw(), .chipq(), .ami(), .sd_addr(i_sda));
+    // (A10) The data decoder has the boards' places in registers of its own: those of b64_zorro.v stand where
+    // the configuration is written, and the decoder belongs between the core and the ports.  They follow one
+    // clock later; the write that changes them is an access itself, and the next one is further away.
+    (* keep *) reg [15:0] dz_map = 16'd0;
+    (* keep *) reg [3:0]  dz_base = 4'd0;
+    (* keep *) reg [7:0]  dz_io = 8'd0;
+    (* keep *) reg        dz_acfg = 1'b0, dz_ion = 1'b0;
+    always @(posedge clk) begin dz_map <= z2_map; dz_base <= z2_base; dz_io <= io_base; dz_acfg <= acfg_on; dz_ion <= io_on; end
     b64_decode #(.PLAIN(PLAIN)) u_ddec (
         .addr(d_addr), .we(d_we), .fc(d_fc),
-        .z2_map(z2_map), .z2_base(z2_base), .acfg_on(acfg_on), .io_on(io_on), .io_base(io_base),
+        .z2_map(dz_map), .z2_base(dz_base), .acfg_on(dz_acfg), .io_on(dz_ion), .io_base(dz_io),
         .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
-        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .ami(d_ami), .sd_addr(d_sda));
+        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(d_none), .sdw(d_sdw), .chipq(d_chipq), .ami(d_ami), .sd_addr(d_sda));
 
     // -------------------------------------------------------- cache control
     // The map of addresses to the SDRAM changes when a board is configured or reset and when
@@ -202,7 +210,7 @@ module b64_top #(
     always @(posedge clk) map_chg <= amiga_rst | ac_wr | ctl_chg;
 
     // ---------------------------------------------------------------- ports
-    wire        ab_req, ab_we, ab_done, ab_berr, ab_iack, ab_avec, ab_stl;
+    wire        ab_req, ab_we, ab_done, ab_ok_nx, ab_berr, ab_iack, ab_avec, ab_stl;
     wire [23:0] ab_addr;
     wire [1:0]  ab_size;
     wire [31:0] ab_wdata, ab_rdata;
@@ -214,8 +222,8 @@ module b64_top #(
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
-        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq), .d_ami(d_ami),
-        .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(d_acfg),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_none(d_none), .d_chipq(d_chipq), .d_ami(d_ami),
+        .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sdw(d_sdw), .d_sda(d_sda), .d_acfg(d_acfg),
         .hold_new(ri_active), .quiet(q_quiet), .fault({tb_fault[31:28], tb_fault[27], tb_fault[23:0]}), .dbg_qf(dbg_qf), .dbg_fa(dbg_fa), .ev(cache_ev), .own(own),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
@@ -224,7 +232,7 @@ module b64_top #(
         .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),
         .d_own(d_own), .ctl_start(ctl_start), .ctl_ld(ctl_ld), .ctl_ld_data(ctl_ld_data),
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
-        .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
+        .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_ok_nx(ab_ok_nx), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 
     // ----------------------------------------------------------- bus master
     wire [23:1] a_q;
@@ -242,7 +250,7 @@ module b64_top #(
     b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
-        .done(ab_done), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
+        .done(ab_done), .ok_nx(ab_ok_nx), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
         .abort(core_rst), .idle(bus_idle),
         .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),

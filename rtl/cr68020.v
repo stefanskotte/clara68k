@@ -75,7 +75,8 @@ module cr68020 (
     reg  [3:0]  fp_step;      // what (An)+ and -(An) add and subtract
     wire        fp_dir;       // condition DCSAME: the FPU is the source; with an immediate: it is one word
     wire        fp_more;      // condition RSTBUSY: more words follow
-    wire        fp_bsy;
+    wire        fp_bsy_nx;
+    reg         un_bsy;       // (A10) the divider or the floating-point unit is busy: one register
     wire [31:0] fp_q;
 `endif
 
@@ -237,10 +238,11 @@ module cr68020 (
     reg [15:0] rfb_h [0:31];
     reg [7:0]  rfb_m [0:31];
     reg [7:0]  rfb_l [0:31];
+    reg [5:0]  rfc_l [0:31];             // (A10) port B's low six bits once more, beside the shifter: the shift count
     integer ii;
     initial for (ii = 0; ii < 32; ii = ii + 1) begin
         rfa_h[ii] = 16'd0; rfa_m[ii] = 8'd0; rfa_l[ii] = 8'd0;
-        rfb_h[ii] = 16'd0; rfb_m[ii] = 8'd0; rfb_l[ii] = 8'd0;
+        rfb_h[ii] = 16'd0; rfb_m[ii] = 8'd0; rfb_l[ii] = 8'd0; rfc_l[ii] = 6'd0;
     end
 
     reg         xsew_r;       // the word in uw scales the index of the latched extension word (SP_XSEW)
@@ -294,6 +296,8 @@ module cr68020 (
         rfpick = c[code * 5 +: 5];
     endfunction
     reg  [4:0]  ra_i, rb_i, wa_i;
+    (* keep *) reg [4:0] rb_ic;             // ... and for the copy that the shift count is read from
+    (* keep *) reg [4:0] rb_ih;             // (A10) rb_i once more, for the upper half of the register file
     // ---- bit fields: offset (low five bits) and width (0 = 32) of the field, and what follows from them
     reg  [4:0]  bfo, bfw;
     wire [5:0]  bf_wd = {bfw == 5'd0, bfw};                          // width, 1 to 32
@@ -368,7 +372,7 @@ module cr68020 (
         end
     endfunction
     wire [31:0] rfa_q = {rfa_h[ra_i], rfa_m[ra_i], rfa_l[ra_i]};
-    wire [31:0] rfb_q = {rfb_h[rb_i], rfb_m[rb_i], rfb_l[rb_i]};
+    wire [31:0] rfb_q = {rfb_h[rb_ih], rfb_m[rb_i], rfb_l[rb_i]};
 
     // ------------------------------------------------------------------
     // immediate and special-source buses
@@ -469,6 +473,7 @@ module cr68020 (
                      BM_XST = 4'd6, BM_XS = 4'd7, BM_Q16S = 4'd8, BM_Q32 = 4'd9, BM_Q8S = 4'd10, BM_Q16Z = 4'd11,
                      BM_OH = 4'd12, BM_FFO = 4'd13, BM_SIZE = 4'd14;
     reg  [3:0]  bm;
+    reg         bm_rf;        // (A10) bm selects the register file in one of its three widths
     // (bw, bl: the opcode's 8-bit displacement is $00 / $FF)
     function [3:0] bmx(input [2:0] bsel, input [3:0] src, input [5:0] kk, input bw, input bl);
         case (bsel)
@@ -514,9 +519,6 @@ module cr68020 (
             default:  opa_s = din;
         endcase
         case (bm)
-            BM_RFB:  opb_s = rfb_q;
-            BM_S16:  opb_s = {{16{rfb_q[15]}}, rfb_q[15:0]};
-            BM_S8:   opb_s = {{24{rfb_q[7]}}, rfb_q[7:0]};
             BM_DIN:  opb_s = din;
             BM_RES:  opb_s = resq;
             BM_CQ:   opb_s = cq_r;
@@ -538,6 +540,9 @@ module cr68020 (
 `endif
             default: opb_s = 32'bx;
         endcase
+        // (A10) The register file is the last to arrive: it joins the others at the end, in one level.
+        if (bm_rf) opb_s = {bm == BM_RFB ? rfb_q[31:16] : {16{bm[1] ? rfb_q[7] : rfb_q[15]}},
+                            bm[1] ? {8{rfb_q[7]}} : rfb_q[15:8], rfb_q[7:0]};
     end
     // The Scc value: the B operand is all ones and is inverted here when the
     // condition, registered in the operand clock, is false.  (As an operand
@@ -629,7 +634,7 @@ module cr68020 (
     wire use_w1   = (imm_use & (u_src == IMM_Q32)) | (brd_use & brd_l) | (u_cons == CONS_C2);
     wire use_din  = (u_bsel == BSEL_DIN) | (u_asel == ASEL_DIN) | ((u_bus == BUS_WRITE) & (u_dsel == DSEL_DIN));
     reg         din_v;
-    wire        mul_busy, dv_busy;
+    wire        mul_busy, dv_busy, dv_busy_nx;
     wire use_mul  = is_res & (u_src <= XBUS_SHRES);
     wire use_div  = is_res & (u_src > XBUS_SHRES);
     wire start_mul = (u_sp == SP_MULU) | (u_sp == SP_MULS) | (u_sp == SP_SHIFT);
@@ -677,7 +682,7 @@ module cr68020 (
     reg  opi;                                // (A5b) the word in uw is in its operand clock: av & ~ex & ~idle
     wire stall    = ~kill & ( (need[0] & ~ird_v) | (need[1] & ~rv[1]) | (need[2] & ~din_v)
 `ifdef CR68020_FPU
-                         | (need[3] & pbusy) | (need[4] & mul_busy) | (need[5] & (dv_busy | fp_bsy)) );
+                         | (need[3] & pbusy) | (need[4] & mul_busy) | (need[5] & un_bsy) );
 `else
                          | (need[3] & pbusy) | (need[4] & mul_busy) | (need[5] & dv_busy) );
 `endif
@@ -1089,36 +1094,41 @@ module cr68020 (
         end
     end
     // the first word that goes to execute
-    reg [71:0] w1;
+    // (A10) One level of logic behind the entry ROM: what replaces a field of its word (`w1a`) and which fields stay the
+    // ROM's (`w1k`) come from the early decode's registers.  A word that needs the extension word (pd[12]) is only
+    // dispatched with that word in the queue (`dok`), so rv[1] need not be asked here.
+    reg [71:0] w1a, w1k;
     always @* begin
-        w1 = xe;
-        if (use_auto | use_idx | use_ear | use_immt | use_mmld) begin
-            w1 = aw;
-            w1[F_NEXT +: 10] = xe[F_NEXT +: 10];
-            w1[F_DISP +: 3]  = xe[F_DISP +: 3];
-            w1[F_COND +: 5]  = xe[F_COND +: 5];
+        w1a = 72'd0; w1k = {72{1'b1}};
+        if (use_auto | pd[12] | use_immt | use_mmld) begin
+            w1a = aw; w1k = 72'd0;
+            w1k[F_NEXT +: 10] = {10{1'b1}};
+            w1k[F_DISP +: 3]  = {3{1'b1}};
+            w1k[F_COND +: 5]  = {5{1'b1}};
         end else if (use_adsub) begin
-            w1[F_RA +: 4]   = aw[F_RA +: 4];
-            w1[F_ASEL +: 2] = aw[F_ASEL +: 2];
-            w1[F_BSEL +: 3] = aw[F_BSEL +: 3];
-            w1[F_SRC +: 4]  = aw[F_SRC +: 4];
-            w1[F_BINV]      = 1'b0;
-            w1[F_CIN +: 2]  = CIN_ZERO;
-            w1[F_FN +: 3]   = aw[F_FN +: 3];
-            w1[F_CONS +: 2] = aw[F_CONS +: 2];
+            w1k[F_RA +: 4]   = 4'd0; w1a[F_RA +: 4]   = aw[F_RA +: 4];
+            w1k[F_ASEL +: 2] = 2'd0; w1a[F_ASEL +: 2] = aw[F_ASEL +: 2];
+            w1k[F_BSEL +: 3] = 3'd0; w1a[F_BSEL +: 3] = aw[F_BSEL +: 3];
+            w1k[F_BINV]      = 1'b0;
+            w1k[F_CIN +: 2]  = 2'd0; w1a[F_CIN +: 2]  = CIN_ZERO;
+            w1k[F_FN +: 3]   = 3'd0; w1a[F_FN +: 3]   = aw[F_FN +: 3];
+            w1k[F_CONS +: 2] = 2'd0; w1a[F_CONS +: 2] = aw[F_CONS +: 2];
         end else if (use_imm) begin
-            w1[F_BSEL +: 3] = BSEL_IMM;
-            w1[F_SRC +: 4]  = (pre_isz == 2'd2) ? IMM_Q32 : IMM_Q16S;
-            w1[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
+            w1k[F_BSEL +: 3] = 3'd0; w1a[F_BSEL +: 3] = BSEL_IMM;
+            w1k[F_CONS +: 2] = 2'd0; w1a[F_CONS +: 2] = (pre_isz == 2'd2) ? CONS_C2 : CONS_C1;
         end
         // the immediate or special source: from the early decode, which holds it
         // for every one of the cases above (pre_src for the row's own word)
-        w1[F_SRC +: 4] = pd[28:25];
+        w1k[F_SRC +: 4] = 4'd0; w1a[F_SRC +: 4] = pd[28:25];
         if (use_anq) begin
-            w1[F_SZ +: 2] = SZ_L;
-            w1[F_FL +: 4] = FL_NONE;
+            w1k[F_SZ +: 2] = 2'd0; w1a[F_SZ +: 2] = SZ_L;
+            w1k[F_FL +: 4] = 4'd0; w1a[F_FL +: 4] = FL_NONE;
         end
     end
+    // (The last gate in front of UW: the entry ROM's word, or everything else, which comes from registers.)
+    wire [71:0] uw_alt = (ph == 2'd1) ? xq : auto2 ? aw2 : ld_disp ? w1a : UW_IDLE;
+    wire [71:0] uw_n;
+    cr_mux2 u_uwm [71:0] (.a(uw_alt), .b(xe), .s(w1k & {72{ld_disp}}), .y(uw_n));
     // second built-in step of a brief indexed mode: MAR <- MAR + XS, start the read
     reg [71:0] aw2;
     always @* begin
@@ -1262,6 +1272,11 @@ module cr68020 (
     // (a forced flow address, exception or trace or interrupt, is taken as it is)
     reg  frc;
     wire sel = ua_r[0] ^ (cond_t & ~frc);
+    // (A10) The choice stands in its own lookup tables, one level, whatever the mapper thinks: the two words
+    // come straight from the block RAM, 5.6 ns after the clock edge, and Yosys knows no delay for it.  Left to
+    // itself it put three more levels of the condition on them.
+    wire [71:0] xq_n;
+    cr_mux2 u_xqm [71:0] (.a(x0), .b(x1), .s(sel), .y(xq_n));
 
     // Flow address for the word after this one: "next OR a term".  The term
     // is formed when the word is loaded (dterm), from state that is stable by
@@ -1353,6 +1368,9 @@ module cr68020 (
                               && ((w1_ra == RA_IRD_R) || (w1_rb == RA_IRD_R) || (w1_wa == RA_IRD_R)))
         $display("CHECK qx %h", ird);
 `endif
+`ifdef CR_CHECK
+    always @(posedge clk) if (!rst && ld_disp && ((ph == 2'd1) | auto2 | ~act | ~w_last)) $display("CHECK uw_n");
+`endif
     function [1:0] fcons(input [71:0] wd);
         fcons = (wd[F_CONS +: 2] == CONS_BRD) ? (brd_w ? 2'd1 : brd_l ? 2'd2 : 2'd0) : wd[F_CONS +: 2];
     endfunction
@@ -1370,7 +1388,7 @@ module cr68020 (
             flt_r <= 1'b0; fmid <= 1'b0; f_data <= 1'b0; f_ae <= 1'b0;
         end else begin
             if (ph == 2'd0 || flt_r) ua_r <= ua_n;
-            if (ph == 2'd2) begin xq <= sel ? x1 : x0; ph <= 2'd1; end
+            if (ph == 2'd2) begin xq <= xq_n; ph <= 2'd1; end
             if (opgo) begin
                 ex <= 1'b1; exi <= 1'b1; opi <= 1'b0;
                 rdq <= rd_now;
@@ -1383,7 +1401,9 @@ module cr68020 (
             end
             if (ld_disp | ld_flow) begin
                 ra_i <= rfpick(cand_a, fw ? xq[F_RA +: 4] : w1_ra);
-                rb_i <= rfpick(cand_b, fw ? xq[F_RB +: 4] : w1_rb);
+                rb_i  <= rfpick(cand_b, fw ? xq[F_RB +: 4] : w1_rb);
+                rb_ih <= rfpick(cand_b, fw ? xq[F_RB +: 4] : w1_rb);
+                rb_ic <= rfpick(cand_b, fw ? xq[F_RB +: 4] : w1_rb);
                 wa_i <= rfpick(cand_w, fw ? xq[F_WA +: 4] : w1_wa);
                 // (A5b) The special sources of a flow word, the k field and the undo values are stable in its
                 // decode clock: they are taken here.  (Not SR and CCR, and not the BFFFO count.)
@@ -1395,7 +1415,7 @@ module cr68020 (
                 dterm <= dispt(fw ? xq[F_DISP +: 3] : pd[52:50], fw ? mc : mc_d, irs);
             end
             if (ld_disp) begin
-                bm   <= pd[49:46];
+                bm   <= pd[49:46]; bm_rf <= (pd[49:46] <= BM_S8);
                 need <= pd[38:33];
                 ccimm_r <= pd[29]; amisc_r <= 1'b0;
                 dabs <= 1'b0;
@@ -1413,10 +1433,11 @@ module cr68020 (
             end
             if (ld_flow) begin
                 // decode clock: prepare the register addresses and the B mux select
-                uw <= xq; ph <= 2'd0; av <= 1'b1; first <= 1'b0; auto2 <= 1'b0; ex <= 1'b0; idle <= 1'b0;
+                uw <= uw_n; ph <= 2'd0; av <= 1'b1; first <= 1'b0; auto2 <= 1'b0; ex <= 1'b0; idle <= 1'b0;
                 exi <= 1'b0; endq <= 1'b0; opi <= 1'b1; xsew_r <= (xq[F_SP +: 5] == SP_XSEW);
                 frc <= 1'b0;
                 bm   <= bmx(xq[F_BSEL +: 3], xq[F_SRC +: 4], xq[F_K +: 6], brd_w, brd_l);
+                bm_rf <= (xq[F_BSEL +: 3] == BSEL_RFB) | (xq[F_BSEL +: 3] == BSEL_RFB_S16) | (xq[F_BSEL +: 3] == BSEL_RFB_S8);
                 need <= fneed(xq);
                 ccimm_r <= (xq[F_BSEL +: 3] == BSEL_IMM) & (xq[F_SRC +: 4] == IMM_CC);
                 amisc_r <= (xq[F_BSEL +: 3] == BSEL_XBUS) & (xq[F_SRC +: 4] == XBUS_MISC) & (xq[F_ASEL +: 2] == ASEL_SPC);
@@ -1442,14 +1463,14 @@ module cr68020 (
                     exf <= 1'b1;
                 end else if (first & auto2) begin
                     // indexed mode, step 1 done: step 2 runs while the flow word is fetched
-                    uw <= aw2; av <= 1'b1; opi <= 1'b1; first <= 1'b0; bm <= BM_XS; ccimm_r <= 1'b0; amisc_r <= 1'b0;
+                    uw <= uw_n; av <= 1'b1; opi <= 1'b1; first <= 1'b0; bm <= BM_XS; bm_rf <= 1'b0; ccimm_r <= 1'b0; amisc_r <= 1'b0;
                     cons_r <= 2'd0; kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
                     need <= 6'b001000;      // MAR changes: the data port must be free
                 end else if (auto2) begin
                     av <= 1'b0;             // step 2 done before the flow word is ready
                 end else if (w_last) begin
                     if (ld_disp) begin
-                        uw <= w1; first <= 1'b1; av <= 1'b1; opi <= 1'b1; xsew_r <= 1'b0; idle <= 1'b0;
+                        uw <= uw_n; first <= 1'b1; av <= 1'b1; opi <= 1'b1; xsew_r <= 1'b0; idle <= 1'b0;
                         cons_r <= pd[44:43];
                         kill_r <= ~d_valid | d_priv | d_alt;
                         ir <= ird; mc <= mc_d; eakr <= pre_eak;
@@ -1460,7 +1481,7 @@ module cr68020 (
                         tp <= sr_t1 | (sr_t0 & pd[45]); t0q <= sr_t0; exf <= 1'b0;
                         dbg_insn <= 1'b1; dbg_pc <= {spc, 1'b0};
                     end else begin
-                        uw <= UW_IDLE; first <= 1'b0; av <= 1'b1; idle <= 1'b1; need <= 6'd0;
+                        uw <= uw_n; first <= 1'b0; av <= 1'b1; idle <= 1'b1; need <= 6'd0;
                         cons_r <= 2'd0; kill_r <= 1'b1; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
                         fin_q <= 1'b1; rdq <= 1'b0; exi <= 1'b1; endq <= 1'b1;
                     end
@@ -1593,7 +1614,8 @@ module cr68020 (
             // (only after a fetch fault, where a clock does not matter: from the registered decode)
             istarve <= fbad & ((~ird_v & ~rv[0]) | (ird_v & ~ird_load & pdv & pd[12] & ~rv[1]));
             spc <= (take == 2'd2) ? spc_p2 : (take == 2'd1) ? spc_p1 : spc;
-            spn <= (take == 2'd2) ? ~spc_p2[2:1] : (take == 2'd1) ? ~spc_p1[2:1] : spn;
+            // (A10) ... as a sum without a clock enable: `take` is late, and its enable was the longest path
+            spn <= {spn[2] ^ take[1] ^ (take[0] & ~spn[1]), spn[1] ^ take[0]};
             // (an exception between instructions, and a fault at a boundary, belong to the next one;
             // a stopped processor stays with its STOP)
             // (a JMP with an indexed mode stacks the address two words further: the 68020's prefetch
@@ -1620,7 +1642,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (run & u_we & we_h) begin rfa_h[wa_i] <= r0[31:16]; rfb_h[wa_i] <= r0[31:16]; end
         if (run & u_we & we_m) begin rfa_m[wa_i] <= r0[15:8];  rfb_m[wa_i] <= r0[15:8];  end
-        if (run & u_we)        begin rfa_l[wa_i] <= r0[7:0];   rfb_l[wa_i] <= r0[7:0];   end
+        if (run & u_we)        begin rfa_l[wa_i] <= r0[7:0];   rfb_l[wa_i] <= r0[7:0];   rfc_l[wa_i] <= r0[5:0]; end
     end
 
     // Undo log: an address register changed by a small constant (the (An)+ and -(An) steps, pops)
@@ -1904,7 +1926,7 @@ module cr68020 (
     // (A5b) The count, and the place of the one in the power of two that the multiplier takes for a
     // shift, are worked out in the operand clock.  A count from a register is the word's port B
     // register (these words have no other B operand), read here directly and not behind the B mux.
-    wire [5:0] sh_cnt_s = sh_opb_r ? rfb_q[5:0] : sh_cnt_r;
+    wire [5:0] sh_cnt_s = sh_opb_r ? rfc_l[rb_ic] : sh_cnt_r;
     reg  [5:0] sh_cnt;
     // left: 2^n; right: 2^(32-n), and the high half of the product is the result (2^0 from a count of
     // 32 on); rotates: n modulo the size, to the left, or the size minus that
@@ -1941,14 +1963,14 @@ module cr68020 (
     cr_div u_div (
         .clk(clk), .rst(rst), .ld_hi(run & (u_sp == SP_DIVHI)), .go(run & (u_sp == SP_DIVGO)),
         .rox(run & (u_sp == SP_ROX)), .rox_left(ir[8]), .rox_x(cc_x), .rox_cnt(sh_cnt), .size(szq),
-        .hi(r0), .lo(opa), .dv(opb), .busy(dv_busy), .q(dv_q), .rem(dv_rem), .xo(rox_x));
+        .hi(r0), .lo(opa), .dv(opb), .busy(dv_busy), .busy_nx(dv_busy_nx), .q(dv_q), .rem(dv_rem), .xo(rox_x));
 
 `ifdef CR68020_FPU
     // The floating-point unit and what stands between it and the microcode (docs/FPU_ARCH.md 10.3).
     reg         fp_out_q, fp_short, fp_last_q, fp_cmd_v, fp_op_v, fp_op_l;
     reg  [1:0]  fp_cnt;                  // words after the next one to be moved
     reg  [31:0] fp_op_d;
-    wire        fp_ubusy;
+    wire        fp_ubusy_nx;
     // the command word, checked in the ALU clock of the instruction's first word
     wire [2:0]  fp_cl = ew[15:13], fp_fm = ew[12:10];
     wire        fp_opok = (ew[6:0] == 7'h00) | (ew[6:0] == 7'h18) | (ew[6:0] == 7'h1A) | (ew[6:0] == 7'h22) | (ew[6:0] == 7'h23)
@@ -1978,17 +2000,18 @@ module cr68020 (
             fp_last_q <= (fp_cnt == 2'd0);
             if (fp_cnt != 2'd0) fp_cnt <= fp_cnt - 2'd1;
         end
+        un_bsy <= dv_busy_nx | fp_bsy_nx;
         fp_op_v <= run & fp_give & ~fp_out_q; fp_op_l <= fp_last_q;
         fp_op_d <= (u_asel == ASEL_MAR) ? din : r0;
     end
-    assign fp_bsy = fp_ubusy | fp_cmd_v | fp_op_v;
+    assign fp_bsy_nx = fp_ubusy_nx | (fp_first & fp_ok & ~hrst) | (run & fp_give & ~fp_out_q);
     assign fp_isz = fp_byt ? 2'd0 : fp_wrd ? 2'd1 : 2'd2;
     assign fp_dir = (mc == 4'd11) ? fp_short : fp_out_q;
     // (a word that hands over read data has started the next read: it asks about the one after that)
     assign fp_more = fp_row & ((fp_give & (u_asel == ASEL_MAR)) ? fp_cnt[1] : (fp_cnt != 2'd0));
     cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex")) u_fpu (
         .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd(ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
-        .busy(fp_ubusy), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q(fp_q));
+        .busy(), .busy_nx(fp_ubusy_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q(fp_q));
 
 `endif
     // decimal adjust of the last byte result (ABCD, SBCD, NBCD)
@@ -2045,7 +2068,7 @@ module cr_mulsh (
     wire [32:0] mb = sh_sel ? bs : bm;
 
     reg [2:0] st;
-    reg       busy_r;
+    (* keep *) reg busy_r;               // (A10) its only reader is the stall logic: it stands there, and `st` here
     assign busy = busy_r;
     reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_c32, r_over, r_gt, r_sgn;
     reg [1:0]  r_size;
@@ -2127,6 +2150,15 @@ endmodule
 // ----------------------------------------------------------------------
 // unsigned 64 / 32 divider, one bit per clock (32 clocks)
 // ----------------------------------------------------------------------
+// one 2-to-1 multiplexer that the synthesis leaves as it is (a lookup table of the ECP5)
+module cr_mux2 (input wire a, b, s, output wire y);
+`ifdef YOSYS
+    LUT4 #(.INIT(16'hCACA)) u (.A(a), .B(b), .C(s), .D(1'b0), .Z(y));
+`else
+    assign y = s ? b : a;
+`endif
+endmodule
+
 module cr_div (
     input  wire        clk, rst,
     input  wire        ld_hi, go,
@@ -2134,7 +2166,7 @@ module cr_div (
     input  wire [5:0]  rox_cnt,
     input  wire [1:0]  size,
     input  wire [31:0] hi, lo, dv,
-    output wire        busy,
+    output wire        busy, busy_nx,
     output wire [31:0] q, rem,
     output wire        xo
 );
@@ -2149,25 +2181,34 @@ module cr_div (
     assign xo = rx;
     wire       msb = (rsz == 2'd0) ? qq[7] : (rsz == 2'd1) ? qq[15] : qq[31];
     assign busy = busy_r;
+    // (A10) `busy` of the next clock, for a flag that joins it with another unit's
+    assign busy_nx = ~rst & (busy_r ? (cnt != 6'd1) : (go | (rox & (rox_cnt != 6'd0))));
+`ifdef CR_CHECK
+    always @(posedge clk) if (!rst && busy_r && (go | rox | ld_hi)) $display("CHECK div busy");
+`endif
     assign q = qq;
     assign rem = rr[31:0];
     wire [32:0] sh = {rr[31:0], qq[31]};
     wire [33:0] df = {1'b0, sh} - {2'b00, dd};
     always @(posedge clk) begin
         if (rst) begin cnt <= 6'd0; busy_r <= 1'b0; end
+        else if (busy) begin cnt <= cnt - 6'd1; busy_r <= (cnt != 6'd1); end
         else if (go) begin cnt <= 6'd32; busy_r <= 1'b1; end
         else if (rox) begin cnt <= rox_cnt; busy_r <= (rox_cnt != 6'd0); end
-        else if (busy) begin cnt <= cnt - 6'd1; busy_r <= (cnt != 6'd1); end
-        if (ld_hi) rr <= {1'b0, hi};
-        if (go) begin qq <= lo; dd <= dv; rm <= 1'b0; end
-        else if (rox) begin qq <= lo; rx <= rox_x; rm <= 1'b1; rl <= rox_left; rsz <= size; end
-        else if (busy & rm) begin
+        // (A10) A new operation starts only when the last one is done: what a running one does is asked
+        // first, so that the start signals, which wait for `kill`, stay out of its data path.
+        if (go) begin dd <= dv; rm <= 1'b0; end
+        if (rox) begin rm <= 1'b1; rl <= rox_left; rsz <= size; end
+        if (~busy) begin
+            if (ld_hi) rr <= {1'b0, hi};
+            if (go | rox) begin qq <= lo; rx <= rox_x; end
+        end else if (rm) begin
             if (rl) begin qq <= {qq[30:0], rx}; rx <= msb; end
             else begin
                 qq <= {rx, qq[31:17], (rsz == 2'd1) ? rx : qq[16], qq[15:9], (rsz == 2'd0) ? rx : qq[8], qq[7:1]};
                 rx <= qq[0];
             end
-        end else if (busy) begin
+        end else begin
             rr <= df[33] ? sh : df[32:0];
             qq <= {qq[30:0], ~df[33]};
         end
