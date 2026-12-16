@@ -18,6 +18,11 @@ may influence this one.
   Manual). Read them with page ranges. **Never copy their text or
   figures into this repository.** Describe behaviour in your own words
   and tables.
+- For the FPU (row A10 of `docs/PLAN.md`), since 16 December 2026 by the
+  owner's decision: the **MC68881/MC68882 Floating-Point Coprocessor
+  User's Manual** (Motorola), under the same rules as the two manuals
+  above. Keep the PDF under `~/Devel/m68k-docs/`, not in this repository,
+  and log where it came from.
 - Your own general knowledge of digital design and of the 68000 family's
   documented behaviour.
 - Test oracles, used as black boxes to compare results (details below):
@@ -62,11 +67,17 @@ is the clean-room record. Keep it honest and complete.
   - interrupts with an interrupt-pending input and autovectors;
   - the RESET instruction's output.
 
-  Out of scope: the coprocessor interface (F-line instructions take the
-  F-line trap), CALLM/RTM (take the illegal or unimplemented trap the
-  manual gives), and cycle-exact timing of the real chip. Real 68020
-  behaviour per the manual is the reference everywhere. Where the manual
-  leaves something undefined, document the choice.
+  Out of scope: CALLM/RTM (take the illegal or unimplemented trap the
+  manual gives), and cycle-exact timing of the real chip.
+
+  The coprocessor interface and an FPU as a 68882 were out of scope until
+  16 December 2026; since then, by the owner's decision, they are **in
+  scope for row A10** of `docs/PLAN.md`, and only there. Until A10 is
+  built, F-line instructions take the F-line trap. No FPU source code of
+  any other implementation may be read.
+
+  Real 68020 behaviour per the manual is the reference everywhere. Where
+  the manual leaves something undefined, document the choice.
 - **Target device:** Lattice ECP5 LFE5U-25F-6BG256C, with 24,288 LUT4
   logic cells, 56 block RAMs (DP16KD, 18 kbit) and 28 MULT18X18D DSPs.
   Tools: yowasp-yosys (`synth_ecp5 -abc9`) and yowasp-nextpnr-ecp5 in

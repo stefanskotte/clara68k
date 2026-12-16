@@ -1,5 +1,47 @@
 # Log (newest first)
 
+## 16 December 2026: the owner's answers for row A10, the FPU (documents only)
+
+**Goal.** Record the owner's answers to the open points of row A10. No RTL,
+test or build was touched or run.
+
+**How the session ran.** One session, no helper agents. The forbidden
+directory was not opened; it is named in `CLAUDE.md`, nothing else about it
+was seen.
+
+**Read.** This repository's documents only. No manual (the MC68881/MC68882
+manual is allowed from now on, but was not fetched or opened), no oracle, no
+web search, no other HDL, no FPU source code.
+
+**The owner's answers**, in their words: "yes to all, use your
+recommendations". That settles:
+1. The transcendental and logarithmic instructions (FSIN to FLOG2, FETOX and
+   its relatives, FSINCOS) are done inside the FPU, for example as microcoded
+   iterative loops, not by a trap to software.
+2. The basic operations are IEEE-exact in every rounding mode and precision,
+   as a 68882. The transcendental ones are within the error the 68882's
+   documentation states, not bit for bit as a real chip.
+3. Concurrency with integer instructions comes later: first correct, then
+   fast. The design must not rule it out.
+4. The MC68881/MC68882 Floating-Point Coprocessor User's Manual (Motorola) is
+   an allowed source, under the same rules as the other Motorola manuals.
+5. The coprocessor interface and the FPU are in scope for row A10. The rest
+   of the clean-room rule is unchanged; in particular, no FPU source code of
+   any other implementation may be read.
+
+**Produced.**
+- `docs/PLAN.md`, row A10: the points marked answered. The row now waits for
+  A7's hardware results and for A9.
+- `CLAUDE.md`: the manual added to the allowed sources; the coprocessor
+  interface taken out of the out-of-scope line, with the date and whose
+  decision it was. Until A10 is built, F-line instructions still trap.
+- `docs/SPEC.md`, section 4: a note that its coprocessor row describes the
+  core as built, and that A10's specification will change it and D-2.
+
+**Open.** Both questions of the entry below are answered. A10 still starts
+with a specification and an estimate of size and timing, and no RTL before
+the owner has seen them.
+
 ## 16 December 2026: the owner's end goal, and rows A9 and A10 (documents only)
 
 **Goal.** Record the owner's end goal as a design priority, with today's

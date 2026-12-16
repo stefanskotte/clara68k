@@ -90,7 +90,7 @@ must show instead:
 
 | item | what the core does |
 | --- | --- |
-| Coprocessor interface | None. No CPU-space coprocessor cycles. Line-F words trap (decision D-2). Vectors 13 and 48-58 and frame format `$9` are never produced. |
+| Coprocessor interface | None. No CPU-space coprocessor cycles. Line-F words trap (decision D-2). Vectors 13 and 48-58 and frame format `$9` are never produced. This describes the core as built. Since 16 December 2026 the interface and an FPU as a 68882 are in scope for row A10 of `PLAN.md`, whose specification will say what changes here and in D-2. |
 | CALLM, RTM | Valid on a real MC68020; not implemented here. They trap (decision D-1). |
 | Cycle-exact timing | Not reproduced. Clocks per instruction, the order of bus cycles inside an instruction where the manual does not fix it, prefetch depth and the length of the RESET output pulse are design choices. |
 | The 68020's internal 256-byte instruction cache | Not required. CACR and CAAR exist as registers (decision D-9). |
