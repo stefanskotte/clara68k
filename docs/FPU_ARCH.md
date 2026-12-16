@@ -350,8 +350,14 @@ where it differs.
 
 ### 10.1 What runs and what traps
 
-With the core's parameter `FPU` set to 1 (the default is 0: no FPU, every line-F word takes the line-F
-trap, as before) these command words run:
+The FPU is a build option of the core that is **off** unless asked for: `CR68020_FPU`, a Verilog define
+(`FPU=1 syn/adapter/run.sh`, `+define+CR68020_FPU` for Verilator). Without it every line-F word takes the
+line-F trap, as before. It was a module parameter first. But the mapping step
+depends on the order in which names are made, so even a parameter that folds away to nothing gave another netlist (29 LUTs
+more in the core, and 156 fewer in the untouched rest). With a define the tools see the
+source from before, and the netlist of `b64_top` is the same one, cell by cell and wire by wire.
+
+With the FPU these command words run:
 
 | Command class | Runs | Still takes the line-F trap |
 |---|---|---|
@@ -412,8 +418,47 @@ and sends the flow to the trap (or, for a register to register command, past the
 time on the core's dispatch path.
 
 The FP microcode needs its own images of the core's three ROMs: `erom_fpu.hex`, `from_fpu.hex`, `prom_fpu.hex`.
-`predecode.vh` and `ufields.vh` are shared, so with `FPU = 0` the core is the one from before.
+`predecode.vh` and `ufields.vh` are shared; the generator checks that both sets give the same ones. The flow ROM
+holds 996 words with the FPU part (967 without).
 
 A bus error during the operand transfer needs nothing new: the FPU changes nothing before its last
 operand word, so the instruction runs again from its start, with An put back by the undo log (12 fits its
 four bits).
+
+### 10.4 Measured
+
+`b64_top` placed on seeds 1 to 8, 16 December 2026. Without the FPU the netlist is the one from before this
+session (the same file once source line numbers are taken out) and every seed gives the same time.
+
+| | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, seeds 1 to 8 (ns) | Margin of the worst |
+|---|---|---|---|---|---|---|
+| 12x (11.75 ns), without | 10,073 | 4,737 | 32 | 4 | 9.84 9.46 9.36 9.20 9.31 9.63 9.18 9.37 | 1.91 |
+| 12x, **with** | 13,847 | 6,488 | 38 | 8 | 9.63 9.52 10.00 9.56 9.35 10.04 9.69 10.36 | **1.39** |
+| 14x (10.07 ns), without | 10,101 | 4,780 | 32 | 4 | 9.20 9.35 9.18 9.60 9.63 9.07 9.81 9.36 | 0.26 |
+| 14x, **with** | 13,892 | 6,531 | 38 | 8 | 9.63 9.55 10.15 10.10 9.82 10.68 9.34 9.21 | **-0.61: 3 of 8 seeds miss** |
+
+- **12x closes with room. 14x does not close** on seeds 3, 4 and 6.
+- The three misses are not in the FPU. They are the register file to the divider's input (10.15), the data address to the port's queue (10.10),
+  and the stall logic, from the divider's busy flag to the prefetch queue's pointer (10.68). They have 5 or 6 levels, and 8.2 to 8.9 ns of the time is wire. The
+  stall logic is the one path that the FPU itself made longer (its busy flag joins the divider's there). The FPU has the worst
+  path on one seed, its 72-bit adder at 9.63 ns.
+- **The FPU costs 3,774 cells** and 1,751 flip-flops so far (3,953 cells when placed by itself). The blocks built so far had been counted at
+  about 2,880, so the count was about 31 % short. That is the 30 % that section 8 adds. What is missing was counted at about 690 cells;
+  with the same correction the whole FPU comes to **about 4,700 cells** (4,600 were counted), and the design to about 14,800.
+- Block RAMs: 6. Still to come: 2 for divide and square root, 4 for a larger flow ROM (996 of 1,024 words are in use).
+
+Clocks on the core, reads in 2 clocks, 20 of the same instruction in a row (`tb/fpu/clocks.sh`):
+
+| | Register | (A0) single | (A0) double | (A0) extended | #double | Dn long |
+|---|---|---|---|---|---|---|
+| FMOVE | 10 | | 27 | | | |
+| FADD | 16 (counted: 18) | 29 | 33 | 37 | 25 | 24 |
+| FMUL | 19 (counted: 19) | | 36 | | | |
+| FCMP | 11 | | | | | |
+
+FMOVE.X to memory takes 28, a control register to Dn 8.
+
+Two things here are worse than they need to be:
+- **A memory operand costs 13 to 21 clocks**, because the address routine, a word that only chooses the direction, and a word for each
+  long word run one after the other.
+- **A zero from memory goes the slow way** of numbers that are not normalised: FMOVE.D of 0 takes 37 clocks, FADD.D of 0 takes 48. Zeros are common.
