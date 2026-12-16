@@ -966,8 +966,8 @@ O-2 is answered with "no".
 - Hits in one of the four most recently used lines, and in the line
   that follows the last one fetched from, are answered in 2 clocks. Any
   other hit takes 5. (`docs/ADAPTER_ARCH.md` section 5 says why.)
-- As built in A5: the look-up of the following line takes 4 clocks
-  from the acknowledge that starts it, so a run of code that enters a
+- The look-up of the following line takes 3 clocks from the acknowledge
+  that starts it (4 until session A8), so a run of code that enters a
   new line sooner than that waits for it (3 or 4 clocks for that
   fetch instead of 2).
 

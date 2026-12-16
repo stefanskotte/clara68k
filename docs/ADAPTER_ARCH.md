@@ -208,7 +208,7 @@ clocks, during which fetches wait). `cache_clre`: one tag.
 
 - **The next-line register** is filled by a look-up that starts with
   every acknowledge of a fetch from the cache and takes 4 clocks (tag
-  RAM, register, compare, register). It uses the tag RAM's read port
+  RAM, register, compare, register; 3 since session A8, see 5.4). It uses the tag RAM's read port
   when no ordinary look-up needs it. Code that enters the next line
   before the look-up is done waits for it: such a fetch takes 3 or 4
   clocks.
@@ -245,6 +245,41 @@ clocks, during which fetches wait). `cache_clre`: one tag.
 - **A map change** (`map_chg`) empties the recent-line registers and
   starts the full clear; a fetch in flight across it is taken again
   under the new map.
+
+### 5.4 Session A8 (simulation): the next-line look-up in 3 clocks
+
+**What.** The compare's result is used in the clock after the compare, and
+not first copied into the next-line register's valid bit.
+
+| Clock | | |
+|---|---|---|
+| `nxv1` | the acknowledge that starts it | the tag memory is read for the next line |
+| `nxv2` | | the tag arrives |
+| `nxv3` | | the tag, registered, is compared (`in_m`); the line's address goes into the next-line register `in_la`, whose valid bit is cleared |
+| `nxv4` | **the line can be hit** | "valid" is the valid bit or `in_m`; the valid bit takes `in_m` over |
+
+**What stops a look-up.** In `nxv1` to `nxv3`: a write that may be to its
+line in stages 1 to 3 (four address bits), any write to the tags, a clear,
+a change of the map. From `nxv4` on the address is in `in_la`, so the rules
+that drop a line from that register (a write's index in stage 1, a line a
+fill replaces, a cleared entry, a clear, a map change) cover it, and the
+rules that hold a fetch while a write is on its way cover the hit itself.
+Two look-ups can overlap: one in `nxv1` while the one before is in `nxv2`
+or `nxv3`. Each has its own compare with the writes. (The first version had
+one compare for both, which looked at the new line only; a write to the old
+one was missed and the line stayed. The random test found it within
+0.9 million clocks.) If the new look-up is for
+another line and the old one is in `nxv2`, the old one is given up, because
+its tag to compare with is replaced.
+
+**The registers no longer wait for the hit.** The next line's address and
+the acknowledged line's place in the SDRAM follow the core's address in
+every clock, and `nxv1` picks them up one clock later. Until then about 77
+flip-flops had the fast hit's decision (five compares of 28 bits) on their
+enables; that was the worst path of item 2's netlist.
+
+**Tests.** The random test; must-fail run: fault bit 31, a write does not
+stop a look-up.
 
 ## 6. The data cache
 

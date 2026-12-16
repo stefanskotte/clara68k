@@ -215,7 +215,7 @@ module b64_ports (
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .ev_fast(ic_ev_fast), .ev_hit(ic_ev_hit), .ev_fill(ic_ev_fill), .ev_one(ic_ev_one), .ev_inv(ic_ev_inv),
         .ev_poi(ic_ev_poi),
-        .fault({fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
+        .fault({fault[28], fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
 
     // ---- the autoconfig registers: D15-D8 of the bus cycle a 68000 would run
     assign ac_wr_byte = (d_size == 2'd0) ? d_wdata[7:0] : (d_size == 2'd1) ? d_wdata[15:8] :
