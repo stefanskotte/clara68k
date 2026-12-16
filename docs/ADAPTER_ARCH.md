@@ -1406,6 +1406,17 @@ port's acknowledge (8.79), the queue slots behind the instruction cache's
 block RAM (8.78). No group stands out, and the worst path of most seeds
 is four fifths wire.
 
+**The 14x build.** `MUL=14 syn/adapter/run.sh`, both clocks constrained
+(`clk_12x` at 85.13 MHz, the PLL's at 99.318). Seed 6 was packed in `build/`
+and its pins checked in the routed design and in the packed file: 118 pins,
+all as the board's table says. **It is not in the owner's bitstream folder.**
+Routed delays that make up D of specification 3.1 (seeds 6, 1, 2, typical):
+register 0.52, to the PLL 1.76, 1.76 and 1.54, the feedback's way -0.78, to the gate
+cell 0.15: **1.4 to 1.7 ns, plus the clock tree behind the gate cell**, which the
+feedback does not cover and the tools give as zero. The default pair passes in
+simulation for D up to 5 ns, so it holds for a tree of up to about 3.3 ns. What
+the tree really has, only the board can say (O-21).
+
 ## 10. Risks
 
 | # | Risk | What is done about it |

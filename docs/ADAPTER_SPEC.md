@@ -221,8 +221,9 @@ placed, and the phase is a property of the build, not of the power-up.
 > offset = `REF_STEP` x 11.75 ns + D - (`PHASE_OFS` - 3) x 10.07 ns (14x)
 
 D is the way from the register `ref14` to the PLL, plus the PLL's static
-error, plus the difference between the two clock trees. It is estimated
-from the routed build, and then measured on the board.
+error, plus the difference between the two clock trees. The routed
+14x build gives 1.4 to 1.7 ns plus the new clock's tree, which the tools do not
+model (`docs/ADAPTER_ARCH.md` 9.13); the board gives the rest.
 
 | `REF_STEP` | `PHASE_OFS` at 14x | Offset |
 |---|---|---|
