@@ -33,7 +33,7 @@ def main():
     worst, late = [], {}
     for f in fs:
         r = json.load(open(f)); seed = {}
-        worst.append(1000 / [x['achieved'] for x in r['fmax'].values()][0])
+        worst.append(1000 / min(r['fmax'].values(), key=lambda x: x['achieved'] / x['constraint'])['achieved'])
         for net in r['detailed_net_timings']:
             if 'posedge' not in net['event']: continue
             for e in net['endpoints']:

@@ -58,13 +58,15 @@ module b64_zorro (
     output reg         z2_on,            // the fast RAM board is configured
     output reg  [3:0]  z2_base,          // its base: address bits 23-20
     output wire [3:0]  z2_mbs,           // its size in MB
+    output reg  [15:0] z2_map,           // the same three as one bit for each megabyte of the 24-bit space: the
+                                         // decoders look an address up in it instead of comparing (A9)
     output reg         io_on,            // the control board is configured
     output reg  [7:0]  io_base           // its base: address bits 23-16
 );
     reg [1:0] cfg_s = 2'b11;
     reg [2:0] step = 3'd0;               // 0 to 3: offered as 8, 4, 2, 1 MB; 4: given up
     reg       io_gone = 1'b0;            // board 2 was shut up
-    initial begin z2_on = 1'b0; z2_base = 4'd0; cfgout_n = 1'b1; io_on = 1'b0; io_base = 8'd0; end
+    initial begin z2_on = 1'b0; z2_map = 16'd0; z2_base = 4'd0; cfgout_n = 1'b1; io_on = 1'b0; io_base = 8'd0; end
     wire      gone = step[2];
     wire      b1_done = z2_on | gone;
     wire      b2_done = io_on | io_gone;
@@ -72,6 +74,10 @@ module b64_zorro (
     assign z2_mbs  = 4'd8 >> step[1:0];
     wire [2:0] size = (step[1:0] == 2'd0) ? 3'b000 : (step[1:0] == 2'd1) ? 3'b111 :
                       (step[1:0] == 2'd2) ? 3'b110 : 3'b101;
+
+    // the board's megabytes at the base that the write on the port gives
+    wire [7:0]  map_1 = (step[1:0] == 2'd0) ? 8'hFF : (step[1:0] == 2'd1) ? 8'h0F : (step[1:0] == 2'd2) ? 8'h03 : 8'h01;
+    wire [15:0] map_n = ({8'd0, map_1} << wr_byte[7:4]) & 16'h03FC;
 
     reg [3:0] nib1, nib2;
     always @(*) begin
@@ -100,14 +106,14 @@ module b64_zorro (
         cfgout_n <= ~(b1_done & b2_done & ~cfg_s[1]);
         if (wr && acfg_on) begin
             if (!b1_done) begin
-                if (wr_a == 7'h24) begin z2_on <= 1'b1; z2_base <= wr_byte[7:4]; end
+                if (wr_a == 7'h24) begin z2_on <= 1'b1; z2_base <= wr_byte[7:4]; z2_map <= map_n; end
                 else if (wr_a[7:2] == 6'h13) step <= step + 3'd1;      // $4C (and $4E): shut up
             end else begin
                 if (wr_a == 7'h24) begin io_on <= 1'b1; io_base <= wr_byte; end
                 else if (wr_a[7:2] == 6'h13) io_gone <= 1'b1;
             end
         end
-        if (amiga_rst) begin z2_on <= 1'b0; step <= 3'd0; io_on <= 1'b0; io_gone <= 1'b0; end
+        if (amiga_rst) begin z2_on <= 1'b0; z2_map <= 16'd0; step <= 3'd0; io_on <= 1'b0; io_gone <= 1'b0; end
     end
 endmodule
 `default_nettype wire

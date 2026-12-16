@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
         case 7: a = (a & 0x000FFFFF) | ((uint32_t)(c.z2_base + (a >> 28) % 9) << 20); break;
         }
         d->addr = a; d->we = we; d->fc = fc;
-        d->z2_on = c.z2_on; d->z2_base = c.z2_base; d->z2_mbs = c.z2_mbs; d->acfg_on = c.acfg_on; d->io_on = c.io_on;
+        d->z2_map = c.z2_on ? ((1 << c.z2_mbs) - 1) << c.z2_base : 0; d->z2_base = c.z2_base; d->acfg_on = c.acfg_on; d->io_on = c.io_on;
         d->io_base = c.io_base; d->maprom_load = c.load; d->maprom_on = c.on; d->vec = c.vec;
         d->eval();
         uint32_t sd; bool q;

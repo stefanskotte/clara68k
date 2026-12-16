@@ -220,11 +220,12 @@ module b64_icache (
     wire        sn_wr    = s3_v && (is_m || ftf3) && !fault[0];
 
     wire        i_fast   = i_req && !i_ack && !i_hold && hits_on && !wr_act_i && !map_chg && (|im_hit || in_hit);
-    wire        i_live   = i_req && !i_ack && i_addr == i_aq && !norec && !map_chg;
+    wire        aq_line  = i_la == i_aq[31:4] && !norec;
+    wire        i_live   = i_req && !i_ack && aq_line && i_addr[3:2] == i_aq[3:2] && !map_chg;
     wire        ft_ok    = (!poi && !poi_now && !poi_live) || fault[3];
     // a long word of the burst goes to the core directly only while no write has reached the line
     // since the burst began (the burst does not hold that write)
-    wire        i_beat   = ist == I_FILL && rd_beat && i_req && !i_ack && i_addr == {i_aq[31:4], rd_idx} && !norec && !map_chg &&
+    wire        i_beat   = ist == I_FILL && rd_beat && i_req && !i_ack && aq_line && i_addr[3:2] == rd_idx && !map_chg &&
                            ((!poi && !poi_now && !wr_act_i) || fault[3]);
     wire        r1_ok    = (!poi && !poi_now && !wr_act_i) || fault[3];
     // A look-up is given up if a write to its line may be on its way, if any tag is written, at a clear
@@ -277,9 +278,19 @@ module b64_icache (
                          (ist == I_NXT && i_live && !wr_act_i && !i_hold && it_m && hits_on);
     wire [1:0]  im_nxq = im_next + {1'b0, add_q};
 
+    // The acknowledge (A9: one equation.  Spread over the states below it was the longest chain of
+    // lookups in the adapter.)  What the states ask for comes from registers and the memories' side; it
+    // meets the six compares of the core's address last.
+    wire        ak_line  = (ist == I_NXT && !wr_act_i && !i_hold && it_m && hits_on) || (ist == I_R1 && rd_beat && r1_ok) ||
+                           (ist == I_BUS && bus_done) || ist == I_ZERO;                    // the long word of i_aq
+    wire        ak_beat  = ist == I_FILL && rd_beat && r1_ok;                              // the long word of the burst
+    wire        ak_aq    = (ak_line && i_addr[3:2] == i_aq[3:2]) || (ak_beat && i_addr[3:2] == rd_idx);
+    wire        ak_fast  = !i_hold && hits_on && !wr_act_i;
+    wire        ack_nx   = i_req && !i_ack && !map_chg && ((ak_fast && (|im_hit || in_hit)) || (aq_line && ak_aq));
+
     integer k;
     always @(posedge clk) begin
-        i_ack <= 1'b0; i_berr <= 1'b0; ib_sel <= 1'b0;
+        i_ack <= ack_nx; i_berr <= 1'b0; ib_sel <= 1'b0;
 
         // ---- the next line's look-up: tag read, registered, compared, noted
         nxv1 <= 1'b0;
@@ -295,7 +306,6 @@ module b64_icache (
 
         // ---- fast hits
         if (i_fast) begin
-            i_ack <= 1'b1;
             nxv1 <= 1'b1;
             if (in_hit && !(|im_hit) && !drop_now) in_v <= 1'b0;     // the line joins the recent ones: add_q
         end
@@ -323,7 +333,6 @@ module b64_icache (
         I_NXT: begin
             if (!i_live || wr_act_i || i_hold) ist <= I_IDLE;    // (i_hold: a clear waits; it goes first)
             else if (it_m && hits_on) begin                      // an ordinary hit
-                i_ack <= 1'b1;
                 nxv1 <= 1'b1;
                 ist <= I_IDLE;                                   // (the line joins the recent ones: add_q)
             end else if (fills_on && !it_m) begin fw_t <= 1'b0; poi <= 1'b0; ist <= I_FW; end
@@ -334,7 +343,7 @@ module b64_icache (
         I_FILL: begin
             if (rd_beat) ib_data <= rd_data;                     // (whether the core takes it or not: only
             if (i_beat) begin                                    // the acknowledge depends on its address)
-                ib_sel <= 1'b1; i_ack <= 1'b1;
+                ib_sel <= 1'b1;
                 nxv1 <= 1'b1;
             end
             if (rd_done) ist <= I_FT;
@@ -349,17 +358,17 @@ module b64_icache (
         // acknowledged in the same clock.)
         I_R1: if (rd_beat) begin
             ib_data <= rd_data;
-            if (i_live && r1_ok) begin ib_sel <= 1'b1; i_ack <= 1'b1; end
+            if (i_live && r1_ok) ib_sel <= 1'b1;
             ist <= I_IDLE;
         end
         I_BUS: if (bus_done) begin
             ib_data <= bus_rdata;
-            if (i_live) begin ib_sel <= 1'b1; i_ack <= 1'b1; i_berr <= bus_berr; end
+            if (i_live) begin ib_sel <= 1'b1; i_berr <= bus_berr; end
             ist <= I_IDLE;
         end
         I_ZERO: begin
             ib_data <= 32'd0;
-            if (i_live) begin ib_sel <= 1'b1; i_ack <= 1'b1; end
+            if (i_live) ib_sel <= 1'b1;
             ist <= I_IDLE;
         end
         // clearing: all tags, or one

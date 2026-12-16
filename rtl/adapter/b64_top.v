@@ -136,10 +136,10 @@ module b64_top #(
     wire [2:0]  d_fc;
     wire        i_ack, i_berr, d_ack, d_berr, d_avec;
     wire [2:0]  ipl;
-    wire        ipl_gate;
+    wire        ipl_gate, ipl7;
     // no interrupt is shown while an access that can take a request away is in progress (b64_ports.v).
     // Level 7 is passed on: the core takes it on its edge, and a gap would make a second edge.
-    wire [2:0]  ipl_core = (ipl_gate && ipl != 3'd7 && !tb_fault[2]) ? 3'd0 : ipl;
+    wire [2:0]  ipl_core = (ipl_gate && !ipl7 && !tb_fault[2]) ? 3'd0 : ipl;
     // The core is synthesized as a unit of its own (measured in session A2: flattened into the
     // adapter, its logic came out up to two levels deeper).
     (* keep_hierarchy *) cr68020 core (
@@ -155,13 +155,15 @@ module b64_top #(
     wire        acfg_on, z2_on, ac_wr;
     wire        own;                     // the adapter owns the Amiga bus (the bus master, below)
     wire [3:0]  z2_base, z2_mbs;
+    wire [15:0] z2_map;
     wire [7:0]  ac_wr_byte, io_base;
     wire        io_on;
     wire [15:0] ac_rd_w;
     b64_zorro u_zorro (
         .clk(clk), .amiga_rst(amiga_rst), .cfgin_n(cfgin_n | (PLAIN != 0)), .cfgout_n(cfgout_n),
         .rd_a(d_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(d_addr[7:1]), .wr_byte(ac_wr_byte),
-        .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .io_on(io_on), .io_base(io_base));
+        .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .z2_map(z2_map),
+        .io_on(io_on), .io_base(io_base));
 
     // the control board: boot ROM, MapROM bits, the mode bit
     wire        d_own, ctl_start, ctl_ld, ctl_chg, maprom_load, maprom_on, mode_strict, rst_vec;
@@ -177,18 +179,18 @@ module b64_top #(
     // (an instruction fetch from $E80000 while a board waits there, or from the control board,
     // goes to the Amiga bus: nothing runs code from the autoconfig registers, and the boot ROM's
     // code is run from the copy that the system makes of it)
-    wire        i_bus, d_bus, d_iack, d_chipq, i_sd, d_sd, d_acfg;
+    wire        i_bus, d_bus, d_iack, d_chipq, d_ami, i_sd, d_sd, d_acfg;
     wire [22:0] i_sda, d_sda;
     b64_decode #(.PLAIN(PLAIN)) u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
-        .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .z2_map(z2_map), .z2_base(z2_base), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
         .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
-        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
+        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .ami(), .sd_addr(i_sda));
     b64_decode #(.PLAIN(PLAIN)) u_ddec (
         .addr(d_addr), .we(d_we), .fc(d_fc),
-        .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(acfg_on), .io_on(io_on), .io_base(io_base),
+        .z2_map(z2_map), .z2_base(z2_base), .acfg_on(acfg_on), .io_on(io_on), .io_base(io_base),
         .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
-        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
+        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(), .chipq(d_chipq), .ami(d_ami), .sd_addr(d_sda));
 
     // -------------------------------------------------------- cache control
     // The map of addresses to the SDRAM changes when a board is configured or reset and when
@@ -212,7 +214,7 @@ module b64_top #(
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
-        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq), .d_ami(d_ami),
         .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(d_acfg),
         .hold_new(ri_active), .quiet(q_quiet), .fault({tb_fault[31:28], tb_fault[27], tb_fault[23:0]}), .dbg_qf(dbg_qf), .dbg_fa(dbg_fa), .ev(cache_ev), .own(own),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
@@ -246,7 +248,7 @@ module b64_top #(
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
         .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
         .br_n_i(cpu_br_n), .bgack_n_i(cpu_bgack_n), .bg_n_o(bg_q), .own(own),
-        .ipl_n_i(cpu_ipl_n), .ipl(ipl),
+        .ipl_n_i(cpu_ipl_n), .ipl(ipl), .ipl7(ipl7),
         .dbg_beg(dbg_beg), .dbg_cap(dbg_cap), .dbg_fin(dbg_fin), .dbg_how(dbg_how), .dbg_a(dbg_a), .dbg_uds_n(dbg_uds_n),
         .dbg_lds_n(dbg_lds_n), .dbg_d(dbg_d), .fault({tb_fault[26], tb_fault[7:0]}));
 

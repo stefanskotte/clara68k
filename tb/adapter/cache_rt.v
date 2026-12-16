@@ -46,7 +46,7 @@ module cache_rt #(
     output wire        dq_oe,
     input  wire [15:0] dq_i
 );
-    wire        i_bus, i_sd, d_bus, d_sd, d_chipq, d_avec;
+    wire        i_bus, i_sd, d_bus, d_sd, d_chipq, d_ami, d_avec;
     wire [22:0] i_sda, d_sda;
     wire        d_own, ctl_start, ctl_ld, ctl_chg, maprom_load, maprom_on, strict, rst_vec;
     wire [31:0] ctl_ld_data;
@@ -60,14 +60,14 @@ module cache_rt #(
     always @(posedge clk) map_chg <= amiga_rst | ctl_chg;
     b64_decode u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc(3'b110),
-        .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+        .z2_map(16'h03FC), .z2_base(4'h2), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
         .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
-        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
+        .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .ami(), .sd_addr(i_sda));
     b64_decode u_ddec (
         .addr(d_addr), .we(d_we), .fc(3'b101),
-        .z2_on(1'b1), .z2_base(4'h2), .z2_mbs(4'd8), .acfg_on(1'b0), .io_on(1'b1), .io_base(8'hE9),
+        .z2_map(16'h03FC), .z2_base(4'h2), .acfg_on(1'b0), .io_on(1'b1), .io_base(8'hE9),
         .maprom_load(maprom_load | (fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
-        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(d_chipq), .sd_addr(d_sda));
+        .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(d_chipq), .ami(d_ami), .sd_addr(d_sda));
 
     wire        sd_rd_req, sd_rd_beat, sd_rd_done, wb_push, wb_room;
     wire [22:0] sd_rd_addr;
@@ -108,7 +108,7 @@ module cache_rt #(
         .i_req(i_req), .i_addr(i_addr), .i_super(1'b1), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(3'b101), .d_rmw(1'b0),
         .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
-        .i_bus(i_bus), .d_bus(d_bus), .d_iack(1'b0), .d_chipq(d_chipq),
+        .i_bus(i_bus), .d_bus(d_bus), .d_iack(1'b0), .d_chipq(d_chipq), .d_ami(d_ami),
         .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(1'b0),
         .hold_new(1'b0), .quiet(quiet),
         .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),

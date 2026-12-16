@@ -22,9 +22,9 @@ module b64_decode #(
     input  wire        we,
     input  wire [2:0]  fc,
     // configuration state (sessions A4 and A6 drive these; zero until then)
-    input  wire        z2_on,            // the fast RAM board is configured
+    input  wire [15:0] z2_map,           // the megabytes of the fast RAM board, once it is configured: bit n is
+                                         // $n00000 (b64_zorro.v; only 2 to 9 can be set)
     input  wire [3:0]  z2_base,          // its base, address bits 23-20
-    input  wire [3:0]  z2_mbs,           // its size in MB: 8, 4, 2 or 1
     input  wire        acfg_on,          // an adapter board is waiting at $E80000
     input  wire        io_on,            // the control board is configured
     input  wire [7:0]  io_base,          // its base, address bits 23-16
@@ -33,28 +33,36 @@ module b64_decode #(
     input  wire        vec,              // reads of $000000-$000007 come from the image (the reset vectors)
     output wire        sel_bus, sel_sdram, sel_own, sel_acfg, sel_iack, sel_none,
     output wire        chipq,
+    output wire        ami,              // the Amiga's 24-bit space without the control board (b64_ports.v, A9)
     output wire [22:0] sd_addr           // SDRAM byte address bits 24-2
 );
     wire        a24   = addr[31:24] == 8'h00;                 // the Amiga's 24-bit space
     wire        hi16  = addr[31:24] == 8'h08 && !PLAIN;                 // the 16 MB at $08000000
     wire [3:0]  z2_o  = addr[23:20] - z2_base;                // MB inside the board
-    wire        z2    = a24 && z2_on && addr[23:20] >= z2_base && z2_o < z2_mbs &&
-                        addr[23:20] >= 4'h2 && addr[23:20] <= 4'h9;
-    wire        romv  = a24 && vec && !we && addr[23:3] == 21'd0;   // the reset vectors, from the image
-    wire        rom   = (a24 && addr[23:19] == 5'b11111) || romv;   // $F80000-$FFFFFF
-    wire        romsd = rom && (we ? maprom_load : maprom_on || romv);
+    wire        z2    = a24 && z2_map[addr[23:20]];
+    // The reset vectors, from the image.  (A9) Its compare of 29 address bits joins the rest of the map at
+    // the end (sel_sdram, sel_bus), beside the other regions and not in front of them.
+    wire        romv  = vec && !we && addr[31:3] == 29'd0;
+    wire        rom   = a24 && addr[23:19] == 5'b11111;       // $F80000-$FFFFFF
+    wire        romsd = rom && (we ? maprom_load : maprom_on);
     wire        romdr = rom && we && maprom_on && !maprom_load;   // a write to the image when it is not being loaded
     assign sel_iack  = fc == 3'b111 && !we && addr[31:4] == 28'hFFFFFFF;
-    wire        norm  = !sel_iack;
-    assign sel_acfg  = norm && a24 && acfg_on && addr[23:16] == 8'hE8;
-    assign sel_own   = norm && a24 && io_on && addr[23:16] == io_base && !sel_acfg;
-    assign sel_sdram = norm && (hi16 || z2 || romsd) && !sel_own && !sel_acfg;
-    assign sel_none  = norm && ((!a24 && !hi16) || (romdr && !sel_own));
-    assign sel_bus   = norm && a24 && !sel_acfg && !sel_own && !z2 && !romsd && !romdr;
-    assign chipq     = sel_bus && we && addr[23:21] == 3'b000;
+    // (A9) The acknowledge's address is outside both the 24-bit space and the 16 MB, so only sel_none
+    // has to ask whether it is one: the others do not wait for the compare of 28 address bits.
+    assign sel_acfg  = a24 && acfg_on && addr[23:16] == 8'hE8;
+    wire        own_m = io_on && addr[23:16] == io_base;
+    assign ami       = a24 && !own_m;
+    assign sel_own   = a24 && own_m && !sel_acfg;
+    // (A9: none of the three is ever at $E80000, so sel_acfg is not asked; nor the board for the 16 MB.)
+    assign sel_sdram = hi16 || ((z2 || romsd) && !own_m) || romv;
+    assign sel_none  = (!a24 && !hi16 && !sel_iack) || (romdr && !sel_own);
+    assign sel_bus   = a24 && !sel_acfg && !sel_own && !z2 && !romsd && !romdr && !romv;
+    // (A9) sel_bus && we && addr[23:21] == 0, without the terms that cannot hold there: the RAM board is never
+    // below $200000, $E80000 and the ROM are elsewhere, and the reset vectors' image answers reads only.
+    assign chipq     = a24 && we && addr[23:21] == 3'b000 && !own_m;
     // SDRAM layout: Zorro II board at 0, the image of $F80000 at 8 MB, the 32-bit region at 16 MB
     assign sd_addr   = hi16 ? {1'b1, addr[23:2]} :
-                       rom  ? {6'b010000, addr[18:2]} :
+                       (rom || romv) ? {6'b010000, addr[18:2]} :
                               {2'b00, z2_o[2:0], addr[19:2]};
 endmodule
 `default_nettype wire

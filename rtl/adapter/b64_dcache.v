@@ -94,7 +94,9 @@ module b64_dcache (
     input  wire [31:0] d_wdata,
     input  wire [22:0] d_sda,            // the decoder's long word address in the SDRAM
     input  wire        start,            // an access to the SDRAM waits at the data port
-    output wire        ack_nx,           // acknowledge it in the next clock
+    input  wire        any,              // (A9) an access waits there, wherever it goes: `start` without the address decoder
+    output wire        ack_nx,           // acknowledge it in the next clock: an access taken earlier ...
+    output wire        wr_ok,            // ... or a write (`start` with d_we) in this very clock, if there is one (A9)
     output reg         rsel,             // (in the clock of the acknowledge) the data is `rot`
     output wire [31:0] rot,
     output wire        ld,               // (with ack_nx) the data is ld_data
@@ -151,6 +153,7 @@ module b64_dcache (
     reg         cross_q, xl_q;            // over two long words; and those in two lines
     reg         pass2;                    // the second line of the two is being compared or filled
     reg         acked;
+    reg         ours;                     // the access is to the SDRAM (valid in the clock after the request)
     reg         again;                    // (for the events only) the pass after a fill
     reg  [11:0] lw1;                      // the second long word's place in the cache
     reg  [3:0]  be1_q;                    // the second operation of a write over two long words
@@ -236,12 +239,12 @@ module b64_dcache (
 
     wire        can     = st == S_IDLE && !flushing;
     wire        take_w  = start && d_we && can && wb_room;
-    wire        take_r  = start && !d_we && can;
-    wire        chk_hit = st == S_CHK && !conf && rhit && !cross_q;
+    wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q;
     // a read over two long words is complete: the first one is in `xa`, the second in the memory's register
     wire        x_hit   = (st == S_T2 && dt_mr && cross_q && !xl_q) || (st == S_T3 && (dt_mr || fault[3]));
     wire        fill1   = st == S_FILL && rd_beat && !cross_q && !acked;   // the long word wanted comes first
-    assign ack_nx  = (take_w && !d_cross) || st == S_WR2 || chk_hit || (st == S_T2 && dt_mr && !cross_q) ||
+    assign wr_ok   = can && wb_room && !d_cross;
+    assign ack_nx  = (st == S_WR2 && ours) || chk_hit || (st == S_T2 && dt_mr && !cross_q) ||
                      fill1 || x_hit;
     assign ld      = fill1 || (st == S_T2 && cross_q) || st == S_T3;      // (more often than needed: only
                                                                           // the acknowledge makes it count)
@@ -288,19 +291,26 @@ module b64_dcache (
             sda0 <= d_sda; be1_q <= d_be8[3:0]; w1_q <= d_w64[31:0]; lw1 <= d_addr[13:2] + 12'd1;
             end_q <= d_end; cross_q <= d_cross; xl_q <= d_cross && d_addr[3:2] == 2'b11;
             pass2 <= 1'b0; acked <= 1'b0; again <= 1'b0; rl_q <= rl_rd;
-            if (take_w) begin
-                wb_push <= 1'b1;
-                if (d_cross) st <= S_WR2;
-            end else if (take_r) st <= S_CHK;
+            if (take_w) wb_push <= 1'b1;
+            // (A9) The state goes on for every access, and `ours` says in the next clock whether it is one
+            // for this module; if not, the state comes back with nothing done.  So the address decoder is
+            // not in front of the state either.  (No access is over in less than two clocks, so the
+            // next one finds the state idle again.)
+            ours <= start;
+            if (any && !flushing) begin
+                if (!d_we) st <= S_CHK;
+                else if (wb_room && d_cross) st <= S_WR2;
+            end
         end
         S_WR2: begin                                             // the second long word of a write
-            wb_push <= 1'b1; wb_din <= {sda0 + 23'd1, be1_q, w1_q};
+            wb_push <= ours; wb_din <= {sda0 + 23'd1, be1_q, w1_q};
             st <= S_IDLE;
         end
 
         // every input of this choice is a register
         S_CHK:
-            if (cross_q) begin                                   // (the memories read the second long word now)
+            if (!ours) st <= S_IDLE;
+            else if (cross_q) begin                                   // (the memories read the second long word now)
                 st <= conf_x ? S_XW : S_T1;
             end else if (!conf) st <= rhit ? S_IDLE : S_T1;      // (a recent line: acknowledged with `rot`)
         // the pass of a read over two long words starts (again): the memories read the first one

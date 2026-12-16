@@ -1362,8 +1362,12 @@ def write_files(outdir):
         # reads when a word enters the prefetch queue, so that the early decode of the word in IRD
         # starts from them and not from table logic:
         #   [4:0] EA kind and size, [5] the EA follows other extension words (routine),
-        #   [7:6] built-in first word (PFX), [8] [9] [10] the alternative flow for An, Dn, immediate,
-        #   [11] ... for every mode field but 110101 (the one row that has such a rule),
+        #   [6] with a memory mode a built-in word or operand takes the row's place: the EA's first
+        #   step ([5] clear), or a built-in first word (PFX; [5] set: the MOVEM mask if the kind is AD,
+        #   an immediate to T0 if not), [7] with [6]: an immediate operand does too (kind RD); without:
+        #   the opcode's 8-bit displacement says what follows (BRD),
+        #   [8] [9] [10] the alternative flow for An, Dn, immediate, [11] ... for the mode fields that
+        #   the word's own fact (wfact [11] in the core) names: all but 110101, or TRAPcc in an Scc row,
         #   [17:12] which of the first words the row has (there are few different ones)
         # and pre_tup in predecode.vh, the fields of each of those first words that the decode
         # passes on:
@@ -1407,9 +1411,19 @@ def write_files(outdir):
                 pre = (CODES['eak'][P[r][0]] << 2 | P[r][1]) if P[r] != ('NONE', 0) else 0
                 assert not fld(r, 'amem'), 'row %03x: the "alternative for memory" bit is not in the class ROM' % r
                 assert not fld(r, 'am') or fld(r, 'm6') == 0o65, 'row %03x: m6 must be 110101' % r
-                t = tups.setdefault(tuple_of(r), len(tups))
-                v = (pre | fld(r, 'ear') << 5 | fld(r, 'pfx') << 6 | fld(r, 'aan') << 8 | fld(r, 'adn') << 9
-                     | fld(r, 'aimm') << 10 | fld(r, 'am') << 11 | t << 12)
+                tv = tuple_of(r)
+                t = tups.setdefault(tv, len(tups))
+                # (session A9) [7:6]: the steering of the early decode, as far as the row decides it
+                kind, ear, pfx, brd = pre >> 2, fld(r, 'ear'), fld(r, 'pfx'), (tv >> 22) & 1
+                K = CODES['eak']
+                scc = (r >> 6) == 5 and (r & 3) == 3
+                assert not pfx or (ear and (kind == K['AD']) == (pfx == CODES['pfx']['MMLD'])), 'row %03x: PFX and EA kind' % r
+                assert not brd or (kind == K['NONE'] and not ear), 'row %03x: BRD and EA kind' % r
+                assert not scc or (not ear and kind not in (K['NONE'], K['AD'], K['RD']) and not fld(r, 'am')), 'row %03x: Scc' % r
+                st_a = int((kind != K['NONE'] and not ear) or pfx != 0)
+                st_b = int((kind == K['RD'] and not ear) or brd)
+                v = (pre | ear << 5 | st_a << 6 | st_b << 7 | fld(r, 'aan') << 8 | fld(r, 'adn') << 9
+                     | fld(r, 'aimm') << 10 | (fld(r, 'am') | int(scc)) << 11 | t << 12)
                 pf.write('%05x\n' % v)
         assert len(tups) <= 64, 'more than 64 different first words: %d' % len(tups)
         f.write('// the fields of a row\'s first word that the early decode passes on, by the number the row class ROM gives\n')

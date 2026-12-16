@@ -1320,13 +1320,99 @@ nearly all of that. The item is kept for what it did to the structure:
 315 cells fewer, and the registers that were the worst path after item 2
 no longer depend on the hit (5.4).
 
+### 9.13 Session A9, part 1: the timing round for 14x
+
+16 December 2026. Goal: 10.07 ns on all 16 seeds, about 0.5 ns to spare on
+the worst, no clock spent. **Nothing here has run on hardware.**
+
+Seeds 1 to 16, asked for 10.07 ns. "Meet" counts the seeds at 10.07 or better.
+
+| `b64_top` at 12x, timed for 14x | Cells | Flip-flops | Mean | Worst | Meet |
+|---|---|---|---|---|---|
+| before the session (merged A8) | 9,593 | 4,664 | 10.19 | 10.79 | 6 |
+| step 1 in (clock parameters), same logic | 9,758 | 4,664 | 10.27 | 11.11 | |
+| mapper: wire delay 600 | 9,824 | | 10.15 | 10.73 | |
+| BFFFO, early decode, instruction acknowledge, decoder | 9,935 | 4,672 | 10.20 | 11.04 | |
+| move's zero flag (`docs/ARCH.md` 21) | 9,932 | 4,674 | 9.69 | 10.16 | 15 |
+| mapper: without `&dc2` | 9,976 | 4,674 | 9.39 | 10.36 | 15 |
+| queue flags, interrupt level 7 bit | 10,073 | 4,676 | 9.62 | 9.99 | 16 |
+| write buffer's head a real register, following the registered pointer; autoconfig word registered | 10,077 | 4,736 | 9.55 | 10.43 | 12 |
+| data acknowledge as one equation | 9,942 | 4,736 | 9.55 | 10.20 | 14 |
+| memory map without impossible terms; SDRAM address pins without the timer | 9,956 | 4,736 | 9.39 | 10.29 | 15 |
+| reset vector compare beside the map, not in front | 9,931 | 4,736 | 9.35 | 9.80 | 16 |
+| **data cache's state without the address decoder** | **10,073** | 4,737 | **9.31** | **9.84** | 16 |
+
+| Final RTL | Cells | Flip-flops | Block RAMs | DSPs | Mean | Worst | Margin |
+|---|---|---|---|---|---|---|---|
+| **14x build**, PLL in, 10.07 ns | 10,101 | 4,780 | 32 | 4 | 9.39 | **9.81** | **0.26** |
+| **12x build**, 11.75 ns | 10,073 | 4,737 | 32 | 4 | 9.31 | **9.84** | **1.91** (was 0.96) |
+
+14x, seeds 1 to 16: 9.20 9.35 9.18 9.60 9.63 9.07 9.81 9.36 9.18 9.64 9.28
+9.05 9.31 9.57 9.76 9.27 ns. All 16 meet; 11 of them have 0.5 ns or more,
+the worst has 0.26. **The target of 0.5 ns on the worst seed is not
+reached.** The round cost 315 cells at 12x (9,758 to 10,073), of which
+about 110 are the mapper settings; the PLL block adds 28.
+
+The same logic placed or mapped again moves the mean by about 0.15 ns and
+the worst seed by up to 0.6, so single rows should not be read too closely.
+
+**What was changed, and why each is the same in every clock:**
+
+- **Mapper settings** (`syn/synth.sh`, used by `syn/adapter/run.sh`;
+  `PLAINMAP=1` gives the old ones). The mapper's wire delay is 600 ps and not
+  300: a level costs about 1.2 ns in the placed design, 0.24 of it the
+  lookup table. And the step `&dc2` is left out: it saves area by sharing
+  logic between cones, which makes the deepest ones deeper; without it the
+  core has 5 levels and not 6. `syn/a7/build.sh` keeps Yosys' own settings,
+  so that A7's files can be built again as they are.
+- **`b64_icache.v`, `b64_ports.v`: the two acknowledges** are one equation
+  each, with the address compares, or the decoder's answer, last.
+- **`b64_decode.v`:** the fast RAM board is a map of 16 bits, one for each
+  megabyte, that `b64_zorro.v` sets with the base (`z2_map`). Terms that
+  cannot be true together are gone (a Chip RAM address is never in the ROM,
+  and so on). `ami` is "24-bit space, not the control board", which is all
+  the interrupt gate needs.
+- **`b64_sdram.v`, the write buffer's head.** A7 put it in a register so
+  that the open-row compare would start there. Yosys had undone that: it saw
+  a transparent memory port and moved the register to the memory's address,
+  and the compare started from the memory. With the pointers compared on all
+  four bits it does not. The head now follows the *registered* read pointer:
+  it is right two clocks after a take, and is looked at four clocks after it
+  at the soonest.
+- **`b64_sdram.v`, the address pins** follow the state also in clocks
+  without a command, when the memory does not look at them.
+- **`b64_dcache.v`:** the state leaves idle for every access, and a register
+  says one clock later whether it was one to the SDRAM. If not, the state
+  comes back with nothing done. No access is over in less than two clocks,
+  so the next one finds it idle.
+- **`b64_ports.v`:** the queue's "full" and "not empty" come from the
+  number of entries in registers; the autoconfig word goes through a
+  register in the clock before it is used. **`b64_bus.v`:** "the level is 7"
+  is a bit of its own; `give` does not ask for `en`, without which `own` is
+  low anyway.
+
+**A mistake the random test found.** For one version the decoder took every
+read in the reset-vector window from the image without looking at the address,
+because the core makes only the two vector reads then. `tb_cache_rt` starts
+most of its resets with other reads, and 9 of its runs failed. The test is
+stricter than the core, but the specification says `$000000` to `$000007`
+(section 11), so the compare went back in, beside the rest of the map
+instead of in front of it. That is also the faster netlist.
+
+**What is left at 14x.** The groups with the latest mean arrival: the flow word
+register behind its block RAM (9.00), the debug channel's counters (8.95), the
+constant register (8.88), the register-file address (8.82), the data
+port's acknowledge (8.79), the queue slots behind the instruction cache's
+block RAM (8.78). No group stands out, and the worst path of most seeds
+is four fifths wire.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback. Decided by the coordinator in session A5: the parameter and the falling-edge default stay; A7's memory-test bitstream tries both edges on the board and the owner's result decides (specification O-14) |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) was to wait for the first hardware results. **After session A5b (section 9.9): all of 32 seeds at 10.74 ns or better (1.01 ns of margin), mean 10.44 on seeds 1 to 16**; five of those 16 worst paths are in the adapter now. The margin holds for this netlist; a change of the RTL makes a new one. **After session A7, part 2 (section 9.10): it did.** With the debug channel seeds 1 to 16 meet, worst 11.67 ns (0.08), mean 10.92, but 2 of the 88 placements of step 3's files miss; without the channel nearly the same RTL gives 11.43 and 10.77. The aim of about 0.8 ns is not met; the files packed for step 3 have 1.07 ns or more each. **After session A7, part 3 (section 9.11): the cause was found and the margin is back by structure:** seeds 1 to 16 at 10.82 ns or better (0.93 ns), mean 10.22, with the debug channel in; seeds 17 to 32 at 10.67 or better. The variants of step 3 still spread more (worst of 104 placements 11.45) | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) was to wait for the first hardware results. **After session A5b (section 9.9): all of 32 seeds at 10.74 ns or better (1.01 ns of margin), mean 10.44 on seeds 1 to 16**; five of those 16 worst paths are in the adapter now. The margin holds for this netlist; a change of the RTL makes a new one. **After session A7, part 2 (section 9.10): it did.** With the debug channel seeds 1 to 16 meet, worst 11.67 ns (0.08), mean 10.92, but 2 of the 88 placements of step 3's files miss; without the channel nearly the same RTL gives 11.43 and 10.77. The aim of about 0.8 ns is not met; the files packed for step 3 have 1.07 ns or more each. **After session A7, part 3 (section 9.11): the cause was found and the margin is back by structure:** seeds 1 to 16 at 10.82 ns or better (0.93 ns), mean 10.22, with the debug channel in; seeds 17 to 32 at 10.67 or better. The variants of step 3 still spread more (worst of 104 placements 11.45). **After session A9, part 1 (section 9.13):** at 12x worst 9.84 ns, 1.91 ns of margin; the 14x build meets its 10.07 ns on 16 of 16 seeds, but with 0.26 ns on the worst, about the PLL's own jitter (R-22): take a seed with 0.5 ns or more for the board | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
@@ -1345,4 +1431,4 @@ no longer depend on the hit (5.4).
 | R-19 | A program that turns MapROM on or off under its own feet runs a few already-fetched instructions from the old map (specification 11) | The intended use is load, set active, reset. The test ROM does switch under itself (its image is a copy of the ROM, so the old and new instructions are the same) |
 | R-20 | The WiFi ROM (specification 8.1) is known from its rules only; its own timing, and how it tells link reads from other reads, are not. The instruction prefetch reads up to 8 bytes past the end of ROM code | The count and the order of the reads are tested cycle by cycle. The speed of the answer is the decoder's business as with any ROM (DTACK comes from the Amiga, not from the ROM). The physical ROM is tried first in A7, so that a fault can be told apart |
 | R-21 | (Session A9.) Above 12x the phase against 7M rests on D, the way from a fabric register to the PLL and the PLL's own offset (specification 3.1). It is estimated, not measured, and a new place and route moves it by parts of a nanosecond | The window in simulation is about 6 ns wide; the pair `REF_STEP`/`PHASE_OFS` moves it in steps of 1.68 ns; the board decides (O-21) |
-| R-22 | (Session A9.) The PLL's reference comes from a register in the fabric, behind the board's own multiplier: two PLLs in a row, and fabric noise on the reference. The jitter of the result is not known | The timing target leaves 0.5 ns; the fallback with the 12x clock straight into the PLL is described in specification 3.1 |
+| R-22 | (Session A9.) The PLL's reference comes from a register in the fabric, behind the board's own multiplier: two PLLs in a row, and fabric noise on the reference. The jitter of the result is not known | Eleven of 16 seeds leave 0.5 ns or more (9.13), and the build for the board is made from one of them; the fallback with the 12x clock straight into the PLL is described in specification 3.1 |

@@ -1768,3 +1768,47 @@ and not a ROM in this version of Yosys.)
 The generator also writes its files in one step each now. Before, a
 second `make` that ran it emptied `predecode.vh` for some seconds while
 another was compiling.
+
+## 21. State after A9, part 1
+
+The core's part of the timing round for 14x (10.07 ns). The adapter's part,
+the mapper settings and the numbers of the whole design are in
+`docs/ADAPTER_ARCH.md` 9.13. No clock is spent: bench c on the core is
+31,021 clocks, 4.202, as before.
+
+**How the cones were found.** The mapper lengthens every cone that has room
+until it is as deep as the deepest one, so a list of deep paths does not
+say which of them *have* to be deep. `syn/cones.py` (new) cuts the netlist
+before mapping into one small module per register, maps each alone, and
+ranks them. Before the session three cones stood out: the BFFFO count
+(6.54 ns on its scale), the early decode (6.21) and, in the adapter, the
+instruction cache's acknowledge (6.53). Everything else was near 5.
+
+**What changed:**
+
+1. **BFFFO's count** (`clz32`) works by nibbles with a tree behind them.
+   Before, each bit waited for the bits above it. 6.54 to 4.15.
+2. **Early decode.** The class ROM's bits 7 and 6 now say directly what the
+   row does with a memory mode, an immediate or a displacement, and the
+   word's own facts hold the code of the operand its mode gives. One
+   lookup behind the slot choice replaces two. The ROM has the same size;
+   `tools/ucode/ucode.py` asserts the rules the new code rests on.
+3. **Zero flag of a move to memory** (`zbd_q`): its data is steady in the
+   operand clock already, so the zero detect is made and registered there.
+   The register file's read no longer stands in front of it in the ALU clock.
+   This one gave the most: mean 10.20 to 9.69 ns over 16 seeds.
+
+`CR_CHECK` compares the new decode and `zbd_q` with what they replace in
+every clock; it is silent on the whole reference with and without waits.
+
+**Tried and not kept:** choosing the stream pointer's step from registers
+and leaving only "whether" to the stall logic. The late signal then fed the
+enable and the choice, the cone grew from 5 levels to 6, and the mean went
+from 9.6 to 9.9 ns.
+
+**What stands next in line** (the same at 14x and 16x): the flow ROM's
+output into `uw` (5.8 ns of the clock are the block RAM's own), the constant
+register `cq_r`, the multiplier's operand registers behind the register
+file, the flags behind the adder, the stall logic into the stream pointer.
+They are all within about 0.4 ns of each other, so the next step is not one
+more cut but a pipeline stage (`docs/ADAPTER_ARCH.md` 9.14).

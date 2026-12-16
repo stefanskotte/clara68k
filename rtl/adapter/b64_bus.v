@@ -115,6 +115,7 @@ module b64_bus #(
     // interrupts
     input  wire [2:0]  ipl_n_i,          // pins
     output reg  [2:0]  ipl,              // to the core: the level, active high
+    output reg         ipl7,             // it is 7
     // for the debug channel (b64_dbg.v), which only looks: this module's own state, never a pin's flip-flop
     output wire        dbg_beg,          // a cycle puts its address out
     output wire        dbg_cap,          // dbg_d is the cycle's data
@@ -137,7 +138,7 @@ module b64_bus #(
     reg       rep = 1'b0;                // (test bench, fault[8]: the one repeated cycle has been run)
     initial begin
         as_n_o = 1'b1; uds_n_o = 1'b1; lds_n_o = 1'b1; rw_o = 1'b1; vma_n_o = 1'b1; d_oe = 1'b0; dsw_on = 1'b0;
-        fc_o = 3'b000; done = 1'b0; berr = 1'b0; avec = 1'b0; ipl = 3'd0; bg_n_o = 1'b1; own = 1'b0;
+        fc_o = 3'b000; done = 1'b0; berr = 1'b0; avec = 1'b0; ipl = 3'd0; ipl7 = 1'b0; bg_n_o = 1'b1; own = 1'b0;
     end
 
     // synchronisers and the capture
@@ -187,7 +188,8 @@ module b64_bus #(
     // level rises is a grant before the read).
     reg       lock_q = 1'b0;
     always @(posedge clk) lock_q <= lock;
-    wire      give = br_low && en && own && !(lock_q && !fault[3]);
+    // (A9: `en` is not asked here: it rises once, after power-up, and `own` is low until then.)
+    wire      give = br_low && own && !(lock_q && !fault[3]);
     assign idle = (st == B_IDLE) && (pos == 2'd0);
     wire        settle = stl && IPL_SETTLE != 2'd0 && !fault[1];
 
@@ -206,9 +208,9 @@ module b64_bus #(
         s_ipl_a <= ipl_n_i; s_ipl_b <= s_ipl_a;
         if (tick_r) begin
             ipl_g <= s_ipl_b;
-            if (ipl_g == s_ipl_b) ipl <= ~s_ipl_b;
+            if (ipl_g == s_ipl_b) begin ipl <= ~s_ipl_b; ipl7 <= s_ipl_b == 3'b000; end
         end
-        if (fault[0]) ipl <= ~s_ipl_b;
+        if (fault[0]) begin ipl <= ~s_ipl_b; ipl7 <= s_ipl_b == 3'b000; end
     end
 
     always @(posedge clk) begin

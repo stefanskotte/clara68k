@@ -117,20 +117,23 @@ module b64_sdram #(
 
     // the write buffer
     reg  [58:0] wb [0:7];
-    // The entry at the head is kept in a register (`wb_head`), loaded in the clock in which the
-    // head moves or the first entry comes in: the choice of the next command and the open-row
-    // compare start from that register, not from the memory's read port.
+    // The entry at the head is kept in a register (`wb_head`): the choice of the next command and
+    // the open-row compare start from that register, not from the memory's read port.
+    // (A9) It follows the registered read pointer: the first entry goes straight into it, and after
+    // the head is taken (in S_IDLE only) the next one is there two clocks later, when the write just
+    // taken has not left S_SEL yet; the soonest S_IDLE is four clocks after the take.
+    // (`wb_empty` compares all four bits of the pointers.  With the three address bits Yosys would see
+    // a transparent memory port and move this register to the memory's address.)
     reg  [3:0]  wb_wp = 4'd0, wb_rp = 4'd0;
     reg  [58:0] wb_head;
     wire        wb_take;                  // the head entry is taken in this clock
-    wire [3:0]  wb_rpn   = wb_rp + {3'd0, wb_take};
     wire [3:0]  wb_cnt   = wb_wp - wb_rp;
     wire        wb_empty = wb_wp == wb_rp;
     assign wb_idle = wb_empty && !wb_push && !cur_we;
     always @(posedge clk) begin
         if (wb_push) begin wb[wb_wp[2:0]] <= wb_din; wb_wp <= wb_wp + 4'd1; end
-        wb_rp   <= wb_rpn;
-        wb_head <= (wb_push && wb_wp[2:0] == wb_rpn[2:0]) ? wb_din : wb[wb_rpn[2:0]];
+        if (wb_take) wb_rp <= wb_rp + 4'd1;
+        wb_head <= (wb_push && wb_empty) ? wb_din : wb[wb_rp[2:0]];
         wb_room <= ({1'b0, wb_cnt} + {4'd0, wb_push}) <= 5'd6;
     end
 
@@ -141,6 +144,7 @@ module b64_sdram #(
     assign rd_data = {hi_r, dq_p};
 
     wire [1:0]  cur_b   = cur_a[9:8];
+    wire [12:0] a_col   = {4'b0000, cur_a[7:0], 1'b0};          // the column of the first word, no auto precharge
     // Is the row open?  Compared in the clock in which the request is taken (from the write
     // buffer's head or the read address), into registers: the next clock's choice of command,
     // which ends in the pins' flip-flops, starts from them.
@@ -203,17 +207,20 @@ module b64_sdram #(
         // the row: open (go on), another row open in the bank (precharge it), or none (activate)
         S_SEL: begin
             sdram_ba <= cur_b;
+            // (A9) The address pins are set by the state and the row compare alone, also in a clock without
+            // a command: the memory looks at them only with one, and the timer stays out of 13 pins.
+            sdram_a <= cur_hit ? a_col : {cur_a[22:21], cur_a[20] && !cur_bopen, cur_a[19:10]};
             if (cur_hit) begin
                 start;
             end else if (cur_bopen) begin
-                {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; sdram_a[10] <= 1'b0;
+                {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE;       // (A10 low: this bank)
                 row_open[cur_b] <= 1'b0; t <= fault[0] ? 3'd0 : 3'd1; st <= S_PRE;
             end else begin
                 activate;
             end
         end
-        S_PRE: if (t == 3'd0) activate;
-        S_ACT: if (t == 3'd0) start;
+        S_PRE: begin sdram_a <= cur_a[22:10]; if (t == 3'd0) activate; end
+        S_ACT: begin sdram_a <= a_col; if (t == 3'd0) start; end
 
         // (CAS latency 2; with 3 every word is one clock later, and so is rc, but for the burst stop.)
         // The read command was at the pins in the clock in which rc was 0.  Word i of the burst is
@@ -245,13 +252,12 @@ module b64_sdram #(
     end
 
     task activate; begin
-        {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_ACT; sdram_a <= cur_a[22:10];
+        {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_ACT;
         open_row[cur_b] <= cur_a[22:10]; row_open[cur_b] <= 1'b1; t <= 3'd1; st <= S_ACT;
     end endtask
 
     // the read command, or the first word of a write
     task start; begin
-        sdram_a <= {4'b0000, cur_a[7:0], 1'b0};
         if (cur_we) begin
             {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR;
             dq_o <= cur_d[31:16]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[3:2];

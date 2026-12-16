@@ -306,15 +306,27 @@ module cr68020 (
     reg  [31:0] bf_mask;
     reg         bf_5q;
     always @(posedge clk) begin bf_mask <= bfmaskf(bf_wd); bf_5q <= bf_5; end
+    // Zeros in front of the first one.  (A9) By nibbles, and the choice between them as a tree: the
+    // first version found the upper bits first and each lower bit waited for them, the longest chain of
+    // lookups in the core.
     function [4:0] clz32(input [31:0] v);
-        reg [15:0] a; reg [7:0] b; reg [3:0] c; reg [1:0] d;
+        reg [7:0] z;                                     // z[k]: the k-th nibble from the top is zero
+        reg [1:0] p0, p1, p2, p3, p4, p5, p6, p7, q0, q1, q2, q3, h0, h1;
         begin
-            clz32[4] = (v[31:16] == 16'd0); a = clz32[4] ? v[15:0] : v[31:16];
-            clz32[3] = (a[15:8] == 8'd0);   b = clz32[3] ? a[7:0] : a[15:8];
-            clz32[2] = (b[7:4] == 4'd0);    c = clz32[2] ? b[3:0] : b[7:4];
-            clz32[1] = (c[3:2] == 2'd0);    d = clz32[1] ? c[1:0] : c[3:2];
-            clz32[0] = ~d[1];
+            z = {v[3:0] == 4'd0, v[7:4] == 4'd0, v[11:8] == 4'd0, v[15:12] == 4'd0,
+                 v[19:16] == 4'd0, v[23:20] == 4'd0, v[27:24] == 4'd0, v[31:28] == 4'd0};
+            p0 = nibz(v[31:28]); p1 = nibz(v[27:24]); p2 = nibz(v[23:20]); p3 = nibz(v[19:16]);
+            p4 = nibz(v[15:12]); p5 = nibz(v[11:8]);  p6 = nibz(v[7:4]);   p7 = nibz(v[3:0]);
+            q0 = z[0] ? p1 : p0; q1 = z[2] ? p3 : p2; q2 = z[4] ? p5 : p4; q3 = z[6] ? p7 : p6;
+            h0 = (z[0] & z[1]) ? q1 : q0; h1 = (z[4] & z[5]) ? q3 : q2;
+            clz32[4] = (z[3:0] == 4'hF);
+            clz32[3] = clz32[4] ? (z[5:4] == 2'd3) : (z[1:0] == 2'd3);
+            clz32[2] = clz32[4] ? ((z[5:4] == 2'd3) ? z[6] : z[4]) : ((z[1:0] == 2'd3) ? z[2] : z[0]);
+            clz32[1:0] = clz32[4] ? h1 : h0;
         end
+    endfunction
+    function [1:0] nibz(input [3:0] n);
+        nibz = {~n[3] & ~n[2], ~n[3] & (n[2] | ~n[1])};
     endfunction
     reg  [5:0]  ffo_q;        // BFFFO: zeros in front of the first one of the last result, or the width
     // shift controls of the word in uw: {count from the B operand, left, type, count}
@@ -541,7 +553,12 @@ module cr68020 (
     endfunction
     // (a move to memory takes its flags from the data it writes; A2b: each source has its own
     // zero detect and the choice is made on the three flags)
-    wire [2:0]  zb_n   = ~nzd_q ? zb3(zs_alu) : zsd_q ? zb3(~rfb_q) : zb3(~din);
+    // (A9) The data of such a move is steady in its operand clock already: the register file is written
+    // in ALU clocks only, and the operand clock waits for the read data.  Its zero detect is taken
+    // there, so the register file's read is not in front of it in the ALU clock.
+    reg  [2:0]  zbd_q;
+    always @(posedge clk) zbd_q <= (u_dsel == DSEL_RFB) ? zb3(~rfb_q) : zb3(~din);
+    wire [2:0]  zb_n   = nzd_q ? zbd_q : zb3(zs_alu);
 
     // carry and overflow at the operand size
     wire c_out = (szq == 2'd0) ? (opa[8] ^ opbx[8] ^ sum[8])
@@ -644,6 +661,7 @@ module cr68020 (
         if (endq !== (av & (ex | idle) & fin_q)) $display("CHECK endq");
         if (dgo !== (dok & ~irq_p)) $display("CHECK dgo");
         if (ld_flow && ({kr_c, kr_o, kr_w} !== {creg, ew[11] ? {2'b00, ew[8:6]} : 5'd31, ew[5] ? {2'b00, ew[2:0]} : 5'd31})) $display("CHECK kr");
+        if (run && nz_q && nzd_q && (zbd_q !== (zsd_q ? zb3(~rfb_q) : zb3(~din)))) $display("CHECK zbd_q");
         if (opgo && is_bf && ~first && (u_cond == COND_BF5) && (bf_5q !== bf_5)) $display("CHECK bf_5");
         if (ld_flow && (xq[F_BSEL +: 3] == BSEL_XBUS) && (xq[F_SRC +: 4] == XBUS_MISC) && (xq[F_K +: 6] == 6'd6) && (bf_mask !== bfmaskf(bf_wd))) $display("CHECK bf_mask");
         if (ld_disp && (ph != 2'd0)) $display("CHECK fw");
@@ -730,25 +748,31 @@ module cr68020 (
     // The decode of the word in IRD starts from the two: pfact is what steers it, pdec the choices.
     // (The class cannot be used earlier: pa0 and pa1 are the block RAM's own outputs, 5.8 ns into
     // the clock.  Steering worked out on the way to the slot's register was tried: 12 to 13 ns.)
-    //   wfact: [3:0] mode class, [4] (An), [5] (An)+ or -(An), [6] long absolute, [7] indexed,
-    //   [8] any memory mode, [9] TRAPcc, [10] ADDQ or SUBQ to An, [11] mode field 110101,
+    // (A9) The class says in two bits what a row does with a memory mode, an immediate or a displacement
+    // (rc[7:6], tools/ucode/ucode.py), and the word's facts hold the code of the operand its mode gives:
+    // so one lookup behind the slot choice says whether something built in takes the row's place.
+    //   wfact: [3:0] mode class, [6:4] the built-in operand of the mode (the codes of pfact [17:15]),
+    //   [7] indexed, [8] any memory mode (both not for TRAPcc, which sits in the Scc rows as "modes"
+    //   111/010 to 111/100), [9] immediate, [10] ADDQ or SUBQ to An, [11] in an Scc row: TRAPcc; in any
+    //   other: the mode field is not 110101,
     //   [12] [13] displacement $00, $FF, [14] privileged, [15] STOP, or ORI, ANDI or EORI to CCR
     function [15:0] wfact(input [15:0] w);
         reg [3:0] m;
+        reg       scc, tcc;
         begin
             m = mclass(w[5:0]);
+            scc = (w[15:12] == 4'h5) & (w[7:6] == 2'd3);
+            tcc = scc & (m >= 4'd9) & (m <= 4'd11);
             wfact[3:0] = m;
-            wfact[4] = (m == 4'd2);
-            wfact[5] = (m == 4'd3) | (m == 4'd4);
-            wfact[6] = (m == 4'd8);
-            wfact[7] = (m == 4'd6) | (m == 4'd10);
-            wfact[8] = (m >= 4'd2) & (m <= 4'd10);
-            // TRAPcc sits in the Scc rows as "modes" 111/010 to 111/100
-            wfact[9] = (w[15:12] == 4'h5) & (w[7:6] == 2'd3) & (m >= 4'd9) & (m <= 4'd11);
+            wfact[6:4] = (m == 4'd2) ? 3'd1 : ((m == 4'd3) | (m == 4'd4)) ? 3'd2 : (m == 4'd8) ? 3'd3
+                       : ((m == 4'd6) | (m == 4'd10)) ? 3'd4 : 3'd5;
+            wfact[7] = ((m == 4'd6) | (m == 4'd10)) & ~tcc;
+            wfact[8] = (m >= 4'd2) & (m <= 4'd10) & ~tcc;
+            wfact[9] = (m == 4'd11);
             // ADDQ/SUBQ to an address register: the row's first word with the
             // size forced to long and no flags, instead of the alternative flow
             wfact[10] = (w[15:12] == 4'h5) & (w[7:6] != 2'd3) & (m == 4'd1);
-            wfact[11] = (w[5:0] == 6'o65);
+            wfact[11] = scc ? tcc : (w[5:0] != 6'o65);
             wfact[12] = (w[7:0] == 8'h00);
             wfact[13] = (w[7:0] == 8'hFF);
             wfact[14] = pre_privx(w);
@@ -765,35 +789,30 @@ module cr68020 (
     function [31:0] pfact(input [15:0] f, input [17:0] rc);
         reg [4:0] pre;
         reg [3:0] m;
-        reg       has, ad, simple, index, auto, adsub, immf, sub, alt, memm, ear, earm, immt, mmld, anq, tcc;
+        reg       md, ad, index, memm, ear, bi, bx, immr, auto, adsub, immf, sub, alt, earm, immt, mmld, anq, ovr;
         reg [2:0] op;
-        reg       brw, brl;
         begin
-            m = f[3:0]; index = f[7]; memm = f[8]; tcc = f[9]; anq = f[10];
-            pre = rc[4:0];
-            ear = rc[5];
+            m = f[3:0]; index = f[7]; memm = f[8]; anq = f[10];
+            pre = rc[4:0]; ear = rc[5]; bi = rc[6]; bx = rc[7];
             // rows whose effective address follows other extension words leave
             // it to the routine: no built-in step for them
             earm = ear & memm;
-            immt = (rc[7:6] == PFX_IMMT) & memm;
-            mmld = (rc[7:6] == PFX_MMLD) & memm;
-            has = (pre[4:2] != EAK_NONE) & ~ear & ~tcc;
-            ad = (pre[4:2] == EAK_AD) & ~ear;
-            simple = memm & ~index;
-            auto = has & ~ad & simple;
-            adsub = ad & simple;
-            immf = (pre[4:2] == EAK_RD) & (m == 4'd11) & ~ear;
-            sub = auto | (has & index);
-            // (rc[11]: the one row with a rule for a single mode field, 110101)
-            alt = ((rc[8] & (m == 4'd1)) | (rc[9] & (m == 4'd0)) | (rc[10] & (m == 4'd11))
-                | (rc[11] & ~f[11]) | tcc) & ~anq;
-            op = (sub | adsub) ? (f[4] ? 3'd1 : f[5] ? 3'd2 : f[6] ? 3'd3 : index ? 3'd4 : 3'd5)
-               : (immf | immt) ? ((pre[1:0] == 2'd2) ? 3'd3 : 3'd5) : 3'd0;
-            // the opcode's 8-bit displacement: with $00 a word follows, with $FF a long word
-            brw = pre_brd(rc[17:12]) & f[12]; brl = pre_brd(rc[17:12]) & f[13];
-            if (brw | brl) op = brl ? 3'd3 : 3'd5;
-            pfact = { f[15:14], sub | adsub | immf | immt | mmld | brw | brl, alt, has & index, earm, anq, mmld, immt, immf, adsub, auto, sub,
-                      sub | adsub | immf | immt | mmld, op, m, pre, rc[17:12] };
+            md = bi & ~ear & memm;                      // a step or an operand by the mode
+            immr = bi & ear & memm;
+            mmld = immr & (pre[4:2] == EAK_AD);
+            immt = immr & (pre[4:2] != EAK_AD);
+            ad = (pre[4:2] == EAK_AD);
+            auto = md & ~ad & ~index;
+            adsub = md & ad & ~index;
+            immf = bi & bx & f[9];
+            sub = md & ~(ad & ~index);
+            alt = ((rc[8] & (m == 4'd1)) | (rc[9] & (m == 4'd0)) | (rc[10] & f[9]) | (rc[11] & f[11])) & ~anq;
+            ovr = bi & (memm | (bx & f[9]));
+            // an immediate has the operation's size; a branch's displacement follows as a word if the
+            // opcode's is $00, as a long word if it is $FF
+            op = md ? f[6:4] : (bi & ear & ad) ? 3'd0 : (bi ? (pre[1:0] == 2'd2) : f[13]) ? 3'd3 : 3'd5;
+            pfact = { f[15:14], ovr | (~bi & bx & (f[12] | f[13])), alt, md & index, earm, anq, mmld, immt, immf, adsub, auto, sub,
+                      ovr, op, m, pre, rc[17:12] };
         end
     endfunction
     function [52:0] pdec(input [31:0] f, input [36:0] t);
@@ -873,15 +892,17 @@ module cr68020 (
     // (A7) pd_n[12], the built-in indexed step, is the one decode bit that the dispatch decision of
     // this same clock waits for (dok_n).  It is worked out beside each slot and chosen last, so the
     // late slot choice does not go through the whole decode first.
-    function slidx(input [33:0] c);            // the same as pfact's `has & index`
-        slidx = (c[4:2] != EAK_NONE) & ~c[5] & ~c[27] & c[25];
+    function slidx(input [33:0] c);            // the same as pfact's `md & index`
+        slidx = c[6] & ~c[5] & c[25];
     endfunction
     wire [3:0]  sx = {slidx(pr3), slidx(pr2), slidx(pr1), slidx(pr0)};
     wire        idx_n = sx[slot];
 `ifdef CR_CHECK
     always @(posedge clk) if (!rst && slot !== spc[2:1]) $display("CHECK spn");
     always @(posedge clk) if (!rst && pdw && rok && ird_v && idx_n !== pd_n[12]) $display("CHECK idx_n %h", ird);
-    function [52:0] pdec_ref(input [15:0] w, input [17:0] rc);
+    // (the decode as it was first written, from the word and the class's plain meaning)
+    function [52:0] pdec_ref(input [15:0] w, input [17:0] rcn);
+        reg [17:0] rc;
         reg [4:0] pre;
         reg [3:0] m, asrc, osrc, fsrc, fra, frb, fwa;
         reg [36:0] t;
@@ -890,6 +911,9 @@ module cr68020 (
         reg       memm, earm, immt, mmld, anq, tcc, ear, ovr;
         reg [1:0] cn, cno;
         begin
+            rc = rcn;
+            rc[7:6] = (rcn[6] & rcn[5]) ? ((rcn[4:2] == EAK_AD) ? PFX_MMLD : PFX_IMMT) : PFX_NONE;
+            rc[11] = rcn[11] & ~((w[15:12] == 4'h5) & (w[7:6] == 2'd3));
             t = pre_tup(rc[17:12]); t[17:16] = pre_brd(rc[17:12]) ? 2'd3 : t[17:16]; t[22] = pre_brd(rc[17:12]); t[28] = t[22];
             pre = rc[4:0];
             ear = rc[5];

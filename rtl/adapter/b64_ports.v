@@ -75,6 +75,7 @@ module b64_ports (
     input  wire        d_bus,
     input  wire        d_iack,
     input  wire        d_chipq,          // a Chip RAM write
+    input  wire        d_ami,            // in the Amiga's 24-bit space, not the control board
     input  wire        i_sd,             // the fetch is from the SDRAM
     input  wire [22:0] i_sda,            // its long word address there
     input  wire        d_sd,
@@ -139,10 +140,13 @@ module b64_ports (
     reg [3:0]  q_wp = 4'd0, q_rp = 4'd0;
     reg        q_ne = 1'b0;              // the queue is not empty: a register (kept below from the next pointers)
     wire       q_empty = !q_ne;
-    wire       q_full  = q_wp[2:0] == q_rp[2:0] && q_wp[3] != q_rp[3];
+    reg        q_full = 1'b0;            // ... and it is full: kept the same way
     wire [57:0] q_out  = q_mem[q_rp[2:0]];
     wire       d_queue = d_chipq && !d_rmw && !fault[11];
     wire       q_take  = d_req && !d_ack && !d_berr && d_queue && !q_full && !hold_new;
+    wire       q_put   = dst == P_IDLE && q_take;               // an entry comes
+    wire       q_get   = ab_done && ab_for == F_Q;              // the head's cycle is done
+    wire [3:0] q_n     = q_wp - q_rp;                           // entries now, 0 to 8
     assign quiet = q_empty && !ab_req;
     assign dbg_qf = q_full;
     // (test bench, fault[24]: the last data read of the ROM is kept and answers the next one of the same
@@ -160,7 +164,7 @@ module b64_ports (
     wire        away    = fault[12] && !own;                   // (a fault: fast RAM stops while the bus is away)
     wire        d_new   = dst == P_IDLE && d_req && !d_ack && !d_berr;
     wire        dc_start = d_new && d_sd && !away;
-    wire        dc_ack_nx, dc_rsel, dc_ld, dc_rd_want, ic_rd_want;
+    wire        dc_ack_nx, dc_wr_ok, dc_rsel, dc_ld, dc_rd_want, ic_rd_want;
     wire [31:0] dc_rot, dc_ld_data;
     wire [22:0] dc_rd_addr, ic_rd_addr;
     wire [1:0]  ic_rd_n;
@@ -178,7 +182,7 @@ module b64_ports (
     b64_dcache u_dc (
         .clk(clk), .rst(rst),
         .d_addr(d_addr), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata), .d_sda(d_sda),
-        .start(dc_start), .ack_nx(dc_ack_nx), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),
+        .start(dc_start), .any(d_new && !away), .ack_nx(dc_ack_nx), .wr_ok(dc_wr_ok), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
         .rd_want(dc_rd_want), .rd_addr(dc_rd_addr), .rd_go(d_go), .rd_beat(d_beat), .rd_done(d_beat && sd_rd_done),
         .rd_idx(sd_rd_idx), .rd_data(sd_rd_data),
@@ -217,6 +221,10 @@ module b64_ports (
         .ev_poi(ic_ev_poi),
         .fault({fault[28], fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
 
+    // (A9) The autoconfig word through a register: the address stands from the clock before P_ACF, and the
+    // boards' state changes only at the end of a write's own P_ACF, so P_ACF finds the right word in it.
+    reg  [15:0] ac_rd_q;
+    always @(posedge clk) ac_rd_q <= ac_rd_w;
     // ---- the autoconfig registers: D15-D8 of the bus cycle a 68000 would run
     assign ac_wr_byte = (d_size == 2'd0) ? d_wdata[7:0] : (d_size == 2'd1) ? d_wdata[15:8] :
                         (d_size == 2'd3) ? d_wdata[23:16] : d_wdata[31:24];
@@ -240,14 +248,26 @@ module b64_ports (
     // that is one clock without a level, which the core does not see: it acts on a level only
     // when two successive samples are equal (docs/INTERFACE.md), and two accesses are at least
     // three clocks apart, so a level that stays gets through between them.
-    wire d_irqacc = d_bus && (d_addr[23:21] == 3'b101 ||
+    // (A9: d_ami and not d_bus.  At these addresses there is no SDRAM and no autoconfig register, so the
+    // two agree, and d_ami does not wait for the rest of the memory map.)
+    wire d_irqacc = d_ami && (d_addr[23:21] == 3'b101 ||
                               (d_we && d_addr[23:16] == 8'hDF && d_addr[8:3] == 6'b010011));
     reg  gate_r = 1'b0, d_req_q = 1'b0;
     always @(posedge clk) begin gate_r <= d_req && d_irqacc && !rst; d_req_q <= d_req && !rst; end
     assign ipl_gate = (d_req && !d_req_q && !fault[15]) || gate_r;
 
+    // The acknowledge of the data port (A9: one equation, as the instruction cache's).  Accesses in
+    // progress end from registers; only a write is acknowledged in the clock after its request, and for
+    // it everything but the address decoder's answer (the queue, or the SDRAM) is ready early.
+    wire ak_prog = dc_ack_nx || dst == P_ZERO || dst == P_ACF || (dst == P_OWN && ctl_ld) ||
+                   (dst == P_BUS && ab_done && ab_for == F_D && !ab_berr) ||
+                   (fault[24] && dst == P_FLT);
+    wire ak_q    = d_new && !d_rmw && !fault[11] && !q_full && !hold_new;       // (d_chipq says that it is a write)
+    wire ak_w    = d_new && d_we && dc_wr_ok && !away;
+    wire d_ack_nx = !rst && (ak_prog || (ak_q && d_chipq) || (ak_w && d_sd));
+
     always @(posedge clk) begin
-        d_ack <= 1'b0; d_berr <= 1'b0; d_avec <= 1'b0; ac_wr <= 1'b0;
+        d_ack <= d_ack_nx; d_berr <= 1'b0; d_avec <= 1'b0; ac_wr <= 1'b0;
 
         // ---------------------------------------------------- the read channel
         if (sd_rd_done) sd_rd_req <= 1'b0;
@@ -256,14 +276,13 @@ module b64_ports (
 
         // ------------------------------------------------------------ data port
         // the SDRAM: b64_dcache.v says when
-        if (dc_ack_nx) d_ack <= 1'b1;
         if (dc_ld) d_od <= dc_ld_data;
         case (dst)
         P_IDLE: if (d_req && !d_ack && !d_berr) begin
             if (d_queue) begin                                   // into the queue, or wait for room
                 if (q_take) begin
                     q_mem[q_wp[2:0]] <= {d_fc, d_size, d_addr[20:0], d_wdata};
-                    q_wp <= q_wp + 4'd1; d_ack <= 1'b1;
+                    q_wp <= q_wp + 4'd1;
                 end
             end else if (d_sd) begin                             // (the data cache)
             end else if (d_acfg) begin
@@ -276,24 +295,24 @@ module b64_ports (
             end
         end
         P_ZERO: begin
-            d_od <= 32'd0; d_ack <= 1'b1; dst <= P_IDLE;         // nothing there
+            d_od <= 32'd0; dst <= P_IDLE;         // nothing there
         end
         P_ACF: begin
-            d_od <= (d_size == 2'd0) ? {24'd0, d_addr[0] ? 8'hFF : ac_rd_w[15:8]} :
-                    (d_size == 2'd1) ? {16'd0, ac_rd_w} : {ac_rd_w, 16'hFFFF};
-            d_ack <= 1'b1; dst <= P_IDLE;
+            d_od <= (d_size == 2'd0) ? {24'd0, d_addr[0] ? 8'hFF : ac_rd_q[15:8]} :
+                    (d_size == 2'd1) ? {16'd0, ac_rd_q} : {ac_rd_q, 16'hFFFF};
+            dst <= P_IDLE;
         end
         P_OWN: if (ctl_ld) begin
-            d_od <= ctl_ld_data; d_ack <= 1'b1; dst <= P_IDLE;
+            d_od <= ctl_ld_data; dst <= P_IDLE;
         end
         // an interrupt acknowledge is a cycle on the Amiga bus: VPA gives the autovector, DTACK a
         // vector number on D7-D0, BERR the spurious interrupt
         P_BUS: if (ab_done && ab_for == F_D) begin
-            d_od <= ab_rdata; d_ack <= !ab_berr; d_berr <= ab_berr; d_avec <= d_iq && ab_avec && !ab_berr;
+            d_od <= ab_rdata; d_berr <= ab_berr; d_avec <= d_iq && ab_avec && !ab_berr;
             dst <= P_IDLE;
             if (fr_rom) begin fr_v <= !ab_berr; fr_a <= {d_size, d_addr[23:0]}; fr_d <= ab_rdata; end
         end
-        default: begin dst <= P_IDLE; if (fault[24]) begin d_od <= fr_d; d_ack <= 1'b1; end end
+        default: begin dst <= P_IDLE; if (fault[24]) d_od <= fr_d; end
         endcase
 
         // ----------------- one access at a time: the queue, then the data port, then fetches
@@ -316,12 +335,16 @@ module b64_ports (
             end
         end
 
-        q_ne <= !rst && (q_wp + {3'd0, dst == P_IDLE && q_take}) != (q_rp + {3'd0, ab_done && ab_for == F_Q});
+        // (A9) The two flags of the queue, for the number of entries after this clock: the compares are
+        // of the registered pointers, and the write that is being taken, which comes through the
+        // address decoder and waits for `q_full` itself, only chooses between them.
+        q_ne   <= !rst && (q_put || (q_get ? q_n > 4'd1 : q_n != 4'd0));
+        q_full <= !rst && !q_get && (q_n[3] || (q_put && q_n == 4'd7));
 
         // (a read the controller has started at a reset runs to its end there; the reset lasts longer)
         if (rst) begin
             dst <= P_IDLE; ab_req <= 1'b0; q_wp <= 4'd0; q_rp <= 4'd0;
-            sd_rd_req <= 1'b0; ac_wr <= 1'b0; d_ack <= 1'b0;
+            sd_rd_req <= 1'b0; ac_wr <= 1'b0;
         end
     end
     // cache events for the benches.  Instruction cache: [0] a 2-clock hit, [1] an ordinary hit,
