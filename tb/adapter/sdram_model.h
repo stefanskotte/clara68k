@@ -60,6 +60,13 @@ public:
         uint32_t x = rng;
         for (auto &w : mem) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; w = (uint16_t)x; }   // unknown contents at power-up
     }
+    // The FPGA was configured again: its contents are lost and the whole power-up sequence must come once
+    // more.  A bank may have been left open (no refresh, no precharge meanwhile: nothing can prevent that).
+    void restart(double t, uint32_t seed) {
+        init(seed); t0 = t; stage = 0; n_init_ref = 0; mode_set = false; rd_on = false; refs.clear(); t_ref = -1e18;
+        out_prev = out_cur = pipe = pipe3 = Out();
+        for (auto &b : bank) if (b.active) { b.t_act = t; b.stale = true; }
+    }
     // a word of the memory by the SDRAM's byte address (docs/ADAPTER_SPEC.md 12.2): for the bench
     uint16_t &word(uint32_t byte_addr) { return mem[(byte_addr >> 1) & 0xFFFFFF]; }
 
@@ -109,7 +116,7 @@ public:
             if (t - t_ref < tRC - EPS) err(t, "activate %.1f ns after a refresh (tRC is %.0f)", t - t_ref, tRC);
             for (int k = 0; k < 4; k++)
                 if (k != b && t - bank[k].t_act < tRRD - EPS) err(t, "activate %.1f ns after an activate in another bank (tRRD is %.0f)", t - bank[k].t_act, tRRD);
-            bank[b].active = true; bank[b].row = p.a & 0x1FFF; bank[b].t_act = t; bank[b].t_wr = -1e18;
+            bank[b].active = true; bank[b].stale = false; bank[b].row = p.a & 0x1FFF; bank[b].t_act = t; bank[b].t_wr = -1e18;
             break;
         case 2:                                                                // precharge: one bank, or all
             n_pre++;
@@ -118,7 +125,7 @@ public:
                 if (bank[k].active) {
                     if (t - bank[k].t_act < tRAS - EPS) err(t, "precharge %.1f ns after the activate (tRAS is %.0f)", t - bank[k].t_act, tRAS);
                     if (t - bank[k].t_wr < tDPL - EPS) err(t, "precharge %.1f ns after write data (tDPL is %.0f)", t - bank[k].t_wr, tDPL);
-                    if (t - bank[k].t_act > tRASmax) err(t, "a row was open for %.0f ns (the maximum is 100,000)", t - bank[k].t_act);
+                    if (t - bank[k].t_act > tRASmax && !bank[k].stale) err(t, "a row was open for %.0f ns (the maximum is 100,000)", t - bank[k].t_act);
                 }
                 if (rd_on && rd_bank == k) rd_on = false;
                 bank[k].active = false; bank[k].t_pre = t;
@@ -168,7 +175,7 @@ public:
         } else if (cl == 3) { pipe = pipe3; pipe3 = Out(); }
         if ((n_edge & 255) == 0)
             for (int k = 0; k < 4; k++)
-                if (bank[k].active && t - bank[k].t_act > tRASmax && !open_said) { open_said = true; err(t, "a row has been open for more than 100,000 ns"); }
+                if (bank[k].active && !bank[k].stale && t - bank[k].t_act > tRASmax && !open_said) { open_said = true; err(t, "a row has been open for more than 100,000 ns"); }
     }
 
     // what the data pins show at time t (t is not before the last edge given to edge())
@@ -193,7 +200,8 @@ public:
 private:
     static constexpr double EPS = 0.01;
     struct Out { uint16_t v = 0, en = 0; };
-    struct Bank { bool active = false; int row = 0; double t_act = -1e18, t_pre = -1e18, t_wr = -1e18; };
+    struct Bank { bool active = false, stale = false;     // stale: open since before a restart, its data lost
+                  int row = 0; double t_act = -1e18, t_pre = -1e18, t_wr = -1e18; };
     Bank bank[4];
     Out out_prev, out_cur, pipe, pipe3;
     double t0 = -1, t_edge = -1e18, t_ref = -1e18;

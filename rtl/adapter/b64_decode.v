@@ -15,7 +15,9 @@
 //   sel_none   nothing: reads give zero, writes are dropped
 `default_nettype none
 
-module b64_decode (
+module b64_decode #(
+    parameter PLAIN = 0                  // 1: no 16 MB at $08000000 (b64_top.v)
+) (
     input  wire [31:0] addr,
     input  wire        we,
     input  wire [2:0]  fc,
@@ -34,7 +36,7 @@ module b64_decode (
     output wire [22:0] sd_addr           // SDRAM byte address bits 24-2
 );
     wire        a24   = addr[31:24] == 8'h00;                 // the Amiga's 24-bit space
-    wire        hi16  = addr[31:24] == 8'h08;                 // the 16 MB at $08000000
+    wire        hi16  = addr[31:24] == 8'h08 && !PLAIN;                 // the 16 MB at $08000000
     wire [3:0]  z2_o  = addr[23:20] - z2_base;                // MB inside the board
     wire        z2    = a24 && z2_on && addr[23:20] >= z2_base && z2_o < z2_mbs &&
                         addr[23:20] >= 4'h2 && addr[23:20] <= 4'h9;

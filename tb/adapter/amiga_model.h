@@ -82,6 +82,15 @@ public:
     long   cev[10] = {0};        // the caches' events (b64_ports.v `ev`), counted by the bench
     long   n_away = 0;           // marks of the test ROM seen while another master had the bus (counted by the bench)
     long   n_xcfg = 0;           // cycles to the autoconfig registers of the model's own board
+    // the record of the bus cycles, for the check of the debug channel (dbg_check.h)
+    struct Cyc { uint32_t a; uint16_t d; bool we, uds, lds; int fc; char how; int n, g; };
+    std::vector<Cyc> log; long log_base = 0, log_n = 0;       // the last ones, and how many there were before
+    long   kn[6] = {0};                                       // ended cycles: reads, writes, VPA, acknowledge, BERR, cut
+    long   n_rcut = 0;
+    long   kn_pf = 0;                                         // ... instruction fetches among the reads
+    uint32_t last_berr = 0; uint16_t last_col = 0; uint8_t last_pra = 0;
+    bool   plain = false;                                     // the adapter is the PLAIN build
+    int    sel = 0;                                           // what the small ROM is to do (register $3A)
     bool   bus_away() const { return bgack_low; }
     void   bench_err(double t, const char *msg) { err(t, "%s", msg); }
     std::string console;
@@ -300,6 +309,29 @@ public:
     bool   power_up_done() const { return !in_reset_hold; }
     bool   halted_seen = false;
     double t_hold_over = -1;
+    // the reset the model pulls
+    bool pull_reset = false, pull_halt = false, pull_with_halt = false; double pull_at = 0, pull_until = 0; int pull_len = 0;
+
+    // a bitstream is loaded while the Amiga runs: the adapter lets go of everything (the machine keeps its
+    // RAM), and then starts as at power-up
+    void unplug(double t) {
+        AdapterPins z; z.sw_ctl = z.sw_a_hi = z.sw_a_lo = z.sw_d_hi = z.sw_d_lo = false;
+        cur = z; run_to(t);
+        s_as = s_uds = s_lds = false; s_rw = true; s_a_vis = false; s_vma = false; seen_cycle = false; s_write_hold = false;
+        rd_active = false; dtack_low = vpa_low = berr_low = false; t_release = -1; cyc_vpa = cyc_berr = false;
+        e_high_with_vma = false; e_xfer_t = -1; t_e = -1; t_addr = t_fc = t_dout = t_rw = t_as_fall = t_as_rise = t_ds_fall = t_ds_rise = -1e9;
+        log.clear(); log_base = log_n; for (long &q : kn) q = 0; kn_pf = 0; console.clear();
+    }
+    // the moment the new bitstream starts: the Amiga must be in reset from then on
+    void replug(double t, const AdapterPins &p) {
+        if (!p.reset_low || !p.halt_low) err(t, "RESET and HALT are not driven low when the configuration ends");
+        if (p.a_en || p.ctl_en || p.fc_en || p.vma_en || p.d_en || p.sw_ctl || p.sw_a_hi || p.sw_a_lo || p.sw_d_hi || p.sw_d_lo)
+            err(t, "the bus is driven or a switch is on when the configuration ends");
+        if (!p.bg_n) err(t, "BG is low when the configuration ends");
+        if (!p.cfgout_n) err(t, "the autoconfig chain is let through when the configuration ends");
+        cur = p; s_reset = true; in_reset_hold = true; t_reset_fall = t; reset_by_adapter = true;
+        reset_chips();
+    }
 
     // power-up: RESET and HALT are low from the first moment
     void power_up(const AdapterPins &p) {
@@ -330,7 +362,7 @@ private:
            t_ds_fall = -1e9, t_ds_rise = -1e9, t_e = -1, t_vma_fall = -1e9, e_xfer_t = -1, t_reset_fall = 0;
     bool in_reset_hold = true, reset_by_adapter = false, e_high_with_vma = false;
     // the cycle in progress
-    enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED, K_IACK, K_XCFG, K_XBOARD };
+    enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED, K_IACK, K_XCFG, K_XBOARD, K_NOANS };
     // An expansion board of the model's own, behind the adapter in the autoconfig chain (64 KB, Zorro II,
     // manufacturer 2011, product $42).  It is at $E80000 while the adapter's chain output is low and it
     // is neither configured nor shut up.  Configured, it has a constant word at its base and a word
@@ -339,6 +371,7 @@ private:
     bool x_cfg = false, x_shut = false; uint8_t x_base = 0; uint16_t x_reg = 0;
     bool x_waits() const { return !cur.cfgout_n && !x_cfg && !x_shut; }
     int cyc_kind = K_NONE; uint32_t cyc_a = 0; bool cyc_uds = false, cyc_lds = false, cyc_done = false, cyc_aborted = false;
+    int cyc_fc = 0; uint16_t cyc_do = 0;
     bool cyc_vpa = false, cyc_berr = false;              // how this cycle is answered
     bool dtack_low = false, vpa_low = false, berr_low = false;
     double t_dtack_at = 0, t_vpa_at = 0, t_valid = 0, t_drive_from = 0, t_drive_to = -1, t_release = -1;
@@ -363,8 +396,6 @@ private:
     uint16_t snap = 0;
     int  iack_mode = 0, iack_vector = 0x40, last_iack = 0;   // how the next acknowledge is answered: 0 VPA, 1 DTACK and a vector, 2 BERR
     bool ovl() const { return !(cia[0][2] & 1) || (cia[0][0] & 1); }      // CIA-A port A bit 0, pulled up while it is an input
-    // the reset the model pulls
-    bool pull_reset = false, pull_halt = false, pull_with_halt = false; double pull_at = 0, pull_until = 0; int pull_len = 0;
 
     void reset_chips() {
         memset(cia, 0, sizeof cia); intena = 0; intreq = 0;
@@ -374,6 +405,7 @@ private:
         irq_update(now);
         // a device on the bus lets go of it when it is reset
         halt_ext = false; halt_at = 0; berr_halt = false;
+        if (mst != M_IDLE && mst != M_DROP && (!cur.bg_n || bgack_low)) n_rcut++;      // a grant that a reset ends
         mst = M_IDLE; br_low = bgack_low = false; m_at = 0; sc_at = 0; br_rom = 0; rmw_win = rmw_open = false;
     }
 
@@ -502,6 +534,7 @@ private:
         if (x_cfg && (a >> 16) == x_base) return K_XBOARD;
         if (a >= 0xF00000 && a < 0xF10000) return K_BENCH;
         if (a >= 0xF10000 && a < 0xF20000) return K_BERR;
+        if (a >= 0xF20000 && a < 0xF30000) return K_NOANS;   // nothing answers, ever
         if (a >= 0xF80000) return K_ROM;
         return K_UNMAPPED;
     }
@@ -515,10 +548,11 @@ private:
         if (!p.fc_en) err(t, "AS fell with the function code not driven");
         else if (t - t_fc < 90.0 - EPS) err(t, "function code valid only %.1f ns before AS (minimum 90)", t - t_fc);
         if (t - t_as_rise < 150.0 - EPS) err(t, "AS was high for only %.1f ns (minimum 150)", t - t_as_rise);
+        cyc_fc = p.fc; cyc_uds = cyc_lds = false; cyc_do = 0;
         t_as_fall = t; s_write = !rw;
         cyc_kind = (p.fc_en && p.fc == 7) ? K_IACK : kind_of(p.a);
         if (cyc_kind == K_XCFG) n_xcfg++;
-        if (cyc_kind != K_IACK && (p.a >> 16) == 0xE8 && cur.cfgout_n && !s_reset)
+        if (cyc_kind != K_IACK && (p.a >> 16) == 0xE8 && cur.cfgout_n && !s_reset && !plain)
             err(t, "a cycle to the autoconfig space on the bus while a board of the adapter's own is waiting there");
         cyc_waits = wait_base + (wait_rand ? (int)(rnd() % (uint32_t)(wait_rand + 1)) : 0);
         dtack_low = vpa_low = berr_low = false; t_release = -1; cyc_vpa = cyc_berr = false;
@@ -536,6 +570,7 @@ private:
         else if (cyc_kind == K_BERR) { cyc_berr = true; n_berr++; }
         if (cyc_vpa) { vpa_low = true; t_vpa_at = t + t_vpa; }
         else if (cyc_berr) { berr_low = true; t_dtack_at = t + t_dtack + w; }
+        else if (cyc_kind == K_NOANS) ;
         else { dtack_low = true; t_dtack_at = t + t_dtack + w; }
         if (cyc_kind == K_UNMAPPED) { n_unmapped++; if (verbose) fprintf(stderr, "[%.0f] unmapped address $%06X\n", t, p.a); }
         t_valid = t + t_data + w;
@@ -590,6 +625,7 @@ private:
         if (rmw_win && !cyc_aborted && (cyc_a & 0xFFFFFE) == RMW_ADDR) {
             if (!s_write) { rmw_open = true; n_rmw++; } else rmw_open = false;
         }
+        if (s_write) cyc_do = o.d;
         double w = t - t_ds_fall;
         if (!cyc_aborted && !cyc_vpa) {
             if (!s_write && w < 270.0 - EPS) err(t, "read: data strobe low for only %.1f ns (minimum 270)", w);
@@ -609,7 +645,23 @@ private:
         t_ds_rise = t;
     }
 
+    void record(double t) {
+        Cyc q; q.a = cyc_a; q.we = s_write; q.uds = cyc_uds; q.lds = cyc_lds; q.fc = cyc_fc;
+        q.d = s_write ? cyc_do : rd_value;
+        q.how = cyc_aborted ? 'X' : cyc_vpa ? 'V' : cyc_berr ? 'B' : 'D';
+        q.n = (int)std::lround((t - t_as_fall) / period7 + 1.5);       // S0, S1 and S7's half are outside AS
+        if (q.n > 255) q.n = 255;
+        q.g = t_as_rise > 0 ? (int)std::lround((t_as_fall - t_as_rise) / period7 - 1.5) : -1;
+        if (log.size() >= 2048) { log.erase(log.begin(), log.begin() + 1024); log_base += 1024; }
+        log.push_back(q); log_n++;
+        kn[q.how == 'X' ? 5 : q.fc == 7 ? 3 : q.how == 'B' ? 4 : q.how == 'V' ? 2 : q.we ? 1 : 0]++;
+        if (q.how == 'D' && !q.we && (q.fc & 3) == 2) kn_pf++;
+        if (q.how == 'B' && q.fc != 7) last_berr = q.a;
+        if (q.how == 'D' && q.we && q.a == 0xDFF180) last_col = q.d;
+        if (q.how == 'V' && q.we && q.a == 0xBFE000 && q.lds) last_pra = (uint8_t)q.d;
+    }
     void as_rise(double t) {
+        record(t);
         t_as_rise = t; t_release = t + 30.0; cyc_done = true;
         if (cyc_vpa && vpa_low) t_release = t + 60.0;
         irq_update(t);
@@ -681,6 +733,7 @@ private:
             case 0x28: return (uint16_t)(n_haltgrant & 0xFFFF);
             case 0x30: return snap;
             case 0x34: return (uint16_t)(n_away & 0xFFFF);
+            case 0x3A: return (uint16_t)sel;
             case 0x38: return (uint16_t)(n_rom & 0xFFFF);
             case 0x40: case 0x42: case 0x44: case 0x46: case 0x48: case 0x4A: case 0x4C: case 0x4E: case 0x50: case 0x52:
                 return (uint16_t)(cev[((a & 0xFFFE) - 0x40) / 2] & 0xFFFF);      // the caches' events (counted by the bench)

@@ -6,15 +6,19 @@ second bus master, HALT and BERR from outside, and the fault register;
 session A4 added the SDRAM model, an expansion board behind the adapter
 in the autoconfig chain, the marks and the bench c measurement;
 session A5 added the random test of the caches, the caches' event
-counters and the cache cases of the test ROM.
+counters and the cache cases of the test ROM; session A7 added the
+check of the debug channel, the small ROM, the builds of the board's
+step 3 and a bitstream loaded in the middle of a run.
 
 | File | What it is |
 |---|---|
 | `tb_adapter.cpp` | The bench: `rtl/adapter/b64_top.v` (the real top level, with its pins) in Verilator, and the model of the Amiga side. Its header lists the settings |
 | `amiga_model.h` | The model of the Amiga side and the bus checker |
+| `dbg_check.h` | The bench's side of the debug channel (specification 15.1): decodes the serial pin, sends commands, compares the printed trace and counts with the model's own record of the bus cycles |
 | `sdram_model.h` | The model of the SDRAM and its rule checks |
 | `rom/rom.s`, `rom/rom.ld` | The test ROM, a program of this project's own at `$F80000` |
 | `rom/rom.exp` | The text the test ROM must print |
+| `rom/dbg.s` | A small ROM that brings the machine into the situations that stop the debug channel's trace |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
 | `tb_cache_rt.cpp`, `cache_rt.v` | The random test of the caches: the two ports without the core (section below) |
 | `ecp5_sim.v` | A simulation stand-in for the one FPGA cell the top level instantiates |
@@ -74,7 +78,7 @@ specification, section 12.4.
 | Part | Behaviour |
 |---|---|
 | Bus switches | The model sees a signal only if the adapter drives it and the switch for it is on. A strobe driven low behind a switch that is off is an error |
-| Decoder | `$000000`-`$1FFFFF` Chip RAM (512 KB; the ROM instead in the low 512 KB while the overlay is on); `$A00000`-`$BFFFFF` the CIAs, answered with VPA; `$DFF000` custom chip registers; `$F80000` ROM (a 256 KB image appears twice); `$F00000` the bench's registers; `$F10000` answers with BERR; everything else DTACK and random data, counted as "unmapped" |
+| Decoder | `$000000`-`$1FFFFF` Chip RAM (512 KB; the ROM instead in the low 512 KB while the overlay is on); `$A00000`-`$BFFFFF` the CIAs, answered with VPA; `$DFF000` custom chip registers; `$F80000` ROM (a 256 KB image appears twice); `$F00000` the bench's registers; `$F10000` answers with BERR; `$F20000` answers never; everything else DTACK and random data, counted as "unmapped" |
 | DTACK | Low `dtack` ns after AS (first value 294), high 30 ns after AS. `wbase` and `waits` add whole clocks of 7M, the second at random per cycle, as display DMA does |
 | Read data | Random until `data` ns after AS (first value 400, plus the wait clocks), then the real data until 15 ns after the strobes go high. The data pins of the FPGA see random levels when nobody drives them |
 | Chip RAM | Random contents at power-up. A write takes the data when the strobes go high |
@@ -85,7 +89,7 @@ specification, section 12.4.
 | Second bus master | A device as the 68000's manual describes one: BR low, waits for BG and for AS and DTACK high, BGACK low, BR high, its cycles (4 clocks of 7M each, not modelled pin by pin), BGACK high. Started by the test ROM (it writes `$A500`+n to `$034010`+2n), or at random moments through the whole run (`brrand=N`: about every N clocks of 7M; it then counts up the word at `$034000`). One random request in eight is withdrawn without BGACK. `brearly=1` makes it take the bus without waiting for BG (a must-fail run) |
 | Expansion board | A board of the model's own behind the adapter in the autoconfig chain: it answers at `$E80000` while the adapter's `cfgout_n` is low and it is neither configured nor shut up (type `$C1`, product `$42`, manufacturer `$07DB`). Configured, it reads `$B64A` at its base and has a writable word at base+2. A cycle on the bus to `$E8xxxx` while `cfgout_n` is high is an error (the adapter's own registers must not appear on the bus) |
 | RESET, HALT | Open drain with pull-ups. A low RESET resets the CIAs and custom chip registers and makes the second master let go. The model can pull RESET (and HALT) itself, HALT alone, and HALT together with BERR |
-| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word `$F00038` r: read cycles the ROM has answered (low 16 bits; the MapROM test sees that there are none while the image is active) |
+| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word `$F0003A` r: the bench's setting `sel`, for the small ROM. `$F00038` r: read cycles the ROM has answered (low 16 bits; the MapROM test sees that there are none while the image is active) |
 
 ## What the bus checker checks
 
@@ -189,6 +193,32 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   with the program-like mix, one without control events; one run that
   must fail for each of the caches' eight rules; and the test ROM with
   the six of those faults that it notices by itself.
+- The builds of step 3 on the board (`docs/PLAN.md`, A7): `PHASE_OFS` 2,
+  `PHASE_OFS` 4 with 7M seen one system clock later (with 7M as the
+  model has it, 4 is the must-fail run above), `DTACK_LAT` 2 and 4 with
+  seven DTACK timings each; every one also with random waits and the
+  second master. The PLAIN build: the test ROM's text is right up to
+  autoconfig, and the small ROM finds nothing at the boards' addresses.
+- The debug channel: commands sent while the test ROM runs, and the
+  small ROM once for each of the reasons H, S, W, G and E (B happens in
+  every run of the test ROM, C at the end of every run). After the trace
+  has stopped the bench resets the machine and the trace must run again.
+- A bitstream loaded under a running Amiga, at four moments: the adapter
+  lets go of every pin for 1 ms (E stands still, a cycle may be cut off,
+  an SDRAM row stays open), then a new adapter starts. Chip RAM keeps its
+  contents, the SDRAM loses them. RESET and HALT must be low, the bus
+  let go and the switches off from the first moment, and the test ROM
+  must then pass from its start.
+
+**The debug channel in every passing run.** When the ROM has finished,
+the counts in the adapter are compared with the model's (reads, writes,
+fetches, VPA cycles, acknowledges, bus errors, grants; a cycle cut by a
+reset may be missing on one side), the command `D` is sent, and each of
+the cycles in every trace printed during the run must be the model's:
+address, direction, strobes, data on the strobed lanes, function code,
+how it ended, its length and the gap before it. Data read from a CIA is
+not compared. The clock counts of the 117 runs that existed before
+session A7 are the same with the debug channel as without it.
 
 Every passing run also needs the SDRAM model silent, and runs 87 ms of
 simulated time, more than the 64 ms in which 8,192 refreshes must

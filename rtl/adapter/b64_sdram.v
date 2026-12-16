@@ -73,6 +73,7 @@ module b64_sdram #(
     input  wire        wb_push,
     input  wire [58:0] wb_din,           // {la[22:0], be[3:0], data[31:0]}; be[3] is the byte at the lowest address
     output reg         wb_room,
+    output wire        dbg_ref,          // debug channel: a refresh is due (falls when it is done)
     output wire        wb_idle,          // nothing in the buffer and no write in progress
     // pins
     (* syn_useioff *) output reg  [12:0] sdram_a,
@@ -109,6 +110,7 @@ module b64_sdram #(
         ready = 1'b0; rd_beat = 1'b0; rd_done = 1'b0; dq_oe = 1'b0; wb_room = 1'b1;
         sdram_ras_n = 1'b1; sdram_cas_n = 1'b1; sdram_we_n = 1'b1; sdram_dqm = 2'b00;
     end
+    assign dbg_ref = ref_due;
     assign sdram_cke = 1'b1;
     assign sdram_cs_n = 1'b0;
 

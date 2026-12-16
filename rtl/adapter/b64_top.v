@@ -10,7 +10,8 @@
 // RAM write queue, the SDRAM controller with its write buffer, the fast RAM
 // (16 MB at $08000000 and the Zorro II board found by autoconfig), and the
 // instruction and data caches in front of the SDRAM.  Session A6: the control
-// board with the boot ROM, the MapROM bits and the mode bit (b64_ctl.v).
+// board with the boot ROM, the MapROM bits and the mode bit (b64_ctl.v).  Session
+// A7: the debug channel (b64_dbg.v) and the PLAIN build.
 `default_nettype none
 
 module b64_top #(
@@ -19,7 +20,12 @@ module b64_top #(
     parameter [3:0]   DTACK_LAT = 4'd3,
     parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
     parameter integer SD_INIT = 17100,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
-    parameter         SD_RD_EDGE = 0     // b64_sdram.v: read data taken at the falling (0) or rising (1) edge
+    parameter         SD_RD_EDGE = 0,    // b64_sdram.v: read data taken at the falling (0) or rising (1) edge
+    parameter         PLAIN = 0,         // 1: a 68000 replacement and nothing else: no boards, no fast RAM
+    parameter         DEBUG = 1,         // the debug channel on the serial pins (b64_dbg.v)
+    parameter integer DBG_BAUD = 739,    // ... clocks per bit (115,200 baud)
+    parameter integer DBG_SEC = 85130000, // ... clocks per second
+    parameter integer DBG_WD = 26        // ... its watchdog: 2^26 clocks without a bus cycle
 ) (
     input  wire        clk_12x, clk_7m,
     inout  wire [23:1] cpu_a,
@@ -40,8 +46,9 @@ module b64_top #(
     output wire [1:0]  sdram_dqm,
     output wire        sdram_clk, sdram_cke, sdram_cs_n, sdram_ras_n, sdram_cas_n, sdram_we_n,
     output wire        sd_clk,
-    inout  wire        sd_cmd,
-    inout  wire [3:0]  sd_d,
+    input  wire        sd_cmd,           // inputs until the SD stage: an inout that is only ever 1'bz
+                                         // comes out of the synthesis as an output that is constantly low
+    input  wire [3:0]  sd_d,
     output wire        led_r, led_g, led_b,
     output wire        uart_tx,
     input  wire        uart_rx
@@ -58,7 +65,7 @@ module b64_top #(
 `endif
 
     // ------------------------------------------------------ not used yet
-    assign sd_clk = 1'b0; assign sd_cmd = 1'bz; assign sd_d = 4'bzzzz; assign uart_tx = 1'b1;
+    assign sd_clk = 1'b0;
 
     // ---------------------------------------------------------------- SDRAM
     // the SDRAM's clock is the system clock inverted (specification 12.4)
@@ -69,11 +76,12 @@ module b64_top #(
     wire [31:0] sd_rd_data;
     wire [58:0] wb_din;
     wire [15:0] sd_dq_o;
+    wire        dbg_ref;
     b64_sdram #(.INIT_CLKS(SD_INIT), .RD_EDGE(SD_RD_EDGE)) u_sdram (
         .clk(clk), .ready(sd_ready),
         .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
         .rd_data(sd_rd_data), .rd_done(sd_rd_done),
-        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room), .wb_idle(wb_idle),
+        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room), .wb_idle(wb_idle), .dbg_ref(dbg_ref),
         .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
         .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
         .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
@@ -131,7 +139,7 @@ module b64_top #(
     wire        io_on;
     wire [15:0] ac_rd_w;
     b64_zorro u_zorro (
-        .clk(clk), .amiga_rst(amiga_rst), .cfgin_n(cfgin_n), .cfgout_n(cfgout_n),
+        .clk(clk), .amiga_rst(amiga_rst), .cfgin_n(cfgin_n | (PLAIN != 0)), .cfgout_n(cfgout_n),
         .rd_a(d_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(d_addr[7:1]), .wr_byte(ac_wr_byte),
         .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .io_on(io_on), .io_base(io_base));
 
@@ -151,12 +159,12 @@ module b64_top #(
     // code is run from the copy that the system makes of it)
     wire        i_bus, d_bus, d_iack, d_chipq, i_sd, d_sd, d_acfg;
     wire [22:0] i_sda, d_sda;
-    b64_decode u_idec (
+    b64_decode #(.PLAIN(PLAIN)) u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
         .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
         .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
         .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .chipq(), .sd_addr(i_sda));
-    b64_decode u_ddec (
+    b64_decode #(.PLAIN(PLAIN)) u_ddec (
         .addr(d_addr), .we(d_we), .fc(d_fc),
         .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .acfg_on(acfg_on), .io_on(io_on), .io_base(io_base),
         .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
@@ -177,6 +185,8 @@ module b64_top #(
     wire [1:0]  ab_size;
     wire [31:0] ab_wdata, ab_rdata;
     wire [2:0]  ab_fc;
+    wire        dbg_qf;
+    wire [31:2] dbg_fa;
     b64_ports u_ports (
         .clk(clk), .rst(core_rst),
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
@@ -184,7 +194,7 @@ module b64_top #(
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
         .i_bus(i_bus), .d_bus(d_bus), .d_iack(d_iack), .d_chipq(d_chipq),
         .i_sd(i_sd), .i_sda(i_sda), .d_sd(d_sd), .d_sda(d_sda), .d_acfg(d_acfg),
-        .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault[23:0]), .ev(cache_ev), .own(own),
+        .hold_new(ri_active), .quiet(q_quiet), .fault(tb_fault[23:0]), .dbg_qf(dbg_qf), .dbg_fa(dbg_fa), .ev(cache_ev), .own(own),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
@@ -203,7 +213,11 @@ module b64_top #(
     // The RESET instruction does not hold the bus master any more: the ports take nothing new
     // while it waits (hold_new), the queue drains, and the pulse starts when all is quiet.
     always @(posedge clk) hold_q <= ~pwr_ok | ~locked;
-    b64_bus #(.IPL_SETTLE(IPL_SETTLE)) u_bus (
+    wire        dbg_beg, dbg_cap, dbg_fin, dbg_uds_n, dbg_lds_n;
+    wire [1:0]  dbg_how;
+    wire [23:1] dbg_a;
+    wire [15:0] dbg_d;
+    b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
         .done(ab_done), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
@@ -212,7 +226,9 @@ module b64_top #(
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
         .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
         .br_n_i(cpu_br_n), .bgack_n_i(cpu_bgack_n), .bg_n_o(bg_q), .own(own),
-        .ipl_n_i(cpu_ipl_n), .ipl(ipl), .fault(tb_fault[7:0]));
+        .ipl_n_i(cpu_ipl_n), .ipl(ipl),
+        .dbg_beg(dbg_beg), .dbg_cap(dbg_cap), .dbg_fin(dbg_fin), .dbg_how(dbg_how), .dbg_a(dbg_a), .dbg_uds_n(dbg_uds_n),
+        .dbg_lds_n(dbg_lds_n), .dbg_d(dbg_d), .fault(tb_fault[7:0]));
 
     // The adapter drives the bus while it owns it: from the end of the power-up hold on, and not
     // while the bus is granted to another master.  `own` falls one clock before the BG pin goes
@@ -242,6 +258,24 @@ module b64_top #(
     assign led_r = halted | slipped;
     assign led_b = ~core_rst;
 
-    wire _unused = &{1'b0, cache_ev, dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
+    // ------------------------------------------------------- debug channel
+    // It only looks: its one output is the serial pin (specification section 15.1).
+    generate if (DEBUG) begin : g_dbg
+        (* keep_hierarchy *) b64_dbg #(
+            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, 4'd1}),
+            .BAUD(DBG_BAUD), .SEC(DBG_SEC), .WD(DBG_WD)) u_dbg (
+            .clk(clk), .tick_r(tick_r), .beg(dbg_beg), .cap(dbg_cap), .fin(dbg_fin), .how(dbg_how),
+            .a(dbg_a), .we(ab_we), .uds_n(dbg_uds_n), .lds_n(dbg_lds_n), .fc(ab_fc), .d(dbg_d), .ipl(ipl), .own(own),
+            .locked(locked), .slipped(slipped), .core_rst(core_rst), .halted(halted), .ri(ri_active), .amiga_rst(amiga_rst),
+            .pins({cpu_reset_n, cpu_halt_n, cpu_br_n, cpu_bgack_n, cfgin_n}),
+            .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .io_on(io_on), .io_base(io_base), .acfg_on(acfg_on),
+            .map({mode_strict, maprom_on, maprom_load}),
+            .sd_ready(sd_ready), .ref_due(dbg_ref), .sd_rd_req(sd_rd_req), .q_full(dbg_qf), .fa(dbg_fa),
+            .rx(uart_rx), .tx(uart_tx));
+    end else begin : g_nodbg
+        assign uart_tx = 1'b1;
+    end endgenerate
+
+    wire _unused = &{1'b0, sd_cmd, sd_d, cache_ev, dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire

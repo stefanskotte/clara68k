@@ -74,7 +74,8 @@
 `default_nettype none
 
 module b64_bus #(
-    parameter [1:0] IPL_SETTLE = 2'd3    // clocks of 7M (0 to 3; see above)
+    parameter [1:0] IPL_SETTLE = 2'd3,   // clocks of 7M (0 to 3; see above)
+    parameter       CAP_NOW = 0          // 1 for DTACK_LAT 2: the capture is at step 6 itself (see `c_dtack`)
 ) (
     input  wire        clk,
     input  wire        tick_r, tick_f, tick_s,
@@ -114,6 +115,14 @@ module b64_bus #(
     // interrupts
     input  wire [2:0]  ipl_n_i,          // pins
     output reg  [2:0]  ipl,              // to the core: the level, active high
+    // for the debug channel (b64_dbg.v), which only looks: this module's own state, never a pin's flip-flop
+    output wire        dbg_beg,          // a cycle puts its address out
+    output wire        dbg_cap,          // dbg_d is the cycle's data
+    output wire        dbg_fin,          // the cycle ends
+    output wire [1:0]  dbg_how,          // ... 0 DTACK, 1 VPA, 2 BERR, 3 cut short by a reset
+    output wire [23:1] dbg_a,
+    output wire        dbg_uds_n, dbg_lds_n,
+    output wire [15:0] dbg_d,
     input  wire [7:0]  fault             // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
 );
     localparam [3:0] B_IDLE = 4'd0, B_S0 = 4'd1, B_S1 = 4'd2, B_S2 = 4'd3, B_S3 = 4'd4, B_S4 = 4'd5,
@@ -133,6 +142,11 @@ module b64_bus #(
     // synchronisers and the capture
     reg [1:0] s_dtack = 2'b11, s_vpa = 2'b11, s_berr = 2'b11;
     reg       c_dtack = 1'b0, c_vpa = 1'b0, c_berr = 1'b0;
+    // With DTACK_LAT 2 the capture and the decision are at the same edge: the decision must take the
+    // synchronisers' outputs directly, or it would use the look of one clock of 7M before.
+    wire      n_dtack = CAP_NOW ? ~s_dtack[1] : c_dtack;
+    wire      n_vpa   = CAP_NOW ? ~s_vpa[1]   : c_vpa;
+    wire      n_berr  = CAP_NOW ? ~s_berr[1]  : c_berr;
     (* syn_useioff *) reg [15:0] d_in;
     always @(posedge clk) begin
         s_dtack <= {s_dtack[0], dtack_n_i}; s_vpa <= {s_vpa[0], vpa_n_i}; s_berr <= {s_berr[0], berr_n_i};
@@ -175,6 +189,15 @@ module b64_bus #(
     wire      give = br_low && en && own && !(lock_q && !fault[3]);
     assign idle = (st == B_IDLE) && (pos == 2'd0);
     wire        settle = stl && IPL_SETTLE != 2'd0 && !fault[1];
+
+    assign dbg_beg = st == B_S0 && tick_f;
+    assign dbg_cap = cap;
+    assign dbg_fin = st == B_S7 && tick_r;
+    assign dbg_how = (kill || abort) ? 2'd3 : bfault ? 2'd2 : {1'b0, viae};
+    assign dbg_a = cur[23:1];
+    assign dbg_uds_n = uds_n;
+    assign dbg_lds_n = lds_n;
+    assign dbg_d = we ? d_o : d_in;
 
     // the interrupt level
     reg [2:0] s_ipl_a = 3'b111, s_ipl_b = 3'b111, ipl_g = 3'b111;
@@ -235,9 +258,9 @@ module b64_bus #(
         end
         B_S4: if (tick_f) begin
             if (kill || abort)  st <= B_S5;
-            else if (c_berr)    begin bfault <= 1'b1; st <= B_S5; end
-            else if (c_dtack)   st <= B_S5;
-            else if (c_vpa)     begin viae <= 1'b1; st <= B_VW; end
+            else if (n_berr)    begin bfault <= 1'b1; st <= B_S5; end
+            else if (n_dtack)   st <= B_S5;
+            else if (n_vpa)     begin viae <= 1'b1; st <= B_VW; end
         end
         B_S5: if (tick_r) st <= B_S6;
         B_S6: if (tick_f) begin

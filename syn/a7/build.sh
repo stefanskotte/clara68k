@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build one bitstream of session A7 (docs/PLAN.md, "A7, step by step") from the repository root:
 #   syn/a7/build.sh NAME [seeds...]      NAME: a7_0_hello, a7_0_sdram_fall, a7_0_sdram_rise, a7_1_pins,
-#                                        a7_2_sdram_fall, a7_2_sdram_rise
+#                                        a7_2_sdram_fall, a7_2_sdram_rise,
+#                                        a7_3_plain, a7_3_X_fall, a7_3_X_rise with X = full, ofs2, ofs4, lat2, lat4
 # Every seed is placed; the one with the shortest worst path is packed into build/a7/NAME/NAME.bit and
 # its pins are checked in the bitstream itself (syn/a7/pincheck.py).
 set -e -o pipefail
@@ -10,6 +11,8 @@ N=$1; shift; SEEDS=${*:-1 2 3 4}
 O=build/a7/$N; mkdir -p "$O"
 MT="rtl/cr68020.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/a7/a7_memtest.v rtl/a7/a7_0_sdram.v"
 PAR=""
+# step 3: b64_top as it is simulated, the pin file of the board
+FULL="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
 case $N in
   a7_0_hello)      TOP=a7_hello;   LPF=a7_0_hello; FREQ=25;    SRC="rtl/a7/a7_uart_tx.v rtl/a7/a7_hello.v" ;;
   a7_0_sdram_fall) TOP=a7_0_sdram; LPF=a7_0_sdram; FREQ=85.13; SRC=$MT; PAR="chparam -set SD_RD_EDGE 0 a7_0_sdram;" ;;
@@ -17,6 +20,17 @@ case $N in
   a7_1_pins)       TOP=a7_pins;    LPF=a7_1_pins;  FREQ=85.13; SRC="rtl/a7/a7_uart_tx.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/a7/a7_pins.v" ;;
   a7_2_sdram_fall) TOP=a7_2_sdram; LPF=a7_2_sdram; FREQ=85.13; SRC="${MT/a7_0_sdram/a7_2_sdram}"; PAR="chparam -set SD_RD_EDGE 0 a7_2_sdram;" ;;
   a7_2_sdram_rise) TOP=a7_2_sdram; LPF=a7_2_sdram; FREQ=85.13; SRC="${MT/a7_0_sdram/a7_2_sdram}"; PAR="chparam -set SD_RD_EDGE 1 a7_2_sdram;" ;;
+  a7_3_*)          TOP=b64_top; LPF=../adapter/base64_revc; FREQ=85.13; SRC=$FULL
+                   case $N in *_rise) PAR="chparam -set SD_RD_EDGE 1 b64_top;" ;; *_fall | a7_3_plain) PAR="chparam -set SD_RD_EDGE 0 b64_top;" ;; *) echo "unknown bitstream $N"; exit 1 ;; esac
+                   case $N in
+                     a7_3_full_*) ;;
+                     a7_3_plain)  PAR="$PAR chparam -set PLAIN 1 b64_top;" ;;
+                     a7_3_ofs2_*) PAR="$PAR chparam -set PHASE_OFS 4'd2 b64_top;" ;;
+                     a7_3_ofs4_*) PAR="$PAR chparam -set PHASE_OFS 4'd4 b64_top;" ;;
+                     a7_3_lat2_*) PAR="$PAR chparam -set DTACK_LAT 4'd2 b64_top;" ;;
+                     a7_3_lat4_*) PAR="$PAR chparam -set DTACK_LAT 4'd4 b64_top;" ;;
+                     *) echo "unknown bitstream $N"; exit 1 ;;
+                   esac ;;
   *) echo "unknown bitstream $N"; exit 1 ;;
 esac
 yowasp-yosys -q -l "$O/yosys.log" -p "read_verilog -Irtl $SRC; $PAR synth_ecp5 -abc9 -top $TOP -json $O/net.json"

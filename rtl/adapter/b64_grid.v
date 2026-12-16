@@ -27,7 +27,7 @@
 
 module b64_grid #(
     parameter [3:0] PHASE_OFS = 4'd3,
-    parameter [3:0] DTACK_LAT = 4'd3     // 3..8: see b64_bus.v
+    parameter [3:0] DTACK_LAT = 4'd3     // 2..7: see b64_bus.v (2 needs its CAP_NOW)
 ) (
     input  wire       clk,
     input  wire       clk_7m,            // pin

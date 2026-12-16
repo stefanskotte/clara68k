@@ -88,6 +88,8 @@ module b64_ports (
     input  wire [31:0] cache_caar,
     input  wire        map_chg,
     input  wire [23:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
+    output wire        dbg_qf,           // debug channel: the Chip RAM queue is full,
+    output wire [31:2] dbg_fa,           // ... and the address of the fetch taken last
     output wire [9:0]  ev,               // test bench only: cache events, one clock each (see the end of this file)
     input  wire        own,              // the adapter owns the Amiga bus (used by a fault bit only)
     // the SDRAM controller
@@ -142,6 +144,7 @@ module b64_ports (
     wire       d_queue = d_chipq && !d_rmw && !fault[11];
     wire       q_take  = d_req && !d_ack && !d_berr && d_queue && !q_full && !hold_new;
     assign quiet = q_empty && !ab_req;
+    assign dbg_qf = q_full;
     initial begin
         d_ack = 1'b0; d_berr = 1'b0; d_avec = 1'b0; ab_req = 1'b0; sd_rd_req = 1'b0; ac_wr = 1'b0;
     end
@@ -180,6 +183,7 @@ module b64_ports (
 
     wire        ib_want, ib_super;
     wire [31:2] ib_addr;
+    assign dbg_fa = ib_addr;              // (a register of the instruction cache, not the core's address)
     // does a write reach into the next line?  (Its last byte is in the next long word, and its
     // first in the last long word of a line.)
     wire        d_wxl = d_addr[3:2] == 2'b11 && ((d_size == 2'd2 && d_addr[1:0] != 2'd0) ||

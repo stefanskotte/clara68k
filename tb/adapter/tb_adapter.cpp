@@ -27,6 +27,13 @@
 //                   of the clock on its way out plus that of the data on its way in  (default 0)
 //     tac=ns        the SDRAM's access time from its clock                         (default 5.4)
 //     cold=1        both caches are emptied when the timed pass of bench c starts
+//     dbg=0         do not look at the debug channel at the end of the run (default 1)
+//     dbgtext=1     print what the debug channel sent
+//     cmds=1        send commands to the debug channel while the test ROM runs
+//     id=hhhh       the build's number the debug channel must show       (default 33C1)
+//     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
+//     plain=1       the build without boards: the ROM's text must be right up to autoconfig
+//     reload=N      after N clocks a bitstream is loaded: all pins let go for 1 ms, then a new start
 //     trace=1       print every instruction's address;  v=1  model messages
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
@@ -57,10 +64,12 @@
 #include "verilated.h"
 #include "amiga_model.h"
 #include "sdram_model.h"
+#include "dbg_check.h"
 #include <algorithm>
 #include <deque>
 #include <map>
 
+#define DBG(x) (top->rootp->b64_top__DOT__g_dbg__DOT__u_dbg__DOT__##x)
 static const double INS = 2.5;
 static double TCO = 8.0;
 
@@ -111,6 +120,10 @@ int main(int argc, char **argv) {
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     const double P = m.period7 / 12.0;
+    m.plain = num("plain", 0) != 0; m.sel = (int)num("sel", 0);
+    DbgCheck dbg(m);
+    const bool dbg_on = num("dbg", 1) != 0, cmds = num("cmds", 0) != 0;
+    long reload = (long)num("reload", 0), k_cfg = 0, k_clr = -1; bool trig_seen = false;     // k_cfg: the clock the (last) configuration ended at
 
     Vb64_top *top = new Vb64_top;
     top->clk_12x = 0; top->clk_7m = 0; top->cfgin_n = 0; top->uart_rx = 1; top->cpu_br_n = 1; top->cpu_bgack_n = 1;
@@ -125,7 +138,7 @@ int main(int argc, char **argv) {
     m.power_up(read_pins(top));
     long k = 0, hold_clk = -1, sdclk_bad = 0;
     bool blue = false;
-    for (; k < max_clk && !m.finished; k++) {
+    auto step = [&]() {
         double te = k * P;
         m.tick(te + INS);
         AdapterInputs in = m.inputs(te + INS);
@@ -133,7 +146,11 @@ int main(int argc, char **argv) {
         top->cpu_br_n = in.br_n; top->cpu_bgack_n = in.bgack_n; top->cpu_ipl_n = in.ipl_n;
         top->cpu_reset_n = in.reset_n; top->cpu_halt_n = in.halt_n; top->cpu_d = in.d;
         top->sdram_dq = sd_dq(te);
+        top->uart_rx = dbg.tx();
         top->clk_12x = 1; top->eval();
+        dbg.rx(top->uart_tx);
+        if (DBG(stop_now)) dbg.stopped(k);
+        dbg.clock();
         if (top->sdram_clk != 0) sdclk_bad++;                 // the SDRAM clock is the system clock inverted
         {   // the command the SDRAM takes at its clock's rising edge in this clock
             SdPins q;
@@ -199,17 +216,54 @@ int main(int argc, char **argv) {
         top->sdram_dq = sd_dq(te + P / 2);
         top->clk_12x = 0; top->eval();
         if (top->sdram_clk != 1) sdclk_bad++;
+    };
+    for (; k < max_clk && !m.finished; k++) {
+        if (reload && k == reload) {
+            m.unplug(k * P);
+            delete top;
+            for (long e = k + 85000; k < e; k++) m.tick(k * P + INS);             // 1 ms without an adapter
+            top = new Vb64_top;
+            top->clk_12x = 0; top->clk_7m = 0; top->cfgin_n = 0; top->uart_rx = 1; top->cpu_br_n = 1; top->cpu_bgack_n = 1;
+            top->cpu_ipl_n = 7; top->cpu_dtack_n = 1; top->cpu_vpa_n = 1; top->cpu_berr_n = 1; top->cpu_reset_n = 0; top->cpu_halt_n = 0;
+            top->eval();
+            sd_edges.clear(); sd.restart(k * P, 2);
+            m.replug(k * P + TCO, read_pins(top)); m.n_e = k / 60;
+            k_cfg = k; hold_clk = -1; h_ir = h_dr = d_was = false;
+            dbg.rn = 0; dbg.last = true; dbg.line.clear(); dbg.in_dump = false;
+        }
+        if (cmds) {                                          // characters that mean something and some that do not
+            static const char *const what[] = {"s", "d", "x", "r", "D", "?", "r", "c", "s", "\xFF", "dr", "ss", "D"};
+            if (k > 3000000 && k % 250000 == 0 && (k - 3000000) / 250000 <= 13) {
+                const char *w = what[(k - 3000000) / 250000 - 1]; dbg.out += w;
+                if (*w == 'c') k_clr = k;
+            }
+        }
+        step();
         if (m.errors > 200) break;
+        if (kv.count("trig") && !trig_seen && dbg.n_dump) {  // the small ROM: what stopped the trace?
+            trig_seen = true; auto *r = top->rootp;
+            if (dbg.reason != kv["trig"][0]) dbg.err(std::string("the trace stopped for ") + dbg.reason);
+            if (DBG(tr) != 2) dbg.err("the trace runs although it has stopped");
+            if (kv["trig"] == "H" && (dbg.s["halt"] != "1" || !r->b64_top__DOT__halted)) dbg.err("the S line does not show the halt");
+            if (kv["trig"] == "G" && dbg.s["own"] != "0") dbg.err("the S line does not show the bus away");
+            if (kv["trig"] == "E" && (dbg.s["vec"] != "03" || DBG(cnt)[14] != 1)) dbg.err("the address error was not seen");
+            if (kv["trig"] == "S" && (dbg.dump.empty() || dbg.dump.back().back() != '?' || dbg.dump.back().compare(19, 6, "F20044"))) dbg.err("the open cycle is not the last line");
+            fprintf(stderr, "trace stopped for %c at clock %ld, %ld cycles compared\n", dbg.reason, dbg.k_stop, dbg.n_cmp);
+            m.pull_at = k * P + 1000; m.pull_len = 100; m.pull_with_halt = true;      // Ctrl-Amiga-Amiga
+        }
     }
+    if (kv.count("trig") && !trig_seen) dbg.err("the trace did not stop");
+    if (kv.count("trig") && DBG(tr) != 0) dbg.err("the trace does not run again after the reset");
     fputs(m.console.c_str(), stdout);
     int bad = 0;
     if (!m.finished) { fprintf(stderr, "FAIL: the test ROM did not finish in %ld clocks\n", k); bad = 1; }
     else if (m.exit_code != 0) { fprintf(stderr, "FAIL: the test ROM reports code %d\n", m.exit_code); bad = 1; }
+    hold_clk -= k_cfg;
     if (hold_clk < pwrup || hold_clk > pwrup + 4) { fprintf(stderr, "FAIL: power-up hold of %ld clocks (expected %ld)\n", hold_clk, pwrup); bad = 1; }
     if (sdclk_bad) { fprintf(stderr, "FAIL: the SDRAM clock is not the inverted system clock (%ld samples)\n", sdclk_bad); bad = 1; }
     // E never stops: one edge every 5 clocks of 7M on average
     if (std::labs(m.n_e - k / 60) > 2) { fprintf(stderr, "FAIL: E made %ld edges in %ld clocks\n", m.n_e, k); bad = 1; }
-    if (top->led_r) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
+    if (top->led_r && !(kv.count("trig") && kv["trig"] == "H" && !top->rootp->b64_top__DOT__halted)) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
     sd_dq(k * P + 1e9); sd.finish(k * P);
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
@@ -231,7 +285,6 @@ int main(int argc, char **argv) {
     m.errors += sd.errors;
     fprintf(stderr, "phase %d, waits %d+0..%d, DTACK %.0f ns, data %.0f ns: %ld clocks; ", m.phase, m.wait_base, m.wait_rand, m.t_dtack, m.t_data, k);
     m.summary(stderr);
-    delete top;
     if (kv.count("expect") && kv["expect"] == "romfail") {       // a rule only the program can see
         if (m.finished && m.exit_code != 0) { fprintf(stderr, "ok: the test ROM reports a failure, as this run expects\n"); return 0; }
         fprintf(stderr, "FAIL: the test ROM did not report a failure in a run that must fail\n"); return 1;
@@ -244,5 +297,56 @@ int main(int argc, char **argv) {
         if (m.errors) { fprintf(stderr, "ok: the checker reported errors, as this run expects\n"); return 0; }
         fprintf(stderr, "FAIL: the checker stayed silent in a run that must fail\n"); return 1;
     }
+    if (dbg_on) {
+        // The debug channel.  The counts in the adapter against the model's, at one moment; then the text:
+        // a status line and the whole trace are asked for, and every line must be what section 15.1 says
+        // and what the model saw.
+        uint32_t cn[16]; for (int i = 0; i < 16; i++) cn[i] = DBG(cnt)[i];
+        const long kn[6] = {m.kn[0], m.kn[1], m.kn[2], m.kn[3], m.kn[4], m.kn[5]};
+        static const char *const nm[6] = {"rd", "wr", "cia", "iack", "berr", "cut"};
+        long slack = 1 + std::max((long)cn[5], kn[5]);
+        if (k_clr < 0) for (int i = 0; i < 5; i++) if (std::labs((long)cn[i] - kn[i]) > slack)
+            dbg.err(std::string("the count ") + nm[i] + " is " + std::to_string(cn[i]) + ", the model has " + std::to_string(kn[i]));
+        if (k_clr < 0 && std::labs((long)cn[6] - m.kn_pf) > slack) dbg.err("the count pf is " + std::to_string(cn[6]) + ", the model has " + std::to_string(m.kn_pf));
+        if (k_clr < 0 && !reload && std::labs((long)cn[10] - m.n_grant - m.n_noack - m.n_rcut) > 1) dbg.err("the count bg is " + std::to_string(cn[10]) + ", the model has " + std::to_string(m.n_grant + m.n_noack + m.n_rcut));
+        if (k_clr < 0 && cn[11] != 0) dbg.err("the grid lost its lock");
+        // refreshes: one for every 640 clocks or so (the model checks the real rate)
+        long was = dbg.n_dump, kk = k;
+        auto wait = [&](auto done, long n) { for (long e = k + n; k < e && !done(); k++) step(); return done(); };
+        if (!wait([&] { return !dbg.in_dump && dbg.sent(); }, 600000)) dbg.err("the trace does not end");
+        was = dbg.n_dump;
+        const bool ran = DBG(tr) == 0;
+        dbg.out += "D";
+        if (!wait([&] { return dbg.n_dump > was; }, 2500000)) dbg.err("no answer to the command D");
+        if (dbg.dump.size() != 512) dbg.err("D sent " + std::to_string(dbg.dump.size()) + " lines of the trace");
+        if (ran && dbg.reason != 'C') dbg.err(std::string("the reason after D is ") + dbg.reason);
+        was = dbg.n_status; dbg.out += "r";
+        wait([&] { return dbg.sent(); }, 10000);
+        wait([&] { return false; }, 100);
+        auto before = m.log_n; dbg.out += "s";
+        if (!wait([&] { return dbg.n_status > was && dbg.line.empty(); }, 400000)) dbg.err("no answer to the command s");
+        wait([&] { return false; }, 25000);
+        auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
+        auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
+        want("id", kv.count("id") ? kv["id"] : "33C1");
+        want("lock", "1"); want("slip", "0"); want("run", "1"); want("halt", "0"); want("rst", "1"); want("hlt", "1"); want("cfg", "0");
+        want("sd", "1"); want("late", "0"); want("tr", "R");
+        if (!kv.count("trig") || kv["trig"] != "H") want("flt", hx(m.last_berr, 6));
+        want("col", hx(m.last_col, 4)); want("pra", hx(m.last_pra, 2));
+        auto *r = top->rootp;
+        want("z2", hx(r->b64_top__DOT__z2_on, 1) + ":" + hx(r->b64_top__DOT__z2_base, 1) + ":" + hx(r->b64_top__DOT__z2_mbs, 1));
+        want("io", hx(r->b64_top__DOT__io_on, 1) + ":" + hx(r->b64_top__DOT__io_base, 2));
+        if (before == m.log_n && !m.log.empty()) want("last", hx(m.log.back().a, 6));
+        if (k_clr < 0) for (int i = 0; i < 6; i++) if (dbg.cnt(nm[i]) < (long)cn[i] || dbg.cnt(nm[i]) > (long)DBG(cnt)[i])
+            dbg.err(std::string("the C line's ") + nm[i] + " is not the count");
+        if (k_clr >= 0 && !(dbg.cnt("rd") < kn[0])) dbg.err("the counts were not cleared");
+        if (num("dbgtext", 0)) fputs(dbg.text.c_str(), stderr);
+        fprintf(stderr, "debug channel: %ld characters, %ld lines, %ld status, %ld traces with %ld cycles compared (", dbg.n_chars, dbg.n_lines, dbg.n_status, dbg.n_dump, dbg.n_cmp);
+        for (auto &q : dbg.kinds) fprintf(stderr, " %c %ld", q.first, q.second);
+        fprintf(stderr, " ), counts rd %u wr %u cia %u iack %u berr %u cut %u pf %u rst %u ri %u qf %u bg %u lost %u ref %u sdr %u aerr %u cfg %u; %ld clocks after the run; errors %d\n",
+                cn[0], cn[1], cn[2], cn[3], cn[4], cn[5], cn[6], cn[7], cn[8], cn[9], cn[10], cn[11], cn[12], cn[13], cn[14], cn[15], k - kk, dbg.errors);
+        if (dbg.errors) { bad = 1; fprintf(stderr, "FAIL: the debug channel\n"); }
+    }
+    delete top;
     return (bad || m.errors) ? 1 : 0;
 }

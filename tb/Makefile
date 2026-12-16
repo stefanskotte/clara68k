@@ -111,10 +111,12 @@ est: $(B)/tb_est
 #   adapter is built with one of its rules broken, and a check must notice.
 A     := $(ROOT)/build/adapter
 ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
-         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
+         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
          --public-flat-rw -CFLAGS "-O2 -std=c++17"
 APWR  ?= 10
+# the debug channel in the bench: 8 clocks a bit, a status line every 400,000 clocks
+AGEN  := -GPWRUP_BIT=$(APWR) -GDBG_BAUD=8 -GDBG_SEC=400000
 
 # the boot ROM of the control board (fw/bootrom.s): the hex file is checked in, and made again when the source changes
 .PHONY: bootrom
@@ -125,29 +127,42 @@ $(ROOT)/fw/bootrom.hex: $(ROOT)/fw/bootrom.s $(ROOT)/fw/mkhex.py
 	m68k-elf-objcopy -O binary -j .text $(A)/bootrom.o $(A)/bootrom.bin
 	python3 $(ROOT)/fw/mkhex.py $(A)/bootrom.bin $@
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex
+# the debug channel's text
+$(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
+	python3 $< $@
+
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/dbg_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null
 
 # the same top level with the grid's phase constant one clock early: the bus checker must object
 $(A)/tb_adapter_ofs: $(A)/tb_adapter
 	mkdir -p $(A)/obj_ofs
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ofs -o ../tb_adapter_ofs >/dev/null
 
 # the same top level with the bench's fault register (b64_top.v, B64_FAULTS): runs that break one
 # rule of the adapter each, which a check of the regression must notice
 $(A)/tb_adapter_flt: $(A)/tb_adapter
 	mkdir -p $(A)/obj_flt
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DB64_FAULTS" -DB64_FAULTS -GPWRUP_BIT=$(APWR) --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DB64_FAULTS" -DB64_FAULTS $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_flt -o ../tb_adapter_flt >/dev/null
 
 # the same top level with the SDRAM's read data taken at the rising edge (b64_sdram.v, RD_EDGE)
 $(A)/tb_adapter_re: $(A)/tb_adapter
 	mkdir -p $(A)/obj_re
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -GPWRUP_BIT=$(APWR) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_re -o ../tb_adapter_re >/dev/null
+
+# the variants of step 3 on the board (docs/PLAN.md, A7), the build without boards, and one whose
+# debug channel has a short watchdog, for the small ROM (rom/dbg.s)
+VARS  := ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
+VBIN  := $(foreach v,$(VARS),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
+$(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
+	mkdir -p $(A)/obj_$*
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) $(patsubst $*:%,%,$(filter $*:%,$(VARS))) --top-module b64_top $(ARTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_$* -o ../tb_adapter_$* >/dev/null
 
 # the caches without the core: random accesses at both ports against a plain memory model
 CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_ctl.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v tb/adapter/cache_rt.v
@@ -170,8 +185,14 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
+$(A)/dbg.bin: adapter/rom/dbg.s adapter/rom/rom.ld
+	mkdir -p $(A)
+	m68k-elf-as -m68020 adapter/rom/dbg.s -o $(A)/dbg.o
+	m68k-elf-ld -T adapter/rom/rom.ld $(A)/dbg.o -o $(A)/dbg.elf
+	m68k-elf-objcopy -O binary $(A)/dbg.elf $@
+
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/rom.bin
+adapter: $(A)/tb_adapter $(VBIN) $(A)/dbg.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
 

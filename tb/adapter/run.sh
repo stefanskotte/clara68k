@@ -56,9 +56,9 @@ echo "sdram_loop_delay_4ns phase=5 sdd=4 waits=2 seed=22" >> $L
 echo "sdram_loop_delay_6ns phase=8 sdd=6 brrand=20 seed=23" >> $L
 echo "sdram_slow_access_time_6ns_delay_0 phase=1 tac=6.0 seed=24" >> $L
 echo "!sdram_loop_delay_7ns phase=3 sdd=7 expect=any max=9000000" >> $L
-echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25" >> $L
-echo "+rising_edge_capture_loop_delay_6ns phase=6 sdd=6 waits=2 seed=26" >> $L
-echo "+rising_edge_capture_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=27" >> $L
+echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25 id=33E1" >> $L
+echo "+rising_edge_capture_loop_delay_6ns phase=6 sdd=6 waits=2 seed=26 id=33E1" >> $L
+echo "+rising_edge_capture_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=27 id=33E1" >> $L
 echo "+!rising_edge_capture_loop_delay_2ns phase=2 sdd=2 expect=any max=9000000" >> $L
 # rules of the SDRAM broken (the model objects), and of the write buffer (the test ROM notices)
 echo "%sdram_precharge_time_one_clock phase=0 fault=256 expect=fail" >> $L
@@ -99,10 +99,36 @@ for r in map_change_not_signalled_to_the_instruction_cache load_bit_not_cleared_
   echo "%rom_$r phase=0 fault=$f expect=romfail" >> $L
   echo "~%$r n=3000000 seed=5 fault=$f expect=fail" >> $L
 done
+# The variants of the board's step 3 (docs/PLAN.md, A7): the same ROM, text and checks.  "bin=x" is
+# the build tb_adapter_x.  PHASE_OFS 4 is right only where 7M is seen a system clock later
+echo "variant_phase_ofs_2 phase=2 bin=ofs2 id=23C1" >> $L
+echo "variant_phase_ofs_2_random_waits phase=9 waits=3 seed=31 brrand=20 bin=ofs2 id=23C1" >> $L
+echo "variant_phase_ofs_4_7M_seen_a_clock_later phase=8 buf7=16 bin=ofs id=43C1" >> $L
+echo "variant_phase_ofs_4_later_random_waits phase=3 buf7=16 waits=3 seed=32 brrand=20 bin=ofs id=43C1" >> $L
+for v in 2 4; do
+  echo "variant_dtack_lat_$v phase=4 bin=lat$v id=3${v}C1" >> $L
+  echo "variant_dtack_lat_${v}_random_waits phase=11 waits=3 seed=33 brrand=20 bin=lat$v id=3${v}C1" >> $L
+  for d in 100 130 160 190 220 250 280; do echo "variant_dtack_lat_${v}_dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d bin=lat$v id=3${v}C1" >> $L; done
+done
+# the build without boards: the ROM's text is right up to autoconfig, which then finds nothing
+echo "plain_up_to_autoconfig phase=1 plain=1 bin=plain text=plain expect=romfail" >> $L
+echo "plain_no_boards phase=6 plain=1 bin=plain rom=dbg sel=7 id=33D1" >> $L
+# the debug channel (dbg_check.h): every run that must pass compares its counts and its traces with the
+# model's record.  Here: commands while the ROM runs, and the small ROM (rom/dbg.s), a run for each reason
+echo "debug_commands phase=5 waits=3 cmds=1" >> $L
+echo "debug_double_bus_fault phase=0 bin=wd rom=dbg sel=1 trig=H" >> $L
+echo "debug_cycle_without_answer phase=3 bin=wd rom=dbg sel=2 trig=S" >> $L
+echo "debug_no_cycles phase=6 bin=wd rom=dbg sel=3 trig=W" >> $L
+echo "debug_bus_kept_by_another_master phase=9 bin=wd rom=dbg sel=4 trig=G" >> $L
+echo "debug_address_error phase=11 bin=wd rom=dbg sel=5 trig=E" >> $L
+# a bitstream loaded while the Amiga runs: everything let go for 1 ms in the middle of the work
+for c in 1500007 3000000 6000011 9000005; do echo "loaded_under_a_running_amiga_at_$c phase=$((c % 12)) reload=$c waits=1" >> $L; done
+# the PLAIN build finds no board: the failure number of the first autoconfig test
+(head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter
-  name=$0; bin=$A/tb_adapter; must=pass
+  name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp
   case $name in
     ~%*) must=fail; bin=$A/tb_cache_rt ;;
     ~*) bin=$A/tb_cache_rt ;;
@@ -112,15 +138,20 @@ xargs < $L -P 8 -L 1 sh -c '
     +!*) must=fail; bin=$A/tb_adapter_re ;;
     +*) bin=$A/tb_adapter_re ;;
   esac
+  for a in "$@"; do case $a in
+    bin=*) bin=$A/tb_adapter_${a#bin=} ;;
+    rom=*) rom=${a#rom=}; exp=/dev/null ;;
+    text=plain) exp=$A/plain.exp ;;
+  esac; done
   f=$A/run_$(echo $name | tr -d "!@%+~")
   case $name in
     ~*) if $bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi
         if [ $must = pass ] && [ $st = 0 ]; then echo "pass  $name: $(grep "random test" $f.err | sed "s/ (.*//; s/.*clocks: //"), $(tail -1 $f.err | sed "s/.*; //")"; exit 0; fi
         if [ $must = pass ]; then echo "FAIL  $name"; grep -m3 CHECK $f.err; exit 0; fi ;;
-    *)  if $bin $A/rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi ;;
+    *)  if $bin $A/$rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi ;;
   esac
   if [ $must = pass ]; then
-    if [ $st = 0 ] && cmp -s tb/adapter/rom/rom.exp $f.out; then echo "pass  $name: $(tail -1 $f.err | sed "s/.*clocks; //")"
+    if [ $st = 0 ] && cmp -s $exp $f.out; then echo "pass  $name: $(grep "checker errors" $f.err | sed "s/.*clocks; //")"
     else echo "FAIL  $name"; tail -4 $f.err; fi
   else
     if [ $st = 0 ]; then echo "pass  $name (the run fails, as it must; first message: $( (grep -m1 CHECK $f.err || grep -m1 FAIL $f.out) | sed "s/.*]: //"))"

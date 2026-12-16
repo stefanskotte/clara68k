@@ -49,11 +49,22 @@ for c in top['cells'].values():
         if pad and src: drv[pad[0]] = src[0]
 for p, v in top['ports'].items():
     for i, b in enumerate(v['bits']):
-        q = p if len(v['bits']) == 1 else '%s[%d]' % (p, i)
+        q = p if len(v['bits']) == 1 else '%s[%d]' % (p, i + v.get('offset', 0))
         want[q] = {'input': 'INPUT', 'output': 'OUTPUT', 'inout': 'BIDIR'}[v['direction']]
         level[q] = drv.get(b, b)
 
 bad = []
+# a two-way pin must have an output enable that is not constant (a port that the RTL only ever sets to
+# 1'bz has no such cell: the router makes it an output that is constantly low)
+en = {}
+for c in top['cells'].values():
+    if c['type'] in ('OBZ', 'BB', 'TRELLIS_IO', '$_TBUF_'):
+        n = c['connections']; pad, t = n.get('Y', n.get('B', n.get('O'))), n.get('E', n.get('T'))
+        if pad and t: en[pad[0]] = t[0]
+for p, v in top['ports'].items():
+    if v['direction'] != 'inout': continue
+    for i, b in enumerate(v['bits']):
+        if en.get(b, '0') in ('0', '1', 'x', 'z'): bad.append('%s[%d]: a two-way pin without an output enable' % (p, i))
 for p, d in sorted(want.items()):
     b = table.get(p)
     if b is None: bad.append('%s is not in the pin table' % p); continue
@@ -76,6 +87,14 @@ if name.startswith(('a7_1', 'a7_2')):
         bad.append('an address, data or strobe pin is driven')
 if name.startswith('a7_2') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x']):
     bad.append('step 2 uses other carrier pins than the switches, BG and the clock')
+if name.startswith('a7_3'):                      # everything the board's table has, but for the 25 MHz oscillator and the SD socket
+    left = sorted(p for p in table if p not in want and not p.startswith('sd_') and p != 'clk_25m')
+    if left: bad.append('not in the design: %s' % ' '.join(left))
+    sw = [p for p in want if p.startswith('cbt_oe')]
+    if len(sw) != 5 or any(level[p] in ('0', '1') for p in sw): bad.append('a bus switch is constant: %s' % {p: level[p] for p in sw})
+    if (level['cfgout_n'] == '1') != (name == 'a7_3_plain'): bad.append('cfgout_n: %s' % level['cfgout_n'])
+    if any(want[p] != 'INPUT' for p in want if p == 'sd_cmd' or p.startswith('sd_d[')) or level['sd_clk'] != '0': bad.append('the SD socket is driven')
+    if level['uart_tx'] in ('0', '1'): bad.append('the debug channel does not reach uart_tx')
 print('%s: %d pins used (%d of the module, %d of the carrier), %d of the carrier\'s pins not used' % (
     name, len(used), sum(module(port_of.get(b, b)) for b in used), len(driven) + len(inputs),
     sum(not module(p) for p in table) - len(driven) - len(inputs)))
