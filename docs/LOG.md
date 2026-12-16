@@ -1,5 +1,43 @@
 # Log (newest first)
 
+## 16 December 2026: the FPU documents are in place (documents only)
+
+**Goal.** Name the two Motorola documents for row A10 (the FPU) in the allowed
+sources. A10's work has not started. No RTL, test or build was touched or run.
+
+**How the session ran.** One session, no helper agents. The forbidden
+directory was not opened; it is named in `CLAUDE.md`, nothing else about it
+was seen.
+
+**Read.** This repository's documents. Of the two PDFs, only the file
+properties and the opening pages, to confirm what they are: the cover and
+title page of the User's Manual, and page 1 of the Technical Summary (its
+title page, which also carries an introduction and a feature list), plus the
+start of the text layer of pages 1 and 2 of each. No oracle, no web search, no
+other HDL.
+
+**The documents.** The owner put both in `~/Devel/m68k-docs/` on 16 December
+2026; they are not in this repository.
+
+| File | What it is | Pages | SHA-256 (first 16 digits) |
+|---|---|---|---|
+| `68881_68882_Users_Manual_1ed_1987.pdf` | MC68881/MC68882 Floating-Point Coprocessor User's Manual, first edition; the cover says MC68881UM/AD REV 1. The year 1987 is from the owner and the file name, not from the pages read | 380 | `52a8a776a850ef07` |
+| `BR509.pdf` | MC68882 Technical Summary, BR509 Rev. 3, 1988 | 26 | `d325e7df3ee35db8` |
+
+The User's Manual is a scan with an OCR text layer (Acrobat Paper Capture), and
+the OCR does make errors (Motorola's name is misread on the title page).
+Figures and tables are to be checked against the page image where the text
+looks wrong. The Technical Summary's first page has no usable text layer.
+
+**Produced.**
+- `CLAUDE.md`, allowed sources, the FPU item: both files with their paths, the
+  OCR caveat and where they came from. The Technical Summary is new there,
+  under the same rules as the manuals. The rest of the clean-room rule is
+  unchanged.
+- `docs/PLAN.md`, row A10: the sources are in place.
+
+**Open.** Nothing new. A10 still waits for A7's hardware results and for A9.
+
 ## 16 December 2026: the owner's answers to A9's open points (documents only)
 
 **Goal.** Record the owner's answers to the open points of A9, part 1. No RTL,

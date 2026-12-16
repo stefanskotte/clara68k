@@ -21,8 +21,15 @@ may influence this one.
 - For the FPU (row A10 of `docs/PLAN.md`), since 16 December 2026 by the
   owner's decision: the **MC68881/MC68882 Floating-Point Coprocessor
   User's Manual** (Motorola), under the same rules as the two manuals
-  above. Keep the PDF under `~/Devel/m68k-docs/`, not in this repository,
-  and log where it came from.
+  above, and Motorola's **MC68882 Technical Summary** (BR509), under the
+  same rules. The owner supplied both files on 16 December 2026. They stay
+  under `~/Devel/m68k-docs/`, not in this repository:
+  - `~/Devel/m68k-docs/68881_68882_Users_Manual_1ed_1987.pdf`: the User's
+    Manual, first edition (1987), 380 pages. It is a scan with an OCR text
+    layer, so its text can contain errors: where the text looks wrong,
+    check figures and tables against the page image.
+  - `~/Devel/m68k-docs/BR509.pdf`: the Technical Summary, 26 pages, also a
+    scan. Its first page has no usable text layer: read the page image.
 - Your own general knowledge of digital design and of the 68000 family's
   documented behaviour.
 - Test oracles, used as black boxes to compare results (details below):
