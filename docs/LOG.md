@@ -1,5 +1,129 @@
 # Log (newest first)
 
+## 16 December 2026: A7 (part 3), the owner's answers, the ROM link, the timing margin back
+
+**Goal.** Record the owner's answers and turn the WiFi ROM's rules into a
+tested requirement; find out why part 2 lost the timing margin and get it
+back by structure; build the files again. **Nothing of steps 1, 2 or 3 has
+run on hardware.**
+
+**How the session ran.** One session, no helper agents; its context was
+summarised on the way. The forbidden directory was not opened; it is named
+in `CLAUDE.md`, nothing else about it was seen.
+
+**Read.** This repository and the netlists and reports it builds. No
+manual, no oracle source, no web search, no other HDL. Oracle runs: the
+Musashi reference records and the WinUAE test data, as black boxes.
+
+**The owner's answers** (16 December 2026), now in the plan and the
+specification:
+- The machine is an A500 with 512 KB of Chip RAM and no trapdoor memory.
+  Kickstart 3.1 first. Nothing may depend on the memory size (it does not).
+- Kickstarts come from physical ROMs and from a "WiFi ROM", an emulator in
+  the socket that carries a network link through ROM reads. Its rules are
+  **requirement W-1** (specification 8.1). **O-2 is answered: the ROM is not
+  cached**; if it is ever looked at again it must be possible to switch it
+  off.
+- MapROM is deferred: backlog row B-1. No step of A7 uses it. Logic and
+  tests stay; they do not decide the timing.
+- The lead with the cut 5 V wire is tried when the carrier is assembled
+  (question 3 of part 2 stays open).
+- Backlog row B-2: a diagnosis helper. The debug channel's text is written
+  down exactly, as **format version 1** (specification 15.1); the version is
+  the last digit of `id` in every `S` line, as it already was in the RTL.
+
+**The ROM link.** The design met W-1 as it was; no RTL was changed for it.
+Data reads are made once, when the instruction runs, and are not repeated
+by an interrupt. Two things for the writer of a driver: after a **bus
+error** the handler's RTE runs the whole instruction again, so reads it had
+already made are made again (nothing in an A500 gives a bus error); and the
+instruction fetch runs up to 8 bytes ahead, so the window must not start
+right behind code that runs from ROM.
+New test: `rom/link.s` and `link_check.h`, every ROM space cycle compared
+with a list in order and number. Six runs pass (for example 3,336 data
+cycles with 543 interrupts arriving); two must-fail runs are caught: a ROM
+read run twice on the bus (at the second read), a ROM word kept by the data
+port (1 of 128 reads came).
+
+**The timing: cause and cure** (`docs/ADAPTER_ARCH.md` 9.11, `docs/ARCH.md`
+20). My first guess, the dispatch decision, was wrong: that change alone
+gave nothing. The worst path of 12 of 16 seeds ended in registers without
+a name. They are the validity class register, which Yosys had moved behind
+a lookup table, so the table stood at the end of the longest path. That was
+so in A5b already; the debug channel's 1,150 cells only made its wires
+longer. The table is equations now, and four smaller cuts follow (two in
+the core, one in each cache, one in the SDRAM controller's power-up).
+
+| `b64_top`, seeds 1 to 16 | Mean | Worst | Margin |
+|---|---|---|---|
+| A5b | 10.44 ns | 10.74 ns | 1.01 ns |
+| part 2 | 10.92 | 11.67 | 0.08 |
+| **part 3** | **10.22** | **10.82** | **0.93** |
+
+Seeds 17 to 32 of the same netlist: 9.56 to 10.67 ns, mean 10.05.
+9,920 LUT4 cells, 4,751 flip-flops, 32 block RAMs, 4 DSPs (part 2: 9,809,
+4,723, 32, 4). The target of about 0.8 ns is met. No clock was spent.
+
+**Regression** on the committed RTL:
+- `make -C tb adapter`: 159 of 159 runs; the 151 earlier ones give the same
+  result lines as in part 2, to the clock (bench c from fast RAM 36,564
+  clocks, 4.954). `make -C tb a7`: 15 of 15.
+- Random cache test beyond the regression's own: seeds 41 to 48, 20 million
+  clocks each (two with the program-like mix), no error.
+- Core: 33,936 of 33,936 records with and without waits; opcode map 131,072;
+  directed logs equal; bench c 31,021 clocks, 4.202; the self-check build
+  silent; the eight WinUAE sets 22,404,441 rounds with waits 0 and again
+  with waits 0 to 3, none failed.
+- One run of the adapter and a7 benches failed to compile and was done
+  again: I had started the core regression beside it, and the microcode
+  generator had emptied `predecode.vh` for some seconds. It now replaces its
+  files in one step.
+
+**Bitstreams.** All eleven files of step 3, and the two of step 2 (the core,
+the caches and the SDRAM controller are in them), the best of eight seeds
+each. **Step 1 was not built again:** its sources are as they were, but for
+one comment. Step 0's files stay: they passed. The replaced files are in
+`old_part2/`.
+
+| File | Seed | Worst path | Margin | Mean, worst of 8 (ns) | Cells | SHA-256 |
+|---|---|---|---|---|---|---|
+| `a7_3_full_fall` | 6 | 9.96 ns | 1.79 ns | 10.39, 10.96 | 9903 | `d6c4f0f8ca2787a4ac38e0230c6f4c4c2423796ad754ac135f84d8cd9af25d18` |
+| `a7_3_full_rise` | 2 | 10.01 ns | 1.74 ns | 10.41, 11.17 | 10288 | `d4bcb655d3d497cc429fd9b2a0b3835951ca12a854a1ee41d3f3a5746f7d9fb9` |
+| `a7_3_plain` | 5 | 9.87 ns | 1.88 ns | 10.21, 10.75 | 9651 | `9814f68f623b8fc11f66629ff1132169e4ccf152ff143d49ff39003c2016da03` |
+| `a7_3_ofs2_fall` | 4 | 10.05 ns | 1.70 ns | 10.31, 10.60 | 9853 | `15e0a9b476b9548fb82b4fefff9cd13ea7026e57cc11e4fb8a9247e03e65f7bd` |
+| `a7_3_ofs2_rise` | 2 | 9.63 ns | 2.12 ns | 10.45, 11.10 | 10000 | `9d8b1f411c2b3636c8a96de4fd7623ebb50f51d3c3275af43435704c4b77ac5f` |
+| `a7_3_ofs4_fall` | 3 | 9.87 ns | 1.88 ns | 10.11, 10.59 | 10051 | `515c9d184abc69a045e058fedef6dfc5fa0278ea4a0b56ce7d4d0aa092dd9e66` |
+| `a7_3_ofs4_rise` | 5 | 10.35 ns | 1.40 ns | 10.72, 11.45 | 10313 | `dd40be7dd41d11b5c182970b32b7ce1e7b6c2f8d9302a361f050b20f3cba36b7` |
+| `a7_3_lat2_fall` | 1 | 9.84 ns | 1.91 ns | 10.29, 10.83 | 10024 | `754b8753e0231f3553983326f6803d92610f1f3e474aad99a877c0e76ba01000` |
+| `a7_3_lat2_rise` | 2 | 9.81 ns | 1.94 ns | 10.14, 10.73 | 10024 | `34c95b6a84fdc10f4d7133be69d662090ac3bbd0e48558306fc279626710641c` |
+| `a7_3_lat4_fall` | 2 | 9.83 ns | 1.92 ns | 10.20, 10.61 | 9902 | `562ccab0c109fcef5084c136e7f367e9334ae0ed29bfed2ec7915c6ff207799b` |
+| `a7_3_lat4_rise` | 1 | 9.94 ns | 1.81 ns | 10.18, 10.51 | 9915 | `88c759117f9917d26ea22f6f1a284604d62f595b878a14449e2893881408e926` |
+| `a7_2_sdram_fall` | 6 | 10.30 ns | 1.45 ns | 10.56, 11.09 | 8899 | `1709bb7be73db0e3ed4831420dd81317a36c74d168587486b14855f182ec754b` |
+| `a7_2_sdram_rise` | 4 | 10.08 ns | 1.67 ns | 10.46, 10.71 | 8848 | `34c279035c17eb2d20d6cb10e8dcac91f26409ea9b2e82b9a8fe76515f152cde` |
+
+All 104 placements meet 11.75 ns (part 2: 2 of 88 missed). The packed files
+have 1.40 to 2.12 ns of margin. **The 0.8 ns does not hold for every variant
+on every seed:** 8 of the 104 placements have less, the worst 0.30 ns
+(`a7_3_ofs4_rise`, seed 7). Each variant is a netlist of its own, mapped again
+from the start; the 16 (and 32) seeds above are the default build's.
+
+**Pin check:** all thirteen pass, on the router's file and on the packed
+bitstream unpacked again.
+`a7_3_plain` is larger than in part 2 (8,066 cells): the synthesis had
+removed the caches there, which this build cannot use, and no longer sees
+that it may. They are idle; the `plain` run passes as before.
+
+**READMEs.** Step 3: the owner's machine, Kickstart 3.1 from a physical ROM
+first, then the WiFi ROM with MapROM off, no MapROM point, what to report,
+seed and margin. Step 2: the new file's seed, margin and hash.
+
+**Open for the owner.**
+1. Does the lead with the cut 5 V wire give the drive and the serial port?
+   (When the carrier is assembled.)
+2. Step 2 chooses the capture edge; only that edge's files are then used.
+3. For the WiFi ROM: is there code in the ROM directly below its window? The
+   specification asks for 16 bytes between them (8.1).
+
 ## 16 December 2026: A7 (part 2), the bench results, the debug channel, the files of step 3
 
 **Goal.** Record the owner's results of bench step 0 and the new facts;

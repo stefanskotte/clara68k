@@ -1727,3 +1727,44 @@ before.
   "ends the instruction" from the pending Z.
 - In the adapter: the instruction cache's recent-line registers and the
   data port's acknowledge (`docs/ADAPTER_ARCH.md` 9.9).
+
+## 20. State after A7, part 3
+
+The core's part of finding the timing margin of the complete design again
+(`docs/ADAPTER_ARCH.md` 9.11 has the whole story and the numbers). No
+clock is spent, and the core does the same in every clock.
+
+**What was wrong.** The long path was the one section 19 names as next in
+line: the stream pointer's low bits choose the queue slot, the early
+decode follows, and the result goes into `pd` and `pvc`. On 12 of 16
+seeds it did not end where the source says. `pvc` (the validity class) is
+the address of the mask table `vmask`, which was written as a `case`.
+Yosys makes a ROM of such a table, sees a register in front of its
+address, and moves the register *behind* the ROM. The table's logic then
+no longer stands at the start of the next clock, where there was room,
+but at the end of the longest path of this one. The registers it made
+had no name of the source, which is why they were not recognised before.
+
+**What changed:**
+
+1. `vmask` is thirteen sum-of-products equations, written by the
+   generator. There is no table, so nothing is moved. All 512 input values
+   give the same answer as before.
+2. `idx_n`: the one bit of the early decode that the dispatch decision
+   needs in the same clock (a built-in indexed step) is worked out beside
+   each queue slot and chosen last.
+3. `spn`: the slot choice has its own copy of the stream pointer's two low
+   bits, as section 19 proposed. It is kept inverted, because the
+   synthesis merges two registers that are always equal.
+
+`CR_CHECK` compares `idx_n` and `spn` with what they replace in every
+clock; it is silent on the whole reference with and without wait states.
+
+**Rule for the generator:** no `case` table in a function whose input is a
+register. Write equations, or put the register behind the table on
+purpose. (`casez` with one-bit results, as in `pre_privx`, became logic
+and not a ROM in this version of Yosys.)
+
+The generator also writes its files in one step each now. Before, a
+second `make` that ran it emptied `predecode.vh` for some seconds while
+another was compiling.

@@ -476,6 +476,22 @@ the log with an expected file, as the core's directed tests do.
 10. bench c from fast RAM, for the clocks per instruction on the real
     adapter RTL.
 
+11. The ROM link (session A7, part 3; specification 8.1, requirement
+    W-1): a ROM of its own, `rom/link.s`, in ten phases. 1 to 5 read the
+    window `$FA0000` - `$FBFFFF` by words, long words and bytes, also at
+    odd addresses and the same address again and again; 6 uses `MOVEM`,
+    `CMPM` and memory to memory moves; 7 the other ROM area, `$E04000`.
+    These run from fast RAM twice: out of the instruction cache, and with
+    the cache emptied in every round. 8 runs the loops from the ROM
+    itself; 9 is straight ROM code without interrupts, where every word
+    must be fetched once and in order; 10 has bus errors between and
+    inside the reads. A timer interrupt arrives all the time.
+    `link_check.h` holds the list of cycles each phase must make, written
+    from the program's meaning and not recorded from a run, and compares
+    it with every cycle in ROM space. Fault bits 26 (the bus master runs
+    one ROM read twice) and 27 (the data port keeps a ROM word and
+    answers the next read of it) are the two must-fail runs.
+
 The core's own regressions (`make -C tb ref` and the others) stay as
 they are; the adapter gets `make -C tb adapter`.
 
@@ -1055,13 +1071,69 @@ not a general gain and the default stays. A bitstream is placed with
 eight seeds and the best is packed; its own worst path is what counts for
 that file and is in its report (`docs/LOG.md`).
 
+### 9.11 Session A7, part 3: the margin again, by structure
+
+**The cause.** Part 2 could not say why nearly the same RTL was 0.4 ns
+slower. The netlists of A5b and part 2 were compared, and the worst path
+of every seed was traced:
+
+- The core's netlist is the same, cell for cell. The SD pins,
+  `DTACK_LAT` and the debug channel's taps are in no worst path.
+- On 12 of 16 seeds the worst path is one and the same cone of the core:
+  stream pointer, choice of the queue slot, early decode, into registers
+  without a name. They are the validity class register, which Yosys had
+  moved behind a lookup table (`docs/ARCH.md` section 20). So this path
+  was one table longer than the source says, already in A5b. It had just
+  enough room then.
+- With about 1,150 cells more in the device its wires became longer. It
+  has the most logic of all paths, so it shows first.
+- With `DEBUG` 0 it was another one: the compare of the SDRAM's power-up
+  counter (16 bits) into the command pins' registers.
+
+So the margin was lost by two paths that were too deep in any case, and
+the debug channel only used up the room.
+
+**What was changed**, each step with seeds 1 to 16 (ns):
+
+| Step | Mean | Worst |
+|---|---|---|
+| part 2 as committed | 10.92 | 11.67 |
+| 1: SDRAM power-up moments compared a clock early (`in_pre` and others); `idx_n` in the core | 11.04 | 11.75 |
+| 2: + `vmask` as equations (the cause) | 10.55 | 11.81, now in the instruction cache |
+| (step 2 without `idx_n`) | 10.82 | 11.47; so `idx_n` stays |
+| 3: + data cache: the registers of an access are loaded in every idle clock, not only when one is taken; instruction cache: the line of a hit joins the recent lines one clock later, in the clock of the acknowledge | 10.43 | 11.24 |
+| **4: + `spn`, the core's own copy of the slot choice** | **10.22** | **10.82** |
+
+**Final RTL:** 10.24 10.16 10.39 10.39 10.36 10.31 9.91 10.01 10.19 9.85
+10.28 10.49 10.04 10.14 9.87 10.82 ns. All 16 meet, **worst margin
+0.93 ns**; 9,920 LUT4 cells, 4,751 flip-flops, 32 block RAMs, 4 DSPs.
+Better than A5b's (10.44, 10.74) in the mean, although the design is
+larger. Nothing takes a clock more or less: see the log for the
+regression.
+
+Seeds 17 to 32 of the same netlist: 9.56 to 10.67 ns, mean 10.05. The
+files of steps 2 and 3 are thirteen netlists of their own (a parameter
+differs, and the mapper starts again): all of their 104 placements meet,
+8 of them with less than 0.8 ns, the worst with 0.30 ns (`ofs4_rise`,
+seed 7). So the margin holds for the default build, and a variant can
+still lose 0.6 ns of it to the mapper. The packed files have 1.40 ns or
+more.
+
+**What the worst paths are now:** 5 of 16 still the slot choice into the
+early decode; 2 the dispatch into the stream pointer's enable (one of them
+the 10.82); 4 others in the core; 5 in the adapter (2 in or into the
+instruction cache, 1 from the SDRAM's beat to it, 1 in the data cache's
+request clock, 1 from the SDRAM controller into a data mask pin). No
+group stands out any more. The pointer's enable, with its long wires, is
+the next thing to look at.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback. Decided by the coordinator in session A5: the parameter and the falling-edge default stay; A7's memory-test bitstream tries both edges on the board and the owner's result decides (specification O-14) |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) was to wait for the first hardware results. **After session A5b (section 9.9): all of 32 seeds at 10.74 ns or better (1.01 ns of margin), mean 10.44 on seeds 1 to 16**; five of those 16 worst paths are in the adapter now. The margin holds for this netlist; a change of the RTL makes a new one. **After session A7, part 2 (section 9.10): it did.** With the debug channel seeds 1 to 16 meet, worst 11.67 ns (0.08), mean 10.92, but 2 of the 88 placements of step 3's files miss; without the channel nearly the same RTL gives 11.43 and 10.77. The aim of about 0.8 ns is not met; the files packed for step 3 have 1.07 ns or more each | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) was to wait for the first hardware results. **After session A5b (section 9.9): all of 32 seeds at 10.74 ns or better (1.01 ns of margin), mean 10.44 on seeds 1 to 16**; five of those 16 worst paths are in the adapter now. The margin holds for this netlist; a change of the RTL makes a new one. **After session A7, part 2 (section 9.10): it did.** With the debug channel seeds 1 to 16 meet, worst 11.67 ns (0.08), mean 10.92, but 2 of the 88 placements of step 3's files miss; without the channel nearly the same RTL gives 11.43 and 10.77. The aim of about 0.8 ns is not met; the files packed for step 3 have 1.07 ns or more each. **After session A7, part 3 (section 9.11): the cause was found and the margin is back by structure:** seeds 1 to 16 at 10.82 ns or better (0.93 ns), mean 10.22, with the debug channel in; seeds 17 to 32 at 10.67 or better. The variants of step 3 still spread more (worst of 104 placements 11.45) | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |
@@ -1078,3 +1150,4 @@ that file and is in its report (`docs/LOG.md`).
 | R-17 | `map_chg` must come no later than the first clock of a new memory map (specification 13.4) | **Built in session A6** (`b64_ctl.v`): a register write is applied two clocks after the request and `map_chg` is high in that clock. The random test now makes every map change by a register write through the data port, with fetches in flight, and checks which map each fetch is answered from; a build that does not signal the change fails in the random test and in the test ROM. What remains: the rule is one of timing between the two ports, like R-16, and rests on the random test |
 | R-18 | The boot ROM is called by a stand-in in simulation, not by a Kickstart. What expansion.library really does with the image (the boot vector's unit, word-wide reading under Kickstart 1.3, the registers at the call) is taken from documentation that disagrees with itself in one place (specification 9.2) | The vector and the repeated ROM are chosen so that both readings work, and they are the values the reference board uses on hardware. A7's third bitstream is the test: if the 16 MB do not appear, the control board still works and the memory can be added by a small program (`AddMemList` from the CLI) while the cause is found |
 | R-19 | A program that turns MapROM on or off under its own feet runs a few already-fetched instructions from the old map (specification 11) | The intended use is load, set active, reset. The test ROM does switch under itself (its image is a copy of the ROM, so the old and new instructions are the same) |
+| R-20 | The WiFi ROM (specification 8.1) is known from its rules only; its own timing, and how it tells link reads from other reads, are not. The instruction prefetch reads up to 8 bytes past the end of ROM code | The count and the order of the reads are tested cycle by cycle. The speed of the answer is the decoder's business as with any ROM (DTACK comes from the Amiga, not from the ROM). The physical ROM is tried first in A7, so that a fault can be told apart |

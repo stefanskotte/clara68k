@@ -529,6 +529,86 @@ The address bus of the socket has A23 to A1 only. The adapter never
 lets an address above `$00FFFFFF` out as a cycle, because the Amiga would
 decode its low 24 bits as something else.
 
+The map does not depend on how much memory the machine has. Chip RAM
+(512 KB, 1 MB, 2 MB), trapdoor memory or none, A500 or A500+: all of it is
+"bus", and the Amiga's own decoder decides what answers.
+
+### 8.1 The ROM link (requirement W-1)
+
+Added in session A7, part 3, from the owner. Some Kickstarts come from a
+**WiFi ROM**: a ROM emulator in the Kickstart socket, built on a
+microcontroller, which also carries a network link to the Amiga *through
+ROM reads*. The Amiga sends a value by reading the word at window +
+(value x 2), where the window is a part of the ROM space; the emulator
+sends data back as the word that is read. It acts on every read that
+reaches the socket. A read that is repeated, left out, merged with
+another, moved or made in advance corrupts the link.
+
+**Requirement W-1.** "ROM space" is `$F80000` - `$FFFFFF` and `$E00000` -
+`$E7FFFF`.
+
+| | Rule | How the design meets it |
+|---|---|---|
+| a | A data read of ROM space by the program is one read at the socket for each word, at exactly the address the program gave; the program gets the word that cycle returned | The address goes to the bus master as the core gave it. Nothing between the core and the bus keeps or compares data of the Amiga bus |
+| b | ROM space is never cached, never read ahead by the data side, never read twice. The cycles are in program order. A long word is two word cycles, the lower address first, with no other access to ROM space between them | The caches cover the SDRAM only (D-4). The bus master runs one access at a time and finishes all its cycles before it looks at the next (4.6). The Chip RAM queue holds writes only, and a read waits until it is empty (section 14). Between the two cycles of a long word only another bus master can have the bus (section 5) |
+| c | The same for instruction fetches, as far as a prefetch allows: each word is fetched once for each time the program flows through it. No data read of the window is ever repeated or made speculatively | See "What the core does" below |
+| d | MapROM is off while a WiFi ROM is used: with MapROM active the reads of `$F80000` - `$FFFFFF` are answered from the SDRAM and never reach the socket | MapROM is off after power-up and stays off until a program switches it on with the keyed register write (section 9.1). Nothing in the adapter or its boot ROM does |
+
+How other sizes appear at the socket, so that a driver can be written for
+it: a byte read is one byte cycle (one strobe; the ROM sees the word's
+address); a word at an odd address is two byte cycles; a long word at an
+odd address is a byte, a word and a byte cycle. A driver of the link uses
+words or long words at even addresses.
+
+**What the core does (data reads).**
+- A data read is made when its instruction is executed, never in
+  advance, and once. There is no speculative data access.
+- **Interrupts** are taken between instructions only. An instruction
+  that has started, a `MOVEM` from the window included, finishes before
+  the interrupt is taken and is not run again.
+- **A bus error** (BERR) is the one case in which a read can be made
+  twice, and only if the handler asks for it. An access that ends with
+  BERR runs no further cycles, and the adapter does not retry. The core
+  then recovers by *restart* (`docs/ARCH.md` section 15): if the
+  handler returns with RTE and leaves the fault to be rerun, the whole
+  instruction is run again, so window reads the instruction had already
+  made are made again. Nothing in an A500 drives BERR, and the adapter
+  has no time-out that makes one (O-9). A driver that wants to be safe
+  beside a device that does uses single `MOVE` instructions for the
+  window, with nothing else in them that can fault.
+- **BERR with HALT**, the 68000's retry, is taken as a bus error (D-8),
+  so the adapter never repeats a cycle by itself.
+- **A reset** can cut a cycle short. The link has to start afresh after a
+  reset in any case.
+- `TAS` and `CAS` on ROM space are one read cycle and one write cycle.
+
+**What the core does (instruction fetches).** Instructions are fetched as
+whole aligned long words (two word cycles, the lower address first), up to
+two long words ahead of the instruction being executed. Therefore:
+- In straight code every word is fetched once, in order.
+- After a jump, branch or exception, words already fetched are dropped;
+  some of them were never executed. After an interrupt the words that
+  had been fetched ahead are fetched again. This is harmless for code,
+  and is why **the window must be read with data reads only**.
+- A fetch can reach the bus before an earlier instruction's data read.
+  Fetches and data reads keep their order among themselves, not with
+  each other.
+- The fetch never jumps ahead to a branch's target. It can only run on
+  past the end of the code. **The window must not start within 16 bytes
+  after the end of code that runs from ROM**, or the fetch could run
+  into it. (Two long words ahead is 8 bytes; 16 leaves room.)
+
+If caching the ROM is ever looked at again, see O-2.
+
+**Tested** by the runs `rom_link` of `make -C tb adapter`
+(`tb/adapter/rom/link.s`, `link_check.h`): the window read by words, long
+words and bytes, from loops in fast RAM (out of the instruction cache,
+and with the cache emptied every round) and in the ROM itself, with
+interrupts arriving, with bus errors, with another bus master; the model
+compares every ROM space cycle with the expected one, in order and in
+number. Two must-fail runs repeat one ROM read on the bus and let the data
+port keep a ROM word.
+
 ## 9. Autoconfig
 
 The adapter presents two Zorro II boards at `$E80000`, one after the
@@ -690,6 +770,12 @@ No program has a reason to do this: the memory list never holds a
 block that ends in the middle of a long word at the region's end.
 
 ## 11. MapROM
+
+**Deferred** (owner, 16 December 2026). It is built and tested in
+simulation and stays in the design, off until a program switches it on; no
+step of plan row A7 uses it on hardware. Its trial on the board is a
+backlog row in `docs/PLAN.md`. It must stay **off with a WiFi ROM** in the
+socket (section 8.1, rule d).
 
 - With **load** on, a write to `$F80000` - `$FFFFFF` (and to `$E00000` -
   `$E7FFFF`) goes to the image in the SDRAM and not to the Amiga bus.
@@ -866,8 +952,8 @@ the MapROM image. An SDRAM read takes 5 to 9 clocks without a cache and
 
 Nothing on the Amiga bus is cached in the first plan: not Chip RAM (the
 custom chips and the disk DMA change it behind the core's back), not the
-real ROM (a cache for it would help only until MapROM is on, and needs
-the overlay and cartridges handled; open point O-2).
+real ROM. The ROM must not be cached: requirement W-1 (section 8.1), and
+O-2 is answered with "no".
 
 ### 13.2 Instruction cache
 
@@ -1019,7 +1105,8 @@ its one output is `uart_tx`. Characters received change only the debug
 channel itself. Every signal it looks at passes a register of its own
 first. It is in every build unless the parameter `DEBUG` is 0.
 
-**Lines it sends.** All numbers are hexadecimal except `t`.
+**Lines it sends.** All numbers are hexadecimal except `t`. This section is
+the description of the format; the exact text is at the end of it.
 
 | When | Line |
 |---|---|
@@ -1107,6 +1194,46 @@ lines now; `d` stop the trace and send the last 64 entries; `D` the
 same with all 512 (about 2 seconds); `r` let the trace run again; `c`
 set the counts to zero; `?` the heading. Anything else is ignored.
 
+**The exact format, version 1.** Written down so that a program can read
+it. `h` stands for one hexadecimal digit (`0` - `9`, `A` - `F`), `d` for a
+decimal one. Every line ends with CR LF. Items are separated by one space,
+always present, always in this order, always of this width. Each block
+below is one line, broken here only for the page.
+
+    S t=dddd id=hhhh lock=h slip=h run=h halt=h rst=h hlt=h br=h bgk=h
+      cfg=h ipl=h own=h z2=h:h:h io=h:hh ac=h map=h sd=h late=h col=hhhh
+      pra=hh pc=hhhhhhhh last=hhhhhh flt=hhhhhh vec=hh tr=c
+
+    C rd=hhhhhh wr=hhhhhh cia=hhhhhh iack=hhhhhh berr=hhhhhh cut=hhhhhh
+      pf=hhhhhh rst=hhhhhh ri=hhhhhh qf=hhhhhh bg=hhhhhh lost=hhhhhh
+      ref=hhhhhh sdr=hhhhhh aerr=hhhhhh cfg=hhhhhh
+
+    T reason=c t=dddd
+    hhh g=hhh n=hh c c hhhhhh hhhh f=h i=h c
+    T end
+
+- `tr` is `R` or a reason letter of the table above.
+- A trace line's three letters are, in order: the direction (`R`, `W`, or
+  `-` for an event), the strobes (`w`, `u`, `l`, or `-` for an event), and
+  the last one, which says what the entry is: `D V B X ?` for a bus cycle
+  and how it ended, `r c n` for an event, `.` for an entry never written
+  (everything else in that line means nothing). A line is 40 characters.
+- A dump is `T reason=`, an `S` line, a `C` line, 64 trace lines (512 after
+  `D`), `T end`.
+- The heading is an empty line and then
+  `cr68020 adapter id=hhhh  commands: ` with the list of commands.
+- A reader must ignore lines it does not know, and broken ones: the first
+  line after a file is loaded or the port is opened can be a fragment.
+
+**The version number** is the last digit of `id`, and so is in every `S`
+line and in the heading: `id=33C1` is version 1. A `C` or trace line has no
+number of its own; it belongs to the last `S` line or heading before it. In
+a dump the `S` line comes before the trace. **Rule:** any change of these
+lines (an item added, removed, renamed, moved, or with another width or
+meaning; a new letter) raises the number by one, in `b64_top.v` where `ID`
+is put together, and this section then describes both versions. A
+bitstream with another number must not be read by these tables.
+
 ## 16. Decisions
 
 | # | Point | Decision | Why |
@@ -1114,7 +1241,7 @@ set the counts to zero; `?` the heading. Anything else is ignored.
 | D-1 | Clocking | One clock, 85.13 MHz from the board's multiplier; the 7M grid by counting; no PLL | Simple timing analysis; the multiplier already gives a locked clock |
 | D-2 | Who splits misaligned and wide accesses | The adapter (the bus master for the Amiga bus, the data cache for the SDRAM) | The core's interface says so |
 | D-3 | Addresses outside the 24-bit space and the 16 MB at `$08000000` | No cycle; reads give zero; no bus error | The socket has no A24 to A31. A bus error would crash programs that probe; aliasing into the 24-bit space would be worse |
-| D-4 | Cache policy | Caches cover the SDRAM only, are always coherent, on by default; CACR is obeyed for clearing always, and for enable and freeze in strict mode | Section 13.5 |
+| D-4 | Cache policy | Caches cover the SDRAM only (for the ROM this is also requirement W-1, section 8.1), are always coherent, on by default; CACR is obeyed for clearing always, and for enable and freeze in strict mode | Section 13.5 |
 | D-5 | Reset vectors with MapROM active | The first two long word reads after reset come from the image | The overlay at address 0 shows the real ROM |
 | D-6 | The `$E00000` image | Space reserved; not built in the first plan | The four Kickstarts named fit in 512 KB |
 | D-7 | TAS and CAS on the Amiga bus | Two ordinary cycles | The Amiga does not support the indivisible cycle |
@@ -1159,7 +1286,7 @@ experience is.
 | # | Question |
 |---|---|
 | O-1 | *(15 December 2026: the planned default stays for now; the owner can change it.)* Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
-| O-2 | Should instruction fetches from the real ROM (and perhaps Chip RAM) be cached later? It speeds up a machine without MapROM, at the price of rules for the overlay, cartridges and self-modifying code in Chip RAM |
+| O-2 | **Answered (owner, 16 December 2026): no.** The real ROM is not cached: a ROM emulator in the socket counts the reads (section 8.1, W-1). If it is ever looked at again, it must be possible to switch it off, and off must be the state after power-up. Caching fetches from Chip RAM was not decided by this answer; it is not planned. The question was: should instruction fetches from the real ROM (and perhaps Chip RAM) be cached later? |
 | O-3 | *(Waits for the owner until session A10.)* SD card stage: the reference's SD files (`sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`) are GPL-2.0-only and its driver ROM `sfsd.mem` has no licence. Reuse them (the bitstream is then GPL), or write the SD interface and driver new? None is needed before that stage |
 | O-4 | **Answered: P12.** The A8 to A17 switch enable: ball P12 by the Rev C board file, M11 in the reference constraints. Which does the real board use? |
 | O-5 | **Answered: IS42S16160J-6.** The SDRAM's marking on the module (IS42S16160J or B, and the speed grade) |
