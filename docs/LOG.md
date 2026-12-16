@@ -1,5 +1,111 @@
 # Log (newest first)
 
+## 16 December 2026: A8-sim, the caches' speed (simulation only)
+
+**Goal.** The simulation part of plan row A8: the three speed items of O-16,
+one at a time, each kept only if every test passes and the timing holds.
+Asked for by the coordinator, to whom the owner left the overnight work.
+**Nothing here has run on hardware.** The work is on branch `a8-sim`, not
+merged. A7's bitstreams were not rebuilt or touched.
+
+**How the session ran.** One session, no helper agents. The forbidden
+directory was not opened; it is named in `CLAUDE.md`, nothing else about it
+was seen.
+
+**Read.** This repository and the netlists and reports it builds. No
+manual, no oracle source, no web search, no other HDL. Oracle runs: the
+Musashi reference records and program logs, as black boxes.
+
+**Results** (each row has the rows above it in):
+
+| | clocks, caches warm | per instruction | clocks, caches emptied | per instruction | Gain (warm) |
+|---|---|---|---|---|---|
+| A7, part 3 | 36,564 | 4.954 | 37,382 | 5.065 | |
+| **Item 1:** recent lines of the data cache, a table of 16 | 35,895 | 4.863 | 36,749 | 4.979 | 669 clocks, 0.091 |
+| **Item 2:** one pass for a read over two long words | 34,980 | 4.739 | 35,931 | 4.868 | 915 clocks, 0.124 |
+| **Item 3:** next-line look-up in 3 clocks | 34,967 | **4.737** | 35,940 | **4.869** | 13 clocks, 0.002 |
+
+| `b64_top`, seeds 1 to 16 | LUT4 cells | Flip-flops | Block RAMs | DSPs | Mean | Worst | Worst margin |
+|---|---|---|---|---|---|---|---|
+| A7, part 3 (placed again: the same figures) | 9,920 | 4,751 | 32 | 4 | 10.22 ns | 10.82 ns | 0.93 ns |
+| after item 1 | 9,967 | 4,679 | 32 | 4 | 10.15 | 10.56 | 1.19 |
+| after item 2 | 9,908 | 4,678 | 32 | 4 | 10.09 | 10.98 | 0.77 |
+| **after item 3** | **9,593** | 4,664 | 32 | 4 | 10.19 | 10.79 | **0.96** |
+
+All three are kept. The core was not touched: alone 31,021 clocks, 4.202.
+
+**Item 1, the data cache's recent lines.** As planned, eight registers gave
+4.923 (4.919 was measured in A5) but 0.46 ns of margin (mean 10.51, worst
+11.29): not kept. Restructured: a table of 16 lines in distributed RAM,
+addressed by four low bits of the line, with one compare whatever its size.
+It is faster and smaller. A line that a fill replaces has the same entry
+as the new line, so nothing has to be searched and dropped. A table of 32
+gives 4.846 but 0.60 ns: not kept.
+
+**Item 2, reads over two long words.** Both tags and both long words come
+out of the memories one clock apart: 5 clocks in one line, 6 over two (6 to
+13 before). The first version had the address decoder's result in the
+choice of the second address and left 0.73 ns (worst 11.02); restructured
+once, 0.77 ns. I took that as "about 0.8": the worst seed's path was in the
+instruction cache, the other fifteen seeds had 1.23 ns or more, and item 3
+then took that path away.
+
+**Item 3, the next-line look-up.** It gives 13 clocks, 0.002, not the 0.03
+that was estimated, and costs 9 clocks with empty caches. Most of the fetches
+the estimate counted do not wait for this look-up, and the core's prefetch
+hides most of what is gained. It is kept for the structure: 315 cells fewer
+and 0.96 ns. **The first version was wrong:** when two look-ups overlap, a
+write to the older one's line was missed, and old code could have been run.
+The random test found it within 0.9 million clocks; each look-up has its own
+compare now.
+
+**Tests.**
+- `make -C tb adapter` after each item: 160 of 160, 162 of 162, 163 of 163
+  runs. `make -C tb a7`: 15 of 15 each time.
+- Four new must-fail runs, all caught by the random test: fault bits 28 (a
+  fill leaves the replaced line among the recent ones), 29 (the second
+  line's tag is not looked at), 30 (only reads over two long words do not
+  wait for writes), 31 (a write does not stop the next-line look-up).
+- Random cache test after each item: seeds 101 to 116, 20 million clocks
+  each, four of them with the program-like mix: no error.
+- Core, after items 1 and 3: 33,936 of 33,936 records with and without
+  waits; opcode map 131,072; directed logs equal. The eight WinUAE sets were
+  not run again: no core file changed.
+
+**Runs whose clock counts changed** (A7 part 3 against the end of this
+session: 41 result lines of 159 the same, 118 changed). All 118 read the
+fast RAM with the caches on, which is what the items change:
+- every run that goes through the whole test ROM with the caches on: the
+  `phase_*`, `dtack_*`, `7M_*`, `two_wait_clocks_always`, `ipl_lines_*`,
+  `second_master_*`, `sdram_loop_delay_*` and `sdram_slow_access_time_*`
+  that must pass, `rising_edge_*` that must pass, `variant_phase_ofs_*`,
+  `variant_dtack_lat_*`, `debug_commands` and `loaded_under_a_running_*`
+  runs. bench c is in them. With random waits or a second master these fall
+  at other moments, so the total can also be longer (the most: 24,480
+  clocks, `second_master_every_6_clocks`) and a few bus cycles more or less
+  are counted;
+- the random cache tests and their must-fail runs (other counts, or the
+  first error at another clock), and the must-fail run
+  `sdram_refresh_at_half_the_rate`;
+- `rom_link_second_master` (37,008 clocks longer) and
+  `rom_link_dtack_lat_2` (5,496 longer), only since item 3: random events
+  at other moments, and so 8 and 1 more interrupts.
+
+**Requirement W-1 holds.** No address of the ROM reaches the caches, and
+nothing of the path to the Amiga bus changed. All six `rom_link` runs pass
+with the same 3,336 data cycles in the ROM space, in number and order; four
+of the six are the same to the clock. Both must-fail runs are still caught.
+
+**Seen, not done.** A read inside one long word also waits for a write in
+stage 5 to the same low address bits. By the argument of
+`docs/ADAPTER_ARCH.md` 6.3 stage 5 is safe for it too, which could save a
+clock on some reads. Not built, not measured.
+
+**Open for the owner.** Nothing is needed now. After A7's steps 1 to 3:
+whether `a8-sim` is merged and new bitstreams are built from it. The A7 files
+come first as they are, so that a fault on the board is not mixed up with
+this change.
+
 ## 16 December 2026: A7 (part 3), the owner's answers, the ROM link, the timing margin back
 
 **Goal.** Record the owner's answers and turn the WiFi ROM's rules into a
