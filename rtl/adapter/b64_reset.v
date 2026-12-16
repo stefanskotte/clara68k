@@ -21,7 +21,8 @@
 `default_nettype none
 
 module b64_reset #(
-    parameter integer PWRUP_BIT = 25
+    parameter integer PWRUP_BIT = 25,
+    parameter integer PWRUP_FROM = 0     // the counter starts here (above 12x: the same time in more clocks)
 ) (
     input  wire clk,
     input  wire tick_r,
@@ -37,7 +38,7 @@ module b64_reset #(
     output reg  halt_hold,               // HALT is low (whoever drives it): start no bus cycle
     output wire ri_active                // a RESET instruction's pulse is pending or running
 );
-    reg [PWRUP_BIT:0] pwrup = 0;
+    reg [PWRUP_BIT:0] pwrup = PWRUP_FROM;
     assign pwr_ok = pwrup[PWRUP_BIT];
     always @(posedge clk) if (!pwr_ok) pwrup <= pwrup + 1'b1;
 

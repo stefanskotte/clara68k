@@ -15,16 +15,25 @@
 `default_nettype none
 
 module b64_top #(
-    parameter integer PWRUP_BIT = 25,    // power-up hold: 2^25 clocks, 394 ms
-    parameter [3:0]   PHASE_OFS = 4'd3,
+    // The system clock in multiples of 7M.  12: the board's clock as it comes.  14: made by a PLL
+    // (b64_clk.v; specification 3.1).  Everything that counts clocks follows from it.
+    parameter integer MUL = 12,
+    parameter integer PWRUP_BIT = (MUL == 12) ? 25 : 26,    // power-up hold, 394 ms: 2^25 clocks at 12x;
+    parameter integer PWRUP_FROM = (PWRUP_BIT == 26) ? 67108864 - 2796202 * MUL : 0,   // above it from here to 2^26
+    parameter [3:0]   PHASE_OFS = (MUL == 12) ? 4'd3 : 4'd8,   // b64_grid.v; above 12x it belongs to REF_STEP
+    parameter [3:0]   OFS12 = 4'd3,      // ... of the 12x grid in front of the PLL (b64_clk.v)
+    parameter integer REF_STEP = 4,      // b64_clk.v: where the new clock stands against 7M
+    parameter integer LOCK_BIT = 16,     // b64_clk.v
     parameter [3:0]   DTACK_LAT = 4'd3,
     parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
-    parameter integer SD_INIT = 17100,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
-    parameter         SD_RD_EDGE = 0,    // b64_sdram.v: read data taken at the falling (0) or rising (1) edge
+    parameter integer SD_INIT = 1425 * MUL,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
+    parameter integer SD_REF = (160 * MUL) / 3,   // ... between two refreshes (7.52 us)
+    parameter integer SD_CL = (MUL == 12) ? 2 : 3,   // ... CAS latency (2 needs a period of 10 ns)
+    parameter         SD_RD_EDGE = (MUL != 12),     // b64_sdram.v: read data taken at the falling (0) or rising (1) edge
     parameter         PLAIN = 0,         // 1: a 68000 replacement and nothing else: no boards, no fast RAM
     parameter         DEBUG = 1,         // the debug channel on the serial pins (b64_dbg.v)
-    parameter integer DBG_BAUD = 739,    // ... clocks per bit (115,200 baud)
-    parameter integer DBG_SEC = 85130000, // ... clocks per second
+    parameter integer DBG_BAUD = (MUL == 12) ? 739 : (MUL == 14) ? 862 : 985,    // ... clocks per bit (115,200 baud)
+    parameter integer DBG_SEC = (85130000 / 12) * MUL + 85130000 % 12, // ... clocks per second
     parameter integer DBG_WD = 26        // ... its watchdog: 2^26 clocks without a bus cycle
 ) (
     input  wire        clk_12x, clk_7m,
@@ -53,7 +62,17 @@ module b64_top #(
     output wire        uart_tx,
     input  wire        uart_rx
 );
-    wire clk = clk_12x;
+    wire clk, pin_7m, slip12;
+    generate if (MUL == 12) begin : g_12x
+        assign clk = clk_12x; assign pin_7m = clk_7m; assign slip12 = 1'b0;
+    end else begin : g_pll
+        wire s12;
+        reg  [1:0] s = 2'b00;
+        b64_clk #(.MUL(MUL), .OFS12(OFS12), .REF_STEP(REF_STEP), .LOCK_BIT(LOCK_BIT)) u_clk (
+            .clk_12x(clk_12x), .clk_7m(clk_7m), .clk(clk), .m7(pin_7m), .slip12(s12));
+        always @(posedge clk) s <= {s[0], s12};
+        assign slip12 = s[1];
+    end endgenerate
 
     // Test bench only.  A build with B64_FAULTS defined has a register the bench can set; each bit
     // breaks one rule of the adapter, so that the regression can show that its checks notice
@@ -77,7 +96,7 @@ module b64_top #(
     wire [58:0] wb_din;
     wire [15:0] sd_dq_o;
     wire        dbg_ref;
-    b64_sdram #(.INIT_CLKS(SD_INIT), .RD_EDGE(SD_RD_EDGE)) u_sdram (
+    b64_sdram #(.INIT_CLKS(SD_INIT), .REF_CLKS(SD_REF), .CL(SD_CL), .RD_EDGE(SD_RD_EDGE)) u_sdram (
         .clk(clk), .ready(sd_ready),
         .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
         .rd_data(sd_rd_data), .rd_done(sd_rd_done),
@@ -89,17 +108,18 @@ module b64_top #(
     assign sdram_dq = sd_dq_oe ? sd_dq_o : 16'bz;
 
     // -------------------------------------------------------------- grid, E
-    wire tick_r, tick_f, tick_s, locked, slipped, e_q, e_vma, e_end;
-    b64_grid #(.PHASE_OFS(PHASE_OFS), .DTACK_LAT(DTACK_LAT)) u_grid (
-        .clk(clk), .clk_7m(clk_7m), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s),
-        .locked(locked), .slipped(slipped), .e_o(e_q), .e_vma(e_vma), .e_end(e_end));
+    wire tick_r, tick_f, tick_s, locked, slip_g, e_q, e_vma, e_end;
+    wire slipped = slip_g | slip12;
+    b64_grid #(.MUL(MUL), .PHASE_OFS(PHASE_OFS), .DTACK_LAT(DTACK_LAT)) u_grid (
+        .clk(clk), .clk_7m(pin_7m), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s),
+        .locked(locked), .slipped(slip_g), .e_o(e_q), .e_vma(e_vma), .e_end(e_end));
     assign cpu_e = e_q;
 
     // ---------------------------------------------------------------- reset
     wire reset_drv, halt_drv, pwr_ok, core_rst, amiga_rst, bus_hold, halt_hold, ri_active, bus_idle;
     wire q_quiet;                        // the Chip RAM queue is empty and the ports have nothing with the bus master
     wire reset_out, halted;
-    b64_reset #(.PWRUP_BIT(PWRUP_BIT)) u_reset (
+    b64_reset #(.PWRUP_BIT(PWRUP_BIT), .PWRUP_FROM(PWRUP_FROM)) u_reset (
         .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
         .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(reset_out), .core_halted(halted),
         .bus_idle(bus_idle && q_quiet), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
@@ -262,8 +282,8 @@ module b64_top #(
     // It only looks: its one output is the serial pin (specification section 15.1).
     generate if (DEBUG) begin : g_dbg
         (* keep_hierarchy *) b64_dbg #(
-            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, 4'd1}),
-            .BAUD(DBG_BAUD), .SEC(DBG_SEC), .WD(DBG_WD)) u_dbg (
+            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, (MUL == 12) ? 4'd1 : (MUL == 14) ? 4'd2 : 4'd3}),
+            .BAUD(DBG_BAUD), .SEC(DBG_SEC), .REF(SD_REF), .WD(DBG_WD)) u_dbg (
             .clk(clk), .tick_r(tick_r), .beg(dbg_beg), .cap(dbg_cap), .fin(dbg_fin), .how(dbg_how),
             .a(dbg_a), .we(ab_we), .uds_n(dbg_uds_n), .lds_n(dbg_lds_n), .fc(ab_fc), .d(dbg_d), .ipl(ipl), .own(own),
             .locked(locked), .slipped(slipped), .core_rst(core_rst), .halted(halted), .ri(ri_active), .amiga_rst(amiga_rst),

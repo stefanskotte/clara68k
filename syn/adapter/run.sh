@@ -7,20 +7,23 @@
 #                                     board of session A6 included); results in build/syn_adapter/
 #   PAR='chparam -set DEBUG 0 b64_top;' ...   other parameters
 #   PATHS=1 ...                       also print the worst path of every seed
+#   FREQ=99.31 ...                    the frequency asked of place and route (default 85.13, as in the pin file)
 #   DETAIL=1 ...                      write the arrival of every register into the reports, and rank the
 #                                     registers over all seeds (syn/arrivals.py)
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 OUT=${OUT:-build/syn_adapter}; TOP=b64_top
-SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
+SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
 mkdir -p $OUT
 yowasp-yosys -q -l $OUT/yosys.log -p "read_verilog -Irtl $SRC; $PAR synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
 grep -E '^ +[0-9]+ +[A-Z]' $OUT/yosys.log | tail -30 > $OUT/cells.txt
 SEEDS=${@:-1 2 3 4}
+FREQ=${FREQ:-85.13}
+sed "s/^FREQUENCY PORT \"clk_12x\" .*/FREQUENCY PORT \"clk_12x\" $FREQ MHz ;/" syn/adapter/base64_revc.lpf > $OUT/pins.lpf
 for s in $SEEDS; do rm -f $OUT/report_$s.json; done      # (no stale numbers if a run fails)
 for s in $SEEDS; do
   (yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json $OUT/skel.json \
-    --lpf syn/adapter/base64_revc.lpf --freq 85.13 --seed $s --report $OUT/report_$s.json ${DETAIL:+--detailed-timing-report} \
+    --lpf $OUT/pins.lpf --freq $FREQ --seed $s --report $OUT/report_$s.json ${DETAIL:+--detailed-timing-report} \
     --textcfg $OUT/skel_$s.config > $OUT/nextpnr_$s.log 2>&1 || true) &
 done
 wait

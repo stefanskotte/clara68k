@@ -135,7 +135,10 @@ int main(int argc, char **argv) {
     SdramModel sd; sd.init(seed);
     ref.resize(1u << 25);
     for (uint32_t i = 0; i < (1u << 24); i++) { ref[2 * i] = sd.mem[i] >> 8; ref[2 * i + 1] = sd.mem[i] & 0xFF; }
-    const double P = 11.75;
+#ifndef MUL
+#define MUL 12
+#endif
+    const double P = MUL == 12 ? 11.75 : 140.97 / MUL;
     std::deque<std::pair<double, SdPins>> sd_edges;
     auto sd_dq = [&](double t) {
         while (!sd_edges.empty() && sd_edges.front().first <= t) { sd.edge(sd_edges.front().first, sd_edges.front().second); sd_edges.pop_front(); }

@@ -24,7 +24,7 @@
 //     fault=N       (only in the build with B64_FAULTS) break a rule of the adapter:
 //                   the bits are listed in tb/adapter/README.md
 //     sdd=ns        the SDRAM's clock arrives this much later than the bench assumes: the delay
-//                   of the clock on its way out plus that of the data on its way in  (default 0)
+//                   of the clock on its way out plus that of the data on its way in  (default 0; above 12x: 4)
 //     tac=ns        the SDRAM's access time from its clock                         (default 5.4)
 //     cold=1        both caches are emptied when the timed pass of bench c starts
 //     dbg=0         do not look at the debug channel at the end of the run (default 1)
@@ -35,6 +35,9 @@
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
 //     reload=N      after N clocks a bitstream is loaded: all pins let go for 1 ms, then a new start
+//     pll=ns        (only in a build with MUL above 12) the new clock's edge against the edge of the 12x clock
+//                   that makes the PLL's reference: the reference's way to the PLL, the PLL's own error, the
+//                   difference of the two clock trees                              (default 3)
 //     trace=1       print every instruction's address;  v=1  model messages
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
@@ -48,6 +51,12 @@
 // each edge here, plus `sdd`, with the command the adapter's pins hold in that
 // clock.  Its data pins are looked at where the adapter's registers take them:
 // at each rising edge here and half a period later.
+//
+// Above 12x (MUL, the build's parameter) the adapter makes its clock with a PLL (b64_clk.v), and the
+// bench is the PLL (pll_sim.v).  The 12x clock and the 7M pin are then driven at their own times.  The
+// bench waits for the reference, gives LOCK, and puts the new clock's edges on the reference's plus
+// `pll`, MUL / 2 of them for each.  From then on an edge of the reference at any other place is an error.
+// Clock k is then at T0 + k * P, and every other rule above is the same.
 //
 // Marks.  The test ROM writes to addresses where nothing is ($09000000 on: no
 // bus cycle, no wait for the Chip RAM queue), and the bench notes the clock:
@@ -72,6 +81,9 @@
 #include <deque>
 #include <map>
 
+#ifndef MUL
+#define MUL 12
+#endif
 #define DBG(x) (top->rootp->b64_top__DOT__g_dbg__DOT__u_dbg__DOT__##x)
 static const double INS = 2.5;
 static double TCO = 8.0;
@@ -111,7 +123,7 @@ int main(int argc, char **argv) {
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
     m.init((uint32_t)num("seed", 1));
     SdramModel sd; sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
-    const double sdd = num("sdd", 0);
+    const double sdd = num("sdd", MUL == 12 ? 0 : 4);
     std::deque<std::pair<double, SdPins>> sd_edges;              // clock edges the SDRAM has not seen yet
     auto sd_dq = [&](double t) {                                 // the SDRAM's data pins at time t
         while (!sd_edges.empty() && sd_edges.front().first <= t) { sd.edge(sd_edges.front().first, sd_edges.front().second); sd_edges.pop_front(); }
@@ -122,7 +134,8 @@ int main(int argc, char **argv) {
     long bc_ev[10] = {0};
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
-    const double P = m.period7 / 12.0;
+    const double P = m.period7 / MUL, P12 = m.period7 / 12.0;
+    double T0 = 0;                                               // clock 0
     m.plain = num("plain", 0) != 0; m.sel = (int)num("sel", 0);
     DbgCheck dbg(m);
     std::unique_ptr<LinkCheck> lnk; if (num("link", 0) != 0) lnk.reset(new LinkCheck(m));
@@ -142,8 +155,45 @@ int main(int argc, char **argv) {
     m.power_up(read_pins(top));
     long k = 0, hold_clk = -1, sdclk_bad = 0;
     bool blue = false;
+#if MUL != 12
+    // the 12x clock, with the 7M pin, up to time t: half period j ends at j * P12 / 2 (even: a rising edge)
+    const double pll = num("pll", 3.0);
+    #define PLL(x) top->rootp->b64_top__DOT__g_pll__DOT__u_clk__DOT__u_pll__DOT__##x
+    #define CLKU(x) top->rootp->b64_top__DOT__g_pll__DOT__u_clk__DOT__##x
+    long j12 = 0; double t_ref = -1; bool ref_was = false, pll_on = false; long n_ref = 0;
+    auto to12 = [&](double t) {
+        for (; j12 * P12 / 2 < t; j12++) {
+            double tj = j12 * P12 / 2;
+            if (j12 & 1) top->clk_7m = m.pin_7m(tj + INS);
+            top->clk_12x = !(j12 & 1); top->eval();
+            bool r = CLKU(ref14);
+            if (r && !ref_was) {
+                n_ref++;
+                if (pll_on) {
+                    double d = (tj - t_ref) / (m.period7 / 2);
+                    if (std::fabs(d - std::lround(d)) > 1e-6) m.bench_err(tj, "the PLL's reference moved against 7M");
+                } else t_ref = tj;
+            }
+            ref_was = r;
+        }
+    };
+    auto lock = [&](double from) {                               // a start: returns the time of the first clock
+        double t = from; pll_on = false; n_ref = 0; ref_was = false;
+        while (n_ref < 10) { t += P12; to12(t); m.tick(t + INS); if (t > from + 1e6) { fprintf(stderr, "FAIL: no reference for the PLL\n"); exit(1); } }
+        pll_on = true; PLL(tb_lock) = 1;
+        while (!((CLKU(n) >> 4) & 1)) { t += P12; to12(t); m.tick(t + INS); }
+        t += P12; to12(t);
+        double t1 = t_ref + pll; t1 += std::ceil((t + P12 - t1) / P) * P;
+        top->rootp->b64_top__DOT__g_pll__DOT__u_clk__DOT__u_gate__DOT__en = 1;     // (CE was taken in the low half before)
+        return t1;
+    };
+    T0 = lock(0);
+#else
+    auto to12 = [&](double) { };
+#endif
     auto step = [&]() {
-        double te = k * P;
+        double te = T0 + k * P;
+        to12(te);
         m.tick(te + INS);
         AdapterInputs in = m.inputs(te + INS);
         top->cpu_dtack_n = in.dtack_n; top->cpu_vpa_n = in.vpa_n; top->cpu_berr_n = in.berr_n;
@@ -151,7 +201,11 @@ int main(int argc, char **argv) {
         top->cpu_reset_n = in.reset_n; top->cpu_halt_n = in.halt_n; top->cpu_d = in.d;
         top->sdram_dq = sd_dq(te);
         top->uart_rx = dbg.tx();
+#if MUL == 12
         top->clk_12x = 1; top->eval();
+#else
+        PLL(tb_clk) = 1; top->eval();
+#endif
         dbg.rx(top->uart_tx);
         if (DBG(stop_now)) dbg.stopped(k);
         dbg.clock();
@@ -216,22 +270,30 @@ int main(int argc, char **argv) {
             fprintf(stderr, "k=%ld 7m=%d ph=%d miss=%d locked=%d slipped=%d lost=%d\n", k, top->clk_7m, top->rootp->b64_top__DOT__u_grid__DOT__ph,
                     top->rootp->b64_top__DOT__u_grid__DOT__miss, top->rootp->b64_top__DOT__u_grid__DOT__locked,
                     top->rootp->b64_top__DOT__u_grid__DOT__slipped, top->rootp->b64_top__DOT__u_grid__DOT__lost);
-        top->clk_7m = m.pin_7m(te + P / 2 + INS);
+        to12(te + P / 2);
         top->sdram_dq = sd_dq(te + P / 2);
+#if MUL == 12
+        top->clk_7m = m.pin_7m(te + P / 2 + INS);
         top->clk_12x = 0; top->eval();
+#else
+        PLL(tb_clk) = 0; top->eval();
+#endif
         if (top->sdram_clk != 1) sdclk_bad++;
     };
     for (; k < max_clk && !m.finished; k++) {
         if (reload && k == reload) {
-            m.unplug(k * P);
+            m.unplug(T0 + k * P);
             delete top;
-            for (long e = k + 85000; k < e; k++) m.tick(k * P + INS);             // 1 ms without an adapter
+            for (long e = k + 85000; k < e; k++) m.tick(T0 + k * P + INS);             // 1 ms without an adapter
             top = new Vb64_top;
             top->clk_12x = 0; top->clk_7m = 0; top->cfgin_n = 0; top->uart_rx = 1; top->cpu_br_n = 1; top->cpu_bgack_n = 1;
             top->cpu_ipl_n = 7; top->cpu_dtack_n = 1; top->cpu_vpa_n = 1; top->cpu_berr_n = 1; top->cpu_reset_n = 0; top->cpu_halt_n = 0;
             top->eval();
-            sd_edges.clear(); sd.restart(k * P, 2);
-            m.replug(k * P + TCO, read_pins(top)); m.n_e = k / 60;
+#if MUL != 12
+            j12 = 2 * (long)std::ceil((T0 + k * P) / P12); T0 = lock(j12 * P12 / 2) - k * P;
+#endif
+            sd_edges.clear(); sd.restart(T0 + k * P, 2);
+            m.replug(T0 + k * P + TCO, read_pins(top)); m.n_e = k / (5 * MUL);
             k_cfg = k; hold_clk = -1; h_ir = h_dr = d_was = false;
             dbg.rn = 0; dbg.last = true; dbg.line.clear(); dbg.in_dump = false;
         }
@@ -253,7 +315,7 @@ int main(int argc, char **argv) {
             if (kv["trig"] == "E" && (dbg.s["vec"] != "03" || DBG(cnt)[14] != 1)) dbg.err("the address error was not seen");
             if (kv["trig"] == "S" && (dbg.dump.empty() || dbg.dump.back().back() != '?' || dbg.dump.back().compare(19, 6, "F20044"))) dbg.err("the open cycle is not the last line");
             fprintf(stderr, "trace stopped for %c at clock %ld, %ld cycles compared\n", dbg.reason, dbg.k_stop, dbg.n_cmp);
-            m.pull_at = k * P + 1000; m.pull_len = 100; m.pull_with_halt = true;      // Ctrl-Amiga-Amiga
+            m.pull_at = T0 + k * P + 1000; m.pull_len = 100; m.pull_with_halt = true;      // Ctrl-Amiga-Amiga
         }
     }
     if (kv.count("trig") && !trig_seen) dbg.err("the trace did not stop");
@@ -266,9 +328,9 @@ int main(int argc, char **argv) {
     if (hold_clk < pwrup || hold_clk > pwrup + 4) { fprintf(stderr, "FAIL: power-up hold of %ld clocks (expected %ld)\n", hold_clk, pwrup); bad = 1; }
     if (sdclk_bad) { fprintf(stderr, "FAIL: the SDRAM clock is not the inverted system clock (%ld samples)\n", sdclk_bad); bad = 1; }
     // E never stops: one edge every 5 clocks of 7M on average
-    if (std::labs(m.n_e - k / 60) > 2) { fprintf(stderr, "FAIL: E made %ld edges in %ld clocks\n", m.n_e, k); bad = 1; }
+    if (std::labs(m.n_e - k / (5 * MUL)) > 2) { fprintf(stderr, "FAIL: E made %ld edges in %ld clocks\n", m.n_e, k); bad = 1; }
     if (top->led_r && !(kv.count("trig") && kv["trig"] == "H" && !top->rootp->b64_top__DOT__halted)) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
-    sd_dq(k * P + 1e9); sd.finish(k * P);
+    sd_dq(T0 + k * P + 1e9); sd.finish(T0 + k * P);
     if (lnk) lnk->finish();
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
@@ -333,7 +395,7 @@ int main(int argc, char **argv) {
         wait([&] { return false; }, 25000);
         auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
-        want("id", kv.count("id") ? kv["id"] : "33C1");
+        want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C1" : "83E2");
         want("lock", "1"); want("slip", "0"); want("run", "1"); want("halt", "0"); want("rst", "1"); want("hlt", "1"); want("cfg", "0");
         want("sd", "1"); want("late", "0"); want("tr", "R");
         if (!kv.count("trig") || kv["trig"] != "H") want("flt", hx(m.last_berr, 6));

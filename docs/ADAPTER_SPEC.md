@@ -135,8 +135,8 @@ Two pad names differ between the KiCad symbol and Lattice's pin list
 
 ## 3. Clocks and synchronisation
 
-- One clock domain: the 85.13 MHz from ball L1. No PLL in the first
-  plan. Everything in the adapter and the core runs from it.
+- One clock domain: the 85.13 MHz from ball L1, without a PLL. Everything
+  in the adapter and the core runs from it. (Builds above 12x: section 3.1.)
 - The ICS570B locks the 85.13 MHz to 7M, so every 7M clock is exactly 12
   system clocks and the phase between them is fixed. It is not known in
   advance (it holds the Schmitt buffer's delay, the multiplier's skew
@@ -169,6 +169,147 @@ Two pad names differ between the KiCad symbol and Lattice's pin list
 - All bus outputs come from the output flip-flops of the pins. The
   ECP5's clock-to-pin delay without a PLL is about 7 ns; with the switch,
   a pin changes about 7 to 9 ns after its grid step.
+
+### 3.1 Above 12x: 14x and 16x of 7M (session A9)
+
+Written before any board has run it. 12x stays the default build and does
+not change: it has no PLL.
+
+| | 12x | 14x | 16x |
+|---|---|---|---|
+| System clock (PAL) | 85.13 MHz, 11.75 ns | 99.31 MHz, 10.07 ns | 113.50 MHz, 8.81 ns |
+| Parameter `MUL` of `b64_top.v` | 12 | 14 | 16 |
+| Clock source | ball L1 | PLL, oscillator at 595.9 MHz | PLL, oscillator at 681.0 MHz |
+| Grid steps per 7M clock, per half | 12, 6 | 14, 7 | 16, 8 |
+| `DTACK_LAT` | 3 (35 ns before the end of S4) | 3 (30 ns) | 3 (26 ns), not simulated |
+| SDRAM CAS latency | 2 | 3 (below) | 3 |
+| SDRAM refresh every | 640 clocks, 7.52 µs | 746 clocks, 7.51 µs | 853 clocks, 7.52 µs |
+| SDRAM capture edge, first choice | falling | rising | open |
+| Serial divider for 115,200 baud | 739 | 862 | 985 |
+| Last digit of the debug `id` (15.1) | 1 | 2 | 3 |
+
+Every multiple is even, so both edges of 7M stay on a grid step. The
+states of a 68000 cycle (section 4) keep their places: step 0 and the half
+step. Waiting times given in 7M clocks (`IPL_SETTLE`, the reset pulse) do
+not change. An NTSC machine is 0.94% faster: 14x is then 100.23 MHz,
+9.98 ns.
+
+**The problem the PLL brings.** The board gives 12x. 14x is 7/6 of it, so
+the PLL must work from a reference of 12x divided by 6 (2 x 7M, 14.19 MHz).
+If the PLL's own input divider makes that reference, nothing says which of
+the six 12x edges it starts with, and the new clock comes up in one of six
+places against 7M, 1.68 ns apart after each lock. The bus timing would
+differ from one power-up to the next.
+
+**The choice.** The divider is in the fabric (`rtl/adapter/b64_clk.v`). A 12x
+grid, the same block as today's, finds 7M; once it has been locked for
+256 clocks, a counter starts at its step 0 and runs free from then on. Two
+registers follow the counter:
+- `ref14`, the PLL's reference: rises at steps `REF_STEP` and
+  `REF_STEP` + 6;
+- `m7`, which is 7M again: rises with `ref14` at `REF_STEP`.
+
+The PLL multiplies `ref14` by 7 (or 8). The feedback is the output clock
+itself (`CLKOP`), so one edge in every 7 (8) stands on an edge of `ref14`,
+the same one after every lock. The rest of the adapter samples `m7` in
+place of the 7M pin, and its grid is `b64_grid.v` with 14 (16) steps.
+`m7` and the new clock have a known relation, so the sampling edge can be
+placed, and the phase is a property of the build, not of the power-up.
+
+**Where step 0 lands.** Against step 0 of the 12x grid:
+
+> offset = `REF_STEP` x 11.75 ns + D - (`PHASE_OFS` - 3) x 10.07 ns (14x)
+
+D is the way from the register `ref14` to the PLL, plus the PLL's static
+error, plus the difference between the two clock trees. It is estimated
+from the routed build, and then measured on the board.
+
+| `REF_STEP` | `PHASE_OFS` at 14x | Offset |
+|---|---|---|
+| 3 | 7 | D - 5.03 ns |
+| **4** (default) | **8** | **D - 3.35 ns** |
+| 5 | 9 | D - 1.68 ns |
+| 0 | 3 | D |
+| 1 | 4 | D + 1.68 ns |
+| 2 | 5 | D + 3.36 ns |
+
+So the bus timing can be moved in steps of 1.68 ns, finer than the 11.75 ns
+that 12x allows. The default aims at an offset near 0 for D of about 3 ns.
+In simulation (`pll=`, the model's D) the default passes for D from -1 to
+5 ns, and fails below -1 (AS less than 3 ns after 7M's edge) and from 6 to
+8 ns (the sample of `m7` falls on the other side of its edge).
+
+**Starting.** The new clock passes a gate cell (DCCA) that opens once, when
+the PLL has reported lock for 2^16 clocks of 12x without a break (0.77 ms; the data
+sheet allows 15 ms for the lock itself). The design behind it, the SDRAM
+controller included, therefore never sees an unsteady clock. The power-up
+wait counts as before, behind the gate. The gate stays open: if lock is
+lost later, the clock does not stop.
+
+**A disturbed 7M.** The counter runs free, so noise on the 7M pin cannot
+move the reference. If the 12x grid slips against it, the 12x side
+raises `slip12`, which passes two flip-flops into the new clock and shows
+as a slip, as it does today. It does not correct itself; a power
+cycle does. (At 12x the grid follows.) A slip at 12x would mean the
+board's own multiplier had lost 7M, which the Amiga does not survive either.
+
+**What crosses between the clocks.** `m7` (sampled at a chosen edge, then
+two flip-flops), `slip12` (two flip-flops) and the gate's enable (made for
+it). Nothing else uses the 12x clock.
+
+**PLL limits** (Lattice FPGA-DS-02012, sysCLOCK PLL timing): input and phase
+detector 8 and 10 MHz at least, against 14.19; oscillator 400 to 800 MHz,
+against 595.9 and 681.0. Period jitter below 100 MHz is 0.025 of a period,
+about 0.25 ns at 14x: the timing margin must hold it. The data sheet
+also limits the jitter of the *reference* to 0.02 of its period at this
+phase detector frequency (1.4 ns); `ref14` has the jitter of the ICS570B and
+a register, which is not known but should be well inside.
+
+**The SDRAM at 14x.**
+
+| Rule (datasheet, -6) | Needs | Clocks at 14x | What the controller gives |
+|---|---|---|---|
+| Clock period at CAS latency 2 | 10 ns | 10.07 ns nominal, less with jitter | latency 3 (6 ns) |
+| tRCD, tRP | 18 ns | 2 (20.1) | 2 |
+| tRAS | 42 ns | 5 (50.4) | 5 |
+| tRC | 60 ns | 6 (60.4) | 6 |
+| tDPL | 12 ns | 2 | 2 |
+| Refresh | 7.81 µs | 775 | 746 |
+
+Latency 2 has 0.07 ns to spare in the nominal period and none with the
+PLL's jitter, so it breaks the datasheet. Latency 3 costs one clock for
+each burst: nothing on bench c when the caches are warm. `SD_CL` is the
+parameter. At 14x a word is valid at the capturing register for a loop
+delay L (section 12.4) up to 4.67 ns with the falling edge, and from
+2.54 to 9.7 ns with the rising edge. The estimate of L is 4 to 6.5 ns,
+so the rising edge is the first choice.
+
+At 16x tRCD and tRP take 3 clocks and tRC 7: the controller has to change,
+and that belongs to the session that builds 16x.
+
+**Chosen when the bitstream is built, not at run time.** Reasons:
+- A change at run time needs a glitch-free switch (DCSC, whose two clocks
+  must both run), with the core held, no 68000 cycle open, the bus not
+  given away, and the SDRAM idle and refreshed just before. All of that can be
+  built, but none of it can be tried before one fixed 14x build has run.
+- Every constant in the first table becomes a register or a multiplexer. Some
+  sit in paths that decide the timing (the grid's compare, the SDRAM
+  state machine).
+- Timing closes for the fastest speed anyway, so switching saves nothing in
+  the timing round.
+- With three speeds, 12x comes from the pin, and 14x and 16x take both PLLs
+  of the LFE5U-25F, which leaves none for an SDRAM clock phase.
+  One oscillator could give 14x and 16x (794.5 MHz, divided by 8 and 7), but
+  the phase between its outputs after a lock is not documented for that.
+
+A `speed` utility that changes the clock is therefore a later step. If it
+comes, the simplest safe form is: the register is written, the Amiga is
+reset, and the switch happens while the core is in reset (open point O-19).
+
+**Alternatives kept in reserve** if the board shows jitter on the fabric
+reference: take the 12x clock directly into the PLL with its divider at 6, and move
+that divider step by step, by blanking one 12x clock with a gate cell, until
+`m7` is seen at the wanted step.
 
 ## 4. The 68000 bus as the Amiga needs it
 
@@ -245,7 +386,8 @@ As built in session A2: `DTACK_LAT` is 3. DTACK, VPA and BERR are taken
 from the pins 3 system clocks (35 ns) before the edge that ends S4, which
 is 25 ns stricter than the 68000's 10 ns set-up time. In the regression,
 a DTACK that a 68000 would have seen in time is never recognised a clock
-late over the timings tried (60 to 340 ns after AS).
+late over the timings tried (60 to 340 ns after AS). At 14x (section 3.1) 3
+system clocks are 30 ns, 20 ns stricter than the 68000.
 
 The reference gateware's test bench models the Amiga with DTACK 294 ns
 after AS and read data valid 400 ns after AS, numbers its author marks
@@ -844,7 +986,7 @@ As built in session A6 (`rtl/adapter/b64_ctl.v`, `b64_decode.v`):
 
 ### 12.2 How it is used
 
-- CAS latency 2. Burst length 8 for reads, sequential, wrapping; single
+- CAS latency 2 (3 above 12x, section 3.1). Burst length 8 for reads, sequential, wrapping; single
   location for writes (mode register `$223`).
 - A 16-bit word at byte address B of the SDRAM (section 10) is at row
   B[24:12], bank B[11:10], column B[9:1].
@@ -1127,7 +1269,7 @@ The `S` line:
 | Name | Meaning |
 |---|---|
 | `t` | seconds since configuration (decimal, 4 digits) |
-| `id` | the build: `PHASE_OFS`, `DTACK_LAT`, then a digit of `IPL_SETTLE` x 4 + 2 if the SDRAM edge is rising + 1 if the build is the plain one, then the debug channel's version |
+| `id` | the build: `PHASE_OFS`, `DTACK_LAT`, then a digit of `IPL_SETTLE` x 4 + 2 if the SDRAM edge is rising + 1 if the build is the plain one, then the debug channel's version and the speed (1 at 12x, 2 at 14x, 3 at 16x; below) |
 | `lock`, `slip` | the grid follows 7M now; it has slipped at some time |
 | `run`, `halt` | the core is out of reset; it has halted (double bus fault) |
 | `rst hlt br bgk cfg` | the levels of the pins RESET, HALT, BR, BGACK, CFGIN |
@@ -1234,7 +1376,11 @@ below is one line, broken here only for the page.
   line after a file is loaded or the port is opened can be a fragment.
 
 **The version number** is the last digit of `id`, and so is in every `S`
-line and in the heading: `id=33C1` is version 1. A `C` or trace line has no
+line and in the heading: `id=33C1` is version 1. Since session A9 it says the
+speed too: 1, 2 and 3 are version 1 of the lines at 12x, 14x and 16x (a reader
+needs that for every number counted in system clocks); the default 14x build is
+`id=83E2`. `REF_STEP` (3.1) has no digit of its own, `PHASE_OFS` tells it. The next
+version of the lines takes 4 to 6. A `C` or trace line has no
 number of its own; it belongs to the last `S` line or heading before it. In
 a dump the `S` line comes before the trace. **Rule:** any change of these
 lines (an item added, removed, renamed, moved, or with another width or
@@ -1246,7 +1392,7 @@ bitstream with another number must not be read by these tables.
 
 | # | Point | Decision | Why |
 |---|---|---|---|
-| D-1 | Clocking | One clock, 85.13 MHz from the board's multiplier; the 7M grid by counting; no PLL | Simple timing analysis; the multiplier already gives a locked clock |
+| D-1 | Clocking | One clock, 85.13 MHz from the board's multiplier; the 7M grid by counting; no PLL. (A build above 12x has one PLL on a reference made by the 12x grid: 3.1) | Simple timing analysis; the multiplier already gives a locked clock |
 | D-2 | Who splits misaligned and wide accesses | The adapter (the bus master for the Amiga bus, the data cache for the SDRAM) | The core's interface says so |
 | D-3 | Addresses outside the 24-bit space and the 16 MB at `$08000000` | No cycle; reads give zero; no bus error | The socket has no A24 to A31. A bus error would crash programs that probe; aliasing into the 24-bit space would be worse |
 | D-4 | Cache policy | Caches cover the SDRAM only (for the ROM this is also requirement W-1, section 8.1), are always coherent, on by default; CACR is obeyed for clearing always, and for enable and freeze in strict mode | Section 13.5 |
@@ -1311,3 +1457,7 @@ experience is.
 | O-16 | (Session A5.) Speed against logic in the caches: bench c runs at 4.954 clocks per instruction from fast RAM. Two known steps would bring it to about 4.8: eight recent-line registers in the data cache (measured: 4.919) and a faster path for data reads over two long words. Each adds compare logic to the data port's request clock. Wanted now, after the first hardware results (A8), or not? Answered (coordinator, session A6): not now; it is noted for A8's tuning. **Done in simulation (session A8, 16 December 2026, branch `a8-sim`, since merged into `main`): 4.737** (4.869 with empty caches), with 0.96 ns of margin on the worst of 16 seeds. The eight registers became a table of 16 lines (13.3). Not on hardware: the owner's A7 steps come first (`docs/ADAPTER_ARCH.md` 9.12) |
 | O-17 | **Answered (owner, 15 December 2026): fine as they are.** (Session A6.) The boot ROM's choices, for the owner to confirm or change before A7's third bitstream: priority 10 for the 16 MB (above Zorro II fast RAM at 0); the memory's name `base64 fast memory`; the version word `$0100` at `$F002`; zeros at `$F004` and `$F006` where the reference gateware has counters (does an existing utility read them?) |
 | O-18 | (Session A6.) The control board answers only keyed **word** writes. Do the owner's `maprom` and `speed` utilities write the registers as words with `$5A` in the upper byte, and nothing else? (That is what the reference gateware's own comment shows.) |
+| O-19 | (Session A9.) **Speed chosen when the bitstream is built, or at run time?** Recommended: at build time, one bitstream per speed, until a fixed 14x build has run on the board; then, if a `speed` utility is wanted, a switch that takes effect with a reset of the Amiga (section 3.1 says what it needs). |
+| O-20 | (Session A9.) **SDRAM CAS latency at 14x.** 2 has 0.07 ns to spare on paper and none with the PLL's jitter; 3 is inside the datasheet and costs nothing on bench c with warm caches. Recommended: 3, and not to test 2 as anything but a curiosity. |
+| O-21 | (Session A9, needs the board.) **`REF_STEP` and `PHASE_OFS` at 14x.** Simulation shows which pairs belong together, not which one suits the board. Order: A7 step 3 first (it settles `PHASE_OFS` at 12x, which is `OFS12` here), then the 14x build with the default pair, then its neighbours (3/7 and 5/9) if the bus test or Kickstart shows errors. The pair in the middle of the working ones is the one to keep. |
+| O-22 | (Session A9, needs the module only.) **SDRAM at the higher clock, before any 14x build goes into the Amiga:** the memory test of A7 step 0 at 100.00 MHz (the module's own 25 MHz, times 4), with latency 3 and both capture edges. 100.00 MHz is a little harder than 99.31, so a pass counts. Recommended as the first hardware step of A9, part 2. Its bitstream is not built yet. |

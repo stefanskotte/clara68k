@@ -22,6 +22,7 @@ module b64_dbg #(
     parameter [15:0]  ID   = 16'h0000,
     parameter integer BAUD = 739,        // clocks per bit: 85.13 MHz / 115,200
     parameter integer SEC  = 85130000,   // clocks per second
+    parameter integer REF  = 640,        // clocks a refresh may wait before it counts as late (one refresh interval)
     parameter integer WD   = 26          // the watchdog: 2^WD clocks without a new bus cycle (0.79 s)
 ) (
     input  wire        clk,
@@ -151,7 +152,7 @@ module b64_dbg #(
                 end
             end
         end
-        if (!x_rdy || !x_ref) rl <= 10'd0; else if (rl != 10'd640) rl <= rl + 10'd1; else late <= 1'b1;
+        if (!x_rdy || !x_ref) rl <= 10'd0; else if (rl != REF) rl <= rl + 10'd1; else late <= 1'b1;
         if (x_crst || x_beg) wd <= 0; else if (!wd[WD]) wd <= wd + 1'b1;
     end
 

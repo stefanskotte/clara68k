@@ -74,6 +74,22 @@ gives every path on that side many system clocks.
 The paths that must make 11.75 ns are therefore all between the core's
 two ports and the caches, and inside the SDRAM controller.
 
+**Above 12x (session A9, not run on hardware).** `b64_top.v` has a
+parameter `MUL` (12, 14 or 16). At 12 nothing changes: `clk` is the pin. Above,
+`rtl/adapter/b64_clk.v` makes `clk` with a PLL; specification 3.1 gives the
+reasons and the numbers.
+
+```
+clk_12x, 7M pin -> 12x grid -> counter 0..11 -> ref14 (2 x 7M) -> PLL x 7 (or 8) -> DCCA -> clk
+                                             -> m7 (7M again) -> b64_grid, 14 (16) steps -> the bus master
+```
+
+There is still one clock for everything but that block. The grid's length
+is a parameter of `b64_grid.v`; the bus master works from the grid's ticks
+and did not change. Per speed: the SDRAM's refresh, latency and power-up
+wait (`b64_sdram.v`), the power-up hold (`b64_reset.v`), the debug channel's
+baud rate, seconds and refresh alarm.
+
 ## 3. Serving the core's two ports
 
 The core's rules (`docs/INTERFACE.md`): a request stays up until it is
@@ -1328,3 +1344,5 @@ no longer depend on the hit (5.4).
 | R-18 | The boot ROM is called by a stand-in in simulation, not by a Kickstart. What expansion.library really does with the image (the boot vector's unit, word-wide reading under Kickstart 1.3, the registers at the call) is taken from documentation that disagrees with itself in one place (specification 9.2) | The vector and the repeated ROM are chosen so that both readings work, and they are the values the reference board uses on hardware. A7's third bitstream is the test: if the 16 MB do not appear, the control board still works and the memory can be added by a small program (`AddMemList` from the CLI) while the cause is found |
 | R-19 | A program that turns MapROM on or off under its own feet runs a few already-fetched instructions from the old map (specification 11) | The intended use is load, set active, reset. The test ROM does switch under itself (its image is a copy of the ROM, so the old and new instructions are the same) |
 | R-20 | The WiFi ROM (specification 8.1) is known from its rules only; its own timing, and how it tells link reads from other reads, are not. The instruction prefetch reads up to 8 bytes past the end of ROM code | The count and the order of the reads are tested cycle by cycle. The speed of the answer is the decoder's business as with any ROM (DTACK comes from the Amiga, not from the ROM). The physical ROM is tried first in A7, so that a fault can be told apart |
+| R-21 | (Session A9.) Above 12x the phase against 7M rests on D, the way from a fabric register to the PLL and the PLL's own offset (specification 3.1). It is estimated, not measured, and a new place and route moves it by parts of a nanosecond | The window in simulation is about 6 ns wide; the pair `REF_STEP`/`PHASE_OFS` moves it in steps of 1.68 ns; the board decides (O-21) |
+| R-22 | (Session A9.) The PLL's reference comes from a register in the fabric, behind the board's own multiplier: two PLLs in a row, and fabric noise on the reference. The jitter of the result is not known | The timing target leaves 0.5 ns; the fallback with the 12x clock straight into the PLL is described in specification 3.1 |

@@ -3,7 +3,9 @@
 // Written from scratch for this project (clean-room rule in CLAUDE.md), from
 // docs/ADAPTER_SPEC.md sections 3 and 4.5.
 //
-// The system clock is 12 times the Amiga's 7M clock and locked to it.  7M is
+// The system clock is MUL times the Amiga's 7M clock (12, 14 or 16) and locked to it.
+// The numbers below are those of 12x; with another MUL there are MUL steps, and
+// 7M falls at step MUL / 2.  (Above 12x `clk_7m` is not the pin but b64_clk.v's copy.)  7M is
 // never used as a clock: it is sampled (on the falling edge of the system
 // clock, then through two flip-flops) and a counter 0..11, the grid, follows
 // its rising edge.
@@ -26,6 +28,7 @@
 `default_nettype none
 
 module b64_grid #(
+    parameter integer MUL = 12,
     parameter [3:0] PHASE_OFS = 4'd3,
     parameter [3:0] DTACK_LAT = 4'd3     // 2..7: see b64_bus.v (2 needs its CAP_NOW)
 ) (
@@ -52,17 +55,20 @@ module b64_grid #(
 
     reg [3:0] ph = 4'd0;
     reg [1:0] miss = 2'd0;               // edges in a row found at another step
-    reg [3:0] lost = 4'd0;               // clocks since the last edge
+    localparam integer LB = (MUL > 12) ? 5 : 4;
+    localparam [LB-1:0] LOST = MUL + 3;
+    reg [LB-1:0] lost = 0;               // clocks since the last edge
     initial begin locked = 1'b0; slipped = 1'b0; tick_r = 1'b0; tick_f = 1'b0; tick_s = 1'b0; e_o = 1'b0; end
 
-    localparam [3:0] PH_SET = (PHASE_OFS == 4'd11) ? 4'd0 : PHASE_OFS + 4'd1;
-    // the capture edge is DTACK_LAT - 2 clocks before step 6; tick_s is raised one period ahead
-    localparam [3:0] PH_S = 4'd7 - DTACK_LAT;
+    localparam [3:0] PH_MAX = MUL - 1, PH_HALF = MUL / 2;
+    localparam [3:0] PH_SET = (PHASE_OFS == PH_MAX) ? 4'd0 : PHASE_OFS + 4'd1;
+    // the capture edge is DTACK_LAT - 2 clocks before step 6 (MUL / 2); tick_s is raised one period ahead
+    localparam [3:0] PH_S = PH_HALF + 4'd1 - DTACK_LAT;
 
     always @(posedge clk) begin
-        ph <= (ph == 4'd11) ? 4'd0 : ph + 4'd1;
+        ph <= (ph == PH_MAX) ? 4'd0 : ph + 4'd1;
         if (edge7) begin
-            lost <= 4'd0;
+            lost <= 0;
             if (ph == PHASE_OFS) begin miss <= 2'd0; locked <= 1'b1; end
             else if (!locked || miss == 2'd3) begin
                 // not locked yet, or four edges in a row at the wrong step: follow the edge
@@ -70,10 +76,10 @@ module b64_grid #(
                 if (locked) slipped <= 1'b1;
                 locked <= 1'b0;
             end else miss <= miss + 2'd1;
-        end else if (lost != 4'd15) lost <= lost + 4'd1;
+        end else if (lost != LOST) lost <= lost + 1'b1;
         else locked <= 1'b0;             // 7M has stopped
-        tick_r <= (ph == 4'd11);
-        tick_f <= (ph == 4'd5);
+        tick_r <= (ph == PH_MAX);
+        tick_f <= (ph == PH_HALF - 4'd1);
         tick_s <= (ph == PH_S);
     end
 

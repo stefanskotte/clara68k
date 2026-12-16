@@ -137,8 +137,41 @@ echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=3
 echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=34C1" >> $L
 echo "%rom_link_one_read_of_the_rom_run_twice phase=0 fault=67108864 rom=link link=1 expect=fail" >> $L
 echo "%rom_link_a_data_cache_over_the_rom phase=0 fault=134217728 rom=link link=1 expect=fail" >> $L
+# 14x (b64_clk.v, the bench is the PLL): the phases of 7M with and without random waits, the new clock's
+# place against the reference (pll=), DTACK, interrupts, another master, the SDRAM's loop delay, a start under
+# a running Amiga, the ROM link.  The bench also checks that the PLL's reference never moves against 7M
+for p in 0 1 2 3 4 5 6 7 8 9 10 11; do
+  echo "x14_phase_$p phase=$p bin=14" >> $L
+  echo "x14_phase_${p}_random_waits phase=$p waits=3 seed=$((p + 60)) pll=$((p % 6)) bin=14" >> $L
+done
+for d in 60 100 120 140 160 180 200 220 240 260 280 300 320 340; do echo "x14_dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d bin=14" >> $L; done
+echo "x14_new_clock_1ns_early phase=4 pll=-1 bin=14" >> $L
+echo "x14_new_clock_5ns_late phase=7 pll=5 bin=14" >> $L
+echo "x14_7M_skew_plus_2ns phase=9 skew=2 waits=2 bin=14" >> $L
+echo "x14_7M_skew_minus_2ns phase=10 skew=-2 waits=2 bin=14" >> $L
+echo "x14_reference_a_step_earlier phase=3 pll=5 waits=2 seed=71 bin=14ref3 id=73E2" >> $L
+echo "x14_reference_a_step_later phase=8 pll=2 waits=2 seed=72 bin=14ref5 id=93E2" >> $L
+echo "x14_dtack_lat_4 phase=11 waits=3 seed=73 brrand=20 bin=14lat4 id=84E2" >> $L
+echo "x14_ipl_lines_skewed phase=5 ipl=100 iplskew=120 seed=74 bin=14" >> $L
+echo "x14_second_master_every_20_clocks_random_waits phase=7 brrand=20 waits=2 seed=75 bin=14" >> $L
+echo "x14_second_master_every_6_clocks phase=4 brrand=6 waits=1 seed=76 bin=14" >> $L
+echo "x14_sdram_loop_delay_3ns phase=2 sdd=3 seed=77 bin=14" >> $L
+echo "x14_sdram_loop_delay_6ns phase=6 sdd=6 waits=2 seed=78 bin=14" >> $L
+echo "x14_sdram_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=79 bin=14" >> $L
+echo "x14_sdram_cas_latency_2 phase=1 waits=1 seed=80 bin=14cl2" >> $L
+echo "x14_sdram_falling_edge_loop_delay_4ns phase=3 sdd=4 seed=81 bin=14fall id=83C2" >> $L
+for c in 1500007 6000011; do echo "x14_loaded_under_a_running_amiga_at_$c phase=$((c % 12)) reload=$c waits=1 bin=14" >> $L; done
+echo "x14_rom_link phase=0 rom=link link=1 bin=14" >> $L
+echo "x14_rom_link_second_master phase=9 waits=1 brrand=20 seed=82 rom=link link=1 bin=14" >> $L
+echo "!x14_grid_one_clock_early phase=0 expect=fail max=3000000 bin=14ofs id=93E2" >> $L
+echo "!x14_new_clock_4ns_early phase=0 pll=-4 expect=fail max=3000000 bin=14" >> $L
+echo "!x14_sdram_loop_delay_2ns phase=2 sdd=2 expect=any max=9000000 bin=14" >> $L
+echo "!x14_sdram_falling_edge_loop_delay_6ns phase=3 sdd=6 expect=any max=9000000 bin=14fall id=83C2" >> $L
+for sd in 1 2 3; do echo "~x14_random_accesses_seed_$sd n=20000000 seed=$((sd + 20)) mix=$((sd / 3)) bin=cache_rt14" >> $L; done
 # the PLAIN build finds no board: the failure number of the first autoconfig test
 (head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
+# ONLY=text: just the runs with that text in their line
+[ -z "$ONLY" ] || { grep -e "$ONLY" $L > $L.only; mv $L.only $L; }
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
   A=build/adapter
@@ -153,6 +186,7 @@ xargs < $L -P 8 -L 1 sh -c '
     +*) bin=$A/tb_adapter_re ;;
   esac
   for a in "$@"; do case $a in
+    bin=cache_rt14) bin=$A/tb_cache_rt14 ;;
     bin=*) bin=$A/tb_adapter_${a#bin=} ;;
     rom=*) rom=${a#rom=}; exp=/dev/null ;;
     text=plain) exp=$A/plain.exp ;;

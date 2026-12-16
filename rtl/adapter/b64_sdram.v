@@ -9,7 +9,7 @@
 // The device: IS42S16160J-6, 4 banks x 8,192 rows x 512 columns x 16 bits.  The
 // SDRAM's clock is this clock inverted (b64_top.v), so a command that leaves
 // the pins' registers at a rising edge here is taken by the SDRAM half a clock
-// later.  CAS latency 2, read bursts of 8 words (sequential, wrapping), one
+// later.  CAS latency CL (2 at 12x), read bursts of 8 words (sequential, wrapping), one
 // word per write command: mode register $223.
 //
 // Addresses: `la` is a long word's address in the SDRAM, byte address bits
@@ -57,6 +57,7 @@
 module b64_sdram #(
     parameter integer INIT_CLKS = 17100,  // 200 us at 85.13 MHz
     parameter integer REF_CLKS  = 640,
+    parameter integer CL        = 2,      // CAS latency, 2 or 3
     parameter         RD_EDGE   = 0
 ) (
     input  wire        clk,
@@ -90,7 +91,7 @@ module b64_sdram #(
                      C_ACT = 3'b011, C_PRE = 3'b010, C_REF = 3'b001, C_MRS = 3'b000;
     localparam [3:0] S_INIT = 4'd0, S_IDLE = 4'd1, S_SEL = 4'd2, S_PRE = 4'd3, S_ACT = 4'd4, S_RDW = 4'd5,
                      S_WR1 = 4'd6, S_WRR = 4'd7, S_PALL = 4'd8, S_REF = 4'd9;
-    localparam [12:0] MODE = 13'b000_1_00_010_0_011;   // single-location writes, CAS latency 2, sequential, bursts of 8
+    localparam [12:0] MODE = {6'b000_1_00, CL[2:0], 4'b0_011};   // single-location writes, CAS latency CL, sequential, bursts of 8
 
     reg  [3:0]  st = S_INIT;
     reg  [15:0] init_cnt = 16'd0;
@@ -214,12 +215,13 @@ module b64_sdram #(
         S_PRE: if (t == 3'd0) activate;
         S_ACT: if (t == 3'd0) start;
 
+        // (CAS latency 2; with 3 every word is one clock later, and so is rc, but for the burst stop.)
         // The read command was at the pins in the clock in which rc was 0.  Word i of the burst is
         // in dq_p in the clock in which rc is 3 + i, so a long word is complete when rc is 4, 6, 8,
         // 10.  The burst stop goes to the pins when rc is 2 * cur_n + 2.
         S_RDW: begin
-            if (cur_n != 2'd3 && rc == {1'b0, cur_n, 1'b1}) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_BST;
-            if (rc[0] && rc >= 4'd3) begin
+            if (cur_n != 2'd3 && rc == ((CL == 3) ? {1'b0, cur_n, 1'b0} : {1'b0, cur_n, 1'b1})) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_BST;
+            if (rc[0] && rc >= 4'd3 && (CL != 3 || rc != 4'd15)) begin
                 rd_beat <= 1'b1; rd_idx <= cur_a[1:0] + bno; bno <= bno + 2'd1;
                 if (bno == cur_n) rd_done <= 1'b1;
             end
@@ -256,7 +258,7 @@ module b64_sdram #(
             st <= S_WR1;
         end else begin
             {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_RD;
-            rc <= 4'd0; bno <= 2'd0; st <= S_RDW;   // (rc is 0 in the clock in which the command is at the pins)
+            rc <= (CL == 3) ? 4'd15 : 4'd0; bno <= 2'd0; st <= S_RDW;   // (rc is 0 in the clock in which the command is at the pins)
         end
     end endtask
 endmodule

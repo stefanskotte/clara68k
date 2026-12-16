@@ -110,8 +110,8 @@ est: $(B)/tb_est
 #   DTACK timings, interrupt line timings, and runs that must fail: the model misbehaves, or the
 #   adapter is built with one of its rules broken, and a check must notice.
 A     := $(ROOT)/build/adapter
-ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
-         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v
+ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
+         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
          --public-flat-rw -CFLAGS "-O2 -std=c++17"
 APWR  ?= 10
@@ -164,12 +164,28 @@ $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) $(patsubst $*:%,%,$(filter $*:%,$(VARS))) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_$* -o ../tb_adapter_$* >/dev/null
 
+# the same top level at 14x: the clock from the PLL (b64_clk.v), which the bench plays.  The variants:
+# CAS latency 2, the read data at the falling edge, the grid a clock early, the new clock at another place against 7M
+V14   := 14: 14cl2:-GSD_CL=2 14fall:-GSD_RD_EDGE=0 14ofs:-GPHASE_OFS=9 14ref3:-GREF_STEP=3 14ref5:-GREF_STEP=5 14lat4:-GDTACK_LAT=4
+V14B  := $(foreach v,$(V14),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
+# (the Makefile too: a build whose parameters have changed must not be left over)
+$(V14B): $(A)/tb_adapter_%: $(A)/tb_adapter Makefile
+	mkdir -p $(A)/obj_$*
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DMUL=14" $(AGEN) -GMUL=14 -GLOCK_BIT=4 $(patsubst $*:%,%,$(filter $*:%,$(V14))) $(if $(filter 14ref3,$*),-GPHASE_OFS=7) $(if $(filter 14ref5,$*),-GPHASE_OFS=9) --top-module b64_top $(ARTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_$* -o ../tb_adapter_$* >/dev/null
+
 # the caches without the core: random accesses at both ports against a plain memory model
 CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_ctl.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v tb/adapter/cache_rt.v
 $(A)/tb_cache_rt: adapter/tb_cache_rt.cpp adapter/sdram_model.h $(addprefix $(ROOT)/,$(CRTL)) $(ROOT)/fw/bootrom.hex
 	mkdir -p $(A)/obj_crt
 	cd $(ROOT) && verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING \
 	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/adapter/obj_crt -o ../tb_cache_rt >/dev/null
+
+# ... with the memory of the 14x build: CAS latency 3, the period
+$(A)/tb_cache_rt14: $(A)/tb_cache_rt
+	mkdir -p $(A)/obj_crt14
+	cd $(ROOT) && verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -GSD_CL=3 -GSD_REF=746 \
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=14" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/adapter/obj_crt14 -o ../tb_cache_rt14 >/dev/null
 
 $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
 	mkdir -p $(A)/obj_dec
@@ -192,7 +208,7 @@ $(A)/dbg.bin $(A)/link.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
 	m68k-elf-objcopy -O binary $(A)/$*.elf $@
 
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(VBIN) $(A)/dbg.bin $(A)/link.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/rom.bin
+adapter: $(A)/tb_adapter $(VBIN) $(V14B) $(A)/dbg.bin $(A)/link.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
 

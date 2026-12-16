@@ -14,7 +14,9 @@
 // it.  `amiga_rst` is the Amiga's RESET line (it clears the load bit).
 `default_nettype none
 
-module cache_rt (
+module cache_rt #(
+    parameter integer SD_CL = 2, SD_REF = 640
+) (
     input  wire        clk,
     input  wire        rst,
     input  wire        i_req,
@@ -72,7 +74,7 @@ module cache_rt (
     wire [1:0]  sd_rd_n, sd_rd_idx;
     wire [31:0] sd_rd_data;
     wire [58:0] wb_din;
-    b64_sdram u_sdram (
+    b64_sdram #(.CL(SD_CL), .REF_CLKS(SD_REF)) u_sdram (
         .clk(clk), .ready(ready),
         .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
         .rd_data(sd_rd_data), .rd_done(sd_rd_done),

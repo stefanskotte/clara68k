@@ -22,6 +22,7 @@ step 3 and a bitstream loaded in the middle of a run.
 | `rom/dbg.s` | A small ROM that brings the machine into the situations that stop the debug channel's trace |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
 | `tb_cache_rt.cpp`, `cache_rt.v` | The random test of the caches: the two ports without the core (section below) |
+| `pll_sim.v` | Stand-ins for the PLL and the clock gate (builds above 12x) |
 | `ecp5_sim.v` | A simulation stand-in for the one FPGA cell the top level instantiates |
 | `run.sh` | The list of runs |
 
@@ -43,6 +44,19 @@ kept in nanoseconds:
 
 With these values the adapter's grid constant `PHASE_OFS` is 3. The real
 board's value is found on hardware (session A7).
+
+**Above 12x** (session A9): the bench is built with `-DMUL=14` and the design
+with `-GMUL=14` (`tb_adapter_14`). The 12x clock and 7M stay as above; the
+bench also plays the PLL: it takes the edges of the design's reference
+(`ref14`), waits, raises LOCK and puts an edge of the 14x clock `pll` ns
+(default 3) after each reference edge, with 6 more in between. A reference edge that
+is not where the last ones were is an error ("the PLL's reference moved
+against 7M"). `pll` stands for the routing to the PLL, the PLL's error and the
+difference of the clock trees: D in section 3.1 of the specification. The
+SDRAM loop delay `sdd` is 4 by default there, for the rising capture edge.
+Variants: `_14cl2` (CAS latency 2), `_14fall` (falling capture edge),
+`_14ref3`, `_14ref5` (other `REF_STEP`/`PHASE_OFS` pairs), `_14lat4`
+(`DTACK_LAT` 4), `_14ofs` (a wrong `PHASE_OFS`: must fail). 16x is not simulated.
 
 ## The SDRAM model (`sdram_model.h`)
 

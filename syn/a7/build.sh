@@ -12,7 +12,7 @@ O=build/a7/$N; mkdir -p "$O"
 MT="rtl/cr68020.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/a7/a7_memtest.v rtl/a7/a7_0_sdram.v"
 PAR=""
 # step 3: b64_top as it is simulated, the pin file of the board
-FULL="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
+FULL="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
 case $N in
   a7_0_hello)      TOP=a7_hello;   LPF=a7_0_hello; FREQ=25;    SRC="rtl/a7/a7_uart_tx.v rtl/a7/a7_hello.v" ;;
   a7_0_sdram_fall) TOP=a7_0_sdram; LPF=a7_0_sdram; FREQ=85.13; SRC=$MT; PAR="chparam -set SD_RD_EDGE 0 a7_0_sdram;" ;;
