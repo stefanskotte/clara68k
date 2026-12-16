@@ -82,6 +82,7 @@ this repository is written from the Amiga Hardware Reference Manual.
 | Pin check: every 68000 socket signal followed to its FPGA ball | jbilander/Base64, `KiCad/Base64.kicad_pcb` (Rev C), in `~/Devel/base64/repo` | CC BY-SA (hardware design; no part of it is in this repository) |
 | Module pins | muselab iCESugar-Pro v1.3 schematic and README; Lattice's LFE5U-25F pin list | vendor documentation |
 | `rtl/a7/`, `syn/a7/` (session A7): the oscillator on P6, the LEDs' polarity and colours, the serial pins; the autoconfig header J2 and R5 | the same schematic and README; the Rev C board file; jbilander's README in the gateware copy (the jumper on J2) | as above |
+| `docs/ADAPTER_SPEC.md` 7.1 and 15.1 (session A7, part 2): the USB 5 V net, the two serial pads not on the carrier connector, no resistors on the switch enables | the same schematic; the Rev C board file | as above |
 | Parts | Datasheets: IS42S16160J (ISSI), SN74CBTD3861 (TI), ICS570B (Renesas/IDT), ECP5 family data sheet and technical notes (Lattice) | vendor documentation |
 | The bus | MC68000 User's Manual (Motorola/NXP M68000UM) | vendor documentation |
 | The Amiga | Amiga Hardware Reference Manual, 3rd edition; A500/A2000 Technical Reference Manual (Commodore) | Commodore documentation |

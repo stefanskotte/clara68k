@@ -59,6 +59,7 @@ section 9.8, and after the core's timing round (session A5b) in 9.9.
 | Instruction cache | `rtl/adapter/b64_icache.v` | Section 5 | A5 |
 | Data cache | `rtl/adapter/b64_dcache.v` | Section 6 | A5 |
 | Own boards | `rtl/adapter/b64_zorro.v`, `b64_ctl.v` | Autoconfig of the two boards (`b64_zorro.v`); the control board's registers, the MapROM bits, the mode bit, the boot ROM and the reset vector counter (`b64_ctl.v`; the ROM's contents are `fw/bootrom.hex`, built from `fw/bootrom.s`) | A4 (RAM board), A6 |
+| Debug channel | `rtl/adapter/b64_dbg.v`, `fw/dbgtext.py` | Section 7.1: counts, the trace of bus cycles, the serial port | A7 |
 | Boot ROM | `fw/bootrom.s` | The program of section 9.2 of the specification | A6 |
 
 ## 2. Clocking
@@ -361,6 +362,36 @@ Without caches (session A4) `b64_ports.v` adds to this: one clock to
 take the core's request and choose the port, one to pass the data and
 the acknowledge through the port's registers. A read is 9 clocks from
 the core's request to its acknowledge with the row open; a write 2.
+
+### 7.1 The debug channel (`rtl/adapter/b64_dbg.v`)
+
+What it shows is in the specification, section 15.1. How it is kept
+small and out of the way:
+
+- **Taps.** Every input goes into a register of this module first, so
+  that a tapped signal gets one more load and no logic. Nothing is taken
+  from the core's address outputs or from a flip-flop that sits in a
+  pin's cell (a second load would pull it out of the cell): the bus
+  cycle comes from the bus master's own state (`dbg_*` outputs of
+  `b64_bus.v`), the program's position from the fetch register of the
+  instruction cache, not from the core's `dbg_pc`, which would put 32
+  loads on the core's most critical register.
+- **Counts.** 16 counters of 24 bits in distributed RAM. An event sets a
+  flip-flop; a counter that goes round the 16 places adds it. One adder
+  for all, and two events of one kind must be 16 clocks apart (bus
+  cycles are 48 apart). Reads of the SDRAM can be closer; they pass a
+  small count of their own.
+- **Trace.** 512 entries of 72 bits, two block RAMs. An entry is written
+  when its cycle ends.
+- **Text.** The lines are a table in one block RAM (1,024 words, made by
+  `fw/dbgtext.py`): a word is a character, or "field n with so many
+  digits". The value is chosen through two registered steps; there are
+  thousands of clocks between two characters.
+- The module is synthesised as a unit of its own (`keep_hierarchy`), so
+  the mapping of the rest does not see it.
+
+Parameters of the top level: `DEBUG`, `DBG_BAUD` (clocks per bit, 739),
+`DBG_SEC` (clocks per second), `DBG_WD` (the watchdog is 2^n clocks, 26).
 
 ## 8. Simulation: the Amiga model and the test ROM
 
@@ -969,13 +1000,68 @@ core alone would not move the worst case; the next step, if one is
 wanted, has to take the early decode and the instruction cache's
 recent-line registers together.
 
+### 9.10 Session A7, part 2: the debug channel, and what it costs
+
+`syn/adapter/run.sh` on `b64_top`, seeds 1 to 16, 16 December 2026. The
+third column is the same RTL with `DEBUG` 0 (the module gone, the other
+small edits of this session in). The committed design of A5b was placed
+again with today's tools and gave its old figures to the last digit.
+
+| | A5b | `DEBUG` 0 (*) | debug channel (*) | **final RTL** |
+|---|---|---|---|---|
+| LUT4 cells | 8,657 | 8,552 | 9,845 | **9,809** (40 % of the device) |
+| Flip-flops | 3,698 | 3,698 | 4,723 | 4,723 |
+| Block RAMs, DSPs | 29, 4 | 29, 4 | 32, 4 | 32 (of 56), 4 |
+| Mean worst path | 10.44 ns | 10.77 ns | 10.82 ns | 10.92 ns |
+| Worst seed | 10.74 ns | 11.43 ns | 11.46 ns | **11.67 ns** (margin 0.08) |
+
+(*) before the last edit, which made the SD card's command and data pins
+inputs. That edit touches no logic, and the worst seed still moved by
+0.2 ns.
+
+Final RTL: 10.53 11.09 10.81 10.92 10.93 11.36 10.92 11.43 11.67 10.73
+10.69 10.85 10.25 11.21 10.99 10.30 ns. All 16 meet. The eleven files of
+step 3 were placed with eight seeds each: **2 of those 88 placements miss**
+11.75 ns (`full_fall` seed 8 at 11.82, `full_rise` seed 6 at 12.26).
+**The aim of about 0.8 ns on the worst seed is not met**, and the design no
+longer meets its clock on every seed. The files that were packed have 1.07
+to 1.80 ns each.
+
+What can and cannot be said about the cause:
+
+- The debug channel's own paths are not the worst on any seed (its block
+  RAM outputs were, at 11.7 to 13.3 ns, until each got a register).
+- The core is mapped as a unit of its own and is the same, cell for cell,
+  in all three netlists. The top part is mapped again after every edit:
+  3,236, 3,131 and 3,288 LUT4 in its part of the three netlists, from
+  sources that do the same.
+- `DEBUG` 0 is as slow as the full build, so most of the 0.4 ns came with
+  the small edits, not with the module. Which of them, and whether by
+  mapping or by placement, was not found out.
+
+Tried on the same netlist, 16 seeds each, and **not taken**:
+
+| Setting | Mean, worst (ns) |
+|---|---|
+| placer timing weight 20 | 10.45, 11.03; on seeds 17 to 32: 10.59, 11.39 |
+| timing weight 30; 40 | 10.48, 11.34; 10.46, 11.23 |
+| timing weight 20 and criticality exponent 3 | the same as weight 20 |
+| timing-driven rip-up in the router | 10.82, 11.46 (the same as without, but for 0.00 to 0.01) |
+| router2 with rip-up | 11.98, 12.64 |
+| **control:** timing weight 20 on the `DEBUG` 0 netlist | **11.30, 12.45** (the default: 10.77, 11.43) |
+
+The timing weight helps this netlist and harms its neighbour, so it is
+not a general gain and the default stays. A bitstream is placed with
+eight seeds and the best is packed; its own worst path is what counts for
+that file and is in its report (`docs/LOG.md`).
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
 |---|---|---|
 | R-1 | The adapter's 68000 cycles differ from a real 68000's by the few nanoseconds of its output delay and its synchronisers; DTACK from the Amiga's decoder is timed for a real one | The reference gateware runs on this board with the same structure; its measured constants are the starting values; `PHASE_OFS` and `DTACK_LAT` stay parameters; A7 tests on hardware |
 | R-2 | SDRAM read data capture at 85.13 MHz. Recalculated in session A4 (specification 12.4): which edge works depends on the delay of the SDRAM clock out of the FPGA plus that of the data into it, which is not known: the falling edge works up to 6.35 ns, the rising edge from 3.38 ns. The expected 4 to 6.5 ns favours the rising edge; the default is still the falling edge | Capture edge is one parameter and both builds pass the whole regression at delays inside their windows; A7's memory test bitstream tries both; a PLL-shifted SDRAM clock as the fallback. Decided by the coordinator in session A5: the parameter and the falling-edge default stay; A7's memory-test bitstream tries both edges on the board and the owner's result decides (specification O-14) |
-| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) was to wait for the first hardware results. **After session A5b (section 9.9): all of 32 seeds at 10.74 ns or better (1.01 ns of margin), mean 10.44 on seeds 1 to 16**; five of those 16 worst paths are in the adapter now. The margin holds for this netlist; a change of the RTL makes a new one | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
+| R-3 | Timing: the full top level had no margin after session A2 (one seed in four missed 11.75 ns). Session A2b restructured the core: all of 16 seeds meet, the worst leaves 0.86 ns (section 9.4). The margin can still move: the mapper lengthens every path to its longest one, so a change anywhere in the core or a deep path in the adapter shows up everywhere After session A3 (section 9.5): all of 16 seeds meet, worst 11.20 ns (0.55 ns), mean 10.69; the worst paths are in the core and in the skeleton's data cache After session A4 (section 9.6): all of 16 seeds meet, worst 11.11 ns (0.64 ns), mean 10.62; 14 of the 16 worst paths are in the core After session A5 (section 9.7, the real caches, no skeleton left): all of 16 seeds meet, fifteen at 10.81 ns or better, one at 11.54 (0.21 ns), mean 10.54; 11 worst paths are in the core, 5 run from the core's data address through the interrupt-level gate back into the core, none is in the caches or the SDRAM logic. The margin of one seed in sixteen is therefore still not there; plan row A5b After session A6 (section 9.8, the complete design with the control board): all of 16 seeds meet, thirteen at 10.83 ns or better, three closer (11.00, 11.28, 11.68: 0.07 ns of margin); mean 10.63. The interrupt-level gate is no longer a worst path; 15 of 16 are in the core, whose timing round (plan row A5b, core part) was to wait for the first hardware results. **After session A5b (section 9.9): all of 32 seeds at 10.74 ns or better (1.01 ns of margin), mean 10.44 on seeds 1 to 16**; five of those 16 worst paths are in the adapter now. The margin holds for this netlist; a change of the RTL makes a new one. **After session A7, part 2 (section 9.10): it did.** With the debug channel seeds 1 to 16 meet, worst 11.67 ns (0.08), mean 10.92, but 2 of the 88 placements of step 3's files miss; without the channel nearly the same RTL gives 11.43 and 10.77. The aim of about 0.8 ns is not met; the files packed for step 3 have 1.07 ns or more each | Re-measure the full top level on 8 seeds in every session; look at `syn/depth.py -abc` when the core changes; keep block RAM outputs behind a register in the adapter (the data cache's way choice in A5, section 9.4 point 1) |
 | R-4 | The A8 to A17 switch enable ball (specification 2.3) | Answered by the owner on 15 December 2026: P12, as in this repository's pin file |
 | R-5 | Power-up: the reference needed an automatic second reset, cause unknown | Named test in A7; SDRAM initialisation finished and the reset release order checked in simulation |
 | R-6 | A DMA device on the expansion connector cannot reach the fast RAM | Later-stage row in the plan; documented |

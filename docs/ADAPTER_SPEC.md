@@ -464,6 +464,46 @@ That work-around is not taken over. Session A7 has this as a named test:
 if this adapter shows the same, the cause is looked for first (the
 suspects are the reset release order and the SDRAM not being ready).
 
+### 7.1 Loading a bitstream while the Amiga runs
+
+Since 15 December 2026 the owner can do this: the module's USB-C lead
+has its 5 V wire cut (data and ground stay), so the module runs from the
+Amiga's 5 V and the iCELink drive and serial port should still appear on
+the computer (not yet tested: the iCELink must enumerate without 5 V
+from USB). Copying a `.bit` then reconfigures the FPGA under a running
+Amiga. What happens, and why it does no harm:
+
+1. **During configuration** (up to a few seconds) no FPGA pin drives:
+   every pin is released with a weak pull-down at most. The five
+   switch enables have no resistor on the board (Rev C board file: each
+   net joins the SODIMM pad and the switch, nothing else), so the weak
+   pull-down may turn those switches on; they then connect pins that do
+   not drive. AS, the strobes, R/W, RESET and HALT are held by the
+   motherboard's pull-ups. The running program is dead from this moment.
+   E stops, so the CIAs' timers stand still. The SDRAM is not refreshed:
+   fast RAM and a MapROM image are lost.
+2. **In the first clock after configuration** every register has its
+   initial value from the bitstream: RESET and HALT are driven low, the
+   address, data, strobe, function code and VMA pins are not driven, all
+   five switch enables are high (off), BG is high, `cfgout_n` is high.
+   The bench checks this from the first moment of every run. No cycle
+   can start, whatever state the Amiga was left in.
+3. **For 394 ms** RESET and HALT stay low (the power-up hold). This is a
+   complete reset of the Amiga's chips, the same as at power-up. The
+   SDRAM goes through its whole power-up sequence again in this time
+   (200 us without a command, precharge all, two refreshes, mode
+   register), which is right for a chip that was cut off in the middle
+   of something.
+4. Then both lines are let go, and the core starts as after power-up,
+   with MapROM off and both boards unconfigured.
+
+So the design resets the machine by itself, and a second reset
+(Ctrl-Amiga-Amiga) is only needed if it does not start cleanly. **One
+difference from a power cycle:** Chip RAM and trapdoor RAM keep most of
+their contents, so Kickstart may find traces of the system that ran
+before. A result that matters (a cold start) is measured with a power
+cycle. A `.bit` must not be copied while a disk is being written.
+
 ## 8. Memory map
 
 What the adapter does with an address from the core. "Bus" means a cycle
@@ -959,11 +999,113 @@ writes costs the core 2 clocks each instead of about 100.
 - Green: blinks with E divided down (the adapter is alive and 7M is
   there). Red: the core is halted, or the grid slipped. Blue: the core
   is out of reset.
-- The module's serial pins (through its USB programmer) are free. A
-  debug output may be added during bring-up.
+- The module's serial pins (through its USB programmer) carry the debug
+  channel, section 15.1.
 - The SD socket's six pins are in the constraint file and not driven in
-  the first plan. The SD card is a later stage (section 17 and open
+  the first plan: command and data are inputs with a pull-up, the clock
+  is low. The SD card is a later stage (section 17 and open
   point O-3).
+
+### 15.1 The debug channel
+
+Added in session A7, for finding out over the serial port where a boot
+got to and what went wrong. 115,200 baud, 8 data bits, no parity, 1 stop
+bit; `uart_tx` on ball B9 (pad PT38A), `uart_rx` on A9 (PT42A). Neither
+pad is on the carrier's SODIMM connector in the Rev C board file, so
+they cannot meet a signal of the board.
+
+**It only watches.** Nothing in the adapter or the core depends on it:
+its one output is `uart_tx`. Characters received change only the debug
+channel itself. Every signal it looks at passes a register of its own
+first. It is in every build unless the parameter `DEBUG` is 0.
+
+**Lines it sends.** All numbers are hexadecimal except `t`.
+
+| When | Line |
+|---|---|
+| Once after configuration, and for `?` | A heading with the build's number and the commands |
+| Every second, at both ends of every reset of the core, after a trigger, and for `s` | Two lines: `S` (state) and `C` (counts) |
+| A trigger | `T reason=x t=nnnn`, then `S` and `C`, then the last 64 bus cycles, then `T end` |
+
+The `S` line:
+
+| Name | Meaning |
+|---|---|
+| `t` | seconds since configuration (decimal, 4 digits) |
+| `id` | the build: `PHASE_OFS`, `DTACK_LAT`, then a digit of `IPL_SETTLE` x 4 + 2 if the SDRAM edge is rising + 1 if the build is the plain one, then the debug channel's version |
+| `lock`, `slip` | the grid follows 7M now; it has slipped at some time |
+| `run`, `halt` | the core is out of reset; it has halted (double bus fault) |
+| `rst hlt br bgk cfg` | the levels of the pins RESET, HALT, BR, BGACK, CFGIN |
+| `ipl`, `own` | the interrupt level shown by the bus master; the adapter owns the bus |
+| `z2=a:b:c` | fast RAM board: configured, base in MB (2 = `$200000`), size in MB offered or configured |
+| `io=a:bb` | control board: configured, address bits 23 to 16 |
+| `ac` | a board of the adapter's own is waiting at `$E80000` |
+| `map` | 1 load + 2 active + 4 strict cache mode |
+| `sd`, `late` | the SDRAM has been initialised; a refresh was once late by a whole period |
+| `col` | the last word written to the background colour register (`$DFF180`): a Kickstart that stops shows its reason as a colour |
+| `pra` | the last byte written to CIA-A port A (`$BFE001`): bit 0 the overlay, bit 1 the power LED |
+| `pc` | the last fetch address the instruction cache took up: where the program is, to within a line or two |
+| `last`, `flt` | the address of the last bus cycle; of the last one that ended with BERR |
+| `vec` | the last exception vector from 2 to 23 that was read at its place in low memory (it assumes VBR = 0) |
+| `tr` | the trace: `R` running, or the letter of the reason it stopped for |
+
+The `C` line, 24-bit counts since configuration (or since `c`):
+
+| Name | Counts |
+|---|---|
+| `rd wr cia iack berr cut` | bus cycles by kind: reads and writes ended by DTACK, cycles ended by VPA, interrupt acknowledges however they ended, cycles ended by BERR, cycles cut short by a reset. Each cycle is in one of them |
+| `pf` | those of `rd` that were instruction fetches |
+| `rst`, `ri` | resets of the core; RESET instructions |
+| `qf` | times the Chip RAM write queue became full |
+| `bg` | times the bus was given to another master |
+| `lost` | times the grid lost its lock |
+| `ref`, `sdr` | SDRAM refreshes (about 133,000 a second); SDRAM reads (line fills and single reads) |
+| `aerr` | reads of vector 3, address error |
+| `cfg` | changes of the boards' or MapROM's state |
+
+**The trace** holds the last 512 cycles of the Amiga bus, and three kinds
+of events between them. One line each, the oldest first:
+
+    03F g=000 n=04 R w F800D2 4EF9 f=6 i=0 D
+
+that is: how many entries came after it (000 is the last), idle clocks
+of 7M before it (up to FFF), its length in clocks of 7M (4 is a cycle
+without waits; up to FF), R or W, the strobes (`w` both, `u` UDS, `l`
+LDS), the address, the 16 data lines, the function code, the interrupt
+level, and how it ended: `D` DTACK, `V` VPA, `B` BERR, `X` cut by a
+reset, `?` it had not ended when the trace stopped. Events: `r` the RESET
+line changed (data 0001: it is low now); `c` a board or MapROM changed
+(the six address digits are: board 1 configured, its base, its size,
+board 2 configured, its base (two digits); data: `map` as above); `n` the trace was
+stopped and runs again from here: older lines are from before it
+stopped. `.` is
+an entry never written.
+
+Accesses that never reach the bus (fast RAM, MapROM's image, the
+adapter's own boards) are not in the trace.
+
+**What stops it** (the first reason counts, but `H` replaces a `B` or an
+`E` whose 32 entries are not complete; it then stays stopped until
+`r`, or until a reset of the core comes after the dump is out):
+
+| Letter | Reason | Entries after it |
+|---|---|---|
+| `H` | the core halted | 0 |
+| `B` | a cycle ended with BERR | 32 |
+| `E` | vector 2 or 3 was read (bus error, address error) | 32 |
+| `S` | a cycle has been waiting for an answer for about 0.8 s (it is put into the trace as `?`) | 0 |
+| `G` | the bus has been with another master for about 0.8 s | 0 |
+| `W` | no cycle for about 0.8 s for any other reason | 0 |
+| `C` | command `d` or `D` | 0 |
+
+`E` cannot tell an exception from a program that reads those two
+addresses, and `W` can be a program in fast RAM with interrupts off: a
+stopped trace is a hint, not an error of the machine.
+
+**Commands**, one character each, no Enter needed: `s` the two status
+lines now; `d` stop the trace and send the last 64 entries; `D` the
+same with all 512 (about 2 seconds); `r` let the trace run again; `c`
+set the counts to zero; `?` the heading. Anything else is ignored.
 
 ## 16. Decisions
 
@@ -982,6 +1124,8 @@ writes costs the core 2 clocks each instead of about 100.
 | D-11 | Control board registers | Laid out as the reference gateware's, plus a mode register | The owner's existing utilities |
 | D-14 | Boot vector of board 2 | `$2000`, with the 2 KB ROM repeated through the board | Found by both readings of the vector (byte offset, word offset); the value the reference board uses on hardware |
 | D-15 | When a control register write takes effect | Two clocks after the request, before the acknowledge; fetches already asked for may come from either map | Section 11; the instruction cache's rule (13.4) is kept without stopping the instruction port |
+| D-16 | Debug channel (section 15.1) | Always in the bitstream, sees only registers, drives only the serial pin; no pin of the Amiga side can be changed from the computer | A diagnosis tool that can alter the machine would make its own results doubtful |
+| D-17 | The "plain" build (parameter `PLAIN`) | No board in the autoconfig chain, nothing at `$08000000`, `cfgout_n` stays high | It separates faults of the bus from faults of the memory side |
 | D-12 | Reused code | None from the reference gateware as source text; its pin constraints, measured parameters, numbers and register layout are used as facts | Section 17 |
 | D-13 | The reference's automatic second reset at power-up | Not taken over; tested for in A7 | The cause should be known first |
 

@@ -302,6 +302,7 @@ address ranges nothing answers).
 | Bench c from fast RAM through the adapter's caches (session A5) | 4.954 clocks per instruction: 36,564 clocks, 7,381 instructions; 5.066 with cold caches; the adapter's top level with the core: 8,311 cells, 28 block RAMs, 10.20 to 11.54 ns over 16 seeds |
 | The complete adapter in simulation (session A6: control board, boot ROM, MapROM) | bench c from fast RAM unchanged at 4.954 clocks per instruction (5.065 cold); the top level with the core: 8,587 cells, 29 block RAMs, 4 DSPs, 10.04 to 11.68 ns over 16 seeds (all meet 11.75; thirteen with 0.92 ns of margin or more); `make -C tb adapter` 117 of 117 runs |
 | The complete design after the timing round (session A5b) | 8,657 cells, 3,698 flip-flops, 29 block RAMs, 4 DSPs; 10.01 to 10.74 ns over seeds 1 to 16 (margin 1.01 ns, mean 10.44), 9.93 to 10.69 over seeds 17 to 32; bench c from fast RAM 4.954 (5.065 cold), as before |
+| ... with the debug channel (session A7, part 2) | 9,809 cells, 4,723 flip-flops, 32 block RAMs, 4 DSPs; 10.25 to 11.67 ns over seeds 1 to 16 (margin 0.08 ns, mean 10.92); 2 of 88 placements of the step 3 files miss 11.75 ns, the packed files have 1.07 ns or more; every clock count unchanged |
 | Smoke | 4.409 clocks per instruction, D0 = `$AEE0267A` |
 | Reference records | 33,936 of 33,936 (58.2 clocks per record without waits) |
 | Opcode map | 131,072 of 131,072 |

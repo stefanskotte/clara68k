@@ -1,5 +1,123 @@
 # Log (newest first)
 
+## 16 December 2026: A7 (part 2), the bench results, the debug channel, the files of step 3
+
+**Goal.** Record the owner's results of bench step 0 and the new facts;
+put a debug channel on the module's serial port into the full adapter;
+build step 3 and its variants. **Nothing of step 3 has run on hardware.**
+
+**How the session ran.** One session, no helper agents; its context was
+summarised more than once on the way. The forbidden directory was not
+opened; it is named in `CLAUDE.md`, nothing else about it was seen. One
+shell command (stopping a process by name) was refused by a hook of this
+machine; the session's own task was stopped the proper way instead.
+
+**The owner's bench results** (15 December 2026, the iCESugar-Pro alone on
+USB; the two serial logs are in the bitstream directory's `results/`):
+- **Step 0a passed.** LEDs in the order red, green, blue, white, dark,
+  dark: a high pin lights an LED, the colours match the pin file. Serial
+  port present (`/dev/cu.usbmodem*`), 115,200 baud, lines as designed.
+- **Step 0b passed on both edges** at 85.00 MHz, board warm:
+  `a7_0_sdram_fall` 46 passes, `a7_0_sdram_rise` 48 passes, both "errors 0,
+  wrong bits 00000000", 14.2 s a pass, as simulated. The bench does not
+  choose the edge; step 2 in the Amiga does.
+- Handling: keep the serial port closed while a `.bit` is copied (an open
+  port twice gave `FAIL.TXT`, "The transfer timed out", and an unconfigured
+  FPGA with only the red LED lit); wait about a minute for the drive to
+  come back; `stty -f` settings are lost on macOS when the port closes, use
+  `screen NAME 115200`. This is in the plan and in all READMEs.
+- Steps 1 and 2 wait for the carrier: U1, U2 to U8, the pin strip, J2 with
+  a jumper on pins 2 and 3.
+
+**New facts from the owner and the coordinator.** The module's USB 5 V pin
+is tied straight to its 5 V net, so the owner will use a lead with the 5 V
+wire cut; drive and serial port should then work in the Amiga (**not tested
+yet**). Closed loop: screen, keyboard and reset by a network KVM, the serial
+port, later a Saleae Logic 8; power cycling stays with the owner. Still not
+answered: Chip RAM size, trapdoor memory, how other Kickstarts are tried.
+Nothing in the adapter depends on them; step 3's README asks.
+
+**Read.** This repository; `~/Devel/base64/repo` (the Rev C board file, for
+B9 and A9: neither is a carrier signal); the iCESugar-Pro v1.3 schematic;
+the two bench logs. No manual, no oracle source, no web search, no other
+HDL.
+
+**Produced.**
+- `rtl/adapter/b64_dbg.v`, `fw/dbgtext.py` and `.hex`: two status lines a
+  second, a trace of the last 512 bus cycles that stops on a halt, BERR,
+  0.8 s without a bus cycle, a clock slip or a command, and single-letter
+  commands. It sees registers only and drives only the serial pin
+  (specification 15.1, decision D-16).
+- `b64_top.v`: parameters `DEBUG`, `PLAIN` (no boards, D-17) and the taps
+  in the bus master, ports, SDRAM controller.
+- `b64_bus.v`: **`DTACK_LAT` 2 did not work as it was** (the decision used
+  the look of one 7M clock before); with 2 the synchronisers' outputs are
+  now taken directly. The build value, 3, is unchanged.
+- **The SD socket's command and data pins would have been driven low.** They
+  were two-way ports with a constant released value, which synthesis made
+  into a constant low output. Found by the pin check, now inputs. The pin
+  check has a new rule for this (a two-way pin must have an enable that is
+  not constant); the six files of part 1 pass it.
+- Tests: a decoder and checker for the serial text (`tb/adapter/dbg_check.h`),
+  a small ROM (`rom/dbg.s`), loading a file under a running Amiga, the
+  variants; `syn/a7/build.sh` and `pincheck.py` for step 3.
+
+**Loading a file while the Amiga runs.** All pins are released during the
+configuration. At its end steps 1 and 3 hold RESET and HALT low for 0.4 s
+with the bus released, then start as from power-up. Simulated for step 3
+at eleven moments, each clean. Step 2's files do not reset the Amiga. It
+is not a cold start: Chip RAM keeps its contents.
+
+**Simulation**, on the RTL as committed: `make -C tb adapter` 151
+of 151 runs; the 117 runs that existed before are the same to the clock
+(bench c from fast RAM 36,564 clocks, 4.954 clocks per instruction);
+`make -C tb a7` 15 of 15.
+In the debug runs every trigger was seen and the text agreed with the
+model's own record of the bus; four faults put into the debug module on
+purpose were all noticed. `ofs4` breaks the 68000's timing in the model
+and passes only if 7M is seen one clock later (a must-fail run). `plain`
+was run up to autoconfig only. The core's own regression was not run: no
+file of the core was changed.
+
+**Cost and timing** (`b64_top`, seeds 1 to 16, limit 11.75 ns): 9,809
+LUT4 cells, 4,723 flip-flops, 32 block RAMs, 4 DSPs (A5b: 8,657, 3,698,
+29, 4). Mean worst path 10.92 ns, worst seed 11.67 ns (A5b: 10.44, 10.74).
+**The aim of about 0.8 ns of margin on the worst seed is not met: it is
+0.08 ns,** and 2 of the 88 placements of step 3's files miss the clock.
+The files that were packed have 1.07 ns or more. The same RTL without the
+channel gave 11.43 ns (before the last pin edit), so leaving the channel
+out does not bring the margin back. Placer and router settings were tried
+and not taken: what helped this netlist harmed its neighbour. The cause is
+not known (`docs/ADAPTER_ARCH.md` 9.10).
+
+**Bitstreams**, the best of eight seeds each, in
+`~/Devel/cleanroom-68020-bitstreams/a7/`, each with a README:
+
+| File | Seed | Worst path | Mean, worst of 8 | Cells | SHA-256 |
+|---|---|---|---|---|---|
+| `a7_3_full_fall` | 4 | 10.60 ns | 11.13, **11.82** | 9770 | `5b94d1fc0da6b11b1f50f326fcddf122302f0871c4c43a4eda69800add32a0d6` |
+| `a7_3_full_rise` | 8 | 10.12 ns | 11.13, **12.26** | 9858 | `59ac96158ee8d0aeacd157c04ee2158a7a45b9842fbfba8e9b498b1aa5dbde99` |
+| `a7_3_plain` | 6 | 9.95 ns | 10.23, 10.59 | 8066 | `687fcc69ad170cc974a30964ad9b154f82f200a0a200b01df329eb2b12c2c957` |
+| `a7_3_ofs2_fall` | 7 | 10.44 ns | 10.99, 11.62 | 9846 | `b6c5cfe7a7c051e7bdabb0149dae4fc903493b4819d25cb49cdc725c149ddfc4` |
+| `a7_3_ofs2_rise` | 6 | 10.68 ns | 10.98, 11.63 | 9791 | `59ac4309a771fc8ba569f068f0be86d5eea28d7e0d5de727f2dd8f7d63ceffec` |
+| `a7_3_ofs4_fall` | 2 | 10.53 ns | 11.12, 11.58 | 9736 | `d19479a7ef6b25a87256c645493907960b155121e351d84c6c08630a6d2f6f21` |
+| `a7_3_ofs4_rise` | 3 | 10.03 ns | 10.67, 11.33 | 9777 | `796d45ddbc906b7646960388c1c1b1b0566747396d0641f755dd21ec2f505120` |
+| `a7_3_lat2_fall` | 4 | 10.53 ns | 10.82, 11.13 | 9700 | `15299210384777651a25584ed9a42ad8403cf42119e81416b34d75a7ba17b49d` |
+| `a7_3_lat2_rise` | 5 | 10.64 ns | 11.09, 11.35 | 9661 | `63aa0fdcc0b4e53e3285bf1ec5048f886094b34de47bbfa608797276bec7e9ef` |
+| `a7_3_lat4_fall` | 4 | 10.43 ns | 10.98, 11.44 | 9695 | `fc19321032d09a26c2788f319e76518a1c2fe8264521f0ab355e853e8ca8f56a` |
+| `a7_3_lat4_rise` | 4 | 10.22 ns | 10.72, 11.35 | 9750 | `f20d45994078f8ba48548add36abf2ee00d9330e4eba773ec98668372afae958` |
+
+**Pin check:** all eleven pass, on the router's file and on the packed
+bitstream unpacked again.
+
+**For the owner to decide or answer.**
+1. **The timing margin.** The files for step 3 are fine as they are. For
+   later builds: accept "best of eight seeds", or give a session to the
+   timing again. Advice: first run steps 1 to 3, then decide.
+2. Chip RAM size, trapdoor memory, and how other Kickstarts are tried.
+3. Does the lead with the cut 5 V wire give the drive and the serial port?
+4. Step 2 chooses the capture edge; only that edge's files are then used.
+
 ## 15 December 2026: A7 (first part), the first bitstreams: bench step 0, steps 1 and 2
 
 **Goal.** The first bitstreams for the owner's board: the new bench step 0
