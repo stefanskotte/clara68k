@@ -32,7 +32,7 @@ static u32 ex_a0a1(int kind, void *x)           /* 0 WaitPort(a0), 1 GetMsg(a0),
 #undef GO
     return d0;
 }
-static u32 dos3(int kind, u32 x, u32 y, u32 z)  /* 0 Open, 1 Close, 2 Write, 3 Output, 4 Delay */
+static u32 dos3(int kind, u32 x, u32 y, u32 z)  /* 0 Open, 1 Close, 2 Write, 3 Output, 4 DoPkt, 5 Delay */
 {
     register void *a6 __asm__("a6") = dos; register u32 d1 __asm__("d1") = x; register u32 d2 __asm__("d2") = y;
     register u32 d3 __asm__("d3") = z; register u32 d0 __asm__("d0") = 0;
@@ -42,6 +42,7 @@ static u32 dos3(int kind, u32 x, u32 y, u32 z)  /* 0 Open, 1 Close, 2 Write, 3 O
     case 1: GO(-36);
     case 2: GO(-48);
     case 3: GO(-60);
+    case 4: GO(-240);
     default: GO(-198);
     }
 #undef GO
@@ -51,12 +52,23 @@ static u32 dos3(int kind, u32 x, u32 y, u32 z)  /* 0 Open, 1 Close, 2 Write, 3 O
 /* ---- text -------------------------------------------------------------------------------------- */
 static u32 file, con;
 static char buf[2048];
-static u32 nbuf, werr;
+static u32 nbuf, werr, unsynced;
 
 static void flush(void)
 {
     if (nbuf && file && dos3(2, file, (u32)buf, nbuf) != nbuf) werr = 1;
     nbuf = 0;
+}
+/* Asks the file system to put on the disk what it still holds (ACTION_FLUSH). */
+static void sync(u32 port) { if (port) dos3(4, port, 27, 0); unsynced = 0; }
+static u32 handler(void) { return ((u32 *)(file << 2))[2]; }       /* fh_Type */
+/* After every case: to the file system at once, so a crash of the program loses nothing; to the disk
+ * every SYNC cases, because that is slow on a floppy, so a dead machine loses no more than these. */
+#define SYNC 16
+static void done(void)
+{
+    flush();
+    if (++unsynced >= SYNC) sync(handler());
 }
 static void ch(char c)
 {
@@ -91,12 +103,14 @@ static void saynum(u32 v)
 }
 
 /* ---- the machine part ---------------------------------------------------------------------------- */
-extern void fp_run(struct ctx *, void (*)(void));
 extern void sv_call(void *, void (*)(void), void *);
-extern void sv_pend(void), sv_frames(void), sv_busy(void), sv_badfmt(void);
-extern u32 cap_count, cap_count1, cap_limit, cap_stk[5], cap_frame[55], cap_esc, sv_resume;
+extern void sv_user(void), sv_pend(void), sv_badfmt(void), sv_nop(void), sv_last(void), _start(void);
+extern void (*const sv_frames[9])(void), (*const sv_busy[6])(void);
+extern u32 cap_count, cap_count1, cap_limit, cap_stk[5], cap_frame[55], cap_esc;
+extern u32 cap_lost, cap_lstk[3], cap_stuck;   /* given up: an unexpected exception and its stack; or one that stays */
+extern const char __bss_start[];
 
-static u32 n_ok, n_diff, n_near, n_info, worst;
+static u32 n_ok, n_diff, n_near, n_info, n_trap, worst;
 static u32 slots[16 * 64];
 static const char *diffs[24];
 
@@ -122,6 +136,29 @@ static u32 units(const u32 *a, const u32 *b)
     return hi ? 0xffffffff : lo;
 }
 
+static void differs(const char *name) { if (n_diff < 24) diffs[n_diff] = name; n_diff++; }
+
+/* Where an address is: in the case's own instructions, else in the program, else as it stands. */
+static void place(u32 pc, u32 stub)
+{
+    u32 base = (u32)_start;
+    if (pc - stub < 32) { str("stub+$"); hexn(pc - stub, 2); }
+    else if (pc - base < (u32)__bss_start - base) { str("program+$"); hexn(pc - base, 5); }
+    else { ch('$'); hexn(pc, 8); }
+}
+/* The rest of the line of a case that ended in an exception nobody expected. */
+static void trap(const char *name, u32 stub, int info)
+{
+    u32 f = cap_lstk[1] & 0xffff;
+    str(" | TRAP vector "); dec((f & 0xfff) >> 2);
+    str(", PC "); place((cap_lstk[0] << 16) | (cap_lstk[1] >> 16), stub);
+    str(", frame $"); hexn(f >> 12, 1);
+    if (f >> 12 == 2 || f >> 12 == 9) { str(", instruction at "); place(cap_lstk[2], stub); }
+    if (cap_count) { str(", after FP vector "); dec((cap_stk[1] & 0xfff) >> 2); }
+    n_trap++;
+    if (info) { str(" | INFO\n"); n_info++; } else { str(" | DIFF\n"); differs(name); }
+}
+
 static void show(u32 m, const struct ctx *c, u32 vec, const u32 *exc)
 {
     if (m & S_FP0)   { str(" FP0="); words(c->fp[0], 3); }
@@ -140,17 +177,15 @@ static void one(const struct probe *p)
     struct ctx *c = &pe.c;
     u32 vec = 0, bad, u = 0;
     const u32 *exc = cap_frame + 10;            /* +$28 in the state frame */
+    int i;
     copy((u32 *)c, (const u32 *)&p->in, sizeof(struct ctx) / 4);
     pe.stub = p->stub;
-    if (p->super) {
-        int i;
-        for (i = 0; i < 55; i++) cap_frame[i] = 0;
-        for (i = 0; i < 5; i++) cap_stk[i] = 0;
-        cap_limit = 0;
-        sv_call(EXEC, sv_pend, &pe);
-        vec = cap_count ? cap_stk[1] & 0xfff : cap_esc & 0xfff;
-    } else
-        fp_run(c, p->stub);
+    for (i = 0; i < 55; i++) cap_frame[i] = 0;
+    for (i = 0; i < 5; i++) cap_stk[i] = 0;
+    cap_limit = 0;
+    sv_call(EXEC, p->super ? sv_pend : sv_user, &pe);
+    if (cap_lost) { str(p->name); trap(p->name, (u32)p->stub, p->kind == K_INFO); return; }
+    if (cap_count) vec = cap_stk[1] & 0xfff;
     /* The culprit is the stub's first instruction. */
     c->fpiar = c->fpiar == 0 ? 0 : c->fpiar == (u32)p->stub ? 1 : 2;
 
@@ -165,7 +200,7 @@ static void one(const struct probe *p)
     if ((p->show & S_EXCOP) && !same(exc, p->excop, 3)) bad |= S_EXCOP;
 
     str(p->name); str(" |"); show(p->show, c, vec, exc);
-    if (p->super && cap_count && cap_esc) { str(" ALSO VEC="); hexn(cap_esc & 0xfff, 3); bad |= S_VEC; }
+    if (cap_stuck) { str(" (it came back 41 times, given up)"); bad |= S_VEC; }
     if (!bad) { str(" | OK\n"); n_ok++; return; }
     str(" | exp"); show(bad, &p->ex, p->vec, p->excop);
     if (p->kind == K_NEAR && bad == S_FP0 && u <= 2048) {
@@ -176,8 +211,7 @@ static void one(const struct probe *p)
         str(" | INFO\n"); n_info++;
     } else {
         str(" | DIFF\n");
-        if (n_diff < 24) diffs[n_diff] = p->name;
-        n_diff++;
+        differs(p->name);
     }
 }
 
@@ -186,7 +220,7 @@ static void check(const char *name, u32 got, u32 want, int known)
     str(name); str(" | "); hexn(got, 8);
     if (got == want) { str(" | OK\n"); n_ok++; return; }
     str(" | exp "); hexn(want, 8);
-    if (known) { str(" | DIFF\n"); if (n_diff < 24) diffs[n_diff] = name; n_diff++; }
+    if (known) { str(" | DIFF\n"); differs(name); }
     else { str(" | INFO\n"); n_info++; }
 }
 static void dump(const char *name, const u32 *p, int n)
@@ -215,9 +249,15 @@ static void frames(void)
 
     str("\n# A: state frames. Only the first word (version, size) is compared; a null frame's size is not documented.\n");
     fill();
-    sv_call(EXEC, sv_frames, slots);
     for (i = 0; i < 9; i++) {
         u32 *s = slots + 64 * i, w;
+        done();
+        if (i != 5) sv_call(EXEC, sv_frames[i], slots);       /* (4 does 5 as well) */
+        if (cap_lost && (i == 6 || s[0] == 0xa5a5a5a5)) {
+            str(i == 6 ? "A06 F-8 the registers after a null FRESTORE" : nm[i]);
+            trap(i == 6 ? "A06 F-8 the registers after a null FRESTORE" : nm[i], (u32)sv_frames[i == 5 ? 4 : i], 0);
+            continue;
+        }
         if (i == 6) {
             for (w = 1, j = 0; j < 8; j++) if (s[3 * j] != 0x7fff0000 || s[3 * j + 1] != 0xffffffff || s[3 * j + 2] != 0xffffffff) w = 0;
             check("A06 F-8 FP0 to FP7 after a null FRESTORE are $7FFF and ones (1 = yes)", w, 1, 1);
@@ -235,10 +275,19 @@ static void frames(void)
 
     str("\n# A: FSAVE straight behind a long instruction, then FRESTORE and FNOP. $1FD4 is a busy frame.\n");
     fill();
-    sv_call(EXEC, sv_busy, slots);
     for (i = 0; i < 6; i++) {
-        u32 *s = slots + 64 * i, w = s[0] >> 16;
-        str("A1"); dec(i); str(" F-30 behind "); str(bn[i]); str(" | "); hexn(w, 4);
+        u32 *s = slots + 64 * i, w;
+        done();
+        sv_call(EXEC, sv_busy[i], slots);
+        w = s[0] >> 16;
+        str("A1"); dec(i); str(" F-30 behind "); str(bn[i]);
+        if (cap_lost) {
+            trap(0, (u32)sv_busy[i], 1);
+            if (s[0] == 0xa5a5a5a5) continue;                   /* (the frame was saved: show it) */
+            dump("frame", s, (w >> 8) ? 1 + (w & 0xff) / 4 : 1);
+            continue;
+        }
+        str(" | "); hexn(w, 4);
         str(w == 0x1fd4 ? " busy" : w == 0x1f38 ? " idle" : " other"); str(" | result "); words(s + 58, 3); str(" | INFO\n");
         n_info++;
         dump("frame", s, (w >> 8) ? 1 + (w & 0xff) / 4 : 1);
@@ -249,7 +298,13 @@ static void frames(void)
     copy((u32 *)&pe.c, (const u32 *)&probes[0].in, sizeof(struct ctx) / 4);
     pe.stub = probes[0].stub;
     cap_limit = 4;
+    done();
     sv_call(EXEC, sv_pend, &pe);
+    if (cap_lost) {
+        str("A20 F-27 a pending exception (A21 to A23 fall away)");
+        trap("A20 F-27 a pending exception", (u32)pe.stub, 0);
+        return;
+    }
     check("A20 F-27 exceptions taken: 4 handlers that only do RTE, 1 that clears it", cap_count, 5, 1);
     check("A21 F-28 taken by the instruction itself (0: the next one reports)", cap_count1, 0, 1);
     check("A22 F-28 format and vector offset", cap_stk[1] & 0xffff, 0x00d0, 1);
@@ -272,13 +327,16 @@ static void badfmt(void)
         int ok;
         b.w = fw[i]; b.moved = b.pending = 0xffff;
         cap_limit = 0;
+        done();
         sv_call(EXEC, sv_badfmt, &b);
         esc = cap_esc ? cap_esc & 0xffff : 0;
         ok = null ? (!esc && b.moved == 4 && !b.pending) : (esc == 0x38 && !b.moved && !b.pending);
-        str("A3"); dec(i); str(" F-30 format word "); hexn(fw[i], 4); str(" | esc="); hexn(esc, 4);
+        str("A3"); dec(i); str(" F-30 format word "); hexn(fw[i], 4);
+        if (cap_lost) { trap("A3x F-30 foreign format words", (u32)sv_badfmt, 0); continue; }
+        str(" | esc="); hexn(esc, 4);
         str(" moved="); dec(b.moved); str(" pending="); dec(b.pending);
         str(ok ? " | OK\n" : " | DIFF\n");
-        if (ok) n_ok++; else { if (n_diff < 24) diffs[n_diff] = "A3x F-30 foreign format words"; n_diff++; }
+        if (ok) n_ok++; else differs("A3x F-30 foreign format words");
     }
 }
 
@@ -305,32 +363,37 @@ int probe_main(void)
     file = dos3(0, (u32)where, 1006, 0);
     if (!file) file = dos3(0, (u32)(where = "RAM:fpuprobe.txt"), 1006, 0);
     if (!file) { say("Cannot write fpuprobe.txt, neither here nor in RAM:.\n"); goto out; }
-    say("fpuprobe: asking the 68882, a few seconds...\n");
+    say("fpuprobe: asking the 68882, please wait (a floppy disk takes some minutes)...\n");
 
-    str("fpuprobe 1, cleanroom-68020 session A10 part 2\nAttnFlags "); hexn(attn, 4);
+    str("fpuprobe 2, cleanroom-68020 session A10 part 2\nAttnFlags "); hexn(attn, 4);
     str(", exec version "); dec(*(u16 *)((u8 *)EXEC + 20)); str(", probes "); dec(nprobes);
     str("\n# name | result | exp: what the specification expects, only where it differs | verdict\n"
         "# OK equal; DIFF not what the specification says; NEAR n: n units of extended away, allowed;\n"
-        "# INFO: the specification promises nothing here, the value is wanted.\n");
-    flush();                                    /* on the disk before anything risky */
-    frames();
-    flush();
+        "# INFO: the specification promises nothing here, the value is wanted.\n"
+        "# TRAP: the case ended in an exception nobody expected; the next one ran. A complete file ends with END.\n");
+    flush(); sync(handler());                   /* on the disk before anything risky */
+    sv_call(EXEC, sv_nop, 0);                   /* keeps the FPU's state for sv_last */
+    frames(); done();
     badfmt();
     str("\n# Table of probes\n");
-    flush();
-    for (i = 0; i < nprobes; i++) one(&probes[i]);
+    done();
+    for (i = 0; i < nprobes; i++) { one(&probes[i]); done(); }
+    sv_call(EXEC, sv_last, 0);
     str("\nSUMMARY ok "); dec(n_ok); str(" diff "); dec(n_diff); str(" near "); dec(n_near);
-    str(" (worst "); dec(worst); str(") info "); dec(n_info); str("\nEND\n");
+    str(" (worst "); dec(worst); str(") info "); dec(n_info); str(" traps "); dec(n_trap); str("\nEND\n");
     flush();
-    dos3(1, file, 0, 0);
+    i = handler();
+    if (!dos3(1, file, 0, 0)) werr = 1;
+    sync(i);                                    /* the disk may be taken out when the summary is there */
 
     say("As specified: "); saynum(n_ok); say("\nDifferent:    "); saynum(n_diff);
     say("\nNear enough:  "); saynum(n_near); say(" (worst "); saynum(worst); say(" units)\nInformation:  "); saynum(n_info);
+    say("\nOf these, ended by an exception: "); saynum(n_trap);
     for (i = 0; i < n_diff && i < 24; i++) { say("\n  differs: "); say(diffs[i]); }
     say(werr ? "\nWRITE ERROR: the file is not complete. Is the disk full?\n" : "\nResults are in ");
     if (!werr) { say(where); say("\nPlease return that file. Differences are what we want to learn; they are not faults.\n"); }
 out:
-    if (win) { dos3(4, 500, 0, 0); dos3(1, win, 0, 0); }
+    if (win) { dos3(5, 500, 0, 0); dos3(1, win, 0, 0); }
     ex_a0a1(3, dos);
     if (wb) ex_a0a1(2, wb);                     /* (strictly under Forbid(); we do not unload ourselves) */
     return 0;

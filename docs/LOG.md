@@ -1,5 +1,54 @@
 # Log (newest first)
 
+## 16 December 2026: the 68882 probe made robust (software for the owner's machine; no RTL)
+
+**Goal.** The probe must survive whatever the FPU does, before it runs on the owner's A1200. The coordinator had run it in WinUAE (A1200, 68030,
+68882, Kickstart 3.1, `fpu_strict`), where run 1 died with Software Failure `$8000000B` (line F), the file stopped in the middle of C047, and run 2 never
+started. **Nothing was run on hardware.**
+
+**Read.** `CLAUDE.md`, the probe's sources and README, the log, the coordinator's partial result, screen shot, configuration and disk image. No manual and no web page.
+The forbidden directory was not opened; the coordinator's scratch directory has its name as part of a path under `/private/tmp`, and only its `emu/` and `adf/` were used.
+
+**Oracles.** WinUAE as a black box: the binary was run, its source was not read. Musashi as the integer CPU of the pretend Amiga, as before. mpmath in a
+temporary directory, for the model.
+
+**Cause.** Only the cases for supervisor state had vectors of their own (11, 13, 14, 48 to 54). The cases for user state ran with the system's, so AmigaDOS got
+the trap. WinUAE takes line F on FMOVECR `#$40`, case C065; the lines from C047 on were in a 2 KB buffer.
+A second fault of the same kind turned up in the test: a trap in the clean-up's own null FRESTORE made the program loop for ever.
+
+**Changed** (`tools/fpu/probe/`).
+- Every case, user or supervisor, runs inside one Supervisor() call, interrupts masked, with the VBR on a table of the program's own. All vectors but the
+  interrupts, TRAP #15 (the way back from user state) and 48 to 54 lead to one handler: it notes vector, PC and frame format, resets the FPU, and the next case runs. 48 to 54 do
+  the same from user state. The system's vectors are not written to. VBR, USP, SSP and SR are restored after each case, the FPU's state at the end.
+- The state frame cases A00 to A15 were two long routines; each is now a case of its own (A04 and A05 belong together).
+- The file is written after every case and put on the disk (ACTION_FLUSH) every 16 cases. `END` is the last line, as it was meant to be before.
+- `make adf` builds the floppy image.
+
+**Results.**
+
+| | |
+|---|---|
+| Pretend Amiga, healthy model | 939 as specified, 0 different, 6 for information, 0 traps: the results are those of the old program, line for line |
+| Broken models | 7 of 7 noticed: the 5 from before with the same counts, `trap` (64 traps, 19 different vectors, all reported) and `nofpu` (939 traps). The old program failed both new ones |
+| WinUAE, 20,000 frames | run 1 and run 2 both reach `END`, 1,000 lines each, no Software Failure |
+| WinUAE, stopped at frame 3,000 | 648 whole lines were on the disk while the file was still open |
+| WinUAE, floppy at real speed (28,000 frames) | both reach `END`; about 4 minutes for each run |
+
+**What WinUAE did** (about the emulator, not about the chip; the same in both runs): ok 202, different 627, near 3, information 113, of which traps 64.
+- **Trapped:** C065 to C128, FMOVECR `#$40` to `#$7F`, all with vector 11 at the instruction itself. Nothing else.
+- **Different:** A05, A06 (FP0 to FP7), A08, A20, A22, A23, A30; F001; C001, C012-015, C049-050, C057-064, C129-130, C133-135, C137-138, C141-142, C145-148, C153-154, C157-159,
+  C184-187, C189-216; D003-005, D011-031, D039, D044-049, D053, D056-061, D065-066, D068-157, D159-173, D175-185, D187-200, D203, D207, D216-219, D221-227, D229-232, D234-240,
+  D242-245, D247-253, D255-257, D259-260; E001-014, E018-042; G001-224 (all that are compared); H001-020, H032, H036-044, H047-052, H055-069, H083, H086-091, H096-097, H102-122.
+- **Near:** H084, H085, H095. For information and not as our choice: B001-010, C002-004, C006-011, G225-236, H070-081.
+- Most of it has two reasons that show in the values: results have 53 bits, not 64, and the exception byte stays empty, so no FP exception is ever taken. In 220 of the 620
+  differing lines of the table only the FPSR differs. So this emulator cannot stand in for the chip on precision, flags or exceptions.
+- Run 1 and run 2 differ in 27 lines: the undocumented inside of the FSAVE frames (words left over from run 1) and H089, a packed operand with a digit that is not decimal.
+
+**What is not shown.** WinUAE never took an FP exception, so the handler for vectors 48 to 54 has run on the pretend Amiga only. A processor that stops altogether cannot be
+caught; then up to 16 cases are missing from the disk. The emulated CPU is a 68030 without its MMU in use.
+
+**Waiting for the owner.** As before: run the probe (`tools/fpu/probe/README.md`), now also from the floppy image, and return both files.
+
 ## 16 December 2026: session A10, part 2: probe, reference model, skeleton of the FPU (simulation and builds only)
 
 **Goal.** The owner's answers on record; a probe program for the owner's real 68882; the reference model; a skeleton of the FPU,

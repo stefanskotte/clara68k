@@ -1,13 +1,15 @@
 | tools/fpu/probe/harness.s: the part of the FPU probe that cannot be C (session A10, part 2).
 |
-| Start-up, the runner for probes in user state, and the routines that run in supervisor state under
-| exec's Supervisor().  Those take over the vectors of the FPU exceptions for the few microseconds they
-| need, with interrupts masked, and put everything back.
+| Start-up, and everything that touches the FPU.  Each case runs inside one call of exec's Supervisor(), with
+| interrupts masked and the VBR pointing at a vector table of our own, in which every exception leads back here.
+| So no case can end the program: an exception nobody expected is noted, the case is given up and the next one
+| runs.  Cases for user state are entered from there by an RTE and come back by TRAP #15.  The system's own
+| vectors are never written to; the old VBR is back before Supervisor() returns.
 |
 | Written from docs/FPU_SPEC.md and docs/spec/fpu-exceptions.md.
         .text
-        .globl  _start, fp_run, sv_call, sv_pend, sv_frames, sv_badfmt, sv_busy
-        .globl  cap_count, cap_count1, cap_limit, cap_stk, cap_frame, cap_esc
+        .globl  _start, sv_call, sv_user, sv_pend, sv_badfmt, sv_nop, sv_last, sv_frames, sv_busy
+        .globl  cap_count, cap_count1, cap_limit, cap_stk, cap_frame, cap_esc, cap_lost, cap_lstk, cap_stuck
 
 | struct ctx (probe.h)
         .equ    C_FPCR,0
@@ -22,30 +24,8 @@ _start: movem.l %d2-%d7/%a2-%a6,-(%sp)
         movem.l (%sp)+,%d2-%d7/%a2-%a6
         rts
 
-| void fp_run(struct ctx *c, void (*stub)(void)): user state, no trap enabled that can be taken.
-| The stub is one FPU instruction (or a few) and RTS; %a0 points to the memory operand, %d0 is loaded.
-| Registers are moved by FMOVEM and by moves of the control registers: they convert nothing and
-| raise nothing, so what is stored is what the instruction left.
-fp_run: movem.l %d2-%d7/%a2-%a6,-(%sp)
-        move.l  48(%sp),%a2
-        move.l  52(%sp),%a3
-        fmovem.x C_FP(%a2),%fp0-%fp2
-        fmove.l C_FPIAR(%a2),%fpiar
-        fmove.l C_FPSR(%a2),%fpsr
-        lea     C_MEM(%a2),%a0
-        move.l  C_D0(%a2),%d0
-        fmove.l C_FPCR(%a2),%fpcr
-        jsr     (%a3)
-        fmove.l %fpsr,C_FPSR(%a2)
-        fmove.l %fpiar,C_FPIAR(%a2)
-        fmove.l #0,%fpcr
-        fmovem.x %fp0-%fp2,C_FP(%a2)
-        move.l  %d0,C_D0(%a2)
-        movem.l (%sp)+,%d2-%d7/%a2-%a6
-        rts
-
 | void sv_call(void *execbase, void (*routine)(void), void *arg): runs routine(%a2 = arg) in supervisor
-| state, interrupts masked, with the vectors 11, 13, 14 and 48 to 54 pointing here.
+| state, interrupts masked, with our own vectors.  Afterwards cap_lost is not zero if it had to be given up.
 sv_call: movem.l %d2-%d7/%a2-%a6,-(%sp)
         move.l  48(%sp),%a6
         move.l  52(%sp),%a3
@@ -57,55 +37,86 @@ sv_call: movem.l %d2-%d7/%a2-%a6,-(%sp)
 
 sv_in:  ori.w   #0x0700,%sr
         movem.l %d2-%d7/%a2-%a6,-(%sp)
+        move.l  %usp,%a0
+        move.l  %a0,sv_usp
         movec   %vbr,%a4
-        lea     sv_vecs,%a0
-        move.l  0x2c(%a4),(%a0)+
-        move.l  0x34(%a4),(%a0)+
-        move.l  0x38(%a4),(%a0)+
-        lea     0xc0(%a4),%a1
-        moveq   #6,%d0
-1:      move.l  (%a1),(%a0)+
-        move.l  #h_fp,(%a1)+
-        dbra    %d0,1b
-        move.l  #h_esc,0x2c(%a4)
-        move.l  #h_esc,0x34(%a4)
-        move.l  #h_esc,0x38(%a4)
+        move.l  %a4,sv_vbr
+        movem.l 0x60(%a4),%d0-%d7       | the interrupts stay the system's (level 7 cannot be masked)
+        movem.l %d0-%d7,vectab+0x60
         clr.l   cap_count
         clr.l   cap_count1
         clr.l   cap_esc
+        clr.l   cap_lost
+        clr.l   cap_stuck
         clr.l   sv_resume
+        clr.l   sv_skip
         move.l  %sp,sv_sp
-        frestore nullf
+        lea     vectab,%a0
+        movec   %a0,%vbr
+        tst.l   us_seen                 | the first time: keep the FPU as the program found it
+        bne.s   1f
+        addq.l  #1,us_seen
+        fsave   us_frame
+        tst.b   us_frame
+        beq.s   1f                      | (a null frame: there are no registers to keep)
+        fmovem.x %fp0-%fp7,us_fp
+        fmovem.l %fpcr/%fpsr/%fpiar,us_ctl
+        addq.l  #1,us_kept
+1:      frestore nullf
         jsr     (%a3)
-sv_out: move.l  sv_sp,%sp               | (also from an exception nobody expected)
+| The only way out, for every case.  Should the clean-up itself trap, h_esc goes on at sv_skip.
+sv_out: move.l  sv_sp,%sp
+        move.l  #1f,sv_skip
         frestore nullf                  | nothing pending, registers as after a reset
-        movec   %vbr,%a4
-        lea     sv_vecs,%a0
-        move.l  (%a0)+,0x2c(%a4)
-        move.l  (%a0)+,0x34(%a4)
-        move.l  (%a0)+,0x38(%a4)
-        lea     0xc0(%a4),%a1
-        moveq   #6,%d0
-1:      move.l  (%a0)+,(%a1)+
-        dbra    %d0,1b
+        tst.l   us_back
+        beq.s   1f
+        tst.l   us_kept
+        beq.s   1f
+        fmovem.x us_fp,%fp0-%fp7
+        fmovem.l us_ctl,%fpcr/%fpsr/%fpiar
+        frestore us_frame
+1:      move.l  sv_usp,%a0
+        move.l  %a0,%usp
+        move.l  sv_vbr,%a0
+        movec   %a0,%vbr
         movem.l (%sp)+,%d2-%d7/%a2-%a6
         rte
 
-| Vectors 11, 13 and 14: note which one and leave, to sv_resume if the routine has set it.
-h_esc:  move.w  6(%sp),cap_esc+2        | format and vector offset
-        move.w  #1,cap_esc
+sv_last: addq.l #1,us_back              | the last call: sv_out gives the FPU back as it was
+sv_nop: rts
+
+| Every vector but the interrupts, TRAP #15 and 48 to 54.  If the routine has set sv_resume, the exception is part
+| of the case: note which one and go on there.  Otherwise the case is lost: keep the stack frame and leave.
+h_esc:  move.l  sv_skip,%d0
+        bne.s   3f
         move.l  sv_resume,%d0
-        beq     sv_out
+        beq.s   1f
         clr.l   sv_resume
+        move.w  6(%sp),cap_esc+2        | format and vector offset
+        move.w  #1,cap_esc
         move.l  %d0,%a0
         move.l  sv_sp,%sp
         subq.l  #4,%sp
         jmp     (%a0)
+1:      move.l  %sp,%a0
+        lea     cap_lstk,%a1            | 12 bytes: for formats $2 and $9 the last 4 are the instruction's address
+        move.l  (%a0)+,(%a1)+
+        move.l  (%a0)+,(%a1)+
+        move.l  (%a0)+,(%a1)+
+        addq.l  #1,cap_lost
+        bra     sv_out
+3:      move.l  sv_sp,%sp
+        move.l  %d0,%a0
+        jmp     (%a0)
 
-| Vectors 48 to 54.  The first cap_limit times it does nothing but RTE: on a 68882 the exception must come
+| Vectors 48 to 54.  From user state nobody expects them.  Otherwise: the first cap_limit times it does nothing but RTE: on a 68882 the exception must come
 | back every time (decision F-27).  Then it does what the manual asks: FSAVE, bit 27 of the BIU flags,
 | FRESTORE, RTE.  The first stack frame and the first state frame are kept.
-h_fp:   movem.l %d0-%d1/%a0-%a1,-(%sp)
+h_fp:   btst    #5,(%sp)
+        beq.s   h_esc
+        tst.l   sv_skip
+        bne.s   h_esc
+        movem.l %d0-%d1/%a0-%a1,-(%sp)
         move.l  cap_count,%d0
         bne.s   2f
         lea     16(%sp),%a0             | 20 bytes: all of a frame $9; of a frame $0 the first 8 mean something
@@ -133,8 +144,10 @@ h_fp:   movem.l %d0-%d1/%a0-%a1,-(%sp)
 3:      move.l  (%a0)+,(%a1)+
         dbra    %d1,3b
 4:      cmp.l   #40,%d0                 | it does not go away: give up
-        bhi     sv_out
-        tst.b   (%sp)
+        bls.s   7f
+        addq.l  #1,cap_stuck
+        bra     sv_out
+7:      tst.b   (%sp)
         beq.s   6f                      | (a null frame has no flags)
         moveq   #0,%d1
         move.b  1(%sp),%d1
@@ -143,13 +156,14 @@ h_fp:   movem.l %d0-%d1/%a0-%a1,-(%sp)
 9:      movem.l (%sp)+,%d0-%d1/%a0-%a1
         rte
 
-| sv_pend: %a2 = struct pend.  An instruction with traps enabled; what it leaves; then FNOP, which must report.
+| The case itself: %a2 = struct pend.  Loads the registers, runs the stub, stores what it left.  The stub is one FPU
+| instruction (or a few) and RTS; %a0 points to the memory operand, %d0 is loaded.  Registers are moved by
+| FMOVEM and by moves of the control registers: they convert nothing and raise nothing, so what is stored is
+| what the instruction left.
         .equ    P_STUB,0
         .equ    P_CTX,4                 | a struct ctx: in, and what the instruction left
         .equ    P_FNOP,80               | address of the FNOP, to compare with the stacked PC
-        .equ    P_STUBPC,84
-sv_pend:
-        lea     P_CTX(%a2),%a5
+run:    lea     P_CTX(%a2),%a5
         fmovem.x C_FP(%a5),%fp0-%fp2
         fmove.l C_FPIAR(%a5),%fpiar
         fmove.l C_FPSR(%a5),%fpsr
@@ -162,42 +176,53 @@ sv_pend:
         fmove.l %fpiar,C_FPIAR(%a5)
         fmovem.x %fp0-%fp2,C_FP(%a5)
         move.l  %d0,C_D0(%a5)
-        move.l  cap_count,cap_count1    | taken so far: 0, or for FMOVE to memory its own
-sv_fnop: fnop
-        move.l  #sv_fnop,P_FNOP(%a2)
         rts
 
-| sv_frames: %a2 = an array of 16 slots of 64 long words, filled with $A5; each FSAVE goes to its slot.
+| sv_user: the case in user state, no trap enabled that can be taken.  Interrupts stay masked.
+sv_user: clr.w  -(%sp)                  | a stack frame of format $0
+        move.l  #1f,-(%sp)
+        move.w  #0x0700,-(%sp)
+        rte
+1:      bsr     run
+        trap    #15                     | vector 47: to sv_out
+
+| sv_pend: the case in supervisor state, with traps enabled; then FNOP, which must report.
+sv_pend: bsr    run
+        move.l  cap_count,cap_count1    | taken so far: 0, or for FMOVE to memory its own
+        move.l  #sv_fnop,P_FNOP(%a2)
+sv_fnop: fnop
+        rts
+
+| sv_frames: the routines for the state frames, each a case of its own.  %a2 = an array of 16 slots of 64 long words,
+| filled with $A5; each FSAVE goes to its slot.
         .macro  SLOT n
         lea     (\n*256)(%a2),%a0
         .endm
-sv_frames:
-        frestore nullf                  | 0: after a null FRESTORE
-        SLOT    0
+fr0:    SLOT    0                       | 0: after the null FRESTORE of sv_in
         fsave   (%a0)
-        frestore nullf                  | 1: ... and a move to a control register
-        fmove.l #0,%fpcr
+        rts
+fr1:    fmove.l #0,%fpcr                | 1: ... and a move to a control register
         SLOT    1
         fsave   (%a0)
-        frestore nullf                  | 2: ... and an FMOVEM of a data register to memory
-        SLOT    15
+        rts
+fr2:    SLOT    15                      | 2: ... and an FMOVEM of a data register to memory
         fmovem.x %fp0-%fp0,(%a0)
         SLOT    2
         fsave   (%a0)
-        frestore nullf                  | 3: ... and FNOP
-        fnop
+        rts
+fr3:    fnop                            | 3: ... and FNOP
         SLOT    3
         fsave   (%a0)
-        frestore nullf                  | 4: ... and an addition that has finished
-        fmove.w #3,%fp1
+        rts
+fr4:    fmove.w #3,%fp1                 | 4: ... and an addition that has finished
         fadd.x  %fp1,%fp1
         fnop
         SLOT    4
         fsave   (%a0)
         SLOT    5                       | 5: again, a second FSAVE with nothing in between
         fsave   (%a0)
-        frestore nullf                  | 6: the registers after a null FRESTORE (from loaded ones)
-        fmovem.x ones,%fp0-%fp7
+        rts
+fr6:    fmovem.x ones,%fp0-%fp7         | 6: the registers after a null FRESTORE (from loaded ones)
         fmove.l #0x00000010,%fpcr
         fmove.l #0x0f000000,%fpsr
         fmove.l #0x12345678,%fpiar
@@ -205,15 +230,16 @@ sv_frames:
         SLOT    6
         fmovem.x %fp0-%fp7,(%a0)
         fmovem.l %fpcr/%fpsr/%fpiar,96(%a0)
-        frestore nullf                  | 7: an idle frame restored: are the registers left alone?
-        SLOT    4
+        rts
+fr7:    SLOT    4                       | 7: an idle frame restored
         frestore (%a0)
         SLOT    7
         fsave   (%a0)
-        frestore nullf                  | 8: after an illegal command word (it traps to h_esc and comes back)
-        move.l  #1f,sv_resume
+        rts
+fr8:    move.l  #1f,sv_resume           | 8: after an illegal command word (it traps to h_esc and comes back)
         .word   0xf200,0x2000
-1:      SLOT    8
+1:      clr.l   sv_resume
+        SLOT    8
         fsave   (%a0)
         rts
 
@@ -229,15 +255,14 @@ sv_frames:
         frestore (%a0)
         fnop
         fmovem.x %fp0-%fp0,232(%a0)
-        .endm
-sv_busy:
-        BUSY    0, "fadd.x %fp1,%fp0"
-        BUSY    1, "fdiv.x %fp1,%fp0"
-        BUSY    2, "fsin.x %fp1,%fp0"
-        BUSY    3, "fetox.x %fp1,%fp0"
-        BUSY    4, "fmove.p pnum,%fp0"
-        BUSY    5, "fmod.x %fp1,%fp0"
         rts
+        .endm
+bu0:    BUSY    0, "fadd.x %fp1,%fp0"
+bu1:    BUSY    1, "fdiv.x %fp1,%fp0"
+bu2:    BUSY    2, "fsin.x %fp1,%fp0"
+bu3:    BUSY    3, "fetox.x %fp1,%fp0"
+bu4:    BUSY    4, "fmove.p pnum,%fp0"
+bu5:    BUSY    5, "fmod.x %fp1,%fp0"
 
 | sv_badfmt: %a2 = struct bad { format word, in: which register state; out }.  An exception is made pending, then
 | FRESTORE (%a1)+ of a frame with the given format word; after the format error FNOP shows if it is pending still.
@@ -274,9 +299,37 @@ ones:   .rept   8
         .endr
         .balign 4
 cap_limit: .long 4
+sv_frames: .long fr0,fr1,fr2,fr3,fr4,0,fr6,fr7,fr8      | (5 belongs to 4)
+sv_busy: .long  bu0,bu1,bu2,bu3,bu4,bu5
+        .balign 16
+vectab: .rept   24                      | 0 to 23
+        .long   h_esc
+        .endr
+        .skip   32                      | 24 to 31: the system's, copied by sv_in
+        .rept   15                      | 32 to 46
+        .long   h_esc
+        .endr
+        .long   sv_out                  | 47: TRAP #15
+        .rept   7                       | 48 to 54
+        .long   h_fp
+        .endr
+        .rept   201                     | 55 to 255
+        .long   h_esc
+        .endr
         .bss
         .balign 4
-sv_vecs: .skip  40
+sv_vbr: .skip   4
+sv_usp: .skip   4
+sv_skip: .skip  4
+us_seen: .skip  4
+us_kept: .skip  4
+us_back: .skip  4
+us_fp:  .skip   96
+us_ctl: .skip   12
+us_frame: .skip 260
+cap_lost: .skip 4
+cap_stuck: .skip 4
+cap_lstk: .skip 12
 sv_sp:  .skip   4
 sv_resume: .skip 4
 cap_count: .skip 4

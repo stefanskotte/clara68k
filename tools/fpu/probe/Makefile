@@ -25,8 +25,16 @@ $(B)/libsim.dylib: simcpu.c
 	cc -O2 -w -shared -I$(ORA) -I$(MUS) -DM68K_INSTRUCTION_HOOK=1 \
 	  -DM68K_EMULATE_PMMU=0 -o $@ simcpu.c $(MUS)/m68kcpu.c $(ORA)/m68kops.c $(MUS)/m68kdasm.c $(MUS)/softfloat/softfloat.c -lm
 
-# the pretend 68882 is our own model: no difference allowed; then five broken ones, each must be noticed
+# the pretend 68882 is our own model: no difference allowed; then seven broken ones, each must be noticed
 test: $(B)/fpuprobe $(B)/libsim.dylib
 	$(PY) sim.py $(B)/fpuprobe $(B)/libsim.dylib $(B)/sim.txt
 	sh testbroken.sh $(PY) $(B)
-.PHONY: table test
+
+# a floppy disk that starts the Amiga and runs the probe twice; needs xdftool (amitools)
+adf: $(B)/fpuprobe startup-sequence
+	rm -f $(B)/fpuprobe.adf
+	xdftool $(B)/fpuprobe.adf create + format FPUPROBE ffs + boot install \
+	  + makedir run1 + write $(B)/fpuprobe run1/fpuprobe + protect run1/fpuprobe rwed \
+	  + makedir run2 + write $(B)/fpuprobe run2/fpuprobe + protect run2/fpuprobe rwed \
+	  + makedir s + write startup-sequence s/startup-sequence
+.PHONY: table test adf

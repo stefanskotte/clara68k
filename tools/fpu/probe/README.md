@@ -6,7 +6,7 @@ program runs about 900 small cases, compares each with what the specification ex
 
 ## What to do
 
-1. The program is `build/probe/fpuprobe` (about 240 KB; `make` in this directory builds it). Copy it to the
+1. The program is `build/probe/fpuprobe` (about 260 KB; `make` in this directory builds it). Copy it to the
    A1200, by CF card, floppy disk or network, into any drawer you can write to.
 2. Close other programs, above all ones that use the FPU.
 3. Open a Shell and type:
@@ -20,16 +20,29 @@ program runs about 900 small cases, compares each with what the specification ex
 4. Return the file **`fpuprobe.txt`**, which it writes next to itself (or in `RAM:` if it cannot: copy it
    before you switch off). Please also say which accelerator it is, and what is printed on the 68882 (the mask
    and the speed).
-5. Run it a second time and return that file too. The two should be the same; if not, that matters.
+5. Run it a second time, from a copy in another drawer so that the first file stays, and return that file too. The
+   verdicts should be the same; if not, that matters. (The raw contents of the state frames in group A may differ.)
+
+**Or start from the floppy disk `fpuprobe.adf`** (`make adf` builds it). Its startup-sequence runs `run1/fpuprobe` and
+then `run2/fpuprobe`, each writing `fpuprobe.txt` in its own drawer. The disk must not be write-protected. Wait for
+"Done." on the screen, then return both `run1/fpuprobe.txt` and `run2/fpuprobe.txt`. On a real floppy drive
+each run takes about 4 minutes, so about 9 in all (measured in an emulator at the speed of a real drive).
+
+**A complete file ends with the line `END`.** Please return the file even if it does not.
 
 Differences are not faults of your machine. They are what we want to learn.
 
 ## What it does to the machine
 
-Most cases are ordinary FPU instructions. For the exception cases it enters supervisor state, masks interrupts
-and points ten exception vectors at itself for a moment, then puts everything back. It writes nothing but its
-text file. If the machine should hang or show a guru, reset it, and return the part of the file that exists: it
-is written in pieces as the program goes.
+Each case runs by itself for a moment in which interrupts are masked and the processor uses a vector table of the
+program's own (through the VBR; the system's vectors are not written to). Whatever exception a case causes, it comes
+back to the program, which notes it, resets the FPU and goes on with the next case. After each case the VBR, the
+stack pointers and the status register are as they were, and at the end the FPU is too. The program writes nothing but its
+text file.
+
+What it cannot catch is a processor that stops altogether. If the machine should hang, reset it, and return the part
+of the file that exists: every result goes to the file system at once, and to the disk itself at least every 16 cases.
+The case that hung is then among the next 16 or so after the last line.
 
 ## The file
 
@@ -37,6 +50,11 @@ One line for each case: its name, the point of the specification it tests (F-..)
 expected where that differs, and a verdict: `OK`, `DIFF`, `NEAR n` (a transcendental function or packed
 decimal, n units in the last place of extended precision away, up to 2,048), or `INFO` (the manual promises
 nothing, we only want to know).
+
+A case that ended in an exception nobody expected shows `TRAP vector n, PC ...` in place of a result: the vector number
+(11 is line F), the stacked PC, and the format of the stack frame. `stub+$00` is the case's own first instruction;
+`program+$...` is an address in the program, to look up in `fpuprobe.elf`. The SUMMARY line counts these as `traps`; they
+are in `diff` or `info` as well.
 
 | group | about |
 |---|---|
@@ -55,5 +73,8 @@ nothing, we only want to know).
 - `harness.s` starts the program and runs the cases; `main.c` compares and writes; `mkhunk.py` makes the Amiga
   load file.
 - `make test PY=<python with mpmath>` runs the finished program on a pretend Amiga: Musashi executes the
-  integer instructions, our own model the FPU's. With the model as it is, no difference may appear; with five
-  broken models, each must be noticed.
+  integer instructions, our own model the FPU's. With the model as it is, no difference may appear; with seven
+  broken ones, each must be noticed. Two of those trap: `trap` gives 64 cases in user state each unexpected
+  vector in turn (2 to 11, 13, 14, 48 to 54), `nofpu` gives line F for every FPU instruction. The program must reach END
+  with every case in the file, and the vectors, VBR, SR, stacks and registers as before.
+- `make adf` writes `build/probe/fpuprobe.adf`, with `startup-sequence`; it needs xdftool (amitools).

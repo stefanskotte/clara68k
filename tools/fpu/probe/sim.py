@@ -5,24 +5,31 @@ usage: sim.py program libsimcpu.dylib outfile [--break NAME]
 
 It loads the AmigaOS load file itself, supplies the few exec and dos calls the program makes, and carries out
 every coprocessor 1 instruction in Python.  With an unbroken model the program has to report no difference at
-all; with --break it has to report some.  This tests the program, not the real chip.
+all; with --break it has to report some.  Two of the broken ones test that nothing can end the program: `trap`
+answers 64 of the cases in user state with each vector of TRAPS in turn, `nofpu` every FPU instruction with line F.
+In every run the program must reach END with all cases in the file, and leave the vectors, the VBR, the status
+register, the stack and the registers as they were.  This tests the program, not the real chip.
 """
 import ctypes, os, struct, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import fpu_model as M
 
 REG = dict(PC=16, SR=17, SP=18, USP=19, ISP=20, VBR=24)
-LIBE, LIBD, TASK, TRAP, BASE, TOP = 0x3000, 0x5000, 0x6000, 0x7000, 0x10000, 0x3f0000
+LIBE, LIBD, TASK, TRAP, BASE, TOP, HANDLER = 0x3000, 0x5000, 0x6000, 0x7000, 0x10000, 0x3f0000, 0x6800
 NANREG = 0x7fff << 64 | (1 << 64) - 1
 ALIAS = {5: 4, 7: 6, 0xb: 0xa, 0x13: 0x12, 0x17: 0x16, 0x1b: 0x1a, **{c: 0x28 for c in range(0x29, 0x30)},
          0x39: 0x38, 0x3b: 0x3a, 0x3c: 0x38, 0x3d: 0x38, 0x3e: 0x3a, 0x3f: 0x3a}
 TRANSC = {2, 6, 8, 9, 0xa, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11, 0x12, 0x14, 0x15, 0x16, 0x19, 0x1c, 0x1d} | set(range(0x30, 0x38))
 SIZE = {0: 4, 1: 4, 2: 12, 3: 12, 4: 2, 5: 8, 6: 1}
 FMT = 'LSXPWDB'
+TRAPS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, *range(48, 55)]
+KEPT = [*range(2, 8), *range(10, 15)]                                # D2-D7, A2-A6: a program gives them back
+OFFS = (30, 36, 48, 60, 198, 240, 294, 372, 378, 384, 414, 552)
 
 class Sim:
     def __init__(s, prog, lib, broken=None):
         s.broken, s.files, s.out, s.screen = broken, {}, b'', b''
+        s.traps = s.writes = s.syncs = 0; s.biggest = 0
         s.L = ctypes.CDLL(lib)
         s.L.sim_init.restype = ctypes.POINTER(ctypes.c_ubyte); s.L.get.restype = ctypes.c_uint
         s.cb = ctypes.CFUNCTYPE(None, ctypes.c_uint)(s.safe)
@@ -63,12 +70,13 @@ class Sim:
         s.wr(TASK + 172, 1, 4)                                       # from a CLI
         # every library vector jumps to a trap address that only Python serves: $7000 + 2 * n for exec, $7200 for dos
         for base, t in ((LIBE, TRAP), (LIBD, TRAP + 0x200)):
-            for off in (30, 36, 48, 60, 198, 294, 372, 378, 384, 414, 552):
-                if base == LIBD and off > 198: continue
+            for off in OFFS:
+                if base == LIBD and off > 240: continue
                 s.wr(base - off, 0x4ef9, 2)
-                s.wr(base - off + 2, t + (30, 36, 48, 60, 198, 294, 372, 378, 384, 414, 552).index(off) * 2, 4)
+                s.wr(base - off + 2, t + OFFS.index(off) * 2, 4)
         s.w('VBR', 0); s.w('SR', 0); s.w('ISP', TOP)
         s.w('SP', TOP - 0x10000); s.wr(TOP - 0x10000, TRAP + 0x3f2, 4); s.w('PC', BASE)
+        for i in KEPT: s.w(i, 0x5a000000 + i)
 
     def safe(s, pc):
         s.trail = getattr(s, 'trail', [])[-30:] + [(hex(pc - BASE), hex(s.r('SR')), hex(s.r('SP')), '%04X' % s.rd(pc, 2))]
@@ -82,7 +90,7 @@ class Sim:
         if pc == TRAP + 0x3f0: raise Exception('an exception nobody took, frame ' + '%020X' % s.rd(s.r('SP'), 10))
         if pc == TRAP + 0x3f2: ctypes.c_int.in_dll(s.L, 'stop_now').value = 1; return
         sp = s.r('SP'); ret = s.rd(sp, 4); i = (pc & 0x1ff) // 2
-        off = (30, 36, 48, 60, 198, 294, 372, 378, 384, 414, 552)[i]
+        off = OFFS[i]
         if pc < TRAP + 0x200:
             if off == 30:                                            # Supervisor(): a5 is run as an exception handler
                 s.w('SP', sp + 4); sr = s.super()
@@ -92,11 +100,13 @@ class Sim:
         else:
             d1, d2, d3 = s.r(1), s.r(2), s.r(3)
             if off == 30:
-                a = bytes(s.m[d1:d1 + 80]); name = a[:a.index(0)].decode(); d0 = 100 + len(s.files); s.files[d0] = [name, b'']
+                a = bytes(s.m[d1:d1 + 80]); name = a[:a.index(0)].decode(); d0 = 0x900 + len(s.files); s.files[d0] = [name, b'']; s.wr(4 * d0 + 8, HANDLER, 4)
             elif off == 48: 
                 t = bytes(s.m[d2:d2 + d3]); d0 = d3
                 if d1 == 1: s.screen += t
-                else: s.files[d1][1] += t
+                else: s.files[d1][1] += t; s.writes += 1; s.biggest = max(s.biggest, d3)
+            elif off == 240:                                         # DoPkt(): only ACTION_FLUSH, to the file's handler
+                assert (d1, d2) == (HANDLER, 27), 'DoPkt(%X, %d)' % (d1, d2); s.syncs += 1; d0 = 0xffffffff
             else: d0 = {36: 1, 60: 1, 198: 0}[off]
         s.w(0, d0); s.w('SP', sp + 4); s.w('PC', ret)
 
@@ -134,6 +144,10 @@ class Sim:
         if op == 0x4e73:                                             # RTE of frame $9
             a = s.r('SP'); sr = s.rd(a, 2); assert sr & 0x2000
             s.w('SP', a + 20); s.w('SR', sr); s.w('PC', s.rd(a + 2, 4)); return
+        if s.broken == 'nofpu': s.traps += 1; return s.exception(pc, pc, 0x2c)
+        if s.broken == 'trap' and op == 0xf200 and s.rd(pc + 2, 2) >> 6 == 0x5c40 >> 6 and not s.r('SR') & 0x2000:
+            v = TRAPS[s.traps % len(TRAPS)]; s.traps += 1
+            return s.exception(pc, pc, 4 * v, pc if v == 13 else None)
         typ = op >> 6 & 7
         if typ == 4: a, nx = s.ea(op, pc + 2, 0); return s.fsave(op, pc)
         if typ == 5: return s.frestore(op, pc)
@@ -254,11 +268,26 @@ def main():
     pc = s.r('PC')
     assert not bad, 'address $%X used, PC $%X' % (bad, pc)
     assert [s.rd(a, 4) for a in range(8, 0x400, 4)] == vec0, 'vectors not restored'
+    assert s.r('VBR') == 0 and not s.r('SR') & 0x2700, 'VBR or SR not restored'
+    assert s.r('SP') == TOP - 0x10000 + 4 and s.r('ISP') == TOP, 'a stack pointer is not restored'
+    assert all(s.r(i) == 0x5a000000 + i for i in KEPT), 'registers not restored'
     (name, text), = s.files.values()
     open(sys.argv[3], 'wb').write(text)
     print(s.screen.decode()); print(name, len(text), 'bytes, PC $%X' % pc)
+    lines = text.decode().splitlines()
+    assert lines and lines[-1] == 'END', 'the file does not end with END'
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'probes.s')) as f:
+        want = [l.split('"')[1] for l in f if '.asciz' in l]
+    got = {l.split(' |')[0] for l in lines}
+    assert len(want) > 900 and not [n for n in want if n not in got], 'a case is missing'
+    for i in [*range(9), *range(10, 16), 20, *range(30, 38)]: assert any(l.startswith('A%02d ' % i) for l in lines), 'A%02d is missing' % i
+    print(s.writes, 'writes, the largest', s.biggest, 'bytes,', s.syncs, 'times to the disk;', s.traps, 'traps')
+    assert s.writes > 900 and s.syncs > 20, 'results are held back'
+    if broken == 'trap':
+        seen = {int(l.split('TRAP vector ')[1].split(',')[0]) for l in lines if 'TRAP vector' in l}
+        assert s.traps == 64 and seen == set(TRAPS), 'trapped %d, reported %s' % (s.traps, sorted(seen))
     sum_ = [l for l in text.decode().splitlines() if l.startswith('SUMMARY')]
     assert sum_, 'the program did not reach its end'
-    f = sum_[0].split(); n = int(f[4]) + int(f[6])               # DIFF and NEAR
+    f = sum_[0].split(); n = sum(int(f[f.index(k) + 1]) for k in ('diff', 'near', 'traps'))
     sys.exit(0 if (n == 0) == (broken is None) else 1)
 main()

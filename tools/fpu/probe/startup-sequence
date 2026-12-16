@@ -1,0 +1,5 @@
+echo "fpuprobe run 1"
+run1/fpuprobe
+echo "fpuprobe run 2"
+run2/fpuprobe
+echo "Done. Results in run1/fpuprobe.txt and run2/fpuprobe.txt"
