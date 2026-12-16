@@ -1,5 +1,87 @@
 # Log (newest first)
 
+## 16 December 2026: session A9, part 1: the clock above 12x (simulation and builds only)
+
+**Goal.** Row A9 for 14x: the clock design, a timing round that spends no
+clock, a 14x build, and a measurement of 16x. **Nothing has run on
+hardware.** A7's bitstreams (built from 2247d61) were not touched, and no file
+was put in the owner's bitstream folder.
+
+**How the session ran.** One session, no helper agents; its context was
+summarised once on the way. The forbidden directory was not opened, listed or
+searched; its name was seen in `CLAUDE.md` only, and nothing of its contents.
+
+**Read.** This repository. Lattice's ECP5 data sheet (FPGA-DS-02012, the PLL
+and clock tables) and sysCLOCK guide (TN1263), the LFE5U-25F pin list and the IS42S16160J data sheet (its timing table), all from
+`~/Devel/m68k-docs/adapter`. jbilander's PLL settings file for 12x
+(`pll/ecp5_14MHz_85MHz` in the filtered copy). Yosys' own ECP5 synthesis
+script and cell library, for the mapper settings. No Motorola manual, no web
+search, no other HDL. Oracle runs, as black boxes: Musashi's reference records and
+program logs, WinUAE's eight cputest sets.
+
+**Produced.**
+1. *Clock design* (commit 635efea): specification 3.1, `rtl/adapter/b64_clk.v`,
+   the parameter `MUL` of `b64_top`, the Amiga model at 14x.
+2. *Timing round* (`docs/ARCH.md` 21, `docs/ADAPTER_ARCH.md` 9.13): changes in
+   the core's early decode, BFFFO count and zero flag, in all blocks of the
+   adapter on the way to the caches and the SDRAM, and in the mapper
+   settings (`syn/synth.sh`). New tool `syn/cones.py`.
+3. *14x build* with the PLL, in `build/` only: `MUL=14 syn/adapter/run.sh`.
+4. *16x*: `docs/ADAPTER_ARCH.md` 9.14. No design change for it.
+
+**Results.**
+
+| | Before | Now |
+|---|---|---|
+| 14x, 10.07 ns, seeds 1 to 16 | 6 of 16 meet, worst 10.79 (12x netlist) | **16 of 16 meet**, mean 9.39, worst 9.81 (PLL in) |
+| 12x, 11.75 ns, worst margin | 0.96 ns | 1.91 ns |
+| 16x, 8.81 ns | none | none; mean 9.38, worst 9.95 |
+| Cells, flip-flops, block RAMs, DSPs (12x) | 9,593, 4,664, 32, 4 | 10,073, 4,737, 32, 4 |
+| bench c, core alone | 31,021 clocks, 4.202 | the same |
+| bench c, fast RAM | 34,967 clocks, 4.737 | the same, at 12x and at 14x |
+| `make -C tb adapter` | 163 of 163 | 227 of 227: the 163 at 12x with every result line as before, clock counts included, and 64 at 14x |
+| `make -C tb a7` | 15 of 15 | 15 of 15 |
+| Reference records, without and with waits | 33,936 of 33,936 each | the same; `CR_CHECK` silent |
+| Opcode map; directed logs | 0 differences; 292, 58, 173 lines | the same |
+| Random cache test, seeds 201 to 216 at 12x and again at 14x, 20 million clocks each | | 32 of 32 without an error |
+| WinUAE's eight sets, waits 0 and 0 to 3 | 22,404,441 rounds each | the same, 0 fail in both |
+
+**The target of 0.5 ns on the worst seed was not reached:** 0.26. Eleven of the
+16 seeds have 0.5 or more. What is left is spread over many groups within about
+0.4 ns of each other, most of it wire.
+
+**Mistakes of the session, found by the tests.**
+- A shortcut in the decoder (reads in the reset-vector window not checked for
+  their address) failed 9 runs of the random cache test. The core cannot
+  trigger it, but it broke the specification's wording; it was taken out, and the
+  test was left as it was.
+- A 14x bench was once run from a binary built with older parameters. The
+  Makefile now rebuilds those when it changes.
+- The first WinUAE run failed in millions of rounds. Its test binary was an old
+  one, from before the session, with the new class ROM: the script that starts it asked
+  `make` for a path it has no rule for. The binary was built again and all
+  eight sets were run from the start; the figures above are from that run.
+
+**16x.** Adding pipeline stages one by one would cost about 0.6 to 0.9 clocks
+per instruction, against the 14 % that the clock gains: no gain on bench c.
+Two of the figures behind this are measured, the others are counts of events
+times one clock.
+
+**Open points for the owner**, each with a recommendation:
+- **O-19:** speed chosen when the bitstream is built, or at run time?
+  Recommended: at build time, until a fixed 14x build has run.
+- **O-20:** CAS latency at 14x. Recommended: 3.
+- **16x:** recommended: leave it until after A10, and then only with a reorganised
+  pipeline (overlapped micro-words with bypasses).
+
+**What only the hardware can decide**, in this order, after A7's steps 1 to 3:
+1. O-22: the SDRAM memory test at 100.00 MHz on the module alone, latency 3,
+   both capture edges. It decides the capture edge. Its bitstream is not built
+   yet.
+2. O-21: the 14x build with the default pair (`REF_STEP` 4, `PHASE_OFS` 8) in
+   the Amiga, then the pairs 3/7 and 5/9; the middle one of those that work is kept.
+   The unknown is the delay of the new clock's tree.
+
 ## 16 December 2026: branch `a8-sim` merged into `main`
 
 **Goal.** The owner, 16 December 2026: "merge a8-sim into main and proceed".

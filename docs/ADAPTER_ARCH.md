@@ -1417,6 +1417,49 @@ feedback does not cover and the tools give as zero. The default pair passes in
 simulation for D up to 5 ns, so it holds for a tree of up to about 3.3 ns. What
 the tree really has, only the board can say (O-21).
 
+### 9.14 16x: where the design stands (measured only)
+
+`MUL=16`, seeds 1 to 16 asked for 8.81 ns: 9.71 9.13 9.59 9.44 9.15 9.35 9.83
+9.32 9.25 9.58 9.05 9.95 9.00 8.95 9.31 9.47; mean 9.38, worst 9.95, **none
+meets**. 10,059 cells. The worst seed is 1.14 ns too long. 62 register
+groups arrive later than 8.81 on at least one seed, so this is not a matter of a few
+paths. (The build is for timing only: the SDRAM controller's row timings do not
+fit 16x yet, specification 3.1.)
+
+What a stage would have to cut, with its cost. Counted on the core's
+bench c (two passes, 14,766 instructions): 1.35 micro-words for each
+instruction, 29 % of the instructions use the flow ROM, 0.134 redirects,
+0.155 conditional branches whose flags come from the instruction right
+before, 0.223 data reads.
+
+| Cut | Registers behind it | Cost, clocks per instruction |
+|---|---|---|
+| A register at the flow ROM's output | `uw`, `cq_r` | about 0.29 (one for each instruction that uses the ROM); 0.34 if every flow word pays |
+| A register at the instruction cache's output and in its acknowledge (a hit in 3 clocks) | `q0` to `q3`, `i_ack`, `nxv1`, `in_v`, `add_q` | **0.032, measured** (core with 3-clock fetches: 31,258 clocks) |
+| One more clock of early decode after a redirect | `pd`, `ird`, `spn`, `spc` | about 0.13 |
+| Flags a clock after the result | `cc_c`, `cc_x`, `cc_z` | about 0.16 (a conditional branch right behind waits) |
+| The data port's decision a clock later | `d_ack`, `s1_la`, `d_od`, `din` | **0.274, measured** (every data access a clock longer: 33,049 clocks) |
+| A register between the register file and the operand | `bm`, `b`, `xs`, `dout` | up to 1.35 without overlap: not acceptable; needs bypasses, or has to be shortened in place |
+| Divider's shift register behind the adder | `u_div.sh` | one for each quotient bit: shorten in place |
+| SDRAM row compare, address pins | `cur_hit`, `sdram_a` | one for each burst, so only on misses |
+| Debug channel counters | `cnt` | none: can be registered freely |
+
+The first four together are about 0.6. With the data port it is about 0.9.
+On bench c from fast RAM (4.737) that gives:
+
+| | Clocks per instruction | Speed against 14x |
+|---|---|---|
+| 14x | 4.737 | 1.00 |
+| 16x, first four cuts | about 5.35 | about 1.01 |
+| 16x, data port too | about 5.6 | about 0.96 |
+
+**So a 16x made by adding these stages is worth nothing:** the clock gains
+14 % and the stages take it back. 16x pays only if most of the stages are hidden
+by overlap (the ALU clock of one micro-word over the operand clock of the
+next, with bypasses), which is a change of the core's organisation and not a
+timing round. The figures not marked "measured" are counts times one clock; they are
+upper estimates where a wait is already there for another reason.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
