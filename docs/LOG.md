@@ -1,5 +1,84 @@
 # Log (newest first)
 
+## 16 December 2026: session A10, part 2: probe, reference model, skeleton of the FPU (simulation and builds only)
+
+**Goal.** The owner's answers on record; a probe program for the owner's real 68882; the reference model; a skeleton of the FPU,
+placed with the whole design on 8 seeds at 12x and 14x; the first operations. **Nothing was run on hardware.** No bitstream was made for
+the board and `~/Devel/cleanroom-68020-bitstreams/` was not touched.
+
+**Read.** This repository's documents, the FPU specification above all. No manual was opened in this session and no web page. The
+forbidden directory was not opened, listed or searched; its name was seen in `CLAUDE.md` only. No FPU source of anyone else was
+read.
+
+**Oracles and helpers.**
+- The reference model was written by one helper agent, from the specification alone, so that it and the RTL do not share an author's misreading of
+  the same page. (They do share the specification: an error there is in both. The probe is the check on that.)
+- Musashi as a black box: the integer CPU of the pretend Amiga that the probe was tried on. Its integer source was read in one place, RTE in
+  `m68k_in.c`, to see why a frame `$9` did not return (it does not know that frame). Its FPU source was not read.
+- WinUAE: not used. Its eight integer sets were not run again, because the netlist without the FPU has not changed.
+- mpmath, in a temporary directory, for the model's transcendental functions.
+
+**Produced** (eight commits).
+1. The owner's answers to O-24 to O-30.
+2. `tools/fpu/fpu_model.py` and its tests; wording of F-14, F-17, F-21, F-22, F-31.
+3. `tools/fpu/probe/`: the probe, with a README for the owner.
+4. `docs/FPU_ARCH.md` section 10.
+5. `rtl/cr_fpu.v`, its microcode generator, `tb/fpu/`, `syn/fpu.sh`.
+6. and 7. The FPU attached to the core, as a build option that is off; the measurements.
+8. This entry and row A10.
+
+**Results.**
+
+| | |
+|---|---|
+| Reference model, its own tests | 122,148 checks, 0 failures; 24 of 24 broken models noticed |
+| Probe, on the pretend Amiga | 939 results as specified, 0 different, 6 for information; 5 of 5 broken FPUs noticed |
+| FPU unit against the model | 1,000,000 cases, 0 wrong; 18 of 18 broken variants noticed |
+| FPU on the core against the model | 592,074 values, 0 wrong, with bus errors and wait states; 16 of 16 broken variants noticed |
+| Test ROM on the whole adapter with the FPU | 2 runs, both pass (the ROM has no FP instruction in it) |
+| Size with the FPU | 13,847 cells (+3,774), 6,488 flip-flops, 38 block RAMs (+6), 8 multipliers (+4) |
+| **12x with the FPU**, seeds 1 to 8 | **closes, worst 10.36 ns, margin 1.39** (without: 9.84, 1.91) |
+| **14x with the FPU**, seeds 1 to 8 | **3 of 8 seeds miss; worst 10.68 ns, 0.61 over** (without: 9.81, 0.26 of margin) |
+| Clocks, register to register | FMOVE 10, FADD 16, FMUL 19, FCMP 11; FADD.D from memory 33 |
+
+**Without the FPU** nothing changed: the netlist is the same one, wire by wire, at 12x, and all 16 placements give the times from before. Reference
+33,936 of 33,936 with and without waits; opcode map 131,072; directed logs and smoke test equal; bench c 31,021 clocks (4.202) on the core and
+34,967 (4.737) from fast RAM; `make -C tb adapter` 227 of 227, the result lines the same to the last clock; `make -C tb a7` 15 of 15.
+
+**Found.**
+- **F-2 is not met today:** `MOVES` with function code 7 to `$00022000` reaches Chip RAM instead of ending in a bus error, and a write
+  changes it. `b64_decode.v` looks at the function code for the interrupt acknowledge only. Not changed, because the build without the FPU had
+  to stay as it is.
+- The session's brief asked for a build *parameter*. It is a Verilog define instead: even a parameter that folds away to nothing gave another netlist.
+- The finished FPU should come to about 4,700 cells (4,600 counted).
+
+**What is not shown.** Everything the probe is to settle is still provisional. The decode of the command words is tested on the forms that run and
+18 that trap, not on all 65,536 (T-14). The FPU's registers are not set again by a reset (F-8). A register to register command
+with An or an unused mode in its ignored EA field traps. 8 seeds, not 16.
+
+**Slips.**
+- The probe's first harness would have returned to a wrong address after an exception and crashed the Amiga; found on the simulator.
+- The first bus error runs had one bus error each, because the handler never armed the device again: they passed and showed nothing. The
+  bench now has a "fault on the n-th access" mode.
+- The unit's vectors never reached an overflow by the rounding carry; a must-fail run that nobody noticed showed it.
+- The first clock measurements from memory used an empty memory, so a zero; that is how the slow zero was found.
+
+**Waiting for the owner.** Run the probe on the A1200 with the 68882 (`tools/fpu/probe/README.md`) and bring back its results file. No new
+decision is needed: 14x is missed, and O-28 says what follows: a timing round first, and meanwhile 12x with the FPU and 14x without it.
+
+**Part 3 should do, in this order:**
+1. **The timing round** (O-28). Start with the stall logic, where the FPU's busy flag joins the divider's: one registered flag for both. Then the
+   register file to the divider's input, and the data address to the ports' queue. All of them are mostly wire, so check the placement of the FPU's block RAMs as
+   well. 16 seeds.
+2. **Take in the probe's results**, if they are there, before more is built on provisional decisions.
+3. **The cheap clocks:** zeros from memory without the normalising detour (FADD.D of 0 takes 48 clocks), and the direction of the transfer chosen without a word of
+   its own.
+4. **Exceptions**: pending, reported at the next FP instruction, frame `$9` for FMOVE to memory; with them the conditionals, FMOVEM,
+   FSAVE and FRESTORE, the reset of the registers, F-2 in the adapter. The flow ROM has 28 free words: it must grow to 2,048 words first, or the FPU's sequencer moves the operands.
+   Only after this step may the build go to the board as an FPU.
+5. The other output formats, FMOVECR, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FSGLMUL; FDIV, FSGLDIV and FSQRT; FMOD and FREM; packed decimal; the transcendental functions.
+   T-14's decode test over all command words as soon as the decode is complete.
+
 ## 16 December 2026: the owner's answers to O-24 to O-30 (documents only)
 
 **Goal.** Record the owner's answers to the open points of A10, part 1. No RTL, test or build was touched or run.
