@@ -29,5 +29,8 @@ t "accrued UNFL needs INEX2" 'x_exc[3] & x_exc[1]' 'x_exc[3]'
 t "denormal single"        "ow2[23] | (ow2[30:24] == 7'd0)" 'ow2[23]'
 t "negative integer"       "+ {31'd0, ix[31]}" ''
 t "FCMP of equal magnitudes" '(sa ^ ~age)' '~age'
+t "a zero is the smaller one" 'age <= zrob | (~zroa & ~cmpd[89])' 'age <= ~cmpd[89]'
+t "zero without counting"  'if (uw[U_SH1] & (uw[U_EN +: 2] == EN_B)) rz <= zrob' "if (1'b0) rz <= zrob"
+t "zero product"           'rz <= zroa | zrob' 'rz <= zrob'
 tb/fpu/run.sh $N 1
 exit $miss

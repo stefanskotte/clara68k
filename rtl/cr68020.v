@@ -67,8 +67,9 @@ module cr68020 (
     // ------------------------------------------------------------------
     // floating-point unit (what stands between it and the microcode is near the end)
     // ------------------------------------------------------------------
+    localparam [9:0] UA_FPX = 10'd1008;   // FPX_ENTRY there: the address routine's returns
     localparam [9:0] UA_FPW = 10'd1023;   // FPW_ENTRY in tools/ucode/ucode.py
-    reg         fp_row;       // the instruction is a general FP instruction (from its first ALU clock on)
+    reg         fp_row;       // the instruction is a general FP instruction (it changes with `ir`)
     reg         fp_rd;        // its first word is followed by something else: the trap, or the last word
     reg         fp_bad;       // ... the trap
     wire [1:0]  fp_isz;       // size of its memory accesses
@@ -76,6 +77,8 @@ module cr68020 (
     wire        fp_dir;       // condition DCSAME: the FPU is the source; with an immediate: it is one word
     wire        fp_more;      // condition RSTBUSY: more words follow
     wire        fp_bsy_nx;
+    wire        fp_x3, fp_x2;         // the operand has three long words, two
+    reg         fp_out_q;             // the FPU is the source
     reg         un_bsy;       // (A10) the divider or the floating-point unit is busy: one register
     wire [31:0] fp_q;
 `endif
@@ -1452,7 +1455,12 @@ module cr68020 (
 `endif
                 // the routine returns to the row's continuation, chosen as the row's
                 // first word would have chosen it
+`ifdef CR68020_FPU
+                // (an FP instruction: to the words for its direction, and for one word or more)
+                if (first & earr) xbase <= fp_row ? {UA_FPX[9:3], 1'b0, ew[13], ~ew[13] & (fp_x3 | fp_x2)} : {ua_c[9:1], ua_c[0] ^ cond_t};
+`else
                 if (first & earr) xbase <= {ua_c[9:1], ua_c[0] ^ cond_t};
+`endif
                 if (w1_exc) begin
                     av <= 1'b0; first <= 1'b0; earr <= 1'b0;
                     tp <= 1'b0; t0q <= 1'b0;     // the instruction did not execute: no trace
@@ -1474,6 +1482,9 @@ module cr68020 (
                         cons_r <= pd[44:43];
                         kill_r <= ~d_valid | d_priv | d_alt;
                         ir <= ird; mc <= mc_d; eakr <= pre_eak;
+`ifdef CR68020_FPU
+                        fp_row <= (irs[15:6] == 10'h3C8);
+`endif
                         brd_w <= (ird[7:0] == 8'h00); brd_l <= (ird[7:0] == 8'hFF);
                         w1_exc_r <= ~d_valid | d_priv; w1_alt_r <= d_alt; w1_priv_r <= d_priv;
                         earr <= use_ear | use_earm; auto2 <= use_idx;
@@ -1840,7 +1851,12 @@ module cr68020 (
     wire wr_busy = (d_req & d_we & ~dacc) | (bus_go & (u_bus == BUS_WRITE));
     initial begin avec_r = 1'b0; iberr_r = 1'b0; end
     reg fc_prog, fc_cpu;
+`ifdef CR68020_FPU
+    // (the address routine's last word starts the operand's read; not if the FPU is the source)
+    wire bus_go = run & (u_bus != BUS_NONE) & ~aej & ~(fp_row & fp_out_q & dabs);
+`else
     wire bus_go = run & (u_bus != BUS_NONE) & ~aej;
+`endif
     wire is_tas = (ir[15:6] == 10'b0100_1010_11);
     wire dacc = d_req & d_arm & (d_ack | d_berr);
     wire dfault = d_berr & (d_fc != 3'd7);      // (on an interrupt acknowledge it means: spurious)
@@ -1967,7 +1983,7 @@ module cr68020 (
 
 `ifdef CR68020_FPU
     // The floating-point unit and what stands between it and the microcode (docs/FPU_ARCH.md 10.3).
-    reg         fp_out_q, fp_short, fp_last_q, fp_cmd_v, fp_op_v, fp_op_l;
+    reg         fp_short, fp_last_q, fp_cmd_v, fp_op_v, fp_op_l;
     reg  [1:0]  fp_cnt;                  // words after the next one to be moved
     reg  [31:0] fp_op_d;
     wire        fp_ubusy_nx;
@@ -1985,11 +2001,10 @@ module cr68020 (
                      : (fp_cl == 3'd4) ? fp_one
                      : (fp_cl == 3'd5) & fp_one & (fp_dn | fp_memw);
     wire        fp_byt = ~fp_cl[2] & (fp_fm == 3'd6), fp_wrd = ~fp_cl[2] & (fp_fm == 3'd4);
-    wire        fp_x3 = ~fp_cl[2] & (fp_fm == 3'd2), fp_x2 = ~fp_cl[2] & (fp_fm == 3'd5);
+    assign      fp_x3 = ~fp_cl[2] & (fp_fm == 3'd2), fp_x2 = ~fp_cl[2] & (fp_fm == 3'd5);
     wire        fp_first = run & first & fp_row;
     wire        fp_give = fp_row & (u_sp == SP_DIVHI);
     always @(posedge clk) begin
-        fp_row <= (ir[15:6] == 10'h3C8);
         fp_rd <= fp_first & (~fp_ok | (fp_cl == 3'd0)) & ~hrst; fp_bad <= ~fp_ok;
         fp_cmd_v <= fp_first & fp_ok & ~hrst;
         if (fp_first) begin

@@ -105,6 +105,7 @@ def _cp_priv():
 PRIV_WORDS = sorted(set(PRIV_WORDS + _cp_priv()))
 
 # fixed flow addresses
+FPX_ENTRY = 1008                                 # FPU: where the address routine returns to (UA_FPX, a block of 8)
 FPW_ENTRY = 1023                                 # FPU: the last word of an FP instruction (UA_FPW in cr68020.v)
 RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY = 2, 4, 6, 8, 10
 EAR_BASE, IR50_BASE = 16, 64                     # EAR: 48 words (no read, read, update only)
@@ -893,13 +894,13 @@ def build(fpu=False):
         w('fp_w', at=FPW_ENTRY, bsel='XBUS', src='DQ', fn='PASSB', sz='L', last=1)       # wait for the FPU
         w('fp_d', rb='RY_D', bsel='RFB', fn='PASSB', sz='L', sp='DIVHI', cond='DCSAME', next=('fp_w', 'fp_do'))
         w('fp_do', wa='RY_D', we=1, bsel='XBUS', src='DQ', fn='PASSB', sz='L', last=1)
-        w('fp_m', cond='DCSAME', next=('fp_r', 'fp_o'))
-        # from memory: the next read starts while a word is handed over
-        w('fp_r', asel='MAR', bsel='ZERO', fn='SUM', bus='READ', sz='ISZ', cond='RSTBUSY', next=('fp_rl', 'fp_rn'))
-        w('fp_rn', bus='READ', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('fp_rl', 'fp_rn'), **K4)
-        w('fp_rl', asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', next='fp_w')
+        # Memory.  The address routine has started the first read (the core keeps it back if the FPU is the source) and
+        # returns to one of these, chosen by the core from the command word (xbase).
+        # From memory: the next read starts while a word is handed over.
+        w('fp_rn', at=FPX_ENTRY + 1, bus='READ', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('fp_rl', 'fp_rn'), **K4)
+        w('fp_rl', at=FPX_ENTRY, asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', next='fp_w')
         # to memory
-        w('fp_o', bsel='XBUS', src='DQ', fn='PASSB', dsel='RES', bus='WRITE', sz='L', sp='DIVHI', cond='RSTBUSY', next=('done', 'fp_on'))
+        w('fp_o', at=FPX_ENTRY + 2, bsel='XBUS', src='DQ', fn='PASSB', dsel='RES', bus='WRITE', sz='L', sp='DIVHI', cond='RSTBUSY', next=('done', 'fp_on'))
         w('fp_on', sz='L', next='fp_o', **K4)
         # immediate: one word, or one to three long words
         w('fp_i', cond='DCSAME', next=('fp_il', 'fp_iw'))
@@ -930,9 +931,9 @@ def build(fpu=False):
         if line == 0xA:
             e = dict(sp='VECK', k=10 + NOTRACE, next='exc0', vclass='ANY')
         elif fpu and r == 0xF200 >> 6:                              # FPU: the general type
-            P[r] = ('WR', 2)                                        # (the routine forms the address and steps An, no access)
+            P[r] = ('RD', 2)                                        # (the routine forms the address, steps An and reads)
             e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
-                     next=eas('fp_d', 'fp_m', 'fp_m', 'fp_i'))
+                     next=eas('fp_d', 'unimpl', 'unimpl', 'fp_i'))
         elif line == 0xF:
             e = dict(sp='VECK', k=11 + NOTRACE, next='exc0', vclass='ANY')
         elif line == 0 and b8:                                      # BTST/BCHG/BCLR/BSET Dn,<ea>; MOVEP

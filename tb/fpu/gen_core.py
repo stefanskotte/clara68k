@@ -84,11 +84,14 @@ def where(n, b, out=False, dn=True):
     emit('        moveq   #%d,%%d%d' % (disp, x)); emit('        lea     %s-%d,%s' % (L, 20 + disp, r))
     return 0x30 | a, [x << 12 | 0x0800 | 20], '', None, L                               # (d8,An,Xn.L)
 
-def instr(op, cmd, e, tail):
+def instr(op, cmd, e, tail, after=False):
+    if after: emit('        lea     logtrap,%a5')
     if FAULTS: emit('        move.b  #%d,0x08000304' % (0xC1 + R.randrange(4)))      # a bus error on the first to fourth access
     l = label(); emit(l + ':'); words(op, cmd)
     if e and e[0] is None: emit('        .long   ' + e[1])
     elif e: words(*e)
+    if after:                           # an integer instruction that steps an address register, right behind
+        emit('        move.l  (%a5)+,%d0\n        sub.l   #logtrap,%a5\n        move.l  %a5,(%a6)+'); want(4, 'An of the next instruction')
     if tail: emit(tail)
     return l
 
@@ -132,7 +135,7 @@ for n in range(N):
     elif k < .78:                                                                  # from memory, a data register, an immediate
         f = R.choice('LSXWDBXD'); b = operand(f)
         e, x, t, c, _ = where(SIZE[f], b)
-        l = instr(0xf200 | e, 0x4000 | 'LSXPWDB'.index(f) << 10 | d << 7 | op, x, t); chk(c)
+        l = instr(0xf200 | e, 0x4000 | 'LSXPWDB'.index(f) << 10 | d << 7 | op, x, t, R.random() < .3); chk(c)
         r = M.op(op, fp[d], b, cr['cr'], f)
         if r.val is not None: fp[d] = r.val
         cr['sr'] = M.fpsr_after(cr['sr'], r)
@@ -142,7 +145,10 @@ for n in range(N):
     elif k < .85:                                                                  # FMOVE.X to memory
         e, x, t, c, where_ = where(12, b'', out=True, dn=False)
         b, exc = M.store('X', fp[s], cr['cr'])
+        if FAULTS: emit('        clr.l   rdf')
         l = instr(0xf200 | e, 0x6800 | s << 7, x, t); chk(c)
+        if FAULTS and not (len(x) == 3 and x[0] & 0xfff == 0x0d26):          # no read there before the write
+            emit('        move.l  rdf,(%a6)+'); want(0, 'bus errors on a read')
         cr['sr'] = M.fpsr_after(cr['sr'], M.R(None, None, exc, None))
         if cr['cr'] & 0x7f00: iarl, cr['iar'] = l, 0
         for i in range(3):
@@ -208,11 +214,15 @@ trapf:  move.l  2(%%sp),%%d7
 trace:  addq.l  #1,traces
         rte
 tbus:   addq.l  #1,0x08009000
-        rte
+        btst    #6,11(%%sp)
+        beq.s   1f
+        addq.l  #1,rdf
+1:      rte
         .balign 4
 logtrap: .long  0
 savesp: .long   0
 traces: .long   0
+rdf:    .long   0
         %s
         .balign 4
 %s

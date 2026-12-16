@@ -27,5 +27,9 @@ t "read data, not the ALU"      "(u_asel == ASEL_MAR) ? din : r0" "r0"
 t "short immediate"             "(mc == 4'd11) ? fp_short : fp_out_q" "fp_out_q"
 t "divider's result unharmed"   "resq = fp_row ? fp_q : dv_q" "resq = fp_q"
 t "word of the output"          ".q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1})" ".q_sel({1'b0, fp_cnt == 2'd1})"
+t "returns by the direction"    "UA_FPX[9:3], 1'b0, ew[13]," "UA_FPX[9:3], 1'b0, 1'b0,"
+t "returns by the length"       "~ew[13] & (fp_x3 | fp_x2)" "1'b0"
+t "no read before an output"    "& ~(fp_row & fp_out_q & dabs)" ""
+t "the FPU's row ends"         "fp_row <= (irs[15:6] == 10'h3C8)" "fp_row <= (irs[15:6] == 10'h3C8) | (ir[15:6] == 10'h3C8)"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss

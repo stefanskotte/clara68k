@@ -419,7 +419,7 @@ time on the core's dispatch path.
 
 The FP microcode needs its own images of the core's three ROMs: `erom_fpu.hex`, `from_fpu.hex`, `prom_fpu.hex`.
 `predecode.vh` and `ufields.vh` are shared; the generator checks that both sets give the same ones. The flow ROM
-holds 996 words with the FPU part (967 without).
+holds 995 words with the FPU part (967 without).
 
 A bus error during the operand transfer needs nothing new: the FPU changes nothing before its last
 operand word, so the instruction runs again from its start, with An put back by the undo log (12 fits its
@@ -449,18 +449,25 @@ session (the same file once source line numbers are taken out) and every seed gi
   with the same correction the whole FPU comes to **about 4,700 cells** (4,600 were counted), and the design to about 14,800.
 - Block RAMs: 6. Still to come: 2 for divide and square root, 4 for a larger flow ROM (996 of 1,024 words are in use).
 
-Clocks on the core, reads in 2 clocks, 20 of the same instruction in a row (`tb/fpu/clocks.sh`):
+Clocks on the core, reads in 2 clocks, 20 of the same instruction in a row (`tb/fpu/clocks.sh`), after the second step of part 3
+(in brackets: before it, where it was more):
 
 | | Register | (A0) single | (A0) double | (A0) extended | #double | Dn long |
 |---|---|---|---|---|---|---|
-| FMOVE | 10 | | 27 | | | |
-| FADD | 16 (counted: 18) | 29 | 33 | 37 | 25 | 24 |
-| FMUL | 19 (counted: 19) | | 36 | | | |
+| FMOVE | 10 | | 21 (27) | | | |
+| FADD | 16 (counted: 18) | 23 (29) | 27 (33) | 31 (37) | 25 | 24 |
+| FMUL | 19 (counted: 19) | | 30 (36) | | | |
 | FCMP | 11 | | | | | |
 
-FMOVE.X to memory takes 28, a control register to Dn 8.
+FMOVE.X to memory takes 25 (28), a control register to Dn 8.
 
-Two things here are worse than they need to be:
-- **A memory operand costs 13 to 21 clocks**, because the address routine, a word that only chooses the direction, and a word for each
-  long word run one after the other.
-- **A zero from memory goes the slow way** of numbers that are not normalised: FMOVE.D of 0 takes 37 clocks, FADD.D of 0 takes 48. Zeros are common.
+What was saved, and how (no block RAM, about 30 cells):
+- **The transfer's direction has no word of its own any more.** The core keeps the address at which the instruction goes on after
+  the address routine in a register (`xbase`). For an FP instruction it puts one of three addresses there, from the command word:
+  one long word in, several in, or out. They are the block at 1,008 of the flow ROM (`FPX_ENTRY`). The routine's last word starts
+  the operand's first read, as it does for the integer instructions; if the FPU is the source, the core keeps that read back.
+- **A zero does not take the slow way** of numbers that are not normalised. It counts as the smaller operand whatever its exponent
+  field says, and the result's "it is zero" comes from the operands where nothing is added. FMOVE.D of 0 takes 21 clocks (37), FADD.D of 0
+  takes 27 (48).
+
+A memory operand still costs 7 to 15 clocks more than a register: the address routine, then a word for each long word.

@@ -168,7 +168,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire [89:0] cmpd = {1'b0, ~ea[16], ea[15:0], ma} - {1'b0, ~eb[16], eb[15:0], mb};
     always @(posedge clk) begin
         if (uw[U_CMP]) begin
-            age <= ~cmpd[89]; aeq <= (ea == eb) & (ma == mb);
+            // (a zero is the smaller one, whatever its exponent field says)
+            age <= zrob | (~zroa & ~cmpd[89]); aeq <= (ea == eb) & (ma == mb);
             dab <= ea - eb; dba <= eb - ea;
         end
         esum <= ea + eb;
@@ -223,7 +224,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     endfunction
     wire [4:0] l4 = lz16(r[71:56]), l3 = lz16(r[55:40]), l2 = lz16(r[39:24]), l1 = lz16(r[23:8]), l0 = lz16({r[7:0], 8'd0});
     always @(posedge clk) begin
+        // A zero operand takes the fast way: the result is known to be zero without counting.
         if (cmd_v) rz <= 1'b0;
+        else if (uw[U_SH1] & (uw[U_EN +: 2] == EN_B)) rz <= zrob;
+        else if (uw[U_SH1] & (uw[U_CNT +: 3] == CNT_TOP)) rz <= zroa | zrob;
         else if (uw[U_LZ]) begin
             rz <= l4[4] & l3[4] & l2[4] & l1[4] & l0[4] & ~rst_;
             lz <= ~l4[4] ? {3'd0, l4[3:0]} : ~l3[4] ? {3'd1, l3[3:0]} : ~l2[4] ? {3'd2, l2[3:0]}
@@ -414,8 +418,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
 
     always @* case (jc)
         J_ALWAYS:  taken = 1'b1;
-        J_SLOW:    taken = xa | xb | ~ja | ~jb;
-        J_SLOWB:   taken = xb | ~jb;
+        J_SLOW:    taken = xa | xb | (~ja & ~za) | (~jb & ~zb);
+        J_SLOWB:   taken = xb | (~jb & ~zb);
         J_TINY:    taken = tiny;
         J_SPECIAL: taken = xa | xb;
         J_SPECB:   taken = xb;
