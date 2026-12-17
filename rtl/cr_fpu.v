@@ -1,17 +1,20 @@
-// cr_fpu: the floating-point unit, a 68882 to software (session A10, part 2: the skeleton).
+// cr_fpu: the floating-point unit, a 68882 to software (session A10, parts 2 to 4).
 //
 // Written from scratch for this project (clean-room rule in CLAUDE.md), from docs/FPU_SPEC.md and
 // docs/FPU_ARCH.md.  No source of any other FPU was read.
 //
-// What runs: every arithmetic instruction but the transcendental ones, from a register or from memory in the
-// formats B, W, L, S, D and X, in all four rounding modes and three precisions; FMOVECR; FMOVE to an EA in the same
-// formats, the moves of the control registers and of FP0 to FP7, and what FSAVE and FRESTORE need.  Everything else is
-// not here yet and must not be sent (cr68020.v takes the line-F trap for it).
+// What runs: every arithmetic instruction, the transcendental functions included, from a register or from memory in the
+// formats B, W, L, S, D, X and P, in all four rounding modes and three precisions; FMOVECR; FMOVE to an EA in the same
+// formats, the moves of the control registers and of FP0 to FP7, and what FSAVE and FRESTORE need.  Command words that
+// do not exist must not be sent (cr68020.v takes the line-F trap for them).
+//
+// The transcendental functions and packed decimal are macro programs made of the unit's own instructions:
+// tools/ucode/fpmacro.py.  `stop` abandons an FMOD or FREM for an interrupt (O-32).
 //
 // Exceptions: `due` says that the next arithmetic instruction or conditional has to trap, `vl` with which vector.
 //
 // **Provisional until the owner's 68882 has been asked** (docs/FPU_SPEC.md F-8, F-27 to F-31): the state after a reset,
-// and what the state frames hold.  The frames are made in one place, `fr` near the end.
+// and what the state frames hold.  The frames are made in one place, "The state frames" near the end.
 //
 // Command words of class 001 do not exist in the 68882.  The core uses them inside, bits 9-7 say for what:
 //   0 FSAVE begins: the exceptional operand to B.  1 a null frame was restored: the state after a reset.
@@ -43,6 +46,9 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     input  wire        cnd_bsun,
     input  wire [4:0]  cnd_p,
     input  wire        take,         // the exception of an FMOVE to an EA is taken
+    input  wire        stop,         // the instruction is abandoned (only while `long_o`)
+    input  wire        kill,         // the core takes a bus error: a store in packed decimal is not worked out any further
+    output reg         long_o,       // an FMOD or FREM with more than 256 steps to go: it may be abandoned
     output wire [3:0]  cc,           // N Z I NAN
     output wire        en_bsun, en_any,
     output wire        any,          // EXC and the enables have a bit in common
@@ -109,6 +115,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire        start_i = (cmd_v & cgo) | (op_v & op_last);
     wire        start = start_i | pgo;
     reg  [9:0]  ent_m;
+    // A store whose EA meets a bus error (a pointer in memory) is begun again later, and the handler may use the FPU before.  Only one in
+    // packed decimal is still running by then, and its macro program would get in the way of the next command: so it ends here.
+    reg  [3:0]  kq;                    // (until the words on their way out of the ROM have gone by)
+    wire        stp = stop | kq[0];
     // (worked out while the command is on its way into `cmd`, so that the ROM's address starts at a register)
     reg  [9:0]  ent_c;
     wire        npk = ncl[1] & (cmd_n[11:10] == 2'd3) & ~(~ncl[0] & cmd_n[12]);      // packed decimal, in or out
@@ -119,7 +129,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         cop <= mg ? (mrd ? cw[5:0] : mw[35:30]) : nop & {6{~ncl[2] & ~ncl[0]}};                                // (0 for every command that is not an operation)
     end
     wire [9:0]  ent_x;
-    always @(posedge clk) if (cmd_v) ent_m <= ent_c; else if (xev) ent_m <= ent_x;
+    always @(posedge clk) if (cmd_v) ent_m <= ent_c; else if (xev) ent_m <= ent_x; else if (stp) ent_m <= A_STOP;
 
     // ---- sequencer --------------------------------------------------------------------------------------------
     (* ram_style = "block" *) reg [71:0] urom [0:1023];
@@ -156,6 +166,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg  [8:0]  rdf;                   // what the register file reads if nobody else asks: B, then A
     wire        mev = (jc == J_MACRO) | (mnl & (uw[U_WR] | uw[U_SPEC] | uw[U_CC]));
     wire        mbr = mw[3];
+    wire        kx = kq != 4'd0;
     // Packed decimal: the operand is converted first, and rounded with FPCR's mode into a temporary (`mrn`); then the word `mrd` starts
     // the instruction itself, with that as its source.  A store ends with the program PUT of the microcode.
     wire        mrd = mbr & (&mw[20:17]);
@@ -189,14 +200,15 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         mq <= mrom[mpc]; mw <= mq;
         if (uw[U_CC]) mcc <= q_ccn[3:2];
         if (cmd_v) mpc <= {4'd0, cop}; else if (mg) mpc <= mrd ? {4'd0, cw[5:0]} : (mbr & mtk) ? {mw[15], mw[29:21]} : mpc + 10'd1;
-        md1 <= mg & mbr & ~mrd; md2 <= md1; mg <= ~rst & (mev | md2); mst <= mgo;
+        md1 <= mg & mbr & ~mrd & ~kx; md2 <= md1 & ~kx; mg <= ~rst & ~kx & (mev | md2); mst <= mgo & ~kx;
+        kq <= {kq[2:0], kill & busy & o_st & pkd & ~xph & ~rst};
         if (go) spk <= 1'b0; else if (uw[U_IEXP] & ~uw[U_IABS]) spk <= 1'b1;
         if (((jc == J_MACRO) & ~spk) | (uw[U_IEXP] & ~uw[U_IABS])) sx <= sb;
         if (rst | cmd_v | (mg & mrd)) xen <= 1'b1; else if (jc == J_MACRO) xen <= xb;
-        if (rst | cmd_v | (mg & mrd)) begin mfn <= 1'b0; mnl <= 1'b0; end
+        if (rst | cmd_v | kx | (mg & mrd)) begin mfn <= 1'b0; mnl <= 1'b0; end
         else if (jc == J_MACRO) begin mfn <= 1'b1; mnl <= 1'b1; end
         else if (mgo) mnl <= ~mw[0] | mw[1];
-        if (rst | cmd_v) begin mx <= 1'b0; mrn <= 1'b0; minx <= 1'b0; mto <= 1'b0; end
+        if (rst | cmd_v | kx) begin mx <= 1'b0; mrn <= 1'b0; minx <= 1'b0; mto <= 1'b0; end
         else if (mgo) begin mx <= ~mw[0] & ~mw[1] & ~mbr; mrn <= mw[0] & mw[1]; minx <= mw[4] & ~mbr; mto <= mw[1] & ~mw[0]; end
         mrq <= mrd;
         if (cmd_v) pix <= 1'b0; else if (uw[U_WR] & mrn) pix <= (inex & ~rz) | inx0;
@@ -498,9 +510,17 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
 
     // ---- divide, square root, remainder: one bit a clock ------------------------------------------------------------------------------------
     wire [71:0] dq;
-    wire        dv_nz, dv_wt, dv_ge;
+    wire        dv_nz, dv_wt, dv_ge, dv_far;
+    // FMOD and FREM take a clock for each power of two between their operands, up to 32,800.  An interrupt may abandon them; they change
+    // nothing before their end and run again afterwards (O-32).  So that one is finished at last even if interrupts come
+    // faster than it can run, the next one after seven that were abandoned is not.
+    reg  [2:0]  nab;
+    always @(posedge clk) begin
+        long_o <= dv_far & o_mod & ~stop & ~&nab;
+        if (rst | (x_end & o_mod)) nab <= 3'd0; else if (stop) nab <= nab + 3'd1;
+    end
     wire [6:0]  dv_q7;
-    cr_fdiv u_div (.clk(clk), .clr(go), .ld(uw[U_DVLD]), .one(uw[U_DVGO]), .n(n), .d(mb), .sq(o_sqrt), .md(o_mod), .sgl(o_sgl),
+    cr_fdiv u_div (.clk(clk), .clr(go), .stop(stp), .far(dv_far), .ld(uw[U_DVLD]), .one(uw[U_DVGO]), .n(n), .d(mb), .sq(o_sqrt), .md(o_mod), .sgl(o_sgl),
         .cnt0(o_mod ? dab : mx ? (o_sqrt ? 17'd68 : 17'd71) : (p_x | fpcr[12] | fpcr[11]) ? 17'd65 : p_s ? 17'd25 : 17'd54), .waiting(dv_wt), .out(dq), .nz(dv_nz), .ge(dv_ge), .q7(dv_q7));
     // FMOD and FREM: the remainder may be the destination itself.  FREM: twice the remainder against the divisor
     // is one step more; more than half, or half with an odd quotient: the next multiple is nearer.
@@ -675,7 +695,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         else begin
             xev <= (x_end & ~o_st) | x_st;
             if (cmd_v) xph <= 1'b0; else if (xev) xph <= 1'b1;
-            pgo <= (xev & (ef[6:2] != 5'd0)) | mgo;                         // (nothing to work out for an inexact result)
+            pgo <= (xev & (ef[6:2] != 5'd0)) | mgo | stp;                       // (nothing to work out for an inexact result)
             if ((start_i & st_ar) | cnd_v) pend <= 1'b0;
             else if (xev) pend <= (ef[6:0] != 7'd0);
             else if (uw[U_CTL] & ~cw[15]) pend <= (cw[8:7] == 2'd2) & ~ow1[27];
@@ -753,6 +773,8 @@ endmodule
 // the divisor stands still.  Weights: rem[70] and y[70] are 1, as n[71] and d[71]; q[71] is the first bit.
 module cr_fdiv (
     input  wire        clk, clr, ld,
+    input  wire        stop,
+    output wire        far,          // more than 256 steps to go
     input  wire        one,          // one step that gives no bit of the quotient
     input  wire [71:0] n, d,
     input  wire        sq, md, sgl,
@@ -778,12 +800,13 @@ module cr_fdiv (
         if (clr) begin q <= 72'd0; w <= 72'd0; q7 <= 7'd0; end
         else if (ld) w <= {1'b1, 71'd0};
         else if (run) begin q <= q | (w & {72{b}}); w <= w >> 1; q7 <= {q7[5:0], b}; end
-        if (clr) begin run <= 1'b0; waiting <= 1'b0; end
+        if (clr | stop) begin run <= 1'b0; waiting <= 1'b0; end
         else if (ld) begin run <= ~cnt0[16]; waiting <= ~cnt0[16]; end
         else begin run <= run & (cnt != 17'd0); waiting <= run & ((cnt[16:2] != 15'd0) | (&cnt[1:0])); end
         cnt <= ld ? cnt0 : cnt - 17'd1;
     end
     assign out = md ? rem : q;
+    assign far = run & (cnt[15:8] != 8'd0);
     assign nz = (rem != 72'd0) | d[0];     // (a divisor with a last bit, which only a temporary has, is not exact: something is always left)
 endmodule
 

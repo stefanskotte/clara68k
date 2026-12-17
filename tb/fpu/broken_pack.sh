@@ -27,5 +27,9 @@ t "compare kept over other words"  "if (uw[U_CC]) mcc <=" "if (uw[U_CC] | uw[U_W
 t "destination after the conversion" "mrq ? {6'd0, cw[9:7]} : {4'b0001, m_a}" "{4'b0001, m_a}"
 t "sign of the operand kept"       "& ~spk) | (uw[U_IEXP]" ") | (uw[U_IEXP]"
 t "sign of a store"                "{qs_p0 & sb, 31'd0}" "32'd0"
-tb/fpu/pack.sh $N 9 | head -3
+t "given up: the program ends"     "stop | kq[0];" "stop;"
+t "given up: the macro program"    "kx = kq != 4'd0;" "kx = 1'b0;"
+t "given up: its last instruction" "if (rst | cmd_v | kx | (mg & mrd)) begin mfn" "if (rst | cmd_v | (mg & mrd)) begin mfn"
+# (that the divider stops too is not needed: the next command clears it)
+tb/fpu/pack.sh $N 9 | head -4
 exit $miss

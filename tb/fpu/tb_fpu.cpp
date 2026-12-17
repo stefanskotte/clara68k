@@ -42,12 +42,30 @@ static bool pclose(const unsigned *g, const unsigned *e, unsigned digits) {
     __int128 u = 1; for (unsigned i = digits; i < 17; i++) u *= 10;
     __int128 d = v[0] - v[1]; return d <= u && -d <= u;
 }
+// A store in packed decimal that the core gives up, because reading its address met a bus error: it has to end within a few clocks, change no
+// register, and be no trouble to the next command, 70 clocks later or more.
+static long n_kill, n_kbad;
+static void killed(unsigned cmd, unsigned op) {
+    static unsigned g = 2463534242u; g ^= g << 13; g ^= g >> 17; g ^= g << 5;
+    auto &rf = t->rootp->cr_fpu__DOT__rf; unsigned was[8][3]; for (int i = 0; i < 8; i++) for (int k = 0; k < 3; k++) was[i][k] = rf[i][k];
+    t->cmd_n = cmd; clk(); t->cmd_v = 1; clk(); t->cmd_v = 0;
+    if (cmd >> 12 & 1) { clk(); t->op_v = 1; t->op_d = op; t->op_last = 1; clk(); t->op_v = 0; t->op_last = 0; }
+    for (int i = (g >> 4) % ((g & 3) ? 3000 : 60); i && t->busy; i--) clk();
+    if (!t->busy) return;
+    t->kill = 1; clk(); t->kill = 0; n_kill++;
+    bool bad = false; for (int i = 0; i < 70; i++) { clk(); bad |= t->busy && i > 30; }       // (if it was just ending by itself, `busy` falls and rises once more)
+    for (int i = 0; i < 8; i++) for (int k = 0; k < 3; k++) bad |= was[i][k] != rf[i][k];
+    n_kbad += bad;
+}
 int main(int c, char **v) {
     FILE *f = fopen(v[1], "r"); int show = 20;
     t = new Vcr_fpu; t->rst = 1; t->cmd_v = 0; t->op_v = 0; clk(); clk(); clk(); t->rst = 0; clk(); while (t->busy) clk();      // (a reset writes FP0 to FP7)
     char sa[32], sb[32], sr[32]; unsigned cmd, cr, psr, n, w[3], xp; long cnt = 0, bad = 0;
     std::map<int, std::map<int, long>> hist;
     while (fscanf(f, "%x %x %x %s %s %u %x %x %x %s %x", &cmd, &cr, &psr, sa, sb, &n, w, w + 1, w + 2, sr, &xp) == 11) {
+        static unsigned kcmd;
+        if (kcmd && (cnt & 1)) killed(kcmd, 0xabcdef80u | (kcmd & 127));
+        if (cmd >> 13 == 3 && (cmd >> 10 & 3) == 3) kcmd = cmd;
         auto *r = t->rootp; X a = rd(sa), b = rd(sb), e = rd(sr);
         put(0, a); put(1, b); r->cr_fpu__DOT__fpcr = cr >> 4; r->cr_fpu__DOT__fpsr = psr >> 3;
         t->cmd_n = cmd; clk(); t->cmd_v = 1; clk(); t->cmd_v = 0;
@@ -84,7 +102,8 @@ int main(int c, char **v) {
             if (show-- > 0) printf("cmd %04x fpcr %04x a %s b %s w %08x %08x %08x: got %04x%016llx fpsr %08x, want %s %08x%s\n", cmd, cr, sa, sb, w[0], w[1], w[2], se, m, ps, sr, xp, junk ? " JUNK" : "");
         }
     }
-    printf("cr_fpu: %ld cases, %ld wrong\n", cnt, bad);
+    printf("cr_fpu: %ld cases, %ld wrong\n", cnt, bad + n_kbad);
+    if (n_kill) printf("packed decimal stores given up: %ld, %ld of them not ended as they should\n", n_kill, n_kbad);
     if (n_pk) printf("packed decimal results: %ld, %ld of them not the nearest, by one unit\n", n_pk, n_poff);
     if (n_tr) printf("transcendental results: %ld, %ld of them not the nearest, by one unit\n", n_tr, n_off);
     if (c > 2) for (auto &h : hist) {
@@ -93,5 +112,5 @@ int main(int c, char **v) {
         int few = 12; for (auto &p : h.second) if (few-- > 0) printf(" %d (%ld)", p.first, p.second); else { printf(" ... %d", h.second.rbegin()->first); break; }
         printf("\n");
     }
-    return bad != 0;
+    return bad != 0 || n_kbad;
 }

@@ -250,7 +250,7 @@ a real 68882 overlaps the start of one instruction with the end of the one befor
 beside the long ones. The first version here does neither. Even with the
 full overlap (39 clocks) a 68882 at 50 MHz needs 780 ns for an FADD.
 
-**Interrupts** are taken between instructions, so the longest one sets the
+**Interrupts** *(the sketch; as built: 10.3.1)* are taken between instructions, so the longest one sets the
 delay: packed decimal out, about 250 clocks or 2.5 us, and a little more for FTAN
 of an extended operand in memory. FMOVEM of eight registers: about 100 clocks.
 
@@ -481,9 +481,6 @@ a result never looks exact when it is not.
 **Accuracy:** of 75,177 conversions in, 100 are one unit of extended precision away from the correctly rounded number; of 165,287 stores, 8 differ by one in the last digit; none by more. The manual allows 0.97 units in
 round-to-nearest. The points of F-20 and F-21 (digits above 9, the k-factor outside its range, NaNs) are **provisional**.
 
-**Known fault of this step, put right in the next one (10.3.1):** if the address of a packed store goes through a pointer in memory and reading it meets a bus error, the conversion ran on while the handler worked,
-and the next FPU instruction could get a wrong result or never end.
-
 ### 10.3 The border to the core
 
 The core hands over the command word once it is known to be one that runs, then the operand in long words,
@@ -529,6 +526,22 @@ operand word, so the instruction runs again from its start, with An put back by 
 four bits). FMOVE **to** memory has set FPSR and FPIAR when its store faults; run again, it sets them to the same
 values, so only a bus error handler that looks at them can tell. If the stack itself faults while frame `$9` is being written, An is not put
 back: `ARCH.md` section 15.
+
+#### 10.3.1 An interrupt abandons FMOD and FREM (O-32, part 4)
+
+While the divider of an FMOD or FREM has more than 256 steps left and an interrupt waits, the core abandons the instruction:
+1. The FPU stops the divider and goes to rest. Nothing has been written: no register, no status, no FPIAR that the second run would not set alike.
+2. The core's micro-word that waits for the FPU is dropped, as for a bus error, but with a flow of its own (`fp_a0` to `fp_a3` in `tools/ucode/ucode.py`): An is put back by the undo log, and the
+   instruction jumps to its own address. The interrupt is taken at that ordinary boundary, with frame `$0` and the instruction's address. No trace is taken: the instruction has not run.
+3. After RTE it starts again.
+
+**It always ends.** After seven abandoned attempts the next one is not abandoned (`nab` in `rtl/cr_fpu.v`), however fast the interrupts come. So the longest an interrupt waits for
+an FMOD is about 256 steps and the end of the instruction, or once in eight times the whole instruction (up to 330 us at 14x).
+
+**A packed store whose address meets a bus error** (a pointer in memory) is stopped in the same way: the conversion starts with the command word, long before the address is known, and takes up to 3,400 clocks, while a handler
+can be at its first FPU instruction after about 90. So the core tells the FPU of every bus error it takes (`kill`), and a packed store that is still being worked out ends there, its macro program too. Other stores are over by then.
+
+The longest instruction that holds an interrupt is now a packed store: up to about 3,450 clocks, 35 us at 14x. (A 68882 takes about 2,000 clocks for one, 60 us at 33 MHz.)
 
 ### 10.4 Measured
 
@@ -608,3 +621,21 @@ A memory operand still costs 7 to 15 clocks more than a register: the address ro
 
 - FMOVEM out takes 28 clocks a register: each one is a command of its own to the FPU, and the core waits for it. Reading ahead would save about 10.
 - With OVFL or UNFL enabled, FDIV and FSQRT work out all 64 bits whatever the precision (65 steps), because the exceptional operand needs them.
+
+**Part 4: clocks of the new instructions**, from the unit's bench (from the command to the result; add about 3 for the core, and a memory operand's words):
+
+| Instruction | Clocks | 68882 at 33 MHz, in clocks of this FPU at 14x |
+|---|---|---|
+| FETOX, FTWOTOX, FTENTOX | 543, 474, 558 | 1,490 (FETOX) |
+| FSIN, FCOS | about 550 | 1,170 (FSIN) |
+| FTAN, FSINCOS | 920 to 950, 878 | |
+| FLOGN, FLOG2 | 441, 417 | |
+| FATAN | 421 to 525 | |
+| FASIN, FACOS, FATANH | 654 to 758, 636 to 740, 228 to 612 | |
+| FSINH, FCOSH, FTANH | 704, 656, 650 to 680 | |
+| FETOXM1, FLOGNP1 | 570, 321 to 530 | |
+| Packed decimal in | 578 to 700, up to 2,316 | 2,650 |
+| Packed decimal out | 2,511 to 3,451 | 5,970 |
+
+So against a 68882 at 33 MHz FSIN and FETOX are 2.1 and 2.7 times as fast, not 9 and 15 times as section 7 sketched, and against one at 50 MHz 1.4 and 1.8 times. A shorter way through a polynomial's step
+(no normalising between product and sum) would be the first thing to look at if more speed is wanted; it costs microcode, not cells.

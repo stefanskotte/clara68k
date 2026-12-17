@@ -106,6 +106,7 @@ PRIV_WORDS = sorted(set(PRIV_WORDS + _cp_priv()))
 
 # fixed flow addresses
 FPX_ENTRY = 1008                                 # FPU: where the address routine returns to (UA_FPX, a block of 8)
+FPA_ENTRY = 1015                                 # FPU: FMOD or FREM abandoned for an interrupt (UA_FPA)
 FPD_ENTRY = 1022                                 # FPU: FMOVE to Dn with an exception enabled (UA_FPD)
 FPW_ENTRY = 1023                                 # FPU: the last word of an FP instruction (UA_FPW in cr68020.v)
 RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY = 2, 4, 6, 8, 10
@@ -1321,6 +1322,13 @@ def fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL):
     w('done', last=1)
     w('unimpl', sp='VECK', k=11 + NOTRACE, next='exc0')
     w('fp_w', at=FPW_ENTRY, sz='L', last=1, **DQ)                             # wait for the FPU
+
+    # An interrupt waits and FMOD or FREM would take long yet: back to the instruction's own address, with the address registers as
+    # they were (the undo log, as after a bus fault), once the FPU has come to rest.
+    w('fp_a0', at=FPA_ENTRY, next='fp_a1', ra='KREG', wa='KREG', k=KREG_UNDO, we=1, bsel='IMM', src='UNDO0', fn='SUM', sz='L')
+    w('fp_a1', next='fp_a2', ra='KREG', wa='KREG', k=KREG_UNDO + 1, we=1, bsel='IMM', src='UNDO1', fn='SUM', sz='L')
+    w('fp_a2', next='fp_a3', sz='L', **DQ)
+    w('fp_a3', bsel='XBUS', src='IPC', fn='PASSB', sz='L', sp='REDIR', last=1)
 
     # ---- the general type.  The core has checked the command word and sent it to the FPU, or has left for the
     # trap, for fp_w (register to register) or for fp_x, before the word after the first one acts.

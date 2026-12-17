@@ -303,7 +303,7 @@ def xop(n=False, **f):
     if not n: move('B', 'B'); w(SH2=1); f['IPC'] = 1               # (IPC: an infinity's and a zero's other bits become 0)
     asis(); w('ALWAYS', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=XOP, END=1, **f); w()
 L('xsave'); w(RADR=1, RAC=XOP, IPC=1); w(); w('ALWAYS', 'idle', LDB=1, END=1); w()
-L('xload'); w(LDB=1); w('ALWAYS', 'idle', END=1); w()
+L('xload'); w(LDB=1); L('stop'); w('ALWAYS', 'idle', END=1); w()
 L('xcom'); xop(CTL=1)
 L('xnull'); w(RADR=1, RAC=XNAN, IPC=1); w(); w(LDB=1)
 move('B', 'B'); w(SH2=1); asis()

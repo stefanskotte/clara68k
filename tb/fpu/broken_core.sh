@@ -82,7 +82,7 @@ u "IOP by BSUN"                    "begin fpsr[15] <= 1'b1; fpsr[7] <= 1'b1; end
 u "operand: the source"            "(ef[2] & ~ef[4] & ~ef[3])" "1'b0"
 u "operand: overflow of a store"   "(o_st ? A_X_SOV : A_X_OV)" "A_X_OV"
 u "operand: underflow of a store"  "~o_st ? A_X_UN :" "1'b1 ? A_X_UN :"
-u "operand: quotient of 64 bits"   "p_x | fpcr[12] | fpcr[11]" "p_x"
+P=12 u "operand: quotient of 64 bits"   "p_x | fpcr[12] | fpcr[11]" "p_x"
 P=10 KINDS=user u "operand: an infinity's integer bit" "| (uw[U_IPC] & infb);" ";"
 u "operand: exponent in range"     "(unfl ? er[16] : ~er[16] & er[15])" "1'b0"
 u "FRESTORE sets PEND"             "pend <= (cw[8:7] == 2'd2) & ~ow1[27]" "pend <= 1'b0"
@@ -105,5 +105,16 @@ t "packed decimal: three words"     "(fp_fm == 3'd2) | (fp_fm == 3'd3) |" "(fp_f
 t "FMOVE.P out, k in Dn: its flow"  "(ew[15:10] == 6'b011111) ? 3'd5" "(ew[15:10] == 6'b111111) ? 3'd5"
 t "FMOVE.P out, k in Dn: which"     "(ird[15] | (&ird[13:10]))" "ird[15]"
 t "FMOVEM is not FMOVE.P"           "fp_kq <= ~fp_ek[15];" "fp_kq <= 1'b1;"
+# (part 4, step 5: FMOD and FREM abandoned for an interrupt)
+K=$KINDS; KINDS="irq trace"
+t "FMOD lets an interrupt in"       "wire       fp_dead  = st_op & need[5] & fp_abr;" "wire       fp_dead  = 1'b0;"
+t "abandoned: its own flow"         "(fp_abq ? UA_FPA : UA_BERR[9:0])" "UA_BERR[9:0]"
+t "abandoned: not an exception"     "exf <= ~fp_abq;" "exf <= 1'b1;"
+t "abandoned: the undo log stays"   "(flt_r & ~fmid)) begin ul0" "flt_r) begin ul0"
+u "abandoned: the FPU comes to rest" "!= 5'd0)) | mgo | stp;" "!= 5'd0)) | mgo | kq[0];"
+KINDS=irq; export TB_CLOCKS=6000000               # (a program that never ends is stopped then)
+u "abandoned: how often at most"    "dv_far & o_mod & ~stop & ~&nab;" "dv_far & o_mod & ~stop;"
+KINDS=$K; unset TB_CLOCKS
+P=16 KINDS=faults t "a store's bus error stops it" ".kill(flt_r & ~fp_abq)" ".kill(1'b0)"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss

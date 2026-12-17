@@ -7,7 +7,7 @@ P=${1:-20}; N=${2:-300}; C=${3:-rtl/cr68020.v}; U=${4:-rtl/cr_fpu.v}; B=build/fp
 verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS -O2 +define+CR_CHECK +define+CR68020_FPU -Irtl \
   --top-module cr68020 $C $U tb/tb_core.cpp --Mdir $B/obj -o ../tb_core >$B/build.log 2>&1 || { tail -30 $B/build.log; exit 2; }
 echo 'ENTRY(run) SECTIONS { . = 0x08010000; .text : { *(.text) } .data : { *(.data) } . = 0x08038000; .fault : { *(.fault) } }' > $B/f.ld
-bad=0; checks=0
+bad=0; checks=0; ab=0
 for s in $(seq 1 $P); do for kind in ${KINDS:-plain faults irq user trace}; do
   t=$B/p_${s}_${N}_$kind
   if [ ! -f $t.bin ] || [ tb/fpu/gen_core.py -nt $t.bin ]; then
@@ -16,11 +16,12 @@ for s in $(seq 1 $P); do for kind in ${KINDS:-plain faults irq user trace}; do
   fi
   for w in 0 3; do
     $B/tb_core $t.bin -x $w > $t.log$w 2>&1
-    grep -qE 'FAIL|outside|CHECK' $t.log$w && { echo "$t waits $w: $(grep -m1 -E 'FAIL|outside|CHECK' $t.log$w)"; bad=1; continue; }
+    c=$(grep -m1 -E 'FAIL|outside|CHECK' $t.log$w)
     r=$(grep -E '^[0-9a-f]{3,4}: ' $t.log$w | cut -d' ' -f2 | paste -d' ' - $t.exp | awk '$1 != $2 {n++; if (n == 1) f = "line " NR ": " $0} END {if (n) print n " wrong of " NR ", first " f}')
-    [ -z "$r" ] || { echo "$t waits $w: $r"; bad=1; }
+    case "$r$c" in "") ;; *) echo "$t waits $w:${c:+ $c;} ${r:-no value wrong}"; bad=1;; esac
+    a=$(grep -c 'NOTE abandoned' $t.log$w); ab=$((ab + a)); case $kind$a in irq0|user0) echo "$t waits $w: no FMOD or FREM was abandoned"; bad=1;; esac
     checks=$((checks + $(wc -l < $t.exp)))
   done
 done; done
-echo "core with FPU: $checks values compared; $([ $bad = 0 ] && echo all as the model says || echo SOME WRONG)"
+echo "core with FPU: $checks values compared, FMOD or FREM abandoned for an interrupt $ab times; $([ $bad = 0 ] && echo all as the model says || echo SOME WRONG)"
 exit $bad

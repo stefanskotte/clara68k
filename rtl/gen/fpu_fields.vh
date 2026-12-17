@@ -167,6 +167,7 @@ localparam [9:0] A_MMIN = 10'd432;
 localparam [9:0] A_MMOUT = 10'd438;
 localparam [9:0] A_XSAVE = 10'd441;
 localparam [9:0] A_XLOAD = 10'd445;
+localparam [9:0] A_STOP = 10'd446;
 localparam [9:0] A_XCOM = 10'd448;
 localparam [9:0] A_XNULL = 10'd453;
 localparam [9:0] A_X_SRC = 10'd468;

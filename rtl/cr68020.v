@@ -79,6 +79,7 @@ module cr68020 (
     // ------------------------------------------------------------------
     localparam [9:0] UA_FPX = 10'd1008;   // FPX_ENTRY there: the address routine's returns
     localparam [9:0] UA_FPW = 10'd1023;   // FPW_ENTRY in tools/ucode/ucode.py
+    localparam [9:0] UA_FPA = 10'd1015;   // FPA_ENTRY: FMOD and FREM abandoned for an interrupt
     localparam [9:0] UA_FPD = 10'd1022;   // FPD_ENTRY: FMOVE to Dn that may have to trap
     reg         fp_line;      // the instruction is one of line F with coprocessor number 1 (it changes with `ir`)
     reg         fp_dn3;       // its first word is followed by the flow at UA_FPD
@@ -101,6 +102,8 @@ module cr68020 (
     wire        fp_dir;       // condition DCSAME: the FPU is the source; with an immediate: it is one word
     wire        fp_more;      // condition RSTBUSY: more words follow
     wire        fp_bsy_nx;
+    wire        fp_long;              // the FPU is in an FMOD or FREM that will take long yet
+    reg         fp_abr, fp_abq;       // it may be abandoned for the interrupt that waits; it is (with `flt_r`)
     wire        fp_x3, fp_x2;         // the operand has three long words, two
     reg         fp_out_q;             // the FPU is the source
     (* keep *) reg [5:0] need_s;         // copies of `need`, `opi`, `kill_r`, `un_bsy` for the stream (see `sgo_s`)
@@ -893,7 +896,15 @@ module cr68020 (
     wire       st_op   = opi & ~kill;        // a word in its operand clock
     // (pbusy without df_p: an access is running, or held for the substitution compare)
     wire       s_miss  = fbad & (~pbusy | df_p) & (((need[0] | need[1]) & ~ird_v & ~rv[0]) | (need[1] & ird_v & ~rv[1]));
+`ifdef CR68020_FPU
+    // FMOD and FREM do not hold an interrupt off (O-32).  The word that waits for the FPU is left as one that waits for a closed
+    // port is: the flow at UA_FPA puts the address registers back and jumps to the instruction itself, and the interrupt is
+    // taken before it.  Nothing is written before the end of the instruction, so it can run again from the start.
+    wire       fp_dead  = st_op & need[5] & fp_abr;
+    wire       mid_dead = fp_dead | (st_op & ((need[3] & df_p) | (need[2] & df_p & ~df_w) | s_miss));
+`else
     wire       mid_dead = st_op & ((need[3] & df_p) | (need[2] & df_p & ~df_w) | s_miss);
+`endif
     wire       bnd_dead = av & idle & ~tp & ~irq_p & (df_p | (~stopped & ~pbusy & (istarve | pc0)));
 
     // mode class of an EA field
@@ -1488,7 +1499,11 @@ module cr68020 (
     reg  [9:0] eaddr;         // ... and the routine's entry
     wire [9:0] ua_c = (u_next & ~{10{dabs}}) | dterm;
     wire [9:0] ua_n = hrst ? UA_RESET[9:0]
+`ifdef CR68020_FPU
+                    : flt_r ? (fp_abq ? UA_FPA : UA_BERR[9:0])
+`else
                     : flt_r ? UA_BERR[9:0]
+`endif
                     : (ph != 2'd0) ? ua_r
                     : w1_exc ? UA_EXC[9:0]
                     : evt_take ? (tp ? UA_TRACE[9:0] : UA_INT[9:0])
@@ -1747,7 +1762,11 @@ module cr68020 (
             if (~flt_r & (mid_dead | bnd_dead)) fmid <= mid_dead;
             if (flt_r) begin
                 av <= 1'b0; ph <= 2'd2; frc <= 1'b1; first <= 1'b0; earr <= 1'b0; auto2 <= 1'b0; idle <= 1'b0;
+`ifdef CR68020_FPU
+                ex <= 1'b0; exf <= ~fp_abq; tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; eargo <= 1'b0;     // (abandoned: still in its own bank)
+`else
                 ex <= 1'b0; exf <= 1'b1; tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; eargo <= 1'b0;
+`endif
                 exi <= 1'b0; endq <= 1'b0; opi <= 1'b0;
                 `SC(opi_s <= 1'b0;)
                 w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; kill_r <= 1'b0; fin_q <= 1'b0; rdq <= 1'b0;
@@ -2040,7 +2059,11 @@ module cr68020 (
             if (ld_disp) begin sub_v <= sub_arm; sub_arm <= 1'b0; end
             if (evt_take | flt_r) begin sub_arm <= 1'b0; sub_v <= 1'b0; end
             if (sub_hit) sub_v <= 1'b0;
+`ifdef CR68020_FPU
+            if (flt_r & ~fp_abq) begin bfm <= 1'b1; if (bfm) halted <= 1'b1; end
+`else
             if (flt_r) begin bfm <= 1'b1; if (bfm) halted <= 1'b1; end     // a double bus fault
+`endif
             if (rst_cnt != 8'd0) rst_cnt <= rst_cnt - 8'd1;
             reset_out <= (rst_cnt != 8'd0);
             if (sgo) begin                  // these use the stream head, which moves on at this edge
@@ -2345,6 +2368,7 @@ module cr68020 (
         end
         if (sgo & fp_line & (u_sp == SP_FCDATA)) fp_ix <= 4'd0;
         else if (sgo & fp_give) fp_ix <= (fp_ix == 4'd0) ? 4'd14 : fp_ix - 4'd1;
+        fp_abr <= fp_long & irq_p & fp_line & ~pbusy & ~df_p & ~hrst; fp_abq <= fp_dead & ~flt_r;
         un_bsy <= dv_busy_nx | fp_bsy_nx; un_bsy_s <= dv_busy_nx | fp_bsy_nx;
         fp_op_v <= (run & fp_give & ~fp_out_q) | fp_kgiv; fp_op_l <= fp_last_q | fp_kgiv;
         fp_op_d <= (u_asel == ASEL_MAR) ? din : r0;
@@ -2359,11 +2383,19 @@ module cr68020 (
     wire   fp_busy;
     cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex"), .MCODE("rtl/gen/fpu_macro.hex")) u_fpu (
         .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd_n(fp_ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
-        .cnd_v(fp_cnd_v), .cnd_bsun(fp_bs_v), .cnd_p(fp_pq), .take(fp_xt_v),
+        .cnd_v(fp_cnd_v), .cnd_bsun(fp_bs_v), .cnd_p(fp_pq), .take(fp_xt_v), .stop(flt_r & fp_abq), .kill(flt_r & ~fp_abq), .long_o(fp_long),
         .busy(fp_busy), .busy_nx(fp_ubusy_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q_ix(fp_ix), .q(fp_q),
         .cc(fp_cc), .en_bsun(fp_enb), .en_any(fp_ena), .any(fp_any), .due(fp_due), .vl(fp_vl), .null_st(fp_null));
 `ifdef CR_CHECK
     always @(posedge clk) if (!rst && fp_busy && (fp_first || fp_cmd_v)) $display("CHECK fpu busy %h", ir);
+    // an interrupt waits for an FP instruction no longer than the longest one that cannot be abandoned (a store in packed
+    // decimal); only an FMOD or FREM that has been abandoned seven times is let through
+    reg  [12:0] fp_lat;
+    always @(posedge clk) begin
+        fp_lat <= (rst | ~irq_p | ~fp_busy | (u_fpu.nab == 3'd7)) ? 13'd0 : fp_lat + 13'd1;
+        if (flt_r & fp_abq) $display("NOTE abandoned");
+        if (fp_lat == 13'd4000) $display("CHECK interrupt held off by the FPU, %h %h", ir, fp_ek);
+    end
 `endif
 
 `endif

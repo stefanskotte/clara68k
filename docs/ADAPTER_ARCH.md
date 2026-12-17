@@ -1563,6 +1563,30 @@ FPU, 14x without it.
 
 **Not proven on hardware:** the registers inside the multiplier blocks are used for the first time here. The simulations use the behavioural text, not the vendor's block.
 
+### 9.18 Session A10, part 4: the complete FPU
+
+Simulation and placement only. Seeds 1 to 16; the limit is 11.75 ns at 12x and 10.07 ns at 14x.
+
+| After item | Build | Cells | Flip-flops | Block RAMs | Multipliers | Mean (ns) | Worst (ns) | Margin |
+|---|---|---|---|---|---|---|---|---|
+| 2, duplicated logic | 12x, with | 15,160 | 6,720 | 43 | 8 | 9.87 | 10.53 | 1.22 |
+| 2, duplicated logic | 14x, with | 15,317 | 6,763 | 43 | 8 | 9.68 | 10.13 | **-0.06: 1 of 16 misses** |
+| 3, FMOVECR | 12x, with | 15,128 | 6,719 | 43 | 8 | 9.79 | 10.70 | 1.05 |
+| 3, FMOVECR | 14x, with | 15,285 | 6,762 | 43 | 8 | 9.65 | 10.28 | **-0.21: 2 of 16 miss** |
+| 4, transcendental functions | 12x, with | 15,544 | 6,826 | 44 | 8 | 9.97 | 10.70 | 1.05 |
+| 4, transcendental functions | 14x, with | 15,701 | 6,869 | 44 | 8 | 9.68 | 10.63 | **-0.56: 3 of 16 miss** |
+| 5, packed decimal | 12x, with | 15,692 | 6,840 | 45 | 8 | 9.88 | 11.09 | 0.66 |
+| 5, packed decimal | 14x, with | 15,849 | 6,883 | 45 | 8 | 9.61 | 10.47 | **-0.40: 2 of 16 miss** |
+| 6, FMOD and FREM abandoned | 12x, with | 15,620 | 6,850 | 45 | 8 | 9.92 | 10.87 | 0.88 |
+| 6, FMOD and FREM abandoned | 14x, with | 15,777 | 6,893 | 45 | 8 | 9.58 | 10.25 | **-0.18: 1 of 16 misses** |
+| 6 | 12x, without | 10,228 | 4,793 | 32 | 4 | 9.37 | 9.67 | 2.08 |
+| 6 | 14x, without | 10,290 | 4,836 | 32 | 4 | 9.42 | 9.96 | 0.11 |
+
+- **12x passes on every seed of every build.** The margin is 0.66 to 1.22 ns, and 0.88 for the finished FPU.
+- **14x misses on 1 of 16 seeds with the finished FPU, by 0.18 ns.** The four steps before it missed on 1 to 3. A build that differed from the finished one by 29 cells (item 6 before its fault was put right) passed on
+  all 16, by 0.01 ns: which seeds pass is luck of the placement. O-28's answer holds: 12x with the FPU, 14x without it.
+- Without the FPU the cells and flip-flops are those of 9.15, to the cell. The worst path differs by the placement only (a wire in `b64_top` has a second name, and the tools' order follows the names).
+
 ## 10. Risks
 
 | # | Risk | What is done about it |

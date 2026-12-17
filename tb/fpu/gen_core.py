@@ -439,6 +439,16 @@ def rare():
         store(R.choice('SD'), d)
     status('after a rare case')
 
+def remainder():
+    """FMOD or FREM that takes up to 32,800 clocks: with interrupts it is abandoned and runs again, and An must be as if it had run once"""
+    hi = R.choice((0x7ffe, R.randrange(0x5000, 0x7fff), R.randrange(0x4200, 0x4800))); d = immediate_x(hi | R.choice((0, 0x8000)), 1 << 63 | R.getrandbits(63))
+    op = R.choice((0x21, 0x25)); lo = max(0, hi - R.choice((300, 2000, 5000, 32766))); b = lo.to_bytes(2, 'big') + bytes(2) + (1 << 63 | R.getrandbits(63)).to_bytes(8, 'big')
+    if R.random() < .25:
+        s = (d + 1) % 8; arith(0, b, 'X', 0x12, 0x3c, [b[i] << 8 | b[i + 1] for i in range(0, 12, 2)], '', False, s); arith(op, fp[s], 'X', s, 0, [], '', False, d)
+    else:
+        f = R.choice('XXXP'); b = operand('P') if f == 'P' else b; e, x, t, c, _ = where(12, b); arith(op, b, f, 0x10 | 'LSXPWDB'.index(f), e, x, t, R.random() < .3, d); chk(c)
+    show(d, 'after a long remainder'); status('after a long remainder')
+
 for i in range(8):
     b = operand('X')
     e, x, t, c, _ = where(12, b)
@@ -498,7 +508,8 @@ for n in range(N):
         show(d, 'after a traced FMOVE')
     elif k == 2:
         k = R.random()
-        if k < .04: odd()
+        if IRQ and n % 20 == 0: remainder()
+        elif k < .04: odd()
         elif k < .12: rare()
         elif k < .3: conditional()
         elif k < .4: conditions()
