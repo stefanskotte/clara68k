@@ -1,5 +1,120 @@
 # Log (newest first)
 
+## 18 December 2026: the 68882 probe asks everything that is open, in one run (software for the owner's machine; no RTL)
+
+**Goal.** The owner, 18 December 2026: "rebuild the floppy to check all the things you need in one go if possible". The machine is an A1200 with a Blizzard 1230 MkIV (a 68030 and a
+68882, whose clock may differ from the processor's), Kickstart 3.x, started from the floppy through a floppy emulator. Each start costs the owner effort, so one disk has to bring back every
+answer the FPU still waits for. **Nothing was run on hardware. No RTL, microcode or model was changed.**
+
+**Read.** `CLAUDE.md`, the probe's sources and README, `FPU_SPEC.md`, `FPU_ARCH.md` section 10, the tables of undefined points at the end of `docs/spec/fpu-*.md`, `tests/WINUAE.md` (the FPU's
+sets), this log's entries on the FPU and on the probe. No Motorola manual and no web page was opened. No FPU source of anyone else was read. The forbidden directory was not opened, listed or
+searched. The coordinator's scratch directory has that name as a part of its path under `/private/tmp`: its top level was listed (the names seen there were not opened), `emu/` and `adf/` were
+used, and the coordinator's two notes on the earlier probe run (`probefix_prompt.txt`, `probefix.out`) were searched for the emulator's command line.
+
+**Oracles.** WinUAE as a black box: the binary was run, its source was not read. Musashi as the integer CPU of the pretend Amiga; **its integer source was read in two places**, to make the
+pretend Amiga trace like a 68020: the trace flag in `m68kcpu.h` and `m68kcpu.c` (`m68ki_tracing`, set before the instruction hook), and which frame formats its RTE knows (`m68k_in.c`: `$0`,
+`$1`, `$2` for a 68020). Its FPU source was not read. mpmath in a temporary directory, for the model's transcendental functions.
+
+### The inventory: what the core decides without a real chip, and which cases ask
+
+Cases are named as in the result file. **New** means added today. Verdicts: a case with an expectation says OK or DIFF; INFO means that the chip's value is simply taken.
+
+| Point | Decision, status | Cases that were there | New today |
+|---|---|---|---|
+| Extension codes with bit 6 set take line F | F-3, fixed | | B039-051 (13 codes; if one runs, its result shows) |
+| The 19 redundant codes | F-4, design: the cheapest | B001-038 (two operand pairs each) | |
+| Odd FMOVEM forms | F-5, provisional | D008-010 | D334-337: list 000 as destination, mode against -(An), bits 10-8, spare bits of a dynamic list |
+| FPIAR after a line-F trap | F-6, provisional | | A50 (command word), A51 (An as operand) |
+| FScc and byte or word stores to Dn | F-7, fixed | D006, D228, D241, D254 | |
+| Registers after a null frame | F-8, provisional | A06 | |
+| **Does the RESET instruction reset the FPU** | F-8, provisional | | **not asked**: it resets the rest of the Amiga too. It depends on the board's wiring, not on the chip |
+| FPCR precision 11, the FPSR's spare bits | F-9, provisional | D001-005 | |
+| When FPIAR is loaded | F-10, provisional | the IAR column of E001-041 | D338 (a conditional with every enable set), E078-079 (BSUN taken) |
+| A conditional leaves the exception byte | F-11, provisional | D006-007 | |
+| **OR and NE with Z and NAN both set** (`tests/WINUAE.md` 5) | F-11, as the manual's equations | | **P00-15: all 32 predicates for all 16 sets of condition codes**, and which set BSUN |
+| NaNs made and passed on; **NaNs from S and D**; infinities with a mantissa | F-12, provisional | D011-043, D258-260 | D339-341 (a signalling one from D; from S and D into an addition) |
+| **N after FCMP and FTST with a negative NaN** (`tests/WINUAE.md` 3) | F-12, provisional | | D261-271 |
+| The tables of FCMP, FTST, FGETEXP, FGETMAN once more | the manual settles them; `chk` | | D272-297 |
+| The quotient byte | F-13, provisional | D044-067 | |
+| Condition codes and registers when a result is held back | F-14, provisional | F001, E001-027 | E052-067 (two enabled at once; more functions) |
+| **Precision and range of FINT and its like**, FMOVE, FSQRT, FGETMAN, FMOD, FREM, FSCALE | F-15, provisional | D068-118, and FMOVECR in C129-216 | D298-313 (FINT and FINTRZ of a number that is no integer and too wide) |
+| The bottom of the extended range | F-16 | D119-162 | |
+| **FSGLMUL and FSGLDIV: operands cut to 24 bits** | F-17, provisional | D163-191 | |
+| **FSGLMUL far below the range, rounded away from zero** (`tests/WINUAE.md` 12) | F-17, U-FM-15 | D188-191 (near the range only) | D314-333: 2^-18000 and 2^-16400, all four modes, both signs, FSGLDIV too |
+| FSCALE by 2^14 or more; zero remainders; log 1 | F-18, provisional | D192-215 | |
+| **FSCALE's exceptional operand** | F-18, provisional (field 0) | | E043-051, with the whole state frame |
+| Integer and packed stores with OPERR | F-19, provisional | D216-257, E028-035, E042 | E068-069, E071 |
+| **Packed decimal: odd digits, NaNs, the last digit** | F-20, provisional | H062-122 | |
+| **The k-factor outside its range** | F-21, provisional | H001-061 | E068-069 (SNAN with k = 18, SNAN and OPERR enabled) |
+| Transcendental functions: error, INEX2, pi/2 rounded | F-22, design | G013-224 | **T001-304**; G237-238 (both results of FSINCOS to one register) |
+| Sine and its like above 10^20 | F-23, design | G225-236 (INFO) | |
+| **FMOVECR's other offsets**, rounding of the constants | F-24, provisional | C001-216 (all 128 offsets) | E074-077 (its own exceptions) |
+| **FATANH's sign at +1 and -1** | F-25, owner, provisional | G001-008 (all four rounding modes), E026 (with DZ enabled) | |
+| FLOGNP1 of -1 | F-26, provisional | G009-012 | |
+| A pending exception stays until FSAVE or FRESTORE | F-27, fixed | A05, A20 | A44-46: FSAVE outside a handler clears it, FRESTORE of that frame brings it back |
+| When and how it is reported; frame `$9` | F-28, design | A21-23, E028-041 | every case now shows the frame's format and where it was taken, for a frame `$9` the words at +`$08`, +`$0C`, +`$10`; E080-084: enables or exception byte changed between the culprit and the report; A52-53: a pending exception against a line-F trap |
+| RTE of frame `$9` | F-29, fixed | every store that traps comes back by it | |
+| **State frames in every state** | F-30, provisional | A00-08 (null, idle), A10-15 (straight behind a long instruction, and FRESTORE of it), A30-37 (foreign format words) | A40-43 (after a control register read, a conditional, a store, FMOVECR), A16-17 (FSQRT, FATAN), **A18 (mid-instruction with an exception on its way)** |
+| **What an idle frame holds after each exception** | F-31, design | the exceptional operand of E001-041, A20's frame | **the handler's whole state frame under every case that trapped** (about 70 frames); E074-077 |
+| Bus errors inside an FP instruction | F-32, design | | **not asked**: nothing on a healthy Amiga gives one safely |
+| Interrupts and long instructions | F-33, the owner's | | not a question for the chip; the Z lines give its times |
+| **A traced FMOVE to memory that traps** | F-34, provisional | | A60-61 |
+| FRESTORE of a busy frame | F-30: refused by the core | A10-18 restore the chip's own | a foreign busy frame is **not asked**: the chip would take it, and could hang |
+| CIRs and CPU space | F-1, F-2 | | the board's matter, not asked |
+
+So three things stay unasked, each for the reason given: the RESET instruction, bus errors, and a foreign busy frame.
+
+### What else is new
+
+- **Item 2, the functions.** Group T: 16 arguments for each of the 19 functions, 304 cases, each with 64 random bits and an exponent drawn from the function's range (sines up to 2^62, logarithms over the whole
+  extended range, FASIN, FACOS and FATANH up to just under 1, e^x up to 2^12). The seed is fixed (68882), so the arguments are always the same. The file gives the chip's bits and how many units it is from the correctly rounded
+  value (`NEAR n`). `results.py --vectors` writes them one to a line.
+- **Item 3, the times.** Group Z, after the SUMMARY line and after everything is on the disk: 1,000 of FMOVE, FADD, FMUL, FDIV, FSQRT, FSIN, FETOX, FMOVE.P out and FMOVE.D in, and the empty loop, each 5 times, least
+  and most in E-clock ticks, with the processor and FPU that exec reports and the E-clock's rate. The clock is timer.device's ReadEClock(): no hardware register is written, interrupts and multitasking stay as
+  they are. For these seconds the task's `tc_TrapCode` is the program's own, so an exception there ends one measurement and not the program (tested: the model without an FPU). Information only.
+- BSUN can be taken now: the handler takes NAN out of the condition codes before it returns, or the conditional would trap for ever.
+- A trace exception belongs to case A60 only; anywhere else it ends the case like any other exception.
+- **The disk has one copy of the program** (378,736 bytes), started from the drawers `run1` and `run2` in turn; the file goes to the current drawer. Two copies would not leave room for two result files.
+- `results.py` reads the files that come back.
+
+### Results
+
+| | |
+|---|---|
+| Pretend Amiga, healthy model | 1,410 as specified, 0 different, 9 for information (A10-18), 0 traps; 1,357 cases in the table (939 before) and 62 of group A and P |
+| Broken models | 9 of 9 noticed: the 7 from before, `pred` (OR and NE true with Z and NAN: 4 lines) and `frame0` (a store's exception with the short frame: 17 lines). `trap` 64 traps over 19 vectors, `nofpu` 1,410 traps, and the 10 time lines each "ended by vector 11" |
+| WinUAE (A1200, 68030, 68882, Kickstart 3.1, `fpu_strict`), 20,000 frames, the image that goes to the owner | **run 1 and run 2 both reach `END`, 1,517 lines each, "Done." on the screen, no Software Failure**; 1,547 of 1,760 blocks used afterwards, 213 free |
+| WinUAE, floppy at real speed, 60,000 frames (the image three cases earlier) | both reach `END`, 1,514 lines each. By the file dates on the disk: run 1 took 7 min 5 s from the first line to the last, run 2 6 min 17 s, with 23 s between them to load the program again; about 1 minute to start. The whole disk: about 15 minutes, 45,000 frames |
+
+**What WinUAE did** (about the emulator only; the same in both runs but for H089): ok 244, different 1,051, near 3, information 121, of which traps 65. It trapped FMOVECR `#$40` to `#$7F` (C065-128) as before, and B051 (code `$7F`) with
+vector 4 at the RTS behind it, where the other twelve codes with bit 6 ran as something. It still has 53-bit results and takes no FP exception, so groups E and T say nothing there. P05, P07, P13 and P15 differ exactly as its
+generated data did (OR and NE true with Z and NAN), which shows the P cases measure what they should. A52 and A53: line F with nothing pending, because nothing ever is.
+
+**Time on the owner's machine:** about 7 minutes a run and about 15 minutes for the whole disk from switching on, at a real drive's speed (the row above). It goes into the 91 times a run puts its file on the disk, about 4.5 s each; the cases themselves take seconds. A real 68882 adds a few seconds (its functions and packed decimal take milliseconds, the time lines about 2 s in all). A floppy emulator may be quicker. In the emulator with a fast drive each run took 2 min 35 s and 2 min 6 s.
+
+### How the results will be taken in
+
+1. `python3 tools/fpu/probe/results.py run1/fpuprobe.txt run2/fpuprobe.txt --vectors chip.txt`: both complete (END)? Where do the runs disagree (only raw frame contents and times may)?
+2. By decision, from its table. **OK:** the decision loses "provisional" in `FPU_SPEC.md`, with the chip's mask as the witness. **DIFF:** the chip wins, since a 68882 is the specification's aim: the decision is rewritten, then
+   `tools/fpu/fpu_model.py`, then the RTL or microcode at the one place `FPU_ARCH.md` 10.1 names for it (the frames in four files, `fmovecr_constants`, the registers `o_...` and `CODE` for the redundant codes), with a must-fail
+   entry each; `mkprobes.py` is run again so that the table expects what the chip did. A DIFF in a `chk` case would mean a misreading of the manual, and goes back to the specification's part file first.
+3. **INFO** lines are taken as they are: the redundant codes (B), the unnamed constants (C), the last digit of packed decimal (H), the busy frames (A10-18), FSINCOS to one register.
+4. **The state frames** under the E cases and in group A go beside `want_frame` of `tb/fpu/gen_core.py`: which fields a 68882 fills, and with what.
+5. **Group T and G:** `chip.txt` beside the core's results for the same arguments (`tb/fpu/trans.sh` can take the list): a count of how many units apart, function by function. The specification stays "within the 68882's
+   error"; the data says how near, and whether INEX2 agrees.
+6. **Group Z:** ticks less the empty loop, times the FPU's clock over 709,379, over 1,000, gives clocks an instruction, to set beside `FPU_ARCH.md` 10.4. The processor's share of each instruction is in there too.
+7. Anything that hung or trapped where nothing should: the last 16 cases before the file's end, by hand.
+
+**What is not shown.** Nothing about the chip yet. WinUAE never takes an FP exception, so the handler's new parts (BSUN, the frame under each case, the trace beside a frame `$9`) have run on the pretend Amiga only, where the
+"chip" is our own model. The times in WinUAE mean nothing (424 ticks for every instruction). exec's hand-over to `tc_TrapCode` was tested on the pretend Amiga as I understand exec to do it (the vector number above
+the processor's frame), and in WinUAE only in so far as nothing trapped there.
+
+**Slips** (found by the tests before the commit). The first trace handler took every trace exception, so the broken model `trap` came back into the case instead of ending it (68 traps for 64). One odd FMOVEM case could,
+read another way by the chip, have written 48 bytes into a place of 24: it has fewer spare bits now, and there is a guard area behind the operand. The pretend Amiga's Musashi was built without trace, so the second trace
+exception was missing until its Makefile asked for it.
+
+**Waiting for the owner.** Start the A1200 from `fpuprobe3.adf`, wait for "Done.", return the disk image or the two files (`tools/fpu/probe/README.md`).
+
 ## 17 December 2026: session A10, part 4: the FPU complete (simulation and builds only)
 
 **Goal.** Items 2 to 8 of the list at the end of part 3, each with its own commit. Item 1 (the probe's results) waits: the probe has not run on the owner's 68882. **Nothing was run on

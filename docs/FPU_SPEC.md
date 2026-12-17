@@ -172,3 +172,7 @@ Only a real 68882 could tell, or an owner of one:
 
 The owner has a 68882, on an accelerator board in an A1200 (16 December 2026, O-30). The program
 `tools/fpu/probe/` asks it these questions. Until its results are back, everything here stays provisional.
+
+Since 18 December 2026 the probe asks every provisional point of section 4 that a running Amiga can be asked, in one run; `docs/LOG.md` of that day has the
+list, point by point with the cases, and says how the answers will be taken in. Not asked: whether the RESET instruction resets the FPU (F-8), bus errors inside an
+instruction (F-32), and FRESTORE of a busy frame the chip did not write itself (F-30).

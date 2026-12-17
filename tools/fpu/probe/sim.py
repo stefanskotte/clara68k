@@ -10,12 +10,13 @@ answers 64 of the cases in user state with each vector of TRAPS in turn, `nofpu`
 In every run the program must reach END with all cases in the file, and leave the vectors, the VBR, the status
 register, the stack and the registers as they were.  This tests the program, not the real chip.
 """
-import ctypes, os, struct, sys
+import ctypes, functools, os, struct, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import fpu_model as M
 
 REG = dict(PC=16, SR=17, SP=18, USP=19, ISP=20, VBR=24)
-LIBE, LIBD, TASK, TRAP, BASE, TOP, HANDLER = 0x3000, 0x5000, 0x6000, 0x7000, 0x10000, 0x3f0000, 0x6800
+LIBE, LIBD, LIBT, TASK, TRAP, BASE, TOP, HANDLER = 0x3000, 0x5000, 0x5800, 0x6000, 0x7000, 0x10000, 0x3f0000, 0x6800
+transc, store = functools.lru_cache(None)(M.transc), functools.lru_cache(None)(M.store)   # the timing loops repeat themselves
 NANREG = 0x7fff << 64 | (1 << 64) - 1
 ALIAS = {5: 4, 7: 6, 0xb: 0xa, 0x13: 0x12, 0x17: 0x16, 0x1b: 0x1a, **{c: 0x28 for c in range(0x29, 0x30)},
          0x39: 0x38, 0x3b: 0x3a, 0x3c: 0x38, 0x3d: 0x38, 0x3e: 0x3a, 0x3f: 0x3a}
@@ -24,17 +25,17 @@ SIZE = {0: 4, 1: 4, 2: 12, 3: 12, 4: 2, 5: 8, 6: 1}
 FMT = 'LSXPWDB'
 TRAPS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, *range(48, 55)]
 KEPT = [*range(2, 8), *range(10, 15)]                                # D2-D7, A2-A6: a program gives them back
-OFFS = (30, 36, 48, 60, 198, 240, 294, 372, 378, 384, 414, 552)
+OFFS = (30, 36, 48, 60, 198, 240, 294, 372, 378, 384, 414, 552, 444, 450)
 
 class Sim:
     def __init__(s, prog, lib, broken=None):
         s.broken, s.files, s.out, s.screen = broken, {}, b'', b''
-        s.traps = s.writes = s.syncs = 0; s.biggest = 0
+        s.traps = s.writes = s.syncs = 0; s.biggest = 0; s.eclock = 1000; s.nfp = 0; s.took = s.mid = False
         s.L = ctypes.CDLL(lib)
-        s.L.sim_init.restype = ctypes.POINTER(ctypes.c_ubyte); s.L.get.restype = ctypes.c_uint
+        s.L.sim_init.restype = ctypes.POINTER(ctypes.c_ubyte); s.L.get.restype = ctypes.c_uint; s.L.settrace.argtypes = [ctypes.c_uint]
         s.cb = ctypes.CFUNCTYPE(None, ctypes.c_uint)(s.safe)
         s.err = None
-        p = s.L.sim_init(s.cb, TRAP, TRAP + 0x400)
+        p = s.L.sim_init(s.cb, TRAP, TRAP + 0x800)
         s.m = (ctypes.c_ubyte * (4 << 20)).from_address(ctypes.addressof(p.contents))
         s.reset_fpu()
         s.load(prog)
@@ -64,7 +65,7 @@ class Sim:
             o += 4 * k; assert w(o) == 0; o += 4
         assert w(o) == 0x3f2 and o + 4 == len(d), 'end of the load file'
         s.m[BASE:BASE + len(code)] = list(code)
-        for a in range(0, 0x400, 4): s.wr(a, TRAP + 0x3f0, 4)        # nobody's vectors: the run stops
+        for a in range(0, 0x400, 4): s.wr(a, TRAP + 0x400 + a // 2, 4)   # the system's vectors: to the task's tc_TrapCode, or the run stops
         s.wr(4, LIBE, 4)
         s.wr(LIBE + 296, 0x0033, 2); s.wr(LIBE + 20, 40, 2)         # 68010, 68020, 68881, 68882
         s.wr(TASK + 172, 1, 4)                                       # from a CLI
@@ -74,6 +75,7 @@ class Sim:
                 if base == LIBD and off > 240: continue
                 s.wr(base - off, 0x4ef9, 2)
                 s.wr(base - off + 2, t + OFFS.index(off) * 2, 4)
+        s.wr(LIBT - 60, 0x4ef9, 2); s.wr(LIBT - 58, TRAP + 0x300, 4)   # timer.device: ReadEClock()
         s.w('VBR', 0); s.w('SR', 0); s.w('ISP', TOP)
         s.w('SP', TOP - 0x10000); s.wr(TOP - 0x10000, TRAP + 0x3f2, 4); s.w('PC', BASE)
         for i in KEPT: s.w(i, 0x5a000000 + i)
@@ -81,22 +83,30 @@ class Sim:
     def safe(s, pc):
         s.trail = getattr(s, 'trail', [])[-30:] + [(hex(pc - BASE), hex(s.r('SR')), hex(s.r('SP')), '%04X' % s.rd(pc, 2))]
         try:
-            if TRAP <= pc < TRAP + 0x400: s.lib(pc)
-            else: s.fp(pc)
+            if TRAP <= pc < TRAP + 0x800: s.lib(pc)
+            else: s.fpt(pc)
         except BaseException as e:
             s.err = e; ctypes.c_int.in_dll(s.L, 'stop_now').value = 1
 
     def lib(s, pc):
         if pc == TRAP + 0x3f0: raise Exception('an exception nobody took, frame ' + '%020X' % s.rd(s.r('SP'), 10))
         if pc == TRAP + 0x3f2: ctypes.c_int.in_dll(s.L, 'stop_now').value = 1; return
+        if pc >= TRAP + 0x400:                                       # an exception with the system's vectors: exec gives it to the task
+            n = (pc - TRAP - 0x400) // 2; tc = s.rd(TASK + 50, 4)
+            if not tc: raise Exception('vector %d, and nobody took it, frame %020X' % (n, s.rd(s.r('SP'), 10)))
+            a = s.r('SP') - 4; s.w('SP', a); s.wr(a, n, 4); s.w('PC', tc); return
         sp = s.r('SP'); ret = s.rd(sp, 4); i = (pc & 0x1ff) // 2
+        if pc == TRAP + 0x300:                                       # ReadEClock(a0): a clock that counts FPU instructions
+            s.eclock += 50 + 3 * s.nfp; s.nfp = 0
+            s.wr(s.r(8), s.eclock, 8); s.w(0, 709379); s.w('SP', sp + 4); s.w('PC', ret); return
         off = OFFS[i]
         if pc < TRAP + 0x200:
             if off == 30:                                            # Supervisor(): a5 is run as an exception handler
                 s.w('SP', sp + 4); sr = s.super()
                 a = s.r('SP') - 8; s.w('SP', a)
                 s.wr(a, sr, 2); s.wr(a + 2, ret, 4); s.wr(a + 6, 0, 2); s.w('PC', s.r(8 + 5)); return
-            d0 = {294: TASK, 552: LIBD, 414: 0}[off]
+            if off == 444: s.wr(s.r(9) + 20, LIBT, 4)                # OpenDevice(): io_Device
+            d0 = {294: TASK, 552: LIBD, 414: 0, 444: 0, 450: 0}[off]
         else:
             d1, d2, d3 = s.r(1), s.r(2), s.r(3)
             if off == 30:
@@ -116,7 +126,9 @@ class Sim:
     def exception(s, pc, ret, vec, addr=None):
         """vec = vector offset; frame $0, or frame $9 with the instruction's address."""
         if s.broken == 'clear': s.pend = False                       # as a 68881: taking it clears it
+        if s.broken == 'frame0': addr = None                         # a store's own exception with the short frame
         sr = s.super(); n = 8 if addr is None else 20
+        s.w('SR', s.r('SR') & 0x3fff); s.took = True                # no trace inside the handler
         a = s.r('SP') - n; s.w('SP', a)
         s.wr(a, sr, 2); s.wr(a + 2, ret, 4); s.wr(a + 6, vec | (0 if addr is None else 0x9000), 2)
         if addr is not None: s.wr(a + 8, addr, 4); s.wr(a + 12, 0, 8)
@@ -139,6 +151,18 @@ class Sim:
         if m == 7 and r == 4: return pc, pc + n
         raise Exception('addressing mode %d,%d at $%X' % (m, r, pc))
 
+    def fpt(s, pc):
+        """One FPU instruction, and the trace exception behind it if T1 was set (Musashi only traces what it runs itself)."""
+        sr0 = s.r('SR'); op = s.rd(pc, 2); s.took = s.mid = False; s.nfp += 1
+        s.fp(pc)
+        # F-34: an instruction that took its own exception is traced at once, with the handler's address as the PC.
+        # One that only reported an older exception has not run: no trace.
+        if sr0 & 0x8000 and op != 0x4e73 and (s.mid or not s.took):
+            old = s.super(); a = s.r('SP') - 12; s.w('SP', a)
+            s.wr(a, old, 2); s.wr(a + 2, s.r('PC'), 4); s.wr(a + 6, 0x2024, 2); s.wr(a + 8, pc, 4)
+            s.w('SR', s.r('SR') & 0x3fff); s.w('PC', s.rd(s.r('VBR') + 0x24, 4))
+        s.L.settrace(s.r('SR') & 0x8000)
+
     def fp(s, pc):
         op = s.rd(pc, 2); s.post = None
         if op == 0x4e73:                                             # RTE of frame $9
@@ -157,14 +181,18 @@ class Sim:
             s.pend = False; s.null = False
             if typ == 2: assert op == 0xf280 and cw == 0; s.w('PC', nx); return
             t, bs = M.predicate(cw & 63, s.sr >> 24 & 15)
-            if bs: s.sr |= 0x8080; assert not s.cr & 0x8000
+            if s.broken == 'pred' and s.sr >> 24 & 5 == 5 and cw & 15 in (7, 14): t = True      # OR and NE with Z and NAN
+            if bs:
+                s.sr |= 0x8080
+                if s.cr & 0x8000: s.iar = pc; s.pend = True; return s.exception(pc, pc, 0xc0)   # the conditional itself is stacked
             s.w(op & 7, s.r(op & 7) & 0xffffff00 | (255 if t else 0)); s.w('PC', nx); return
         assert typ == 0
+        if cls < 4 and s.pend and s.vector(): return s.exception(pc, pc, s.vector())   # also before its own line-F trap
         if cls == 1 or (cls in (0, 2) and cw & 0x40 and cw >> 10 != 0x17): return s.exception(pc, pc, 0x2c)
+        if cls == 2 and op >> 3 & 7 == 1: return s.exception(pc, pc, 0x2c)             # An is no operand
         if cls >= 4:                                                  # moves that report nothing
             s.null = False
             return s.control(op, cw, nx, cls) if cls < 6 else s.movem(op, cw, nx, cls)
-        if s.pend and s.vector(): return s.exception(pc, pc, s.vector())
         s.pend = s.null = False
         if s.cr & 0x7f00: s.iar = pc
         s.cmd = cw
@@ -173,7 +201,7 @@ class Sim:
         if cw >> 10 == 0x17:
             res = [M.movecr(code, s.cr)]; src = 0; code = 0
             if s.broken == 'constant' and cw & 127 == 0x33: res[0] = res[0]._replace(val=res[0].val + 1)
-            exop = None
+            exop = M.movecr_exceptional_operand(cw & 127, s.cr)
         else:
             if cls == 2:
                 fmt = FMT[cw >> 10 & 7]; n = SIZE[cw >> 10 & 7]
@@ -181,7 +209,7 @@ class Sim:
                 src = s.r(op & 7).to_bytes(4, 'big')[4 - n:] if a is None else bytes(s.m[a:a + n])
             else: src = s.f[cw >> 10 & 7]
             code = ALIAS.get(code, code)
-            if code in TRANSC: res = M.transc(code, src if isinstance(src, int) else M.op(0, 0, src, 0, fmt).val, s.cr); exop = s.exop
+            if code in TRANSC: res = transc(code, src if isinstance(src, int) else M.op(0, 0, src, 0, fmt).val, s.cr); exop = s.exop
             else: res = [M.op(code, s.f[d], src, s.cr, fmt)]; exop = M.exceptional_operand(code, s.f[d], src, s.cr, fmt)
         if s.broken == 'sign' and code == 0xd and isinstance(src, int) and src & (1 << 79) - 1 == 0x3fff << 64 | 1 << 63 and res[0].val: res[0] = res[0]._replace(val=res[0].val ^ 1 << 79)
         if s.broken == 'near' and code == 0xe and res[0].val: res[0] = res[0]._replace(val=res[0].val + 7)
@@ -199,14 +227,14 @@ class Sim:
         if f in (3, 7):
             k = cw & 127 if f == 3 else s.r(cw >> 4 & 7) & 127
             k -= 128 if k > 63 else 0; f = 3
-        b, exc = M.store(FMT[f], s.f[cw >> 7 & 7], s.cr, k); n = len(b)
+        b, exc = store(FMT[f], s.f[cw >> 7 & 7], s.cr, k); n = len(b)
         a, nx = s.ea(op, nx, n)
         if a is None: s.w(op & 7, s.r(op & 7) & (0xffffffff << 8 * n) | int.from_bytes(b, 'big'))
         else: s.m[a:a + n] = list(b)
         s.sr = M.fpsr_after(s.sr, M.R(None, None, exc, None))
         if s.post: s.w(8 + s.post[0], s.post[1])
         s.pend = bool(s.vector())
-        if s.pend: s.exception(pc, nx, s.vector(), pc)
+        if s.pend: s.exception(pc, nx, s.vector(), pc); s.mid = True
         else: s.w('PC', nx)
 
     def control(s, op, cw, nx, cls):
@@ -222,8 +250,8 @@ class Sim:
         s.w('PC', nx)
 
     def movem(s, op, cw, nx, cls):
-        mode = cw >> 11 & 3; l = cw & 255; assert not mode & 1
-        regs = [i for i in range(8) if l & (1 << i if mode == 0 else 0x80 >> i)]
+        mode = cw >> 11 & 3; l = s.r(cw >> 4 & 7) & 255 if mode & 1 else cw & 255    # (F-5: spare bits are ignored)
+        regs = [i for i in range(8) if l & (0x80 >> i if mode & 2 else 1 << i)]
         a, nx = s.ea(op, nx, 12 * len(regs))
         for i, r in enumerate(regs):
             if cls == 7:
@@ -262,7 +290,7 @@ def main():
     broken = sys.argv[sys.argv.index('--break') + 1] if '--break' in sys.argv else None
     s = Sim(sys.argv[1], sys.argv[2], broken)
     vec0 = [s.rd(a, 4) for a in range(8, 0x400, 4)]
-    s.L.sim_run(20000)
+    s.L.sim_run(60000)
     if s.err: print(*s.trail, sep='\n', file=sys.stderr); raise s.err
     bad = ctypes.c_int.in_dll(s.L, 'badaddr').value
     pc = s.r('PC')
@@ -279,10 +307,14 @@ def main():
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'probes.s')) as f:
         want = [l.split('"')[1] for l in f if '.asciz' in l]
     got = {l.split(' |')[0] for l in lines}
-    assert len(want) > 900 and not [n for n in want if n not in got], 'a case is missing'
-    for i in [*range(9), *range(10, 16), 20, *range(30, 38)]: assert any(l.startswith('A%02d ' % i) for l in lines), 'A%02d is missing' % i
+    assert len(want) > 1300 and not [n for n in want if n not in got], 'a case is missing'
+    for i in [*range(9), *range(10, 19), 20, *range(30, 38), *range(40, 45), *range(50, 54), 60]:        # (21-23, 45, 46, 61 fall away with the case before)
+        assert any(l.startswith('A%02d ' % i) for l in lines), 'A%02d is missing' % i
+    for i in range(16): assert any(l.startswith('P%02d ' % i) for l in lines), 'P%02d is missing' % i
+    for i in range(10): assert any(l.startswith('Z%02d ' % i) for l in lines), 'Z%02d is missing' % i
+    assert lines.index([l for l in lines if l.startswith('SUMMARY')][0]) < lines.index([l for l in lines if l.startswith('Z00')][0]), 'the timing must come last'
     print(s.writes, 'writes, the largest', s.biggest, 'bytes,', s.syncs, 'times to the disk;', s.traps, 'traps')
-    assert s.writes > 900 and s.syncs > 20, 'results are held back'
+    assert s.writes > 1300 and s.syncs > 80, 'results are held back'
     if broken == 'trap':
         seen = {int(l.split('TRAP vector ')[1].split(',')[0]) for l in lines if 'TRAP vector' in l}
         assert s.traps == 64 and seen == set(TRAPS), 'trapped %d, reported %s' % (s.traps, sorted(seen))

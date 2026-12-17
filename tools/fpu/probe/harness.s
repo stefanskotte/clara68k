@@ -10,6 +10,7 @@
         .text
         .globl  _start, sv_call, sv_user, sv_pend, sv_badfmt, sv_nop, sv_last, sv_frames, sv_busy
         .globl  cap_count, cap_count1, cap_limit, cap_stk, cap_frame, cap_esc, cap_lost, cap_lstk, cap_stuck
+        .globl  sv_line, sv_trace, sv_pred, h_fp, tr_i, cap_tr, cap_trn, tm_run, tm_trap, tm_body, tm_vec, tm_freq
 
 | struct ctx (probe.h)
         .equ    C_FPCR,0
@@ -50,6 +51,7 @@ sv_in:  ori.w   #0x0700,%sr
         clr.l   cap_stuck
         clr.l   sv_resume
         clr.l   sv_skip
+        clr.l   tr_armed
         move.l  %sp,sv_sp
         lea     vectab,%a0
         movec   %a0,%vbr
@@ -128,7 +130,14 @@ h_fp:   btst    #5,(%sp)
         move.l  %d0,cap_count
         cmp.l   cap_limit,%d0
         bls.s   9f
-        fsave   -(%sp)
+        move.w  22(%sp),%d1             | BSUN: the conditional runs again after the RTE, and would trap for ever.
+        and.w   #0x0fff,%d1             | So take NAN out of the condition codes (one of the manual's ways out).
+        cmp.w   #0x00c0,%d1
+        bne.s   8f
+        fmove.l %fpsr,%d1
+        bclr    #24,%d1
+        fmove.l %d1,%fpsr
+8:      fsave   -(%sp)
         move.l  cap_limit,%d1
         addq.l  #1,%d1
         cmp.l   %d1,%d0
@@ -242,6 +251,171 @@ fr8:    move.l  #1f,sv_resume           | 8: after an illegal command word (it t
         SLOT    8
         fsave   (%a0)
         rts
+fr9:    fmove.l %fpcr,%d0               | 9: after a control register was read, nothing else
+        SLOT    9
+        fsave   (%a0)
+        rts
+fr10:   fseq    %d0                     | 10: after a conditional
+        SLOT    10
+        fsave   (%a0)
+        rts
+fr11:   fmove.w #3,%fp1                 | 11: after a store to Dn
+        fmove.l %fp1,%d0
+        SLOT    11
+        fsave   (%a0)
+        rts
+fr12:   fmovecr #0,%fp0                 | 12: after FMOVECR
+        SLOT    12
+        fsave   (%a0)
+        rts
+fr13:   fmove.l #0x2000,%fpcr           | 13: an exception pending, saved outside any handler, and brought back
+        fmove.x inf,%fp0
+        fsub.x  %fp0,%fp0               | infinity - infinity, OPERR enabled
+        SLOT    13
+        fsave   (%a0)
+        fnop                            | F-27: FSAVE has cleared it, so nothing is taken here
+        move.l  cap_count,240(%a0)
+        frestore (%a0)
+        fnop                            | ... and FRESTORE of that frame brings it back: taken here, once
+        move.l  cap_count,244(%a0)
+        rts
+
+| sv_line: line F against the FPU's own state.  %a2 = the same array; results in slot 14: 4 long words for each routine.
+        .equ    OUT,14*256
+        .macro  LINEF n, w0, w1         | FPIAR after a line-F trap, an exception enabled but none pending (F-6)
+        fmove.l #0x12345678,%fpiar
+        fmove.l #0x2000,%fpcr
+        move.l  #1f,sv_resume
+        .word   \w0,\w1
+1:      clr.l   sv_resume
+        fmove.l %fpiar,%d0
+        move.l  %d0,(OUT+16*\n)(%a2)
+        move.l  cap_esc,(OUT+16*\n+4)(%a2)
+        rts
+        .endm
+        .macro  LINEP n, w0, w1         | an exception pending and then a word that takes line F: which comes first?
+        fmove.l #0x2000,%fpcr
+        fmove.x inf,%fp0
+        fsub.x  %fp0,%fp0
+        move.l  #1f,sv_resume
+        .word   \w0,\w1
+1:      clr.l   sv_resume
+        move.l  cap_count,(OUT+16*\n)(%a2)     | FP exceptions taken up to the line-F trap
+        move.l  cap_esc,(OUT+16*\n+4)(%a2)
+        fnop
+        move.l  cap_count,(OUT+16*\n+8)(%a2)   | ... and after the next FP instruction
+        rts
+        .endm
+fl0:    LINEF   0, 0xf200, 0x2000       | a command word that does not exist (class 001)
+fl1:    LINEF   1, 0xf208, 0x4822       | FADD.X with An as its operand
+fl2:    LINEP   2, 0xf200, 0x2000
+fl3:    LINEP   3, 0xf208, 0x4822
+
+| sv_trace: a traced FMOVE.B to memory that takes its own exception (F-34).  h_trace notes where each trace exception
+| found the processor and how many FP exceptions had been taken by then, and switches tracing off in the stacked SR.
+tr0:    fmove.l #0x2000,%fpcr
+        fmove.w #300,%fp1
+        lea     OUT(%a2),%a0
+        clr.l   cap_trn
+        addq.l  #1,tr_armed
+        ori.w   #0x8000,%sr
+tr_i:   fmove.b %fp1,(%a0)              | 300 does not fit: OPERR after the store, frame $9
+        nop
+        andi.w  #0x3fff,%sr
+        clr.l   tr_armed
+        rts
+h_trace: tst.l  tr_armed                | a trace exception nobody asked for is like any other: the case is given up
+        beq     h_esc
+        movem.l %d0/%a0,-(%sp)
+        move.l  cap_trn,%d0
+        cmp.l   #4,%d0
+        bcc.s   1f
+        lea     cap_tr,%a0
+        lsl.l   #4,%d0
+        add.l   %d0,%a0
+        move.l  10(%sp),(%a0)+          | stacked PC
+        move.l  cap_count,(%a0)+
+        move.l  14(%sp),(%a0)+          | format and vector offset; then, in a frame $2, the instruction's address
+        move.l  16(%sp),(%a0)+
+        addq.l  #1,cap_trn
+1:      movem.l (%sp)+,%d0/%a0
+        andi.w  #0x3fff,(%sp)
+        rte
+
+| sv_pred: %a2 = { condition codes 0 to 15, out: predicates that are true, out: predicates that set BSUN }.  All 32
+| predicates as FScc D0, each from the same FPSR.  FPCR is 0, so BSUN is noted and not taken.
+sv_pred: moveq  #0,%d2
+        moveq   #0,%d3
+        moveq   #31,%d4
+1:      move.l  (%a2),%d0
+        moveq   #24,%d1
+        lsl.l   %d1,%d0
+        fmove.l %d0,%fpsr
+        moveq   #0,%d0
+        jsr     pr_tab(%pc,%d4.l*8)
+        tst.b   %d0
+        beq.s   2f
+        bset    %d4,%d2
+2:      fmove.l %fpsr,%d1
+        btst    #15,%d1
+        beq.s   3f
+        bset    %d4,%d3
+3:      dbra    %d4,1b
+        move.l  %d2,4(%a2)
+        move.l  %d3,8(%a2)
+        rts
+        .set    pn,0
+pr_tab: .rept   32
+        .word   0xf240,pn,0x4e75,0x4e71 | FScc D0; RTS
+        .set    pn,pn+1
+        .endr
+
+| Timing, for information.  u32 tm_run(void *timerbase, void (*body)(void)): the E-clock ticks that 1,000 turns of the
+| body's loop took, by timer.device's ReadEClock(), in user state with interrupts and multitasking as they are.
+| While it runs the task's tc_TrapCode is tm_trap (main.c sets it): an exception ends the measurement and nothing else.
+tm_run: movem.l %d2-%d7/%a2-%a6,-(%sp)
+        move.l  48(%sp),%a6
+        move.l  52(%sp),%a3
+        clr.l   tm_vec
+        move.l  %sp,tm_sp
+        fmove.l #0,%fpcr
+        fmove.x num,%fp1
+        fmove.x tnum,%fp0
+        lea     tm_mem,%a2
+        lea     tm_e0,%a0
+        jsr     -60(%a6)                | ReadEClock()
+        move.l  %d0,tm_freq
+        jsr     (%a3)
+        lea     tm_e1,%a0
+        jsr     -60(%a6)
+        move.l  tm_e1+4,%d0
+        sub.l   tm_e0+4,%d0
+tm_out: movem.l (%sp)+,%d2-%d7/%a2-%a6
+        rts
+tm_trap: move.l (%sp)+,tm_vec           | exec hands over the vector number, above the processor's own frame
+        move.l  #tm_back,2(%sp)
+        rte
+tm_back: move.l tm_sp,%sp
+        moveq   #-1,%d0
+        bra.s   tm_out
+        .macro  TIME insn
+        move.w  #999,%d1
+1:      \insn
+        dbra    %d1,1b
+        rts
+        .endm
+tb0:    move.w  #999,%d1                | the loop alone
+1:      dbra    %d1,1b
+        rts
+tb1:    TIME    "fmove.x %fp1,%fp0"
+tb2:    TIME    "fadd.x %fp1,%fp0"
+tb3:    TIME    "fmul.x %fp1,%fp0"
+tb4:    TIME    "fdiv.x %fp1,%fp0"
+tb5:    TIME    "fsqrt.x %fp1,%fp0"
+tb6:    TIME    "fsin.x %fp1,%fp0"
+tb7:    TIME    "fetox.x %fp1,%fp0"
+tb8:    TIME    "fmove.p %fp1,12(%a2){#17}"
+tb9:    TIME    "fmove.d (%a2),%fp0"
 
 | sv_busy: the same array.  FSAVE straight behind a long instruction, then FRESTORE and the result.
         .macro  BUSY n, insn
@@ -255,6 +429,7 @@ fr8:    move.l  #1f,sv_resume           | 8: after an illegal command word (it t
         frestore (%a0)
         fnop
         fmovem.x %fp0-%fp0,232(%a0)
+        move.l  cap_count,244(%a0)      | FP exceptions taken (the last of these routines enables one)
         rts
         .endm
 bu0:    BUSY    0, "fadd.x %fp1,%fp0"
@@ -263,6 +438,10 @@ bu2:    BUSY    2, "fsin.x %fp1,%fp0"
 bu3:    BUSY    3, "fetox.x %fp1,%fp0"
 bu4:    BUSY    4, "fmove.p pnum,%fp0"
 bu5:    BUSY    5, "fmod.x %fp1,%fp0"
+bu6:    BUSY    6, "fsqrt.x %fp1,%fp0"
+bu7:    BUSY    7, "fatan.x %fp1,%fp0"
+bu8:    fmove.l #0x2000,%fpcr           | the arc sine of 1.5: an operand error that is enabled
+        BUSY    8, "fasin.x %fp1,%fp0"
 
 | sv_badfmt: %a2 = struct bad { format word, in: which register state; out }.  An exception is made pending, then
 | FRESTORE (%a1)+ of a frame with the given format word; after the format error FNOP shows if it is pending still.
@@ -299,10 +478,19 @@ ones:   .rept   8
         .endr
         .balign 4
 cap_limit: .long 4
-sv_frames: .long fr0,fr1,fr2,fr3,fr4,0,fr6,fr7,fr8      | (5 belongs to 4)
-sv_busy: .long  bu0,bu1,bu2,bu3,bu4,bu5
+sv_frames: .long fr0,fr1,fr2,fr3,fr4,0,fr6,fr7,fr8,fr9,fr10,fr11,fr12,fr13      | (5 belongs to 4)
+sv_busy: .long  bu0,bu1,bu2,bu3,bu4,bu5,bu6,bu7,bu8
+sv_line: .long  fl0,fl1,fl2,fl3
+sv_trace: .long tr0
+tm_body: .long  tb0,tb1,tb2,tb3,tb4,tb5,tb6,tb7,tb8,tb9
+tnum:   .long   0x40000000,0xc90fdaa2,0x2168c235
+tm_mem: .long   0x3ff8c000,0x01234567,0,0,0,0     | a double (1.5 and a bit), and room for a packed number
         .balign 16
-vectab: .rept   24                      | 0 to 23
+vectab: .rept   9                       | 0 to 8
+        .long   h_esc
+        .endr
+        .long   h_trace                 | 9: only sv_trace sets the trace bit
+        .rept   14                      | 10 to 23
         .long   h_esc
         .endr
         .skip   32                      | 24 to 31: the system's, copied by sv_in
@@ -337,3 +525,11 @@ cap_count1: .skip 4
 cap_esc: .skip  4
 cap_stk: .skip  20
 cap_frame: .skip 220
+cap_trn: .skip  4
+tr_armed: .skip 4
+cap_tr: .skip   64
+tm_sp:  .skip   4
+tm_vec: .skip   4
+tm_freq: .skip  4
+tm_e0:  .skip   8
+tm_e1:  .skip   8

@@ -6,12 +6,12 @@ a difference on the real chip is a difference from the specification.  Needs mpm
 (see ../method_model.py for how to install it outside the repository).  probes.s is checked in; run this only
 after a change here or in the model:  python mkprobes.py
 """
-import os, sys
+import os, random, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 import fpu_model as M
 
-FP0, FP1, MEM, FPSR, D0, IAR, VEC, EXCOP = 1, 2, 4, 8, 16, 32, 64, 128
+FP0, FP1, MEM, FPSR, D0, IAR, VEC, EXCOP, LINEF = 1, 2, 4, 8, 16, 32, 64, 128, 256
 EXACT, NEAR, INFO = 0, 1, 2
 FMT = dict(L=0, S=1, X=2, P=3, W=4, D=5, B=6)
 NAME = {0: 'FMOVE', 1: 'FINT', 2: 'FSINH', 3: 'FINTRZ', 4: 'FSQRT', 6: 'FLOGNP1', 8: 'FETOXM1', 9: 'FTANH', 0xa: 'FATAN',
@@ -48,7 +48,7 @@ def stub(ws):
 
 count = {}
 def add(group, dec, text, ws, show, kind=EXACT, sup=0, fpcr=0, fpsr=0, fp0=ZERO, fp1=ZERO, mem=b'', d0=0,
-        efp0=None, efp1=None, emem=None, ed0=None, efpsr=None, eiar=None, vec=0, excop=0):
+        efp0=None, efp1=None, emem=None, ed0=None, efpsr=None, eiar=None, vec=0, excop=0, at=0):
     assert sup or not fpcr & 0xff00, text
     count[group] = count.get(group, 0) + 1
     if eiar is None: eiar = 1 if fpcr & 0x7f00 else 0
@@ -57,7 +57,7 @@ def add(group, dec, text, ws, show, kind=EXACT, sup=0, fpcr=0, fpsr=0, fp0=ZERO,
         i=[fpcr, fpsr, 0] + longs(fp0) + longs(fp1) + [0] * 3 + mem6(mem) + [d0],
         e=[fpcr, fpsr if efpsr is None else efpsr, eiar] + longs(fp0 if efp0 is None else efp0)
           + longs(fp1 if efp1 is None else efp1) + [0] * 3 + mem6(mem if emem is None else emem) + [d0 if ed0 is None else ed0],
-        vec=vec, excop=longs(excop)))
+        vec=vec, excop=longs(excop), at=at))
 
 def vector(exc, fpcr):
     on = exc & fpcr >> 8
@@ -111,6 +111,7 @@ def store(group, dec, fmt, v, fpcr=0, k=None, kind=EXACT, sup=0, dyn=False, dn=F
     if k is not None: text += ' k=%d%s' % (k, ' (in D0)' if dyn else '')
     if fpcr: text += ' FPCR=%04X' % fpcr
     vec = vector(exc, fpcr) if sup else 0
+    if vec: vec |= 0x9000                                            # its own exception: frame $9
     kw = dict(fp1=v, fpcr=fpcr, efpsr=M.fpsr_after(0, r), vec=vec)
     show = FPSR | (VEC | IAR if sup else 0)
     if dn:
@@ -285,6 +286,120 @@ for c in ('FSIN', 'FTANH', 'FATAN', 'FETOXM1', 'FLOGNP1'): op('G', 'F-22', c, nu
 for c in ('FSIN', 'FCOS', 'FTAN'):
     for v in (num(10**19), num(10**21), num(5, 3, 200), num(5, 3, 16000)): op('G', 'F-23', c, v, kind=INFO)
 
+# ==== Session of 18 December 2026: everything still open, for one run on the owner's machine.  New cases stand after the old
+# ==== ones, so the old numbers stay.
+# ---- B: extension codes with bit 6 set do not exist on a 68882: line F, nothing changed (F-3) ---------------------------------
+for c in (0x40, 0x41, 0x44, 0x45, 0x58, 0x5a, 0x60, 0x62, 0x64, 0x66, 0x68, 0x6c, 0x7f):
+    add('B', 'F-3', 'extension code $%02X %s to %s: line F' % (c, tx(num(5, 8)), tx(num(21, 4))), [0xf200, 0x0400 | c],
+        LINEF | FP0 | FPSR, fp0=num(21, 4), fp1=num(5, 8))
+
+# ---- D: N after FCMP and FTST with a negative NaN (tests/WINUAE.md, difference 3), and the tables once more -----------------------
+for s, d in ((QNAN | NEG, ONE), (ONE, QNAN | NEG), (QNAN | NEG, QNAN), (QNAN, QNAN | NEG), (SNAN | NEG, ONE), (ONE, SNAN | NEG), (SNAN | NEG, num(-3))):
+    op('D', 'F-12', 'FCMP', s, d, fpsr=0x0f000000)
+for v in (QNAN | NEG, SNAN | NEG, QNAN, SNAN): op('D', 'F-12', 'FTST', v, fpsr=0x0f000000)
+for s, d in ((INF, INF), (INF | NEG, INF | NEG), (INF, INF | NEG), (INF | NEG, INF), (ZERO, NEG), (NEG, ZERO), (den, den), (ONE, INF),
+             (x(0x4000, 0x40000000), ONE), (num(-3), num(-3)), (num(3), num(-3))):
+    op('D', 'chk', 'FCMP', s, d, fpsr=0x0f000000)
+for v in (INF | NEG, NEG, den | NEG, x(0xc123, 0), x(0x4000, 0x40000000)): op('D', 'chk', 'FTST', v, fpsr=0x0f000000)
+for c in ('FGETEXP', 'FGETMAN'):
+    for v in (ZERO, NEG, INF, INF | NEG, num(-3, 1, -9000)): op('D', 'chk', c, v)
+# FINT and FINTRZ of a number that is no integer and wider than the precision (F-15)
+wide = num((1 << 40) + 1, 2)
+for pc in (PS, PD, PS | RP, PS | RZ):
+    for c in ('FINT', 'FINTRZ'): op('D', 'F-15', c, wide, 0, pc); op('D', 'F-15', c, wide | NEG, 0, pc)
+# FSGLMUL and FSGLDIV far below the range, in every rounding mode (tests/WINUAE.md, difference 12; U-FM-15)
+for pc in (RN, RZ, RM, RP):
+    op('D', 'F-17', 'FSGLMUL', num(5, 3, -9000), num(5, 3, -9000), pc); op('D', 'F-17', 'FSGLMUL', num(-5, 3, -9000), num(5, 3, -9000), pc)
+    op('D', 'F-17', 'FSGLDIV', num(5, 3, 9000), num(1, 3, -9000), pc); op('D', 'F-17', 'FSGLDIV', num(-5, 3, 9000), num(1, 3, -9000), pc)
+    op('D', 'F-17', 'FSGLMUL', num(5, 3, -8200), num(5, 3, -8200), pc)
+# the odd FMOVEM forms (F-5)
+add('D', 'F-5', 'FMOVE of D0 to control register list 000, then FPIAR to D0', [0xf200, 0x8000, 0x7000, 0xf200, 0xa400], D0 | VEC, INFO, 1,
+    d0=0x12345678, ed0=0x12345678)
+add('D', 'F-5', 'FMOVEM list $C0, mode 10, to -(A0) from 24 bytes on', [0x41e8, 0x0018, 0xf220, 0xf0c0], MEM | VEC, INFO, 1, fp0=num(3), fp1=num(5),
+    mem=b'\xa5' * 24, emem=b''.join(w.to_bytes(4, 'big') for w in longs(num(3)) + longs(num(5))))
+add('D', 'F-5', 'FMOVEM list $80 with bits 10 to 8 set, to (A0)', [0xf210, 0xf780], MEM | VEC, INFO, 1, fp0=num(3), fp1=num(5),
+    mem=b'\xa5' * 12, emem=b''.join(w.to_bytes(4, 'big') for w in longs(num(3))))
+add('D', 'F-5', 'FMOVEM list in D0 ($40), spare bits of the word set, to (A0)', [0xf210, 0xff01], MEM | VEC, INFO, 1, fp0=num(3), fp1=num(5),
+    d0=0xa5a5a540, mem=b'\xa5' * 12, emem=b''.join(w.to_bytes(4, 'big') for w in longs(num(5))))
+# FPIAR and a conditional (F-10)
+add('D', 'F-10', 'FSEQ D0 with every exception enabled: FPIAR stays', [0xf240, 0x0001], D0 | IAR | VEC, EXACT, 1, fpcr=0xff00, fpsr=0x04000000,
+    d0=0xa5a5a5a5, ed0=0xa5a5a5ff, eiar=0)
+# NaNs from double and single once more: a signalling one from D, a quiet one from S into an addition (F-12)
+op('D', 'F-12', 'FMOVE', bytes.fromhex('7ff4000000000001'), fmt='D'); op('D', 'F-12', 'FADD', bytes.fromhex('ffd23456'), ONE, fmt='S')
+op('D', 'F-12', 'FADD', bytes.fromhex('fff8000000000001'), QNAN, fmt='D')
+# both results of FSINCOS to one register
+for v in (num(1, 3), num(-5, 2)): op('G', 'F-22', 'FSIN', v, real=0x30, kind=INFO)
+
+# ---- E: more about exceptions ----------------------------------------------------------------------------------------------------------
+# FSCALE's exceptional operand (F-18)
+for s, d, pc in ((num(16384), num(3, 2), 0x1000), (num(20000), num(3, 2), 0x1000), (num(1 << 40), num(3, 2), 0x1000), (num(-16384), num(3, 2), 0x0800),
+                 (num(-40000), num(3, 2), 0x0800), (num(100), num(3, 2, 16300), 0x1000), (num(-100), num(3, 2, -16300), 0x0800),
+                 (num(16384), num(3, 2, -16300), 0x1000), (num(-16384), num(3, 2, 16300), 0x0800)):
+    op('E', 'F-18', 'FSCALE', s, d, pc, fpsr=0x0f5a0000, sup=1)
+# which vector when two are enabled; SNAN beside OPERR
+for c, s, d, pc in (('FADD', SNAN, ONE, 0x6000), ('FMUL', num(3, 2, -16000), num(5, 4, -10000), 0x0a00), ('FMUL', num(3, 2, 16000), num(5, 4, 10000), 0x0300),
+                    ('FDIV', ZERO, num(-3), 0x0600), ('FSQRT', num(-2), ONE, 0xa000), ('FSGLDIV', num(3), ONE, 0x0200), ('FINT', num(5, 2), ONE, 0x0200),
+                    ('FDIV', num(3), num(1, 1, -16382), 0x0800), ('FSQRT', num(2), ONE, 0x0200), ('FMOD', num(3), num(10), 0x0200),
+                    ('FTAN', INF, num(9), 0x2000), ('FACOS', num(2), num(9), 0x2000), ('FLOGNP1', num(-1), num(9), 0x0400), ('FETOX', num(20000), num(9), 0x1000),
+                    ('FETOX', num(-20000), num(9), 0x0800), ('FSIN', SNAN, num(9), 0x4000)):
+    op('E', 'F-14', c, s, d, pc, fpsr=0x0f5a0000, sup=1)
+store('E', 'F-21', 'P', SNAN, 0x6000, k=18, sup=1); store('E', 'F-21', 'P', SNAN, 0x2000, k=18, sup=1); store('E', 'F-28', 'P', X1, 0x0200, k=3, sup=1)
+store('E', 'F-28', 'L', num(1, 1, 40), 0x2000, sup=1); store('E', 'F-28', 'D', num(3, 2, 2000), 0x1000, sup=1); store('E', 'F-28', 'S', num(1, 3), 0x0200, sup=1)
+# FMOVECR's own exceptions (F-31)
+for o, pc in ((0x00, 0x0200), (0x3f, 0x1000 | PS), (0x3f, 0x0200 | PD), (0x32, 0x0200)):
+    r, exc = M.movecr(o, pc), M.movecr_exceptional_operand(o, pc)
+    add('E', 'F-31', 'FMOVECR #$%02X FPCR=%04X' % (o, pc), [0xf200, 0x5c00 | o], FP0 | FPSR | VEC | IAR | (EXCOP if exc is not None else 0), EXACT, 1,
+        fpcr=pc, efp0=r.val, efpsr=M.fpsr_after(0, r), vec=vector(r.exc, pc), excop=exc or 0)
+# BSUN taken: the conditional itself is on the stack; our handler clears NAN, so it runs again and is true
+add('E', 'F-10', 'FSGT D0 with a NaN, BSUN enabled (the handler clears NAN)', [0xf240, 0x0012], D0 | FPSR | IAR | VEC, EXACT, 1, fpcr=0x8000,
+    fpsr=0x01000000, d0=0xa5a5a5a5, ed0=0xa5a5a5ff, efpsr=0x00008080, eiar=1, vec=0xc0, at=1)
+add('E', 'F-10', 'FSNE D0 with a NaN, BSUN enabled (the handler clears NAN)', [0xf240, 0x001e], D0 | FPSR | IAR | VEC, EXACT, 1, fpcr=0x8000,
+    fpsr=0x05000000, d0=0xa5a5a5a5, ed0=0xa5a5a500, efpsr=0x04008080, eiar=1, vec=0xc0, at=1)
+# is it the state at the report that counts? (F-28, U-FX-1; section 3, point 3)
+SUBI = [0xf200, 0x0428]                                 # FSUB FP1,FP0 with two infinities
+held = M.op(CODE['FSUB'], INF, INF, 0x2000); free = M.op(CODE['FSUB'], INF, INF, 0)
+add('E', 'F-28', 'OPERR pending, then FPCR cleared: dropped', SUBI + [0xf23c, 0x9000, 0, 0], FP0 | FPSR | IAR | VEC, EXACT, 1, fpcr=0x2000, fp0=INF, fp1=INF,
+    efpsr=M.fpsr_after(0, held), eiar=1)
+add('E', 'F-28', 'OPERR set while disabled, then enabled: not reported', SUBI + [0xf23c, 0x9000, 0, 0x2000], FP0 | FPSR | IAR | VEC, EXACT, 1, fp0=INF, fp1=INF,
+    efp0=free.val, efpsr=M.fpsr_after(0, free), eiar=0)
+add('E', 'F-28', 'OPERR pending, then FPSR cleared: dropped', SUBI + [0xf23c, 0x8800, 0, 0], FP0 | FPSR | IAR | VEC, EXACT, 1, fpcr=0x2000, fp0=INF, fp1=INF,
+    efpsr=0, eiar=1)
+add('E', 'F-28', 'OPERR pending, then FPSR to DZ only and FPCR to OPERR and DZ: vector of DZ', SUBI + [0xf23c, 0x8800, 0, 0x0400, 0xf23c, 0x9000, 0, 0x2400],
+    FP0 | FPSR | IAR | VEC, EXACT, 1, fpcr=0x2000, fp0=INF, fp1=INF, efpsr=0x0400, eiar=1, vec=0xc8)
+add('E', 'F-28', 'OPERR pending, then FMOVEM to (A0) and FPCR to D0: reported by the next', SUBI + [0xf210, 0xf040, 0xf200, 0xb000], MEM | D0 | FPSR | IAR | VEC,
+    EXACT, 1, fpcr=0x2000, fp0=INF, fp1=INF, mem=b'\xa5' * 12, emem=b''.join(w.to_bytes(4, 'big') for w in longs(INF)), d0=0xa5a5a5a5, ed0=0x2000,
+    efpsr=M.fpsr_after(0, held), eiar=1, vec=0xd0)
+
+# ---- T: the transcendental functions over their ranges, to compare the core with the chip bit by bit (F-22) ---------------------------
+# Arguments with 64 random bits; the exponent is drawn from the function's range.  Always the same ones: the seed is fixed.
+rnd = random.Random(68882)
+def arg(lo, hi, signed=True):
+    e = lo + rnd.getrandbits(32) % (hi - lo + 1)
+    return x((0x8000 if signed and rnd.getrandbits(1) else 0) | 0x3fff + e, 0x80000000 | rnd.getrandbits(31), rnd.getrandbits(32))
+TRIG = [(-24, -2)] * 3 + [(-1, 1)] * 5 + [(2, 10)] * 4 + [(11, 30)] * 2 + [(31, 62)] * 2
+UNIT = [(-24, -4)] * 4 + [(-3, -2)] * 5 + [(-1, -1)] * 7
+EXP = lambda top: [(-30, -6)] * 3 + [(-5, 0)] * 6 + [(1, 5)] * 4 + [(6, top)] * 3
+LOG = [(-16382, -4000), (-4000, -64), (-64, -8), (-8, -2), (-2, -2), (-1, -1), (-1, -1), (-1, -1), (0, 0), (0, 0), (0, 0), (1, 1), (2, 8), (8, 64),
+       (64, 4000), (4000, 16383)]
+RANGE = {'FSIN': TRIG, 'FCOS': TRIG, 'FTAN': TRIG, 'FSINCOS': TRIG, 'FATAN': [(-30, -3)] * 3 + [(-2, 2)] * 8 + [(3, 12)] * 3 + [(13, 80)] * 2,
+         'FASIN': UNIT, 'FACOS': UNIT, 'FATANH': UNIT, 'FETOX': EXP(12), 'FETOXM1': EXP(12), 'FTWOTOX': EXP(13), 'FTENTOX': EXP(11),
+         'FSINH': EXP(12), 'FCOSH': EXP(12), 'FTANH': [(-30, -6)] * 3 + [(-5, 0)] * 8 + [(1, 3)] * 4 + [(4, 6)],
+         'FLOGN': LOG, 'FLOG2': LOG, 'FLOG10': LOG, 'FLOGNP1': [(-60, -20), (-20, -6)] + [(-5, -2)] * 4 + [(-1, -1)] * 4 + [(0, 3)] * 3 + [(4, 40), (40, 4000), (4000, 16383)]}
+for c in sorted(RANGE, key=lambda n: CODE[n]):
+    for n, (lo, hi) in enumerate(RANGE[c]):
+        v = arg(lo, hi, c not in ('FLOGN', 'FLOG2', 'FLOG10'))
+        if c == 'FLOGNP1' and n >= 10: v &= ~NEG                         # above -1 only
+        op('T', 'F-22', c, v)
+
+# ---- P: every predicate with every set of condition codes (F-11; tests/WINUAE.md, difference 5).  A table for main.c -------------------
+PRED = []
+for cc in range(16):
+    t = b = 0
+    for p in range(32):
+        r = M.predicate(p, cc)
+        t |= r[0] << p; b |= r[1] << p
+    PRED.append((t, b))
+
 # ---- output ----------------------------------------------------------------------------------------------------------------------
 def out(f):
     w = f.write
@@ -296,9 +411,11 @@ def out(f):
     h = lambda l: ','.join('0x%x' % v if v > 9 else str(v) for v in l)
     for n, p in enumerate(probes):
         w('| %s   [%s]\n' % (p['name'], ' '.join('%04X' % v for v in p['ws'])))
-        w('        .long   t%d,%s\n        .word   %d,%d,%d,0\n' % (n, p['stub'], p['show'], p['kind'], p['sup']))
+        w('        .long   t%d,%s\n        .word   %d,%d,%d,%d\n' % (n, p['stub'], p['show'], p['kind'], p['sup'], p['at']))
         w('        .long   %s\n        .long   %s\n        .long   %s\n' % (h(p['i']), h(p['e']), h([p['vec']] + p['excop'])))
     for n, p in enumerate(probes): w('t%d:     .asciz  "%s"\n' % (n, p['name']))
+    w('        .balign 4\n        .globl  predexp\n| predicates 0 to 31 that are true, and that set BSUN, for condition codes 0 to 15\npredexp:\n')
+    for t, b in PRED: w('        .long   0x%08x,0x%08x\n' % (t, b))
     w('        .balign 4\n')
 
 if __name__ == '__main__':

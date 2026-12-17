@@ -1,5 +1,9 @@
-echo "fpuprobe run 1"
-run1/fpuprobe
-echo "fpuprobe run 2"
-run2/fpuprobe
+echo "fpuprobe 3, run 1 of 2. Each takes about 6 minutes on a real disk drive."
+cd run1
+/fpuprobe
+cd /
+echo "fpuprobe 3, run 2 of 2"
+cd run2
+/fpuprobe
+cd /
 echo "Done. Results in run1/fpuprobe.txt and run2/fpuprobe.txt"

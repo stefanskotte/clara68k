@@ -44,3 +44,8 @@ unsigned char *sim_init(void (*f)(unsigned), unsigned lo, unsigned hi)
 int sim_run(int slices) { while (slices-- && !stop_now) m68k_execute(100000); return stop_now; }
 unsigned get(int r) { return m68k_get_reg(0, r); }
 void set(int r, unsigned v) { m68k_set_reg(r, v); }
+/* Whether the instruction Musashi runs next is traced.  It decides that before the hook; after an instruction that Python has
+ * carried out (it may have taken an exception, or been an RTE) the answer is Python's.  m68ki_tracing is Musashi's own flag
+ * (m68kcpu.h, the integer core). */
+extern unsigned int m68ki_tracing;
+void settrace(unsigned v) { m68ki_tracing = v; }
