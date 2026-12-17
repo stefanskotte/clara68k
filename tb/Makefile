@@ -91,6 +91,17 @@ $(B)/tb_wuae: tb_wuae.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/tools/ucode/ucode.py
 wuae: $(B)/tb_wuae
 	python3 $(ROOT)/tools/wuae/wuae_run.py $(SET) -w $(WAITS)
 
+# ... and the sets for the FPU: make wuae-fpu SET=FBASIC DATA=directory (tests/WINUAE.md says how the data is made)
+DATA ?= $(HOME)/Devel/m68k-ref/cputest-data/68020
+$(B)/tb_wuae_fpu: tb_wuae.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/rtl/cr_fpu.v $(ROOT)/tools/ucode/ucode.py
+	mkdir -p $(B)/wuae_fpu
+	cd $(ROOT) && python3 tools/ucode/ucode.py
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VFLAGS) +define+CR68020_FPU --public-flat-rw -CFLAGS "-O2 -std=c++17 -DFPU" \
+	  rtl/cr68020.v rtl/cr_fpu.v tb/tb_wuae.cpp --Mdir build/tb/wuae_fpu -o ../tb_wuae_fpu >/dev/null
+.PHONY: wuae-fpu
+wuae-fpu: $(B)/tb_wuae_fpu
+	python3 $(ROOT)/tools/wuae/wuae_run.py $(SET) -w $(WAITS) -d $(DATA) -fpu
+
 # Session A1: bench c on the core behind a latency model of the adapter's caches and SDRAM
 # (tb_est.cpp; the keys and their defaults are at the top of that file).  make est ARGS="cold=1"
 $(B)/tb_est: tb_est.cpp $(ROOT)/rtl/cr68020.v $(wildcard $(ROOT)/rtl/gen/*)

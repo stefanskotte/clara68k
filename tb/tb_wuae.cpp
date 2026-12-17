@@ -35,7 +35,7 @@
 #include <vector>
 #include <map>
 
-typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32;
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
 
 // ---- item codes of the stream (tests/WINUAE.md) ------------------------------
 enum { I_SSP = 16, I_MSP = 17, I_SR = 18, I_PC = 19, I_EDATA = 23, I_CYCLES = 25, I_ENDPC = 26,
@@ -96,27 +96,59 @@ static void set_reg(int i, u32 v) {
 static u32 get_reg(int i) { return ((u32)R(rfa_h)[i] << 16) | ((u32)R(rfa_m)[i] << 8) | R(rfa_l)[i]; }
 enum { RF_ISP = 16, RF_MSP = 17, RF_VBR = 18, RF_CAAR = 19, RF_USP = 28 };
 
-struct Regs { u32 r[16], ssp, msp, pc, sr, endpc, srcaddr, dstaddr, branchtarget; u8 btmode; };
+// the floating-point items (tests/WINUAE.md): FP0 to FP7 as they are in memory without the empty word, then FPIAR, FPSR, FPCR
+struct Fp { u8 b[10]; bool operator!=(const Fp &o) const { return memcmp(b, o.b, 10); } };
+struct Regs { u32 r[16], ssp, msp, pc, sr, endpc, srcaddr, dstaddr, branchtarget; u8 btmode; Fp fp[8]; u32 fpc[3]; };
 struct Out {
     int vec = -1;                    // vector whose stub ended the round; -1 timeout, -2 halted, -3 stopped
     u32 r[16], sr = 0, pc = 0, fw = 0, faddr = 0, fsp = 0, hsr = 0;
     int tracecnt = 0; u32 tsr = 0, tpc = 0, tfw = 0, taddr = 0;
     int clocks = 0;
+    Fp fp[8]; u32 fpc[3] = {0, 0, 0};
 };
 static int waits = 0; static bool verbose = false;
 static u32 rng_state = 1;
 static u32 rnd() { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 17; rng_state ^= rng_state << 5; return rng_state; }
 
+#ifdef FPU
+#define RF(x) top->rootp->cr68020__DOT__u_fpu__DOT__##x
+// A register of the unit's own file: sign, exponent of 17 bits, mantissa of 72 (docs/FPU_ARCH.md 10)
+static void set_fp(int i, const Fp &v) {
+    u64 m = 0; for (int k = 2; k < 10; k++) m = m << 8 | v.b[k];
+    u32 e = (v.b[0] & 0x7F) << 8 | v.b[1];
+    RF(rf)[i][0] = (u32)(m << 8); RF(rf)[i][1] = (u32)(m >> 24); RF(rf)[i][2] = (u32)(m >> 56) | e << 8 | (u32)(v.b[0] >> 7) << 25; RF(rf)[i][3] = 0;
+}
+static Fp get_fp(int i) {
+    u64 m = (u64)RF(rf)[i][0] >> 8 | (u64)RF(rf)[i][1] << 24 | (u64)(RF(rf)[i][2] & 0xFF) << 56; u32 e = RF(rf)[i][2] >> 8 & 0x7FFF;
+    Fp v; v.b[0] = e >> 8 | (RF(rf)[i][2] >> 25 & 1) << 7; v.b[1] = e; for (int k = 0; k < 8; k++) v.b[2 + k] = m >> (56 - 8 * k);
+    return v;
+}
+#endif
+#ifdef FPU
+static const int MAXCYC = 60000;
+#else
+static const int MAXCYC = 8000;
+#endif
 static Out run_core(const Regs &t, int ipl) {
     Out o;
     bool i_act = false; u32 i_cur = 0; int i_left = 0; bool d_act = false; int d_left = 0;
-    int rst_reads = 0; bool loaded = false, done = false; int stop_clocks = 0;
+    int rst_reads = 0; bool loaded = false, done = false, fp_loaded = false; (void)fp_loaded; int stop_clocks = 0;
     top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
     for (int c = 0; c < 3; c++) { top->clk = 0; top->eval(); top->clk = 1; top->eval(); }
     top->rst = 0;
     int cyc = 0;
-    for (; cyc < 8000 && !done; cyc++) {
+    for (; cyc < MAXCYC && !done; cyc++) {
         bool iack = i_act && i_left == 0;
+#ifdef FPU
+        // (the unit loads its registers after a reset; the first instruction waits until that is over and the round's are there)
+        if (loaded && !fp_loaded) {
+            iack = false;
+            if (!RF(busy)) {
+                for (int i = 0; i < 8; i++) set_fp(i, t.fp[i]);
+                RF(fpiar) = t.fpc[0]; RF(fpsr) = t.fpc[1] >> 3; RF(fpcr) = t.fpc[2] >> 4; RF(null_st) = 0; fp_loaded = true;
+            }
+        }
+#endif
         top->i_ack = iack; top->i_rdata = iack ? rdn(i_cur, 4) : 0xDEADBEEF;
         bool dack = d_act && d_left == 0 && top->d_req;
         top->d_ack = dack;
@@ -189,6 +221,10 @@ static Out run_core(const Regs &t, int ipl) {
     for (int i = 0; i < 15; i++) o.r[i] = get_reg(i);
     o.r[15] = get_reg(RF_USP);
     o.clocks = cyc;
+#ifdef FPU
+    for (int i = 0; i < 8; i++) o.fp[i] = get_fp(i);
+    o.fpc[0] = RF(fpiar); o.fpc[1] = (u32)RF(fpsr) << 3; o.fpc[2] = (u32)RF(fpcr) << 4;
+#endif
     return o;
 }
 
@@ -206,6 +242,14 @@ static const u8 *get_value(const u8 *p, u32 &v) {
     }
     fail_fmt("floating-point item", p - 1); return p;
 }
+// a floating-point register: all ten bytes ($FF), or so many of the first (high digit) and of the last bytes (low digit; the last one comes first)
+static const u8 *get_fpreg(const u8 *p, Fp &v) {
+    u8 k = p[1]; p += 2; int a = k == 0xFF ? 10 : k >> 4, b = k == 0xFF ? 0 : k & 15;
+    for (int i = 0; i < a; i++) v.b[i] = *p++;
+    for (int i = 9; i >= 10 - b; i--) v.b[i] = *p++;
+    return p;
+}
+static bool is_fpreg(u8 k) { return (k & 0xF8) == 0x60; }
 // an address item: a signed byte or word added to the value, or an absolute word or long
 static const u8 *get_rel(const u8 *p, u32 &v) {
     u8 k = *p++;
@@ -239,6 +283,8 @@ static std::vector<MemW> setup_writes;                      // undone at the end
 static const u8 *get_init_item(const u8 *p, Regs &r) {
     u8 k = *p; int mode = k & 31;
     if (k & 0x80) fail_fmt("end marker inside the set-up items", p);
+    if (is_fpreg(k)) return get_fpreg(p, r.fp[k & 7]);
+    if (mode >= 20 && mode <= 22) return get_value(p, r.fpc[mode - 20]);
     if (mode < 16) { p = get_value(p, r.r[mode]); if (dump) printf("  set %c%d=%08x\n", mode < 8 ? 'D' : 'A', mode & 7, r.r[mode]); return p; }
     switch (mode) {
         case I_SRCADDR: return get_value(p, r.srcaddr);
@@ -276,8 +322,8 @@ struct ExcExp { int extra = 0, g2w1 = 0; u32 tsr = 0, tpc = 0, pc = 0, fw = 0, a
 static ExcExp last_exc;
 
 // ---- statistics -----------------------------------------------------------------
-enum { F_REG, F_SR, F_PC, F_MEM, F_EXC, F_FRAME, F_FMTAB, F_TRACE, F_TIMEOUT, F_HALT, F_STOP, F_OOB, F_N };
-static const char *FN[F_N] = {"reg", "sr", "pc", "mem", "exc", "frame", "frame-a/b", "trace", "timeout", "halted", "stopped", "outside"};
+enum { F_REG, F_SR, F_PC, F_MEM, F_EXC, F_FRAME, F_FMTAB, F_TRACE, F_TIMEOUT, F_HALT, F_STOP, F_OOB, F_FP, F_FPSR, F_FPCR, F_FPIAR, F_N };
+static const char *FN[F_N] = {"reg", "sr", "pc", "mem", "exc", "frame", "frame-a/b", "trace", "timeout", "halted", "stopped", "outside", "fp-reg", "fpsr", "fpcr", "fpiar"};
 static long n_rounds = 0, n_run = 0, n_fail = 0, n_skip = 0, n_undef = 0, n_tests = 0, n_cat[F_N], n_expexc[64], n_trace = 0;
 static unsigned long long n_clocks = 0;
 static int show = 5; static bool strict_undef = false;
@@ -288,7 +334,9 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
     for (;;) {
         u8 k = *p; int mode = k & 31;
         if (k & 0x80) { exc = k & 63; branched = k & E_BRANCHED; p++; break; }
-        if (mode < 16) p = get_value(p, last.r[mode]);
+        if (is_fpreg(k)) p = get_fpreg(p, last.fp[k & 7]);
+        else if (mode >= 20 && mode <= 22) p = get_value(p, last.fpc[mode - 20]);
+        else if (mode < 16) p = get_value(p, last.r[mode]);
         else if (mode == I_SR) p = get_value(p, last.sr);
         else if (mode == I_PC) p = get_rel(p, last.pc);
         else if (mode == I_CYCLES) { u32 x = 0; p = get_value(p, x); }
@@ -325,6 +373,8 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
         printf(" sr=%04x", last.sr & 0xFFFF);
         if (last.sr >> 16) printf(" (undefined %02x)", last.sr >> 16);
         printf(" pc=%08x", last.pc + extra_pc);
+        for (int i = 0; i < 8; i++) if (last.fp[i] != start.fp[i]) { printf(" FP%d=", i); for (int k = 0; k < 10; k++) printf("%02x", last.fp[i].b[k]); }
+        printf(" FPIAR=%08x FPSR=%08x FPCR=%08x", last.fpc[0], last.fpc[1], last.fpc[2]);
         for (auto &m : mw) printf(" [%08x].%d=%0*x(was %0*x)", m.addr, m.size, m.size * 2, m.newv, m.size * 2, m.oldv);
         if (exc) {
             printf(" exception %d", exc);
@@ -348,6 +398,16 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
         for (int i = 0; i < 16; i++) if (o.r[i] != last.r[i]) {
             F(F_REG); snprintf(buf, sizeof buf, " %c%d=%08x(exp %08x)", i < 8 ? 'D' : 'A', i & 7, o.r[i], last.r[i]); why += buf;
         }
+#ifdef FPU
+        for (int i = 0; i < 8; i++) if (o.fp[i] != last.fp[i]) {
+            F(F_FP); auto hex = [&](const Fp &v) { std::string h; char c[3]; for (int k = 0; k < 10; k++) { snprintf(c, 3, "%02x", v.b[k]); h += c; } return h; };
+            why += " FP" + std::to_string(i) + "=" + hex(o.fp[i]) + "(exp " + hex(last.fp[i]) + ")";
+        }
+        static const char *CN[3] = {"FPIAR", "FPSR", "FPCR"}; static const int CF[3] = {F_FPIAR, F_FPSR, F_FPCR};
+        for (int i = 0; i < 3; i++) if (o.fpc[i] != last.fpc[i]) {
+            F(CF[i]); snprintf(buf, sizeof buf, " %s=%08x(exp %08x)", CN[i], o.fpc[i], last.fpc[i]); why += buf;
+        }
+#endif
         // which exception ended the round.  A trace exception alone is followed by the ILLEGAL's.
         bool trace_only = exc == 9;
         int want_vec = (exc < 2 || trace_only) ? 4 : exc;
@@ -423,6 +483,10 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
         for (u32 a = start.pc; a < start.endpc && a < start.pc + 24; a += 2) printf(" %04x", rdn(a, 2));
         printf(" | pc=%08x sr=%04x ipl=%d", start.pc, start.sr & 0xFFFF, ipl);
         for (int i = 0; i < 16; i++) printf(" %c%d=%08x", i < 8 ? 'D' : 'A', i & 7, start.r[i]);
+#ifdef FPU
+        for (int i = 0; i < 8; i++) { printf(" FP%d=", i); for (int k = 0; k < 10; k++) printf("%02x", start.fp[i].b[k]); }
+        printf(" FPSR=%08x FPCR=%08x", start.fpc[1], start.fpc[2]);
+#endif
         printf("\n   ->%s\n", why.c_str());
     }
     return p;
@@ -432,6 +496,7 @@ static const u8 *check_round(const u8 *p, const Regs &start, Regs &last, const O
 static long only = -1, maxrun = -1; static int dump_n = 0;
 static void run_chunk(const u8 *p) {
     Regs cur; memset(&cur, 0, sizeof cur);
+    cur.fpc[0] = 0xFFFFFFFFu;                // (the data's FPIAR before the first load)
     cur.sr = min_imask << 8; cur.srcaddr = cur.dstaddr = cur.branchtarget = 0xFFFFFFFFu;
     u32 startpc = opcode_addr, endpc = opcode_addr;
     // the round's byte is the number of the Amiga interrupt request bit the original runner sets
@@ -466,6 +531,8 @@ static void run_chunk(const u8 *p) {
                     else if (cur.btmode == 2) wrn(cur.branchtarget, 2, rdn(cur.branchtarget, 2) == W_NOP ? W_ILLEGAL : W_NOP);
                 }
                 cur.ssp = sstack - 0x80; cur.msp = sstack;
+                // (the round's number gives FPCR's mode and precision, or for a conditional the condition codes of FPSR; the other one is 0)
+                { bool cc = strstr(inst_name, "cc") != nullptr; cur.fpc[1] = cc ? (u32)(ccr & 15) << 24 : 0; cur.fpc[2] = cc ? 0 : (u32)(ccr & 15) << 4; }
                 Regs t = cur; t.pc = startpc;
                 // the user stack's first bytes are also put on the interrupt stack (for RTE and the like in supervisor state)
                 for (int i = 0; i < stackcopy; i++) wrn(t.ssp + i, 1, rd8(t.r[15] + i));
@@ -480,7 +547,7 @@ static void run_chunk(const u8 *p) {
                     else fail_fmt("unknown register override", p - 1);
                 }
                 cur.sr = t.sr;
-                if (!sr_mask && !ccr) last.sr = t.sr;
+                if (!sr_mask && !ccr) { last.sr = t.sr; last.fpc[1] = t.fpc[1]; last.fpc[2] = t.fpc[2]; }
                 if (*p == E_SKIP) { p++; n_skip++; if (dump) printf("  round sr=%04x: skipped by the generator\n", t.sr); continue; }
                 n_rounds++;
                 bool ran = !dump && (only < 0 || n_rounds == only) && !(maxrun >= 0 && n_run >= maxrun);

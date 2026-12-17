@@ -1,6 +1,6 @@
 # How the FPU will be tested
 
-Session A10, part 1 (16 December 2026). A plan: none of the tests below is built.
+Session A10, part 1 (16 December 2026), written as a plan. Section 6 says what exists since part 4.
 What was tried out is said to be so. The specification is `docs/FPU_SPEC.md` (decisions
 F-1 to F-34).
 
@@ -114,3 +114,15 @@ before after every step. Only line-F words with coprocessor number 1 may differ.
 4. Everything together with the integer regressions; size and timing on 16 seeds.
 
 mpmath is general mathematical software, installed outside the repository (`tools/fpu/method_model.py` says how).
+
+## 6. What exists (after session A10, part 4)
+
+| Test | Where | Remark |
+|---|---|---|
+| T-1 to T-5 | `tb/fpu/run.sh`, `gen_vec.py`; must fail: `broken.sh` | the unit against `tools/fpu/fpu_model.py` |
+| T-6, T-7 | `tb/fpu/trans.sh`, `gen_trans.py`; must fail: `broken_trans.sh`; `tools/ucode/fpmacro.py test` for the error in units | 10,000 to 50,000 arguments a function, not a million; T-7 is not built by itself: every result is held against the true value to one unit, which bounds both |
+| T-8 | `tb/fpu/pack.sh`, `gen_pack.py`; must fail: `broken_pack.sh` | |
+| T-9 to T-13, T-15 | `tb/fpu/core.sh`, `gen_core.py`; must fail: `broken_core.sh` | random programs on the core: plain, bus errors, interrupts, user state, trace; waits 0 and 3 |
+| T-14 | `tb/fpu/decode.sh`, `decode.py` | all command words with 13 kinds of EA |
+| WinUAE's sets | `make -C tb wuae-fpu`, `tests/WINUAE.md` | every difference judged |
+| T-16, T-17 | not built | compiled C; the board |

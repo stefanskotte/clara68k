@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run a WinUAE cputest set against the core, one tb_wuae process per instruction.
 
-  wuae_run.py SET [-w N] [-j JOBS] [-d DATADIR] [-i NAME ...]
+  wuae_run.py SET [-w N] [-j JOBS] [-d DATADIR] [-fpu] [-i NAME ...]
 
-SET is BASIC, IRQ, EXTSRC, EXTDST, AE, ODDSTK, ODDEXC or ODDIRQ.  The data is
+SET is BASIC, IRQ, EXTSRC, EXTDST, AE, ODDSTK, ODDEXC or ODDIRQ; with -fpu (the core with the FPU)
+FBASIC, FINT, FCPX, FPACK or FILLG.  The data is
 read from DATADIR (default ~/Devel/m68k-ref/cputest-data/68020); it is not in
 this repository.  Every instruction's output goes to build/wuae/SET-wN/NAME.txt,
 and a summary to build/wuae/SET-wN.txt.  Exit status 0 when nothing fails.
@@ -17,13 +18,14 @@ def main():
     a = sys.argv[1:]
     if not a:
         sys.exit(__doc__)
-    name, waits, jobs, only = a[0], 0, os.cpu_count() or 4, []
+    name, waits, jobs, only, tb = a[0], 0, os.cpu_count() or 4, [], "tb_wuae"
     data = os.path.expanduser("~/Devel/m68k-ref/cputest-data/68020")
     i = 1
     while i < len(a):
         if a[i] == "-w": waits = int(a[i + 1]); i += 2
         elif a[i] == "-j": jobs = int(a[i + 1]); i += 2
         elif a[i] == "-d": data = a[i + 1]; i += 2
+        elif a[i] == "-fpu": tb = "tb_wuae_fpu"; i += 1
         elif a[i] == "-i": only = a[i + 1:]; break
         else: sys.exit(__doc__)
     setdir = os.path.join(data, "2_" + name)
@@ -37,7 +39,7 @@ def main():
     os.makedirs(out, exist_ok=True)
 
     def run(d):
-        r = subprocess.run([os.path.join(ROOT, "build/tb/tb_wuae"), setdir, d, "-w", str(waits), "-f", "40"],
+        r = subprocess.run([os.path.join(ROOT, "build/tb", tb), setdir, d, "-w", str(waits), "-f", "40"],
                            cwd=ROOT, capture_output=True, text=True)
         with open(os.path.join(out, d + ".txt"), "w") as f:
             f.write(r.stdout + r.stderr)

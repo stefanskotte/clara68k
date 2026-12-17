@@ -318,3 +318,53 @@ by hand from a hex dump and compared with `tb_wuae ... NOP -d 1`:
 
 The printed decode agrees item by item (32 rounds: the 16 combinations
 of T1, T0, S and M, two CCR values each).
+
+## The FPU's sets (session A10, part 4)
+
+The five FPU sets (FBASIC, FCPX, FINT, FPACK, FILLG) are not among the data above. The generator on this Mac makes them in less than half a
+minute each: copy `cputestgen.full.ini`, set `enabled=1` for the wanted `[test=...]` section and 0 for all others, set `path`, and run `macbuild/cputestgen` in that
+directory. Then:
+
+```sh
+make -C tb wuae-fpu SET=FBASIC DATA=/where/the/data/is      # the core with the FPU
+```
+
+**No WinUAE source was read for this part.** What the reader needs beyond the format above was worked out from the data itself:
+
+| Code | Meaning |
+|---|---|
+| `$60` to `$67` | FP0 to FP7. The next byte says what follows: `$FF` all ten bytes (sign and exponent, mantissa); else the high digit is the number of leading bytes that change and the low digit the number of trailing ones, the last byte first |
+| registers 20, 21, 22 | FPIAR, FPSR, FPCR, coded like the integer registers. FPIAR starts as `$FFFFFFFF` |
+| the round's number | gives FPCR's precision and mode (bits 7 to 4), and for FBcc, FDBcc, FScc and FTRAPcc the condition codes of FPSR instead |
+
+A limit that the integer sets have too: the data does not list a write whose value the generator's memory already held. If this bench's memory differs there, the round is
+reported ("exp unchanged") although the core is right.
+
+### Results (waits 0)
+
+| Set | Rounds | Differ | What differs |
+|---|---|---|---|
+| FBASIC | 1,353,200 | 70,288 | 1 to 4, 8, 12 |
+| FINT | 1,877,120 | 79,520 | 2, 5, 6 |
+| FCPX | 852,836 | 86,900 | 1, 2, 7, 9, 10 |
+| FPACK | 81,756 | 3,328 | 2, 4, 8, 11 |
+
+**Every difference was judged, and none is an error of the core.** Where the specification is provisional the probe on the owner's 68882 decides; nothing was changed to please the data.
+
+| # | Difference | Ours | The data | Judgement |
+|---|---|---|---|---|
+| 1 | a NaN read from S or D | sets the integer bit (F-12) | leaves it 0 | provisional; the probe asks (FMOVE.S and FMOVE.D of a NaN) |
+| 2 | FINT, FINTRZ, FGETMAN, FREM, FSCALE and FMOVECR's large powers of ten with FPCR at single or double | the result is rounded to that precision and its range is checked (F-15) | one or both are left out | provisional; the probe asks |
+| 3 | FCMP with a negative NaN | N is the NaN's sign | N = 0 | provisional. **The probe does not ask: a case should be added** |
+| 4 | FSGLDIV | both operands cut to 24 bits first (F-17), so fewer quotients are inexact | whole operands | provisional; the probe asks |
+| 5 | the predicates OR and NE (`$07`, `$0E`, `$17`, `$1E`) with Z **and** NAN set | false, as the manual's equations say | true | no instruction gives this pair of condition codes; only a move to FPSR can. **The probe does not ask: a case should be added** |
+| 6 | FMOVECR, offsets the manual does not name; and the last bit or INEX2 of `$0B` (log 2) and `$0E` (log e) in 24 rounds | +0; the exact constant rounded once (F-24) | values; from `$40` on a line-F trap; `$0B` one unit less, `$0E` exact | provisional; the probe asks for all 128 |
+| 7 | the logarithm of 1 | exact (F-18) | INEX2 | provisional; the probe asks |
+| 8 | memory "unchanged" | | | the reader's limit above |
+| 9 | transcendental functions | within 1.0 unit of extended of mpmath in every case looked at, arguments below 2^67 | up to 1.4 units; sine, cosine and tangent up to 200,000 units already near 2^20 | ours is nearer. Above 2^67 nothing is promised (F-23) and the two have nothing in common. INEX2 of 2^x and 10^x with an exact result: not compared |
+| 10 | a tiny argument or result: FSIN, FATAN, FMOD, FREM | sin of a denormal in round-to-zero is the next smaller number, with UNFL; an exact zero sets no UNFL | the argument itself; UNFL with a zero | ours follows the arithmetic and F-16 |
+| 11 | FMOVE.P to Dn, which does not exist | line-F trap, nothing changed (F-3) | the trap, but INEX2 is set | a trace of how the emulator does it; not documented |
+| 12 | FSGLMUL (48 rounds) far below the extended range, rounded away from zero | the smallest extended number, last bit of 64 (U-FM-15) | one in the last bit of 24 | provisional. **The probe asks only nearer to the range: a case should be added** |
+
+What agreed bit for bit: FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FDIV, FSQRT, FSGLMUL (but for 12) and FTST in all formats, modes and precisions with FPSR, stores in packed decimal with all their digits, FMOVEM of both
+kinds, all other predicates of the conditionals, FPIAR, traces and the stacked frames. FILLG was not run.
