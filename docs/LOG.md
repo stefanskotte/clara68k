@@ -1,5 +1,21 @@
 # Log (newest first)
 
+## 17 December 2026: the owner's answers to O-31 and O-32 (documents only)
+
+The owner, on the two open points of A10 part 3, in their own words:
+
+> "1. proceed and carry on 2. go with your suggestion"
+
+| Point | Decision |
+|---|---|
+| O-31, the FPU's size | Go on as recommended: the transcendental functions as microcode on the units that are there; measure the size after the first one; **stop and write to the owner if the whole design (`b64_top` with the FPU) passes 17,500 cells** |
+| O-32, FMOD and FREM hold interrupts off | As recommended: **an interrupt may abandon FMOD and FREM, which then start again.** They change no register before their end. The limit must let them finish between two interrupts |
+
+The probe for the owner's 68882 has not run yet (the accelerator board is being fitted). So part 4 settles nothing that the probe is meant to
+settle: such points are built as `FPU_SPEC.md` decides them provisionally, and marked so.
+
+**Read:** this repository's documents. **Changed:** `PLAN.md` (the FPU's paragraph and row A10), `FPU_SPEC.md` F-33, this entry.
+
 ## 16 and 17 December 2026: session A10, part 3: timing round, the rest of the arithmetic, exceptions (simulation and builds only)
 
 **Goal.** The four steps the owner asked for, each with its own commit: the timing round of O-28; the cheap clocks; the arithmetic that does not
