@@ -41,9 +41,8 @@ t "divider's result unharmed" "resq = fp_line ? fp_q : dv_q" "resq = fp_q"
 t "word of the output"          ".q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1})" ".q_sel({1'b0, fp_cnt == 2'd1})"
 t "no read before an output" "& ~(fp_row & fp_nord & dabs)" ""
 t "the FPU's row ends"         "fp_row <= (irs[15:6] == 10'h3C8)" "fp_row <= (irs[15:6] == 10'h3C8) | (ir[15:6] == 10'h3C8)"
-t "output: packed decimal" "fp_ok0 = fp_dfm & (fp_memw" "fp_ok0 = (fp_memw"
-t "output: no long format to Dn" "fp_ok0 = fp_dfm & (fp_memw | (fp_dn & ~fp_big))" "fp_ok0 = fp_dfm & (fp_memw | fp_dn)"
-t "output: Dn at all"           "(fp_memw | (fp_dn & ~fp_big))" "fp_memw"
+t "output: no long format to Dn"   "fp_ok0 = fp_memw | (fp_dn & ~fp_big);" "fp_ok0 = fp_memw | fp_dn;"
+t "output: Dn at all"              "fp_ok0 = fp_memw | (fp_dn & ~fp_big);" "fp_ok0 = fp_memw;"
 d "an operation left out"         "fp_opok = ~fp_ek[6];" "fp_opok = ~fp_ek[6] & (fp_ek[5:0] != 6'h1D);"
 d "codes with bit 6 set"          "fp_opok = ~fp_ek[6];" "fp_opok = 1'b1;"
 # part 4, step 2: FMOVECR
@@ -100,5 +99,11 @@ u "a state frame's infinity"       "qs_j1 = mb[71] & ~(infb & o_st)" "qs_j1 = mb
 # (part 4, step 3: the transcendental functions)
 u "exceptional operand of a function" "(mfn ? A_X_TSRC : A_X_SRC)" "A_X_SRC"
 u "busy until the last macro word" "ended = uw[U_END] & ~mnl &" "ended = uw[U_END] &"
+# (part 4, step 4: packed decimal)
+d "packed decimal is a long format" "| (fp_fm[1:0] == 2'd3);   // X" ";   // X"
+t "packed decimal: three words"     "(fp_fm == 3'd2) | (fp_fm == 3'd3) |" "(fp_fm == 3'd2) |"
+t "FMOVE.P out, k in Dn: its flow"  "(ew[15:10] == 6'b011111) ? 3'd5" "(ew[15:10] == 6'b111111) ? 3'd5"
+t "FMOVE.P out, k in Dn: which"     "(ird[15] | (&ird[13:10]))" "ird[15]"
+t "FMOVEM is not FMOVE.P"           "fp_kq <= ~fp_ek[15];" "fp_kq <= 1'b1;"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss

@@ -17,10 +17,10 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'fpu'))
 BIAS = 16383
 F_LAST, F_TO, F_IDX, F_BR, F_INX = (1 << i for i in range(5))
-OP = dict(MOVE=0x00, INT=0x01, SQRT=0x04, ABS=0x18, NEG=0x1A, GEXP=0x1E, GMAN=0x1F, DIV=0x20, ADD=0x22, MUL=0x23, SCALE=0x26, SUB=0x28, CMP=0x38)
+OP = dict(MOVE=0x00, INT=0x01, INTZ=0x03, SQRT=0x04, ABS=0x18, NEG=0x1A, GEXP=0x1E, GMAN=0x1F, DIV=0x20, ADD=0x22, MUL=0x23, SCALE=0x26, SUB=0x28, CMP=0x38)
 # conditions: LT, EQ of the last CMP (EQ first: a tie of negative numbers has both); the sign of the argument; the last source: zero,
 # infinity or NaN, NaN; bits of the integer that the last INT gave; bits of the function's code
-COND = dict(AL=0, LT=1, EQ=2, SX=3, ZB=4, XB=5, NB=6, Q0=7, Q1=8, C0=9, C1=10, C3=11, C4=12, C5=13)
+COND = dict(AL=0, LT=1, EQ=2, SX=3, ZB=4, XB=5, NB=6, Q0=7, Q1=8, C0=9, C1=10, C3=11, C4=12, C5=13, SE=14, ST=14 | 32)          # (SE: the sign of a packed operand's exponent; ST: FMOVE to an EA)
 
 # ---------------------------------------------------------------- numbers, with integers only
 P = 400
@@ -74,7 +74,7 @@ def const(name, at, value):
     assert at not in RF and name not in SYM, (name, at)
     SYM[name] = at; RF[at] = value
 # 32 to 63 can be the source A too
-for i, n in enumerate(('TX', 'TA', 'TB', 'TC', 'TE', 'TF', 'TJ', 'TK', 'TL', 'TM', 'TP', 'TR', 'TS', 'TT', 'TU', 'TV', 'TZ', 'T1', 'T2', 'TH')): SYM[n] = 32 + i
+for i, n in enumerate(('TX', 'TA', 'TB', 'TC', 'TE', 'TF', 'TJ', 'TK', 'TL', 'TM', 'TP', 'TR', 'TS', 'TT', 'TU', 'TV', 'TZ', 'T1', 'T2', 'TH', 'TN', 'TD', 'TY')): SYM[n] = 32 + i
 for i, (n, v) in enumerate((('ZERO', 0), ('ONE', ONE), ('MONE', -ONE), ('TWO', 2 * ONE), ('PIO2', PI // 2))): const(n, 63 - i, cut(v))
 for j in range(-16, 17):                                 # 2^(j/32)
     if j == 16: continue                                 # (INT gives 16 only for a half, which goes to the even number: see `exp`)
@@ -84,7 +84,7 @@ SYM['EXPT'] = 64
 for j in range(96, 193): RF[256 | j] = cut(_ln(j, 128) // 2)            # ln(j/128) / 2
 for j in range(65): RF[256 | j] = cut(_atan(j, 64))
 SYM['LNT'] = SYM['ATT'] = 256
-_free = iter([*range(449, 512), *range(321, 352), *range(64 + 17, 64 + 48)])
+_free = iter([*range(449, 464), *range(321, 352), *range(81, 96), *range(8, 16), *range(24, 32), *range(55, 58)])
 def c(name, v, **k): const(name, next(_free), cut(v, **k))
 f = 1
 for n in range(2, 22):
@@ -95,6 +95,18 @@ for n, v in (('HALF', q(1, 2)), ('MHALF', q(-1, 2)), ('C1_5', q(3, 2)), ('C32', 
              ('BIG', 30000 * ONE), ('MBIG', -30000 * ONE), ('E15', ONE << 15), ('E14', ONE << 14), ('E13', ONE << 13), ('TINY', ONE >> 100), ('MTINY', -(ONE >> 100)),
              ('PI', PI), ('L2E', ONE * ONE // LN2), ('L210', LN10 * ONE // LN2), ('LN2', LN2), ('LN10', LN10), ('LN2H', LN2 // 2),
              ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E31', ONE << 31), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
+# packed decimal: 10^n for n from 0 to 31, 10^(32 n), 10^(512 n); beyond 10^27 the last bit says that they are not exact
+def odd_cut(v):
+    n = v.bit_length() - 72
+    return (0, v << -n if n < 0 else v >> n | (v & (1 << n) - 1 != 0), n)
+for n in range(32): RF[480 | n] = odd_cut(10 ** n)
+for n in range(16): RF[96 | n] = odd_cut(10 ** (32 * n))
+for n in range(10): RF[464 | n] = odd_cut(10 ** (512 * n))
+SYM.update(P0=480, P1=96, P2=464, TEN=481, TEN16=496, TEN17=497)
+for n, v in (('SIX', 6 * ONE), ('C16', 16 * ONE), ('R16', q(1, 16)), ('C17', 17 * ONE), ('C999', 999 * ONE), ('C64K', ONE << 16), ('R64K', ONE >> 16), ('R4K', ONE >> 12),
+             ('CEX', (1 << 28) - 4096 << P), ('E64', ONE << 64), ('R_64', ONE >> 64)): c(n, v)
+const('C17A', 58, cut(17 * ONE))
+const('TENTH', next(_free), odd_cut(q(1, 10))[:2] + (-75,))           # (a little more than 1/10, so that a multiple of 10 gives the whole number)
 def parts(name, v, *at):
     """v in parts: each but the last one ends at a given weight, the last one has 72 bits"""
     got = []
@@ -118,7 +130,8 @@ CODES = dict(SINH=0x02, LOGNP1=0x06, ETOXM1=0x08, TANH=0x09, ATAN=0x0A, ASIN=0x0
              LOGN=0x14, LOG10=0x15, LOG2=0x16, COSH=0x19, ACOS=0x1C, COS=0x1D, SINCOS=0x30)
 entry = {v: k for k, v in CODES.items()}; entry.update({0x30 + i: 'SINCOS' for i in range(8)})
 entry.update({0x07: 'LOGNP1', 0x0B: 'ATAN', 0x13: 'TENTOX', 0x17: 'LOG2'})           # (the redundant codes, F-4: the programs must not mind their last bit)
-for i in range(64): go(entry.get(i, 'ETOX'))             # (a program starts at its function's code)
+br('ST', 'POUT'); go('PIN')                              # (packed decimal starts at 0)
+for i in range(2, 64): go(entry.get(i, 'ETOX'))             # (a program starts at its function's code)
 
 def odd(s, d, terms, minus=False, tail=None):
     """d = s + s z (1/3 + z (1/5 + ...)), z = s^2; with `minus` the signs alternate.  `terms`: the last divisor"""
@@ -289,13 +302,74 @@ op('MUL', 'TK', 'TOPI', 'TX'); op('INT', 'TK', 'TK')
 op('MUL', 'T1', 'PB1', 'TK'); op('SUB', 'TR', 'T1', 'TX'); op('SUB', 'TR', 'TL', 'TR')
 op('MUL', 'T1', 'PB2', 'TK'); op('SUB', 'TR', 'T1', 'TR'); op('SUB', 'TR', 'TM', 'TR')
 op('MUL', 'T1', 'PB3', 'TK'); op('SUB', 'TR', 'T1', 'TR'); go('trig')
-assert len(prog) <= 512, len(prog)
+
+# ------------------------------------------------ packed decimal
+def rounded(o, d, b, a='ZERO'): op(o, d, b, a, F_LAST | F_TO)          # with FPCR's rounding mode, to 64 bits or to an integer
+def redo(b): prog.append((None, b, 15, 0, F_BR | 32))                  # the instruction itself, with b as its source
+def digits(name, div, mul, minus):
+    """TB, in one of the bases 10 and 16, read in the other: TB -+ 6 (w1 floor(TB/b) + w2 floor(TB/b^2) + ...); back at once if LT holds"""
+    L(name); op('MOVE', 'TC', 'TB'); op('MOVE', 'TF', 'SIX')
+    L(name + '_l'); op('MUL', 'TC', div, 'TC'); op('INTZ', 'TC', 'TC'); op('MUL', 'T1', 'TC', 'TF'); br('ZB', name + '_e')
+    op('SUB' if minus else 'ADD', 'TB', 'T1', 'TB'); op('MUL', 'TF', mul, 'TF'); go(name + '_l')
+    L(name + '_e')
+L('PIN'); br('XB', 'pin_x')
+op('MUL', 'T1', 'R64K', 'TA'); op('INTZ', 'T1', 'T1'); op('MUL', 'TS', 'TEN16', 'T1')                     # the first digit
+op('MUL', 'T1', 'C64K', 'T1'); op('SUB', 'TB', 'T1', 'TA'); op('CMP', 'T1', 'ZERO', 'MONE')               # the exponent
+digits('pin_d', 'R16', 'TEN', True); br('!LT', 'pin_w')
+br('!SE', 'pin_p'); op('NEG', 'TB', 'TB'); L('pin_p'); op('SUB', 'TK', 'C16', 'TB')
+op('ABS', 'TB', 'TX'); op('CMP', 'T1', 'ZERO', 'ONE'); go('pin_d')                                        # the other digits
+L('pin_w'); op('ADD', 'TS', 'TS', 'TB'); br('!SX', 'pow'); op('NEG', 'TS', 'TS')
+L('pow')                                                 # TT = 10^|TK|; LT: TK is negative
+op('ABS', 'TL', 'TK'); op('MUL', 'T1', 'R32', 'TL'); op('INTZ', 'T1', 'T1')
+op('MUL', 'T2', 'C32', 'T1'); op('SUB', 'T2', 'T2', 'TL'); op('INT', 'T2', 'T2'); op('MOVE', 'TT', 'P0', flags=F_IDX)
+op('MUL', 'TH', 'R16', 'T1'); op('INTZ', 'TH', 'TH'); op('MUL', 'TT', 'P2', 'TT', F_IDX)
+op('MUL', 'T2', 'C16', 'TH'); op('SUB', 'T2', 'T2', 'T1'); op('INT', 'T2', 'T2'); op('MUL', 'TT', 'P1', 'TT', F_IDX)
+op('CMP', 'T1', 'ZERO', 'TK'); br('ST', 'out_s')
+br('LT', 'pin_n'); rounded('MUL', 'TY', 'TT', 'TS'); redo('TY')
+L('pin_n'); rounded('DIV', 'TY', 'TT', 'TS'); redo('TY')
+L('pin_x'); redo('TX')
+
+L('POUT'); op('ABS', 'TV', 'TX'); br('ZB', 'out_0')
+op('GEXP', 'TE', 'TX'); op('GMAN', 'T1', 'TV'); op('SUB', 'T1', 'ONE', 'T1'); op('ADD', 'T1', 'T1', 'TE')  # at most log2 x, and 0.09 less at most
+op('MUL', 'T1', 'LG1', 'T1'); op('SUB', 'T1', 'HALF', 'T1'); op('INT', 'TE', 'T1')                        # so this is the decimal exponent or one less
+L('out_n')                                               # how many digits: k, or so many that the last one weighs 10^k
+op('CMP', 'T1', 'TA', 'ZERO'); br('LT', 'out_k')
+op('ADD', 'T1', 'ONE', 'TE'); op('SUB', 'TN', 'TA', 'T1'); op('CMP', 'T1', 'ONE', 'TN'); br('!LT', 'out_17')
+op('MOVE', 'TN', 'ONE'); go('out_i')
+L('out_k'); op('MOVE', 'TN', 'TA')
+L('out_17'); op('CMP', 'T1', 'C17', 'TN'); br('LT', 'out_i'); op('MOVE', 'TN', 'C17')
+L('out_i'); op('INT', 'TN', 'TN'); op('MOVE', 'TD', 'P0', flags=F_IDX)
+op('SUB', 'TK', 'ONE', 'TN'); op('SUB', 'TK', 'TE', 'TK'); go('pow')
+L('out_s'); br('LT', 'out_d'); op('MUL', 'TS', 'TT', 'TV'); go('out_c')
+L('out_d'); op('DIV', 'TS', 'TT', 'TV')
+L('out_c'); op('CMP', 'T1', 'TD', 'TS'); br('LT', 'out_r'); op('ADD', 'TE', 'ONE', 'TE'); go('out_n')
+L('out_r'); br('!SX', 'out_p'); op('NEG', 'TS', 'TS'); L('out_p')
+rounded('INT', 'TV', 'TS'); op('ABS', 'TV', 'TV')
+op('SUB', 'T1', 'TN', 'C17A'); op('INT', 'T1', 'T1'); op('MUL', 'TV', 'P0', 'TV', F_IDX)                  # 17 digits
+op('CMP', 'T1', 'TEN16', 'TV'); br('LT', 'out_u')                        # (a hair below a power of ten that is not exact: taken for it)
+op('CMP', 'T1', 'TEN17', 'TV'); br('LT', 'out_e'); op('ADD', 'TE', 'ONE', 'TE')
+L('out_u'); op('MOVE', 'TV', 'TEN16')
+L('out_e'); op('ABS', 'TB', 'TE'); op('CMP', 'T1', 'ZERO', 'MONE')
+digits('out_x', 'TENTH', 'C16', False); br('!LT', 'out_w')
+op('MUL', 'T1', 'R4K', 'TB'); op('INTZ', 'T1', 'T1'); op('MUL', 'T1', 'CEX', 'T1'); op('MUL', 'TB', 'C64K', 'TB'); op('SUB', 'TS', 'T1', 'TB')
+op('CMP', 'T1', 'ZERO', 'TE'); br('EQ', 'out_q'); br('!LT', 'out_q'); op('ADD', 'TS', 'E30', 'TS'); L('out_q')
+op('MOVE', 'TB', 'TV'); op('CMP', 'T1', 'ZERO', 'ONE'); go('out_x')
+L('out_w'); op('MUL', 'T1', 'R_64', 'TB'); op('INTZ', 'T1', 'T1'); op('ADD', 'TS', 'T1', 'TS'); op('MUL', 'T1', 'E64', 'T1'); op('SUB', 'TB', 'T1', 'TB')
+L('out_z'); br('!SX', 'out_f'); op('NEG', 'TB', 'TB'); L('out_f'); op('INT', 'TS', 'TS')
+op('ABS', 'T1', 'TE'); op('CMP', 'T1', 'C999', 'T1'); br('LT', 'out_a'); br('EQ', 'out_a')
+last('INT', 'TB')                                        # (the flag: OPERR)
+L('out_a'); exact('INT', 'TB')
+L('out_0'); op('MOVE', 'TB', 'ZERO'); op('MOVE', 'TS', 'ZERO'); op('MOVE', 'TE', 'ZERO'); go('out_z')
+DEPTH = 1024
+assert len(prog) <= DEPTH, len(prog)
 
 def encode(w):
     o, b, a, d, fl = w
-    if o is None: return labels[b] << 21 | a << 17 | int(d) << 16 | fl
+    if o is None:
+        t = SYM[b] if fl & 32 else labels[b]             # (bit 15: the target's bit 9; bit 11: ST)
+        return (t & 511) << 21 | (a & 15) << 17 | int(d) << 16 | (t >> 9) << 15 | (a >> 5) << 11 | fl & 31
     return o << 30 | SYM[b] << 21 | SYM[a] - 32 << 16 | SYM[d] - 32 << 11 | fl
-def words(): return [encode(w) for w in prog] + [0] * (512 - len(prog))
+def words(): return [encode(w) for w in prog] + [0] * (DEPTH - len(prog))
 
 # ---------------------------------------------------------------- the simulation: what the data path makes of each word
 INF = (0, 1, None)

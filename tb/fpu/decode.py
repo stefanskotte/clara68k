@@ -12,7 +12,7 @@ them they are harmless instructions (BTST #0,D0 a pair).
 """
 import sys
 CLASSES = (0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d)       # the EA fields run: one of each kind
-MISSING_OPS, MISSING_P = set(), True                       # what is not built yet and has to trap (empty, False: all is there)
+MISSING_OPS, MISSING_P = set(), False                      # what is not built yet and has to trap (empty, False: all is there)
 def kind(ea):
     m, r = ea >> 3, ea & 7
     return ('dn', 'an', 'ind', 'inc', 'dec', 'd16', 'idx')[m] if m < 7 else ('absw', 'absl', 'pc', 'pcx', 'imm', 'no', 'no', 'no')[r]

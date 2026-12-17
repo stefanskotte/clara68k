@@ -1358,6 +1358,10 @@ def fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL):
     w('x9_6', sp='VECK', k=0, next='x9_7')                                    # (from here on the other bank)
     w('x9_7', next=('other', 'e2d'), **T1X('FMTVEC', 9))
 
+    # FMOVE.P with its k-factor in Dn: the FPU gets that first (EWRST: the register's number, as for FMOVEM below)
+    w('fp_k', at=FPX_ENTRY + 5, sp='EWRST', next='fp_k1')
+    w('fp_k1', rb='EW_D12', bsel='RFB', fn='PASSB', sz='L', sp='FCPROG', next='fp_xo0')
+
     # ---- FMOVEM of FP0 to FP7.  An changes at the end, so that the instruction can start again after a bus error.
     # A dynamic list comes from Dn: its number was put into bits 14-12 of the extension word that EWRST brings back.
     w('fm_i', at=FPX_ENTRY + 4, sp='EWRST', cond='EW11', next=('fm_i1', 'fm_id'))

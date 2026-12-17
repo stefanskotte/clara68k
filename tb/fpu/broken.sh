@@ -24,8 +24,8 @@ t "overflow to infinity"   "(rmode == 2'd0) | (rmode[1] & (rs ^ rmode[0]))" "1'b
 t "signalling NaN"         '(nanb & ~qb) | (dy & nana & ~qa)' '(nanb & ~qb)'
 t "infinity minus infinity" '((o_add | o_sub) & infa & infb & (sa ^ sbe))' "1'b0"
 t "enabled OPERR holds"    "wire        hold = (q_exc & fpcr[15:8]) != 8'd0" "wire        hold = 1'b0"
-t "accrued INEX"           'x_exc[4] | x_exc[1] | x_exc[0]}' 'x_exc[1] | x_exc[0]}'
-t "accrued UNFL needs INEX2" 'x_exc[3] & x_exc[1]' 'x_exc[3]'
+t "accrued INEX"           'x_ex[4] | x_ex[1] | x_ex[0]}' 'x_ex[1] | x_ex[0]}'
+t "accrued UNFL needs INEX2" 'x_ex[3] & x_ex[1]' 'x_ex[3]'
 t "denormal single"        "ow2[23] | (ow2[30:24] == 7'd0)" 'ow2[23]'
 t "negative integer"       "{33{ineg & ~i_lim}}" "{{32{ineg & ~i_lim}}, 1'b0}"
 t "FCMP of equal magnitudes" '(sa ^ ~age)' '~age'
@@ -72,7 +72,7 @@ t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"
 # (session A10, part 4: FMOVECR and the redundant codes)
 t "FMOVECR: the page"      "{2'b01, cmd[6:0]}" "{2'b00, cmd[6:0]}"
 t "FMOVECR: no operand"    '((ccls == 3'"'"'d2) & ~ccr)' '(ccls == 3'"'"'d2)'
-t "FMOVECR: its entry"     '& {6{~(ncl[1] & (&cmd_n[12:10]))}}' ''
+t "FMOVECR: its entry"     '& {6{~(ncl[1] & (cmd_n[11:10] == 2'"'"'d3))}}' ''
 t "\$05 is FSQRT"          "o_sqrt <= (cop[5:1] == 5'h02)" "o_sqrt <= (cop == 6'h04)"
 t "\$1B is FNEG"           "o_neg <= (cop[5:1] == 5'h0D)" "o_neg <= (cop == 6'h1A)"
 t "\$29 to \$2F are FSUB"  "csub = (cop[5:3] == 3'd5)" "csub = (cop == 6'h28)"

@@ -22,7 +22,7 @@ OPS = [0x22] * 4 + [0x28] * 3 + [0x23] * 3 + [0] * 3 + [0x18, 0x1A, 0x38, 0x3A, 
 TRANS = sorted(fpmacro.CODES.values()); OPS += TRANS[::2] if int(sys.argv[2]) % 2 else TRANS[1::2]      # (half of the transcendental functions in a program)
 REDUNDANT = {0x05: 0x04, 0x1B: 0x1A, **dict.fromkeys(range(0x29, 0x30), 0x28), 0x39: 0x38, 0x3C: 0x38, 0x3D: 0x38, 0x3B: 0x3A, 0x3E: 0x3A, 0x3F: 0x3A,
              0x07: 0x06, 0x0B: 0x0A, 0x13: 0x12, 0x17: 0x16}
-SIZE = dict(L=4, S=4, X=12, W=2, D=8, B=1)
+SIZE = dict(L=4, S=4, X=12, W=2, D=8, B=1, P=12)
 code, data, exp, lab = [], [], [], [0]
 fp = [0] * 8
 cr = dict(cr=0, sr=0, iar=0)            # (iar: value less the address of the label in iarl, or a plain number)
@@ -79,11 +79,18 @@ def ext():
     if k < .2: return s | R.randrange(0x7fff) << 64 | R.getrandbits(64)
     return s | 0x3fff + R.randrange(-30, 30) << 64 | 1 << 63 | R.getrandbits(63) & F64 << R.choice((0, 11, 40, 55))
 def operand(f):
+    if f == 'P': return packed()
     n = SIZE[f]; v = R.getrandbits(8 * n)
     if f == 'X': e = ext(); v = e >> 64 << 80 | R.getrandbits(16) << 64 | e & F64
     elif f == 'S' and R.random() < .8: v = R.getrandbits(1) << 31 | R.randrange(100, 156) << 23 | R.getrandbits(23)
     elif f == 'D' and R.random() < .8: v = R.getrandbits(1) << 63 | R.randrange(990, 1060) << 52 | R.getrandbits(52)
     return v.to_bytes(n, 'big')
+def packed():
+    """a packed operand whose power of ten is exact: the conversion is then the nearest number (beyond 10^27: tb/fpu/pack.sh, F-20)"""
+    x = R.randrange(-11, 44); d = int(''.join(R.choice('0123456789') for _ in range(R.choice((17, 17, 5, 1)))).ljust(17, '0'), 16) if R.random() < .9 else R.getrandbits(68)
+    v = R.getrandbits(1) << 95 | (x < 0) << 94 | int(str(abs(x)), 16) << 80 | R.choice((0, R.getrandbits(12))) << 68 | d
+    if R.random() < .1: v = R.getrandbits(1) << 95 | 0x7fff << 80 | R.choice((0, R.getrandbits(64)))
+    return v.to_bytes(12, 'big')
 def bytes_(b): return '.byte ' + ','.join('%d' % x for x in b)
 
 def where(n, b, out=False, dn=True):
@@ -195,9 +202,9 @@ def movecr(d):
     k = R.choice(list(M.CONSTANTS) * 2 + list(range(128))); r = M.movecr(k, cr['cr'])
     instr(0xf200 | (R.choice((0x18, 0x23, 0x2a, 0x31, 0x39, 0x3c)) if R.random() < .2 else 0), 0x5c00 | d << 7 | k, [], '', done=(r.exc, r.cc, None, M.movecr_exceptional_operand(k, cr['cr'])))
     if r.val is not None: fp[d] = r.val
-def stored(f, n, e, where_):
-    b, exc = M.store(f, fp[n], cr['cr'])
-    return b, (exc, None, None, M.store_exceptional_operand(f, fp[n], cr['cr']), (0xf200 | e, 0 if e < 8 else '@%s+0' % where_))
+def stored(f, n, e, where_, k=None):
+    b, exc = M.store(f, fp[n], cr['cr'], k)
+    return b, (exc, None, None, M.store_exceptional_operand(f, fp[n], cr['cr'], k), (0xf200 | e, 0 if e < 8 else '@%s+0' % where_))
 def show(n, note):
     """a register through FMOVE.X: first to (A6)+, the log"""
     b, args = stored('X', n, 0x1e, None)
@@ -394,12 +401,20 @@ def null_frame():
 
 def store(f, s):
     """FMOVE to memory or a data register"""
-    z = SIZE[f]
+    z = SIZE[f]; k = None; spec = 'LSXPWDB'.index(f) << 10
     e, x, t, c, where_ = where(z, b'', out=True)
-    b, done = stored(f, s, e, where_)
+    if f == 'P':                                                   # (a k-factor for which the power of ten is exact, if there is one)
+        kind, _, m, e2 = M.unpack(fp[s]); t10 = int((e2 + m.bit_length() - 1) * 0.30103 // 1) if kind == M.NUM else 0
+        ks = [q for q in range(-64, 64) if kind != M.NUM or all(abs(min(17, max(1, q if q > 0 else u + 1 - q)) - 1 - u) < 27 for u in (t10 - 1, t10, t10 + 1))]
+        if not ks: f = 'X'; spec = 2 << 10
+        else:
+            k = R.choice([q for q in ks if q in (17, 16, 5, 0, -3)] or ks) if R.random() < .6 else R.choice(ks); spec |= k & 127
+            if R.random() < .4:
+                D = R.choice((4, 5)); emit('        move.l  #0x%08x,%%d%d' % (R.getrandbits(25) << 7 | k & 127, D)); spec = 7 << 10 | D << 4
+    b, done = stored(f, s, e, where_, k)
     if FAULTS: emit('        clr.l   rdf')
     if e < 8: emit('        move.l  #0x5a5a5a5a,%' + where_)
-    instr(0xf200 | e, 0x6000 | 'LSXPWDB'.index(f) << 10 | s << 7, x, t, done=done); chk(c)
+    instr(0xf200 | e, 0x6000 | spec | s << 7, x, t, done=done); chk(c)
     if FAULTS and not (len(x) == 3 and x[0] & 0xfff == 0x0d26):          # no read there before the write
         emit('        move.l  rdf,(%a6)+'); want(0, 'bus errors on a read')
     if e < 8: emit('        move.l  %%%s,(%%a6)+' % where_); want(0x5a5a5a5a >> 8 * z << 8 * z | int.from_bytes(b, 'big'), 'FMOVE.%s FP%d to Dn' % (f, s))
@@ -440,13 +455,13 @@ for n in range(N):
         if R.random() < .5: show(s, note)
         status(note)
     elif k < .78:                                                                  # from memory, a data register, an immediate
-        f = R.choice('LSXWDBXD'); b = operand(f)
+        f = R.choice('LSXWDBXDP'); b = operand(f)
         e, x, t, c, _ = where(SIZE[f], b)
         arith(op, b, f, 0x10 | 'LSXPWDB'.index(f), e, x, t, R.random() < .3, d); chk(c)
         note = 'after op $%02X.%s EA $%02X' % (op, f, e)
         show(d, note); status(note)
     elif k < .85:                                                                  # FMOVE to memory or a data register
-        store(R.choice('XXLSWDBSD'), s)
+        store(R.choice('XXLSWDBSDPP'), s)
     elif k < .93:                                                                  # a control register in
         w = R.choice(('cr', 'cr', 'cr', 'sr', 'iar')); v = R.getrandbits(32)
         if w == 'cr': v = R.choice((0, 0, 0x40, 0x80)) | R.choice((0, 0x10, 0x20, 0x30)) | (R.choice((0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x1800, 0x7f00, 0x8000, 0xff00)) if R.random() < .5 else 0) | R.getrandbits(16) << 16
@@ -463,8 +478,8 @@ for n in range(N):
         a = R.randrange(4); l = label()
         ind, inc, dec = 0x10 | a, 0x18 | a, 0x20 | a
         op, cmd = R.choice(((0x140 | dec, None), (0x100 | inc, None), (inc, 0xf0ff), (dec, 0xd0ff), (ind, 0x2032), (0, 0x0042), (d, 0x6800), (d, 0x7480))) if R.random() < .4 else R.choice((
-            *((ea, c) for c in (0x4c00 | d << 7, 0x404e, 0x4050, 0x6c00, 0x7c00, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
-            (0, 0x0042), (0, 0x0442), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
+            *((ea, c) for c in (0x4c40 | d << 7, 0x404e, 0x4050, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
+            (0, 0x0042), (0, 0x0442), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x4c00, 0x6c11, 0x7c10, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
             *((8 | a, c) for c in (0x4400, 0x4022, 0x6400, 0x9000, 0x8800, 0xb000, 0xa800, 0x9c00, 0xac00, 0xd080, 0xf080)),          # An
             (dec, 0xd0ff), (inc, 0xf0ff), (0x3a, 0x6400), (0x3b, 0xb000), (0x3a, 0xf0ff), (0x3c, 0xd0ff), (0x3c, 0x6400), (0x3c, 0xa400), (0x3d, 0x4400),
             (0x7d, 5), (0x7f, 0), *((0x100 | ea, None) for ea in (d, 8 | a, inc, 0x3a, 0x3b, 0x3c)),                                                # FScc, FSAVE

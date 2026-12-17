@@ -185,6 +185,8 @@ adder and a second shifter bring it to about 150 for about 900 more cells.
 
 ## 6. Packed decimal
 
+*(The sketch. Section 10.2.2 says what was built.)*
+
 Microcode only. In: 17 digits by "times ten plus digit" (about 3 clocks each),
 then one product per bit set in the decimal exponent with the powers 10^1, 10^2,
 10^4 to 10^4096 (which FMOVECR needs anyway, kept to 72 bits), and one divide for a
@@ -363,9 +365,9 @@ With the FPU these command words run:
 
 | Command class | Runs | Still takes the line-F trap |
 |---|---|---|
-| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM; since part 4 the transcendental functions, and the redundant codes | codes with bit 6 set |
-| 010, EA to register | the same operations, formats B, W, L, S, D, X; Dn for B, W, L, S; immediates; FMOVECR, every offset | format P, other operations |
-| 011, register to EA | FMOVE in the formats B, W, L, S, D, X to memory; B, W, L, S to Dn | format P |
+| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM; since part 4 the transcendental functions, and the redundant codes | codes with bit 6 set, which do not exist |
+| 010, EA to register | the same operations, formats B, W, L, S, D, X and (part 4) P; Dn for B, W, L, S; immediates; FMOVECR, every offset | modes the instruction does not have |
+| 011, register to EA | FMOVE in the formats B, W, L, S, D, X and (part 4) P, with a static or a dynamic k-factor, to memory; B, W, L, S to Dn | modes the instruction does not have |
 | 100 and 101, control registers | every list, the empty one included (it means FPIAR); Dn and an immediate where the specification has them; An for FPIAR | modes the instruction does not have |
 | 110, 111, FMOVEM of FP0 to FP7 | every list, both orders, also with the list in a data register | modes the instruction does not have |
 
@@ -387,8 +389,7 @@ FRESTORE refuses, and the exceptional operand of FSCALE by 2^14 or more, whose e
 one place in each of four files: the lines under "The state frames" in `rtl/cr_fpu.v`, `fp_n0` and `fp_i0` in `rtl/cr68020.v`, the FSAVE and
 FRESTORE flows in `tools/ucode/ucode.py`, and `want_frame` in `tb/fpu/gen_core.py`.
 
-What is still missing (packed decimal) takes the line-F trap. So this
-build is **not yet a 68882** and should not go to the owner's board as one.
+**Since part 4 every instruction of the 68882 runs.** Whether it answers as the chip does on the provisional points, only the probe can tell.
 
 **FMOVECR** is a move from a page of 128 words of the register file, one for each offset. An offset that the manual does not name gives +0. **Provisional** (F-24):
 what the owner's 68882 answers goes into `fmovecr_constants` in `tools/ucode/fpucode.py`, and nowhere else.
@@ -464,6 +465,24 @@ with all their words, not one product and one addition.
 
 The 68882's documentation allows 2,048 units. On the RTL (`tb/fpu/trans.sh`) a result may be one unit of its precision away from the correctly rounded one, and about 1 to 1.5 % are; all others are
 the nearest number.
+
+### 10.2.2 Packed decimal, as built (part 4)
+
+Two more macro programs, PIN and POUT, with the powers of ten 10^0 to 10^31, 10^(32 n) and 10^(512 n) in the register file. Those that are not exact have their last bit set, so that
+a result never looks exact when it is not.
+
+| | |
+|---|---|
+| Digits | 16 digits go in or out as one binary number; four or five rounds of "times 6 or 1/10, take the whole part, add" turn it from base 16 to base 10 or back, all digits at once |
+| In | the digits times or divided by a power of ten, rounded once by FPCR's mode to 64 bits; then the instruction itself runs with that number as its source |
+| Out | the decimal exponent is estimated from the binary one (right or one too small, then it is put right), the number is scaled, and FINT with FPCR's mode gives the digits |
+| k-factor | static, or from Dn: the core sends that register as the store's only operand word |
+
+**Accuracy:** of 75,177 conversions in, 100 are one unit of extended precision away from the correctly rounded number; of 165,287 stores, 8 differ by one in the last digit; none by more. The manual allows 0.97 units in
+round-to-nearest. The points of F-20 and F-21 (digits above 9, the k-factor outside its range, NaNs) are **provisional**.
+
+**Known fault of this step, put right in the next one (10.3.1):** if the address of a packed store goes through a pointer in memory and reading it meets a bus error, the conversion ran on while the handler worked,
+and the next FPU instruction could get a wrong result or never end.
 
 ### 10.3 The border to the core
 

@@ -1665,7 +1665,7 @@ module cr68020 (
 `ifdef CR68020_FPU
                 // (an FP instruction: to the words for its direction, and for one word or more)
                 // (the same block: two entries for FMOVEM, and one for a store that may have to trap)
-                if (first & earr) xbase <= fp_row ? {UA_FPX[9:3], (fp_cl[2] & fp_cl[1]) ? {1'b1, ew[13], 1'b0}
+                if (first & earr) xbase <= fp_row ? {UA_FPX[9:3], (fp_cl[2] & fp_cl[1]) ? {1'b1, ew[13], 1'b0} : (ew[15:10] == 6'b011111) ? 3'd5
                                                      : {1'b0, ew[13], ew[13] ? ~ew[15] & fp_ena : (fp_x3 | fp_x2)}} : {ua_c[9:1], ua_c[0] ^ cond_t};
 `else
                 if (first & earr) xbase <= {ua_c[9:1], ua_c[0] ^ cond_t};
@@ -2046,8 +2046,8 @@ module cr68020 (
             if (sgo) begin                  // these use the stream head, which moves on at this edge
                 case (u_sp)
 `ifdef CR68020_FPU
-                    // (FMOVEM with its list in a register: that register's number goes where a flow word can name it)
-                    SP_EWLD:   begin ew <= ird; fp_ek <= ird; if (first) iw <= (fp_row & ird[15] & ird[14]) ? {1'b0, ird[6:4], ird[11:0]} : ird; end
+                    // (FMOVEM with its list in a register, FMOVE.P with its k-factor there: that register's number goes where a flow word can name it)
+                    SP_EWLD:   begin ew <= ird; fp_ek <= ird; if (first) iw <= (fp_row & ird[14] & (ird[15] | (&ird[13:10]))) ? {1'b0, ird[6:4], ird[11:0]} : ird; end
                     // commands to the FPU: the list's next register; a step of FSAVE or FRESTORE
                     SP_FCDATA: if (fp_line) ew <= fp_c_fc;
 `else
@@ -2261,8 +2261,7 @@ module cr68020 (
     wire        fp_reg  = (fp_cl == 3'd0) | fp_mcr;                                  // what the EA field says does not matter
     wire        fp_dn = (mc == 4'd0), fp_an = (mc == 4'd1), fp_memw = (mc >= 4'd2) & (mc <= 4'd8);
     wire        fp_mem  = (mc >= 4'd2) & (mc <= 4'd10), fp_imm = (mc == 4'd11);
-    wire        fp_big  = (fp_fm == 3'd2) | (fp_fm == 3'd5);                         // X and D
-    wire        fp_dfm  = (fp_fm != 3'd3) & (fp_fm != 3'd7);                         // a format, and not packed decimal
+    wire        fp_big  = (fp_fm == 3'd2) | (fp_fm == 3'd5) | (fp_fm[1:0] == 2'd3);   // X, D and packed decimal
     // control registers: none (which is FPIAR) or FPIAR; one of the others; more than one
     wire        fp_cia = (fp_fm[2:1] == 2'd0), fp_cmu = (fp_fm == 3'd3) | (fp_fm[2] & (fp_fm[1:0] != 2'd0));
     reg         fp_ok0;                  // the general type
@@ -2270,8 +2269,8 @@ module cr68020 (
         case (fp_cl)
             3'd0:    fp_ok0 = fp_opok;
             3'd1:    fp_ok0 = 1'b0;
-            3'd2:    fp_ok0 = fp_mcr | fp_opok & fp_dfm & (fp_mem | fp_imm | (fp_dn & ~fp_big));
-            3'd3:    fp_ok0 = fp_dfm & (fp_memw | (fp_dn & ~fp_big));
+            3'd2:    fp_ok0 = fp_mcr | fp_opok & (fp_mem | fp_imm | (fp_dn & ~fp_big));
+            3'd3:    fp_ok0 = fp_memw | (fp_dn & ~fp_big);
             3'd4:    fp_ok0 = fp_mem | fp_imm | (~fp_cmu & fp_dn) | (fp_cia & fp_an);
             3'd5:    fp_ok0 = fp_memw | (~fp_cmu & fp_dn) | (fp_cia & fp_an);
             3'd6:    fp_ok0 = fp_mem & (mc != 4'd4);
@@ -2316,10 +2315,12 @@ module cr68020 (
     wire        fp_trap = fp_pend | ~fp_ok | (fp_bsun & fp_enb);
     wire        fp_out3 = (fp_ty == 3'd0) & (fp_cl == 3'd3) & fp_dn & fp_ena;
     wire        fp_byt = ~fp_cl[2] & (fp_fm == 3'd6), fp_wrd = ~fp_cl[2] & (fp_fm == 3'd4);
-    assign      fp_x3 = fp_cl[2] ? &fp_fm : (fp_fm == 3'd2), fp_x2 = fp_cl[2] ? fp_cmu & ~&fp_fm : (fp_fm == 3'd5);
+    assign      fp_x3 = fp_cl[2] ? &fp_fm : (fp_fm == 3'd2) | (fp_fm == 3'd3) | (&fp_fm[2:0] & fp_cl[0]), fp_x2 = fp_cl[2] ? fp_cmu & ~&fp_fm : (fp_fm == 3'd5);
     wire        fp_mv = fp_cl[2] & fp_cl[1];                                         // FMOVEM of FP0 to FP7
     assign      fp_first = run & first & fp_line;
     wire        fp_give = fp_line & (u_sp == SP_DIVHI);
+    reg         fp_kq;                   // FMOVE to an EA, not FMOVEM (`fp_ek` may be an extension word by now)
+    wire        fp_kgiv = run & fp_line & (u_sp == SP_FCPROG) & fp_kq;          // the k-factor of a store in packed decimal, from Dn
     wire        fp_send = sgo & fp_line & ((u_sp == SP_MMNEXT) | (u_sp == SP_FCDATA));       // (the word puts the command in `ew`)
     // What the FPU sees of `ew` is a register of its own, inside it, one clock before `fp_cmd_v`: so `ew` can stand where the core wants it, beside its register file.
     wire [15:0] fp_ew = (u_sp == SP_MMNEXT) ? fp_c_mm : (u_sp == SP_FCDATA) ? fp_c_fc : fp_ek;   // (not by `sgo`, which is late: a word that waits gives it again)
@@ -2337,7 +2338,7 @@ module cr68020 (
             fp_cnt <= fp_x3 ? 2'd2 : fp_x2 ? 2'd1 : 2'd0;
             fp_step <= fp_mv ? 4'd0 : fp_x3 ? 4'd12 : fp_x2 ? 4'd8 : fp_byt ? ((ir[2:0] == 3'd7) ? 4'd2 : 4'd1) : fp_wrd ? 4'd2 : 4'd4;
             fp_out_q <= (fp_ty == 3'd0) ? fp_cl[0] : ~fp_ty[0];
-            fp_nord <= fp_cl[0] | fp_mv; fp_pre <= ~fp_ek[12];
+            fp_kq <= ~fp_ek[15]; fp_nord <= fp_cl[0] | fp_mv; fp_pre <= ~fp_ek[12];
         end else if (fp_send) fp_cnt <= 2'd2;
         else if (sgo & fp_give) begin                                                 // (the words after FRESTORE's operand are not its last one)
             fp_last_q <= (fp_cnt == 2'd0); if (ir[8] | (fp_cnt != 2'd0)) fp_cnt <= fp_cnt - 2'd1;
@@ -2345,10 +2346,10 @@ module cr68020 (
         if (sgo & fp_line & (u_sp == SP_FCDATA)) fp_ix <= 4'd0;
         else if (sgo & fp_give) fp_ix <= (fp_ix == 4'd0) ? 4'd14 : fp_ix - 4'd1;
         un_bsy <= dv_busy_nx | fp_bsy_nx; un_bsy_s <= dv_busy_nx | fp_bsy_nx;
-        fp_op_v <= run & fp_give & ~fp_out_q; fp_op_l <= fp_last_q;
+        fp_op_v <= (run & fp_give & ~fp_out_q) | fp_kgiv; fp_op_l <= fp_last_q | fp_kgiv;
         fp_op_d <= (u_asel == ASEL_MAR) ? din : r0;
     end
-    assign fp_bsy_nx = fp_ubusy_nx | fp_go1 | fp_send | (run & fp_give & ~fp_out_q);
+    assign fp_bsy_nx = fp_ubusy_nx | fp_go1 | fp_send | fp_kgiv | (run & fp_give & ~fp_out_q);
     assign fp_isz = fp_byt ? 2'd0 : fp_wrd ? 2'd1 : 2'd2;
     reg    fp_dq;                        // (decided with the instruction's first word: the mode does not change after it)
     always @(posedge clk) if (fp_first) fp_dq <= fp_imm ? fp_byt | fp_wrd : (fp_ty == 3'd0) ? fp_cl[0] : ~fp_ty[0];

@@ -12,9 +12,9 @@ P
   r=$(tb/fpu/trans.sh $N 9 $D/cr_fpu.v | grep '^cr_fpu:')
   case "$r" in *" 0 wrong"*|"") echo "$1: NOT NOTICED ($r)"; miss=1;; *) echo "$1: noticed, $r";; esac
 }
-t "a temporary's last 8 bits"      "rql <= n[7:0] & {8{mx & ~iph}}" "rql <= 8'd0"
+t "a temporary's last 8 bits"      "rql <= {n[7:1], n[0] | nst} & {8{mx & ~iph}}" "rql <= 8'd0"
 t "FPCR's rounding on temporaries" 'fpcr[5:4] & {2{~mx}}' 'fpcr[5:4]'
-t "FPCR's precision on temporaries" ': mx | (fpcr[7:6] == 2'"'"'d0)' ': (fpcr[7:6] == 2'"'"'d0)'
+t "FPCR's precision on temporaries" ': mx | mrn | (fpcr[7:6] == 2'"'"'d0)' ': mrn | (fpcr[7:6] == 2'"'"'d0)'
 t "a tiny temporary"               '& ~rz & ~(mx & ~iph)' '& ~rz'
 t "a large temporary"              '(over & ~uw[U_SUBF] & ~mx)' '(over & ~uw[U_SUBF])'
 t "an intermediate of 2^16384"     "xen <= xb;" "xen <= 1'b1;"

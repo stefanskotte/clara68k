@@ -28,6 +28,20 @@ static bool close(X g, X e, unsigned cr) {
     if (!(g.m >> 63) || !(e.m >> 63)) return d <= 1 || (g.m >> 63) == (e.m >> 63);               // (denormal: the same exponent and one unit)
     return d <= ((__int128)1 << (p == 0 ? 0 : p == 1 ? 40 : 11));
 }
+// Packed decimal outwards: two results as whole numbers of 10^(17 - digits); one unit is allowed (FPU_SPEC.md F-20), and counted.
+static long n_pk, n_poff;
+static bool pclose(const unsigned *g, const unsigned *e, unsigned digits) {
+    __int128 v[2]; int x[2]; const unsigned *q[2] = { g, e };
+    for (int i = 0; i < 2; i++) {
+        const unsigned *w = q[i]; u64 d = w[0] & 15; for (int k = 0; k < 16; k++) { unsigned n = w[1 + k / 8] >> (28 - k % 8 * 4) & 15; if (n > 9) return false; d = d * 10 + n; }
+        x[i] = (w[0] >> 12 & 15) * 1000 + (w[0] >> 24 & 15) * 100 + (w[0] >> 20 & 15) * 10 + (w[0] >> 16 & 15); if (w[0] >> 30 & 1) x[i] = -x[i]; v[i] = d;
+        if (!(w[0] & 15)) return false;
+    }
+    if ((g[0] ^ e[0]) >> 31 || abs(x[0] - x[1]) > 1) return false;
+    int lo = std::min(x[0], x[1]); for (int i = 0; i < 2; i++) if (x[i] > lo) v[i] *= 10;
+    __int128 u = 1; for (unsigned i = digits; i < 17; i++) u *= 10;
+    __int128 d = v[0] - v[1]; return d <= u && -d <= u;
+}
 int main(int c, char **v) {
     FILE *f = fopen(v[1], "r"); int show = 20;
     t = new Vcr_fpu; t->rst = 1; t->cmd_v = 0; t->op_v = 0; clk(); clk(); clk(); t->rst = 0; clk(); while (t->busy) clk();      // (a reset writes FP0 to FP7)
@@ -38,10 +52,15 @@ int main(int c, char **v) {
         put(0, a); put(1, b); r->cr_fpu__DOT__fpcr = cr >> 4; r->cr_fpu__DOT__fpsr = psr >> 3;
         t->cmd_n = cmd; clk(); t->cmd_v = 1; clk(); t->cmd_v = 0;
         bool o = cmd >> 13 == 3, qbad = false; unsigned nq = n; if (o) { n = 0; t->q_sel = 3 - nq; }       // (a store: the words are the result)
-        for (unsigned i = 0; i < n; i++) { clk(); t->op_v = 1; t->op_d = w[i]; t->op_last = i == n - 1; clk(); t->op_v = 0; t->op_last = 0; }
+        unsigned dg = 0; bool po = o && (cmd >> 10 & 3) == 3, pi = cmd >> 10 == 19 && !(cmd & 127);
+        if (po) { dg = (xp & 7) | (xp >> 30 & 3) << 3; xp &= 0x0ffffff8; if (cmd >> 12 & 1) n = 1; }
+        for (unsigned i = 0; i < n; i++) { clk(); t->op_v = 1; t->op_d = po ? (cmd & 127) | 0xabcdef80u : w[i]; t->op_last = i == n - 1; clk(); t->op_v = 0; t->op_last = 0; }
         int k = 1; while (t->busy && k < 40000) { clk(); k++; }
         hist[o ? 128 + (cmd >> 10 & 7) : n ? 64 + (cmd & 63) : cmd & 63][k]++;
-        if (o) for (unsigned i = 0; i < nq; i++) {
+        unsigned got[3] = {0, 0, 0}; if (o) n = 0;
+        if (po) { for (unsigned i = 0; i < 3; i++) { got[i] = t->q; t->q_sel = i + 1; clk(); }
+            n_pk++; if (got[0] != w[0] || got[1] != w[1] || got[2] != w[2]) { if (dg && pclose(got, w, dg)) n_poff++; else { qbad = true; if (show > 0) printf("got %08x %08x %08x  ", got[0], got[1], got[2]); } } }
+        else if (o) for (unsigned i = 0; i < nq; i++) {
             unsigned f = cmd >> 10 & 7, mk = f == 4 ? 0xffff : f == 6 ? 0xff : ~0u;
             if ((t->q ^ w[i]) & mk) { qbad = true; if (show > 0) printf("word %u: %08x  ", i, t->q); }
             t->q_sel = i + 1 + 3 - nq; clk();
@@ -59,13 +78,14 @@ int main(int c, char **v) {
         if (xp >> 31) {                                         // (an argument above 2^67: any value in the function's range, F-23)
             xp = (xp & 0x70ffffff) | (ps & 0x0f000000); qbad = (cmd & 127) != 15 && (se & 0x7fff) > 0x3fff; e.m = m; e.se = se;
         }
-        bool off = trans(cmd) ? !close(X{se, m}, e, cr) : m != e.m || se != e.se;
+        bool off = trans(cmd) || (pi && e.m >> 63) ? !close(X{se, m}, e, cr) : m != e.m || se != e.se;
         if (off || ps != xp || junk || qbad || k >= 40000) {
             bad++;
             if (show-- > 0) printf("cmd %04x fpcr %04x a %s b %s w %08x %08x %08x: got %04x%016llx fpsr %08x, want %s %08x%s\n", cmd, cr, sa, sb, w[0], w[1], w[2], se, m, ps, sr, xp, junk ? " JUNK" : "");
         }
     }
     printf("cr_fpu: %ld cases, %ld wrong\n", cnt, bad);
+    if (n_pk) printf("packed decimal results: %ld, %ld of them not the nearest, by one unit\n", n_pk, n_poff);
     if (n_tr) printf("transcendental results: %ld, %ld of them not the nearest, by one unit\n", n_tr, n_off);
     if (c > 2) for (auto &h : hist) {
         if (h.first & 128) printf("  out, format %d  : busy for", h.first & 7);

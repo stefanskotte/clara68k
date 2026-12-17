@@ -174,9 +174,9 @@ def to_integer():
 
 # The register file above FP7: 1.0; the exceptional operand; what FP0 to FP7 hold after a reset; a temporary; 2^-$6000 and 2^$6000
 # as exponents to be added (each with the bias that a product takes off again)
-ONE, XOP, XNAN, XTMP, XDOWN, XUP = range(16, 22)
+ONE, XOP, XNAN, XTMP, XDOWN, XUP, XI63 = range(16, 23)         # (XI63: the exponent of an integer of 64 bits)
 import fpmacro
-TX = fpmacro.SYM['TX']                                             # the argument of a transcendental function; the constants and tables of those are there
+TX, TA = fpmacro.SYM['TX'], fpmacro.SYM['TA']                                             # the argument of a transcendental function; the constants and tables of those are there
 # FMOVECR's constants stand in a page of 128 words, at their offsets; where the manual names none the word is 0, which is +0
 # (F-24, **provisional**: the owner's 68882 will be asked; what it answers goes into `fmovecr_constants`, and nowhere else)
 CONST = 128
@@ -322,6 +322,21 @@ w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM']); w(SH2=1)
 w('TINY', 'x_src3'); w()
 L('x_n'); xop(n=True)
 L('x_src3'); w('ALWAYS', 'x_n', SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN']); w(SH2=1)
+# Packed decimal (FPU_SPEC.md F-19 to F-21).  The macro programs PIN and POUT of fpmacro.py do the work; these bring them the
+# operand and leave with the result.  In: TX = the last 16 digits, as a binary integer; TA = the first digit and the exponent's, or
+# the k-factor.  I_M and B are what goes out.
+L('pin'); w(LDB=1, IABS=1); w(RADR=1, RAC=XI63); w('XB', 'pin_x'); w(LDA=1)
+w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_A']); normalise()
+w('ALWAYS', 'pk_i', RND2=1, NORUP=1, SUBF=1, IEXP=1); w(WR=1, SUBF=1, NORUP=1, RADR=1, RAC=TX, LDB=1)
+L('outp'); w(LDB=1); w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); w('XB', 'outx_e', LZ=1)
+w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM']); w(SH2=1, IABS=1)
+asis(IEXP=1); w(WR=1, SUBF=1, NORUP=1, RADR=1, RAC=TX, LDB=1)
+L('pk_i'); w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); normalise()
+asis(); w('MACRO', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=TA); w()
+L('pin_x'); move('B', 'B'); w(SH2=1); asis(); w('MACRO', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=TX); w()         # (infinity or NaN)
+L('put'); w(LDB=1); w(); move('B', 'B'); w(SH2=1); w('TINY', 'put_sh'); w()                                          # the digits as an integer, to B
+L('put_e'); w(WBB=1, CC=1); w('ALWAYS', 'idle', END=1); w()
+L('put_sh'); w('ALWAYS', 'put_e', SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN']); w(SH2=1)
 def biased():
     """the temporary in B times the power of two in A"""
     w(); w(); w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_X'])
@@ -343,7 +358,7 @@ def cut(index, name):
     a, b = prog[n], prog[n + 1]
     if a[0] is None: enter(OTHER + 2 * index, a, b, name + '_2')
     else: table[OTHER + 2 * index], table[OTHER + 2 * index + 1] = a, b      # (a program of one word: it goes to `idle` itself)
-for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', None, None, None, 'outs', 'outi', 'outx', None, 'ctl', 'ctl', 'mmin', 'mmout')):
+for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', 'pin', 'put', None, 'outs', 'outi', 'outx', 'outp', 'ctl', 'ctl', 'mmin', 'mmout')):
     if n: cut(i, n)
 assert len(prog) <= OTHER
 def encode(p):
@@ -361,8 +376,9 @@ def main():
     with open(os.path.join(d, 'fpu_ucode.hex'), 'w') as f: f.write(''.join('%018x\n' % v for v in words))
     with open(os.path.join(d, 'fpu_rf.hex'), 'w') as f:
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
-        const = {ONE: 16383 << 72 | 1 << 71, XNAN: nan, XDOWN: 0x1A000 + 0x3FFF << 72, XUP: 0x6000 + 0x3FFF << 72}
+        const = {ONE: 16383 << 72 | 1 << 71, XI63: 16383 + 63 << 72, XNAN: nan, XDOWN: 0x1A000 + 0x3FFF << 72, XUP: 0x6000 + 0x3FFF << 72}
         const.update({CONST + k: number(v) for k, v in CONSTANTS.items()})
+        assert not set(const) & set(fpmacro.RF) and not set(fpmacro.RF) & set(range(CONST, CONST + 128)), 'two numbers at one address'
         const.update({k: fpmacro.word(v) for k, v in fpmacro.RF.items()})
         f.write(''.join('%027x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(512)))
     with open(os.path.join(d, 'fpu_fields.vh'), 'w') as f:
