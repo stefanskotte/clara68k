@@ -29,9 +29,13 @@ FIELDS = [                     # name, bits
     ('SUBF', 1),                # subtract, whatever the signs say
     ('IPC', 1),                 # rounding to an integer is over
     ('IEXP', 1), ('ICAP', 1),   # integer operand: the source's exponent; the rounded result, to be stored
+    ('MWR', 1),                 # write B as it is
+    # Some bits mean one thing more where they would be useless.  SUBF: in RND1 and RND2, round to 64 bits; in WR, the rounded
+    # result goes to a temporary and the instruction has not ended; in MWR, the exponent is eA + eB.
+    # RADR with WR and MWR: the address written; with IPC: B comes from the register file from now on.  CTL: what the class says.
 ]
 CODES = dict(
-    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP'],
+    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP', 'XUN', 'XSL', 'XB', 'XNN'],
     SIN=['B', 'SMALL', 'R', 'N', 'A'],          # what is shifted (SMALL: the operand with the smaller magnitude)
     CNT=['DIFF', 'LZ', 'TINY', 'TOP', 'ZERO', 'ODD'],   # by how much: exponent difference, leading zeros, below the range, 0 or 1 by R's top bit
     EN=['HOLD', 'B', 'NORM', 'MIN', 'A', 'SCL'],
@@ -161,7 +165,9 @@ def to_integer():
     w(RND1=1)
     w(RND2=1)
 
-ONE = 16                                                            # constant in the register file: 1.0
+# The register file above FP7: 1.0; the exceptional operand; what FP0 to FP7 hold after a reset; a temporary; 2^-$6000 and 2^$6000
+# as exponents to be added
+ONE, XOP, XNAN, XTMP, XDOWN, XUP = range(16, 22)
 
 L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 
@@ -198,6 +204,8 @@ L('special'); w('ALWAYS', 'idle', SPEC=1, END=1); w()
 # The result is below the range of its precision: shift it right until its exponent is the smallest one, round there,
 # and normalise again if the precision is single or double (the register holds extended numbers).
 L('tiny')
+w('XUN', 'tiny_x', RND1=1, SUBF=1); w(RND2=1, SUBF=1)            # (for the exceptional operand)
+L('tiny2')
 w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN'])
 w(SH2=1)
 w(RND1=1, UNFL=1)
@@ -239,8 +247,50 @@ fixup('B')
 w('ALWAYS', 'b_outi'); w()
 
 # FMOVE.X and FMOVE of a control register, outwards: the operand is ready two clocks later
-L('outx'); w(LDB=1); w('ALWAYS', 'idle', OUT=1, END=1); w()
+# (a number that is not normalised, or a zero with an exponent, which only FMOVEM can have put there, is set right first)
+L('outx'); w(LDB=1); w('XNN', 'outx_s', OUT=1, END=1); w(); w('ALWAYS', 'idle'); w()
+L('outx_s'); w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); w(LZ=1)
+w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM']); w(SH2=1)
+w('TINY', 'outx_t', WBB=1); w()
+L('outx_e'); w('ALWAYS', 'idle', OUT=1, END=1); w()
+L('outx_t'); w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN']); w(SH2=1)
+w('ALWAYS', 'outx_e', WBB=1); w()
 L('ctl'); w('ALWAYS', 'idle', CTL=1, END=1); w()
+
+# FMOVEM: every pattern unchanged, no status
+L('mmin'); w(LDB=1); w('ALWAYS', 'idle', MWR=1, END=1); w()
+L('mmout'); w(LDB=1); w('ALWAYS', 'idle', END=1); w()
+
+# FSAVE, FRESTORE, reset
+L('xsave'); w(RADR=1, RAC=XOP, IPC=1); w(); w('ALWAYS', 'idle', LDB=1, END=1); w()
+L('xload'); w(LDB=1); w('ALWAYS', 'idle', END=1); w()
+L('xcom'); w('ALWAYS', 'idle', MWR=1, RADR=1, RAC=XOP, CTL=1, END=1); w()
+L('xnull'); w(RADR=1, RAC=XNAN, IPC=1); w(); w(LDB=1)
+for i in range(7): w(MWR=1, RADR=1, RAC=i)
+w('ALWAYS', 'idle', MWR=1, RADR=1, RAC=7, CTL=1, END=1); w()
+
+# The exceptional operand, after an instruction that ended with an enabled exception (FPU_SPEC.md F-31).
+def xop(**f): w('ALWAYS', 'idle', MWR=1, RADR=1, RAC=XOP, END=1, **f); w()
+L('x_src')                                                          # SNAN, OPERR, DZ: the source, normalised as far as the format can
+w('XSL', 'x_src2', IPC=1); w()
+L('x_src1'); xop()
+L('x_src2'); w('XB', 'x_src1'); w()
+w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); w(LZ=1)
+w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM']); w(SH2=1)
+w('TINY', 'x_src3', WBB=1); w()
+xop()
+L('x_src3'); w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN']); w(SH2=1)
+w('ALWAYS', 'x_src1', WBB=1); w()
+L('x_ov')                                                           # OVFL: N is still there
+w(RND1=1, SUBF=1); w(RND2=1, SUBF=1, RADR=1, RAC=XDOWN); w(WR=1, SUBF=1, RADR=1, RAC=XTMP)
+w('ALWAYS', 'x_un1', LDA=1); w(RADR=1, RAC=XTMP, IPC=1)
+L('x_un')                                                           # UNFL: `tiny_x` kept it
+w(RADR=1, RAC=XUP); w(RADR=1, RAC=XTMP, IPC=1); w(LDA=1); w(LDB=1); w(); xop(SUBF=1)
+L('x_un1'); w(); w(LDB=1); w(); xop(SUBF=1)
+L('x_sov'); w(RND1=1); w(RND2=1); w('ALWAYS', 'idle', WR=1, SUBF=1, RADR=1, RAC=XOP, END=1); w()      # the same in a store
+L('x_sun'); w(RADR=1, RAC=XTMP, IPC=1); w(); w(LDB=1); xop()
+L('x_sx'); fixup('B'); xop()                                        # a denormalised number stored in the format X
+L('tiny_x'); w('ALWAYS', 'tiny2', WR=1, SUBF=1, RADR=1, RAC=XTMP); w()
 
 assert len(prog) <= DEPTH
 def encode(p):
@@ -257,7 +307,8 @@ def main():
     with open(os.path.join(d, 'fpu_ucode.hex'), 'w') as f: f.write(''.join('%018x\n' % v for v in words))
     with open(os.path.join(d, 'fpu_rf.hex'), 'w') as f:
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
-        f.write(''.join('%027x\n' % (nan if i < 8 else 16383 << 72 | 1 << 71 if i == ONE else 0) for i in range(512)))
+        const = {ONE: 16383 << 72 | 1 << 71, XNAN: nan, XDOWN: 0x1A000 << 72, XUP: 0x6000 << 72}
+        f.write(''.join('%027x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(512)))
     with open(os.path.join(d, 'fpu_fields.vh'), 'w') as f:
         f.write('// written by tools/ucode/fpucode.py: do not edit\n')
         for n, (o, width) in OFF.items(): f.write('localparam U_%s = %d;\n' % (n, o))

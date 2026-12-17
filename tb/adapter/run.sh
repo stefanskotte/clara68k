@@ -168,6 +168,15 @@ echo "!x14_new_clock_4ns_early phase=0 pll=-4 expect=fail max=3000000 bin=14" >>
 echo "!x14_sdram_loop_delay_2ns phase=2 sdd=2 expect=any max=9000000 bin=14" >> $L
 echo "!x14_sdram_falling_edge_loop_delay_6ns phase=3 sdd=6 expect=any max=9000000 bin=14fall id=83C2" >> $L
 for sd in 1 2 3; do echo "~x14_random_accesses_seed_$sd n=20000000 seed=$((sd + 20)) mix=$((sd / 3)) bin=cache_rt14" >> $L; done
+# the build with the FPU: its small ROM (rom/fpu.s: CPU space, arithmetic, an exception) and the test ROM
+echo "fpu_rom phase=0 rom=fpu bin=fpu" >> $L
+echo "fpu_rom_random_waits phase=5 waits=3 seed=91 brrand=20 rom=fpu bin=fpu" >> $L
+echo "fpu_test_rom phase=3 bin=fpu" >> $L
+echo "fpu_test_rom_random_waits phase=10 waits=3 seed=92 brrand=20 bin=fpu" >> $L
+echo "x14_fpu_rom phase=2 rom=fpu bin=14fpu" >> $L
+echo "x14_fpu_rom_random_waits phase=7 waits=3 seed=93 brrand=20 rom=fpu bin=14fpu" >> $L
+echo "x14_fpu_test_rom_random_waits phase=8 waits=3 seed=94 bin=14fpu" >> $L
+echo "!fpu_rom_on_the_build_without_it phase=0 rom=fpu expect=romfail" >> $L
 # the PLAIN build finds no board: the failure number of the first autoconfig test
 (head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
 # ONLY=text: just the runs with that text in their line

@@ -81,7 +81,8 @@ int main(int argc, char **argv) {
     int reports = 0; bool timing = false;
     std::map<uint16_t, std::pair<uint64_t, uint64_t>> hist;   // opcode -> (count, clocks)
     top->rst = 1; top->ipl = 0;
-    for (; cyc < 20000000 && !bad_access; cyc++) {
+    uint32_t irq_rng = 777; int irq_cd = 50;
+    for (; cyc < (mem[0x310] ? 60000000u : 20000000u) && !bad_access; cyc++) {
         if (cyc == 4) top->rst = 0;
         if (top->halted && !top->rst) {
             if (top->i_req || top->d_req) { printf("FAIL: bus activity while halted\n"); return 1; }
@@ -110,6 +111,11 @@ int main(int argc, char **argv) {
             if (mode == 0) top->d_avec = 1;
             else if (mode == 1) top->d_rdata = 0xFFFFFF00u | mem[DEV + 2 - BASE];
             else { top->d_ack = 0; top->d_berr = 1; }
+        }
+        // DEV + 16 set: level 1 at random, 1,300 to 2,000 clocks after the handler has taken the last one away
+        if (prog && mem[0x310] && !mem[0x300] && --irq_cd <= 0) {
+            irq_rng ^= irq_rng << 13; irq_rng ^= irq_rng >> 17; irq_rng ^= irq_rng << 5;
+            irq_cd = 1300 + irq_rng % 700; mem[0x300] = 1;
         }
         top->ipl = prog ? (mem[DEV - BASE] & 7) : 0;
         if (dack && top->d_we && !cpu_space && !dfault) {

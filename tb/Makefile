@@ -164,6 +164,16 @@ $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) $(patsubst $*:%,%,$(filter $*:%,$(VARS))) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_$* -o ../tb_adapter_$* >/dev/null
 
+# the same top level with the FPU, for its small ROM (rom/fpu.s) and the test ROM, at 12x and 14x
+$(A)/tb_adapter_fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
+	mkdir -p $(A)/obj_fpu
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) +define+CR68020_FPU $(AGEN) --top-module b64_top $(ARTL) rtl/cr_fpu.v \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_fpu -o ../tb_adapter_fpu >/dev/null
+$(A)/tb_adapter_14fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
+	mkdir -p $(A)/obj_14fpu
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) +define+CR68020_FPU -CFLAGS "-DMUL=14" $(AGEN) -GMUL=14 -GLOCK_BIT=4 --top-module b64_top $(ARTL) rtl/cr_fpu.v \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_14fpu -o ../tb_adapter_14fpu >/dev/null
+
 # the same top level at 14x: the clock from the PLL (b64_clk.v), which the bench plays.  The variants:
 # CAS latency 2, the read data at the falling edge, the grid a clock early, the new clock at another place against 7M
 V14   := 14: 14cl2:-GSD_CL=2 14fall:-GSD_RD_EDGE=0 14ofs:-GPHASE_OFS=9 14ref3:-GREF_STEP=3 14ref5:-GREF_STEP=5 14lat4:-GDTACK_LAT=4
@@ -201,14 +211,14 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
-$(A)/dbg.bin $(A)/link.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
+$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
 	mkdir -p $(A)
 	m68k-elf-as -m68020 adapter/rom/$*.s -o $(A)/$*.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/$*.o -o $(A)/$*.elf
 	m68k-elf-objcopy -O binary $(A)/$*.elf $@
 
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(VBIN) $(V14B) $(A)/dbg.bin $(A)/link.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin
+adapter: $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adapter_fpu $(A)/tb_adapter_14fpu $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
 
@@ -218,7 +228,22 @@ include a7/a7.mk
 # The floating-point unit (session A10, docs/FPU_ARCH.md section 10; a build option of the core, off everywhere else):
 #   make fpu          the unit against the reference model, then FP programs on the core with the unit
 #   make fpu-broken   the must-fail runs of both
-.PHONY: fpu fpu-broken
+#   make fpu-int      the integer reference records and the decode of every operation word on the core with the unit
+.PHONY: fpu fpu-broken fpu-int
+$(B)/tb_ref_fpu: tb_ref.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/rtl/cr_fpu.v $(ROOT)/tools/ucode/ucode.py
+	mkdir -p $(B)/ref_fpu $(ROOT)/build/ref
+	cd $(ROOT) && python3 tools/ucode/ucode.py
+	cd $(ROOT) && verilator --cc --exe --build $(VFLAGS) +define+CR68020_FPU --public-flat-rw \
+	  rtl/cr68020.v rtl/cr_fpu.v tb/tb_ref.cpp --Mdir build/tb/ref_fpu -o ../tb_ref_fpu >/dev/null
+fpu-int: $(B)/tb_ref_fpu
+	# (without the records that expect the line-F trap of a conditional, $$F240-$$F2FF: with the unit it runs; tb/fpu has them)
+	for f in $(REFS); do python3 select.py $(SCOPE) $$f; done | awk '/^T /{if (NR > 1 && !x) printf "%s", r; r = ""; l = /line_f/; x = 0} \
+	  l && /^C /{w = substr($$3, 1, 4); x = (w >= "F240" && w <= "F2FF"); n += x} {r = r $$0 "\n"} END {if (!x) printf "%s", r; print n " line-F records left out" > "/dev/stderr"}' \
+	  > $(ROOT)/build/ref/$(SCOPE)_fpu.t68
+	cd $(ROOT) && $(B)/tb_ref_fpu build/ref/$(SCOPE)_fpu.t68 -w $(WAITS) $(ARGS)
+	python3 opmap_check.py gen > $(ROOT)/build/ref/opmap_fpu.t68
+	cd $(ROOT) && $(B)/tb_ref_fpu build/ref/opmap_fpu.t68 -c > build/ref/opmap_fpu.out
+	python3 opmap_check.py check $(ROOT)/build/ref/opmap_fpu.out --fpu
 fpu:
 	cd $(ROOT) && tb/fpu/run.sh 200000 1
 	cd $(ROOT) && tb/fpu/core.sh 40 400

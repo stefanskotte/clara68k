@@ -596,7 +596,7 @@ def _wrapped(x, mode, bits, offset, limited):
     q += goes_up(mode, x.sign, q & 1, rem, den)
     top = x.e + n - bits + q.bit_length() - 1
     field = top + BIAS + offset & 0x7FFF
-    if limited and (top > 0xA000 or top <= -0x9FFF):
+    if limited and (x.force or top > 0xA000 or top <= -0x9FFF):             # (FSCALE by 2^14 or more: F-18, provisional)
         field = 0
     return x.sign << 79 | field << 64 | q << 64 - q.bit_length() if q.bit_length() <= 64 else x.sign << 79 | field << 64 | 1 << 63
 

@@ -134,7 +134,15 @@ module b64_ports (
     // (A10) The state of the data port, one flip-flop per state (none: idle).  Each is set straight from its own
     // line of the address decoder, so that the decoder's answer passes one more gate and not a priority chain.
     reg         x_bus = 1'b0, x_zero = 1'b0, x_own = 1'b0, x_acf = 1'b0, x_flt = 1'b0;
+`ifdef CR68020_FPU
+    // (A10, docs/FPU_SPEC.md F-2) An access to CPU space that is not an interrupt acknowledge (MOVES with function code 7)
+    // and would go to the Amiga ends with a bus error without a cycle, as on a machine with no coprocessor interface there.
+    reg         x_cpu = 1'b0;
+    wire        d_cpu = d_bus && (&d_fc);
+    wire        x_idle = !(x_bus | x_zero | x_own | x_acf | x_flt | x_cpu);
+`else
     wire        x_idle = !(x_bus | x_zero | x_own | x_acf | x_flt);
+`endif
     reg        d_iq;                     // the access is an interrupt acknowledge
     reg [31:0] d_od;                     // read data that does not come from the data cache's memory
     localparam [1:0] F_I = 2'd0, F_D = 2'd1, F_Q = 2'd2;
@@ -153,6 +161,17 @@ module b64_ports (
     wire       q_put   = x_idle && q_take;               // an entry comes
     wire       q_get   = ab_done && ab_for == F_Q;              // the head's cycle is done
     wire [3:0] q_n     = q_wp - q_rp;                           // entries now, 0 to 8
+`ifdef CR68020_FPU
+    // (the decoder's answer meets one gate on its way to `q_ne`: the same equation as below)
+    wire       q_pq    = !rst && x_idle && d_req && !d_ack && !d_berr && !q_full && !hold_new && !fault[11];
+    wire       q_st    = !rst && (q_get ? q_n > 4'd1 : q_n != 4'd0);
+    wire       q_ne_nx;
+`ifdef YOSYS
+    LUT4 #(.INIT(16'hDCCC)) u_qne (.A(d_rmw), .B(q_st), .C(q_pq), .D(d_chipq), .Z(q_ne_nx));
+`else
+    assign     q_ne_nx = q_st || (q_pq && d_chipq && !d_rmw);
+`endif
+`endif
     assign quiet = q_empty && !ab_req;
     assign dbg_qf = q_full;
     // (test bench, fault[24]: the last data read of the ROM is kept and answers the next one of the same
@@ -293,7 +312,14 @@ module b64_ports (
             q_wp <= q_wp + 4'd1;
         end
         // what is not for the queue or the SDRAM; the decoder's lines exclude each other
+`ifdef CR68020_FPU
+        // (both are set for such an access, x_bus for one clock: the function code is not in the decoder's longest path)
+        x_bus  <= x_bus ? !((ab_done && ab_for == F_D) || x_cpu) : (d_new && !d_queue && (d_bus || d_iack) && !fr_hit);
+        x_cpu  <= d_new && d_cpu;
+        if (x_cpu) d_berr <= 1'b1;
+`else
         x_bus  <= x_bus ? !(ab_done && ab_for == F_D) : (d_new && !d_queue && (d_bus || d_iack) && !fr_hit);
+`endif
         x_zero <= d_new && d_none;
         x_own  <= x_own ? !ctl_ld : ctl_start;
         x_acf  <= d_new && d_acfg;
@@ -327,7 +353,11 @@ module b64_ports (
                 ab_req <= 1'b1; ab_for <= F_Q;
                 ab_addr <= {3'b000, q_out[52:32]}; ab_size <= q_out[54:53]; ab_we <= 1'b1; ab_wdata <= q_out[31:0];
                 ab_fc <= q_out[57:55]; ab_iack <= 1'b0;
+`ifdef CR68020_FPU
+            end else if (x_bus && !x_cpu && !hold_new) begin
+`else
             end else if (x_bus && !hold_new) begin
+`endif
                 ab_req <= 1'b1; ab_for <= F_D;
                 ab_addr <= d_addr[23:0]; ab_size <= d_size; ab_we <= d_we; ab_wdata <= d_wdata; ab_fc <= d_fc;
                 ab_iack <= d_iq;
@@ -341,7 +371,11 @@ module b64_ports (
         // (A9) The two flags of the queue, for the number of entries after this clock: the compares are
         // of the registered pointers, and the write that is being taken, which comes through the
         // address decoder and waits for `q_full` itself, only chooses between them.
+`ifdef CR68020_FPU
+        q_ne   <= q_ne_nx;
+`else
         q_ne   <= !rst && (q_put || (q_get ? q_n > 4'd1 : q_n != 4'd0));
+`endif
         // (A10) `q_full` looks at the pointers alone and so rises one clock after the eighth entry's
         // pointer: in that clock d_ack is there, and nothing is taken (see q_take and d_new).
         q_full <= !rst && !q_get && q_n[3]; q_full_a <= !rst && !q_get && q_n[3];

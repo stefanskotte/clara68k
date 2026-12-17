@@ -64,7 +64,12 @@ module b64_decode #(
     // (A9) sel_bus && we && addr[23:21] == 0, without the terms that cannot hold there: the RAM board is never
     // below $200000, $E80000 and the ROM are elsewhere, and the reset vectors' image answers reads only.
     // (A10) The control board is never there either: b64_zorro.v takes no base below $200000.
+`ifdef CR68020_FPU
+    // (A10, F-2) A write to CPU space (function code 7) is no write to Chip RAM: b64_ports.v answers it with a bus error.
+    assign chipq     = a24 && we && addr[23:21] == 3'b000 && fc != 3'b111;
+`else
     assign chipq     = a24 && we && addr[23:21] == 3'b000;
+`endif
     // SDRAM layout: Zorro II board at 0, the image of $F80000 at 8 MB, the 32-bit region at 16 MB
     assign sd_addr   = hi16 ? {1'b1, addr[23:2]} :
                        (rom || romv) ? {6'b010000, addr[18:2]} :

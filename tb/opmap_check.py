@@ -6,7 +6,7 @@ compared with tests/ref/opmap.txt.
 
     python3 tb/opmap_check.py gen  > build/ref/opmap.t68
     build/tb/tb_ref build/ref/opmap.t68 -c > build/ref/opmap.out
-    python3 tb/opmap_check.py check build/ref/opmap.out
+    python3 tb/opmap_check.py check build/ref/opmap.out [--fpu]
 
 Each word is followed by zero extension words.  The class is taken from
 the first exception vector: 4 illegal, 8 privileged, 10 A-line, 11
@@ -46,6 +46,19 @@ def load_map():
     return cls
 
 
+def with_fpu(w):
+    """(A10) The class of a word of line F, coprocessor 1, on the build with the floating-point unit: from docs/spec/fpu-encoding.md,
+    for the words $F200-$F3FF followed by zeros.  An addressing mode that does not exist goes before the privilege."""
+    typ, mode, reg = w >> 6 & 7, w >> 3 & 7, w & 7
+    mem = mode in (2, 5, 6) or (mode == 7 and reg < 2)           # the memory modes every type has
+    if typ == 0: return "ok", "ok"                               # FMOVE.X FP0,FP0: the mode means nothing
+    if typ == 1: return ("linef",) * 2 if mode == 7 and reg > 4 else ("ok", "ok")      # FScc, FDBcc, FTRAPcc
+    if typ in (2, 3): return "ok", "ok"                          # FBcc
+    if typ == 4 and (mem or mode == 4): return "ok", "priv"      # FSAVE
+    if typ == 5 and (mem or mode == 3 or (mode == 7 and reg < 4)): return "ok", "priv"      # FRESTORE
+    return "linef", "linef"
+
+
 def gen():
     out = sys.stdout
     regs = [1, 2, 3, 4, 5, 6, 7, 8] + [0x00100000 + 0x1000 * i for i in range(7)]
@@ -61,8 +74,10 @@ def gen():
 VEC = {4: "illegal", 8: "priv", 10: "linea", 11: "linef"}
 
 
-def check(path):
+def check(path, fpu=False):
     cls = load_map()
+    if fpu:
+        cls.update((w, with_fpu(w)) for w in range(0xF200, 0xF400))
     names = set(c for p in cls.values() for c in p)
     bad, later, n = [], {}, 0
     for line in open(path):
@@ -94,4 +109,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "gen":
         gen()
     else:
-        sys.exit(check(sys.argv[2]))
+        sys.exit(check(sys.argv[2], "--fpu" in sys.argv))

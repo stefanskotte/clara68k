@@ -364,17 +364,29 @@ With the FPU these command words run:
 | 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM | the transcendental functions, the redundant codes |
 | 010, EA to register | the same operations, formats B, W, L, S, D, X; Dn for B, W, L, S; immediates | format P, FMOVECR, other operations |
 | 011, register to EA | FMOVE in the formats B, W, L, S, D, X to memory; B, W, L, S to Dn | format P |
-| 100 and 101, control registers | one register to or from Dn, memory, and from an immediate | lists of two or three, the empty list, An for FPIAR |
-| 110, 111 | nothing | FMOVEM of data registers |
+| 100 and 101, control registers | every list, the empty one included (it means FPIAR); Dn and an immediate where the specification has them; An for FPIAR | modes the instruction does not have |
+| 110, 111, FMOVEM of FP0 to FP7 | every list, both orders, also with the list in a data register | modes the instruction does not have |
 
-Types other than 000 of the operation word (FScc, FDBcc, FTRAPcc, FBcc, FNOP, FSAVE, FRESTORE) trap
-as before. A trap is taken before An or anything else has changed: vector 11, frame `$0`, the PC of
-the first word. One difference to the specification is left for part 3: a register to register
-command whose EA field holds An or an unused mode 7 code traps, where the specification ignores the field.
+The other types of the operation word run too: FBcc and FNOP, FScc, FDBcc, FTRAPcc, FSAVE, FRESTORE; types 6 and 7 trap.
+A line-F trap is taken before An or anything else has changed: vector 11, frame `$0`, the PC of
+the first word. A register to register command ignores its EA field, as the specification says.
 
-Exceptions are recorded in FPSR, and an enabled SNAN or OPERR keeps the destination and the condition
-codes as they were, but **none is reported yet**: there is no pending exception. So this
-build is for measuring and testing. It must not go to the owner's board as an FPU.
+**Exceptions** (since the fourth step of part 3) are reported as `FPU_SPEC.md` F-27 to F-31 have it:
+- An arithmetic instruction that ends with an enabled exception leaves it pending. The next arithmetic instruction or
+  conditional takes it before it does anything itself (vectors 49 to 54, frame `$0`), also before its own line-F trap.
+  FMOVEM, FSAVE and FRESTORE do not report it.
+- FMOVE to memory or Dn takes its own exception after the store, with frame `$9`. RTE goes on behind it.
+- A conditional with bit 4 of the predicate set and a NaN in the condition codes sets BSUN, and takes vector 48 if that is enabled.
+- Only FSAVE or FRESTORE takes the pending exception away, not the trap.
+- A reset and a null frame put the registers right (NaNs in FP0 to FP7, zeros in the control registers).
+
+**Provisional, until the probe has run:** what an idle frame holds and that the null frame's word is `$0038` (F-30, F-31), which formats
+FRESTORE refuses, and the exceptional operand of FSCALE by 2^14 or more, whose exponent field is 0 here. The frame stands in
+one place in each of four files: the `case (q_ix)` under "The state frames" in `rtl/cr_fpu.v`, `fp_n0` and `fp_i0` in `rtl/cr68020.v`, the FSAVE and
+FRESTORE flows in `tools/ucode/ucode.py`, and `want_frame` in `tb/fpu/gen_core.py`.
+
+What is still missing (packed decimal, FMOVECR, the transcendental functions, the redundant codes) takes the line-F trap. So this
+build is **not yet a 68882** and should not go to the owner's board as one.
 
 ### 10.2 The unit, `rtl/cr_fpu.v`
 
@@ -382,7 +394,7 @@ build is for measuring and testing. It must not go to the owner's board as an FP
 |---|---|
 | Numbers | sign, 17-bit signed exponent with the bias of extended precision, 72-bit mantissa with the integer bit on top |
 | Register file | 512 x 108 bits, 3 block RAMs; FP0 to FP7, the rest is for constants and temporaries |
-| Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, 437 words used after the third step of part 3 (221 in part 2); 4 block RAMs |
+| Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, 533 words used after the fourth step of part 3 (221 in part 2), all 72 columns in use; 4 block RAMs |
 | Multiplier | 72 x 18 bits a clock, 4 blocks, 4 rows for a product |
 | Shifter | one, 72 bits, right; to the left with the bits in reverse order; 2 clocks, sticky bit collected |
 | Divide, root, remainder | `cr_fdiv`: one bit a clock by trial subtraction, 72 bits; the steps follow the precision (25, 54 or 65). FMOD and FREM: one step for each power of two between the operands, then the quotient's seven bits are there. What is taken off (divisor, or root with its next bit) stands in a register |
@@ -418,13 +430,27 @@ after the address routine has been started. It is a registered event of its own 
 and sends the flow to the trap (or, for a register to register command, past the address routine). It costs no
 time on the core's dispatch path.
 
-The FP microcode needs its own images of the core's three ROMs: `erom_fpu.hex`, `from_fpu.hex`, `prom_fpu.hex`.
-`predecode.vh` and `ufields.vh` are shared; the generator checks that both sets give the same ones. The flow ROM
-holds 995 words with the FPU part (967 without).
+The FP microcode needs its own images of the core's three ROMs: `erom_fpu.hex`, `from_fpu.hex`, `prom_fpu.hex`, and since the fourth step
+its own `predecode_fpu.vh`; `ufields.vh` is shared.
+
+**The flow ROM has two banks with the FPU**, 2 x 1,024 words (the first one is the integer core's). The second bank is read while an instruction of line F with
+coprocessor number 1 runs and no exception is being processed (`fp_line`). It holds 135 words of its own and 120 copies: the address routine and the
+first words of the exceptions stand in both banks at the same addresses. In the first bank, the FPU needs 3 words more (RTE of frame `$9`).
+
+More codes mean something else in line F: `MMNEXT` sends the FPU the command for the next register of a list, `FCDATA` one of five fixed
+commands (FSAVE, null frame, done, clear, load), `VECK` with 0 takes the vector the FPU says, and the conditions `C`, `ROX`, `RF1`, `RF02` and `MC3` ask about the FPU's condition,
+an enabled exception, the frame just read and the mode. The list is at the head of `fp_flows` in `tools/ucode/ucode.py`.
+
+**The condition** is worked out in the ALU clock of the first word and kept: the address routine of FScc puts its own words where the predicate stood.
+
+**A bus error with function code 7** means "spurious interrupt" only for an interrupt acknowledge in this build (`d_iak`). A MOVES to CPU space gets a
+real bus error, which F-2 asks for.
 
 A bus error during the operand transfer needs nothing new: the FPU changes nothing before its last
 operand word, so the instruction runs again from its start, with An put back by the undo log (12 fits its
-four bits).
+four bits). FMOVE **to** memory has set FPSR and FPIAR when its store faults; run again, it sets them to the same
+values, so only a bus error handler that looks at them can tell. If the stack itself faults while frame `$9` is being written, An is not put
+back: `ARCH.md` section 15.
 
 ### 10.4 Measured
 
@@ -491,3 +517,16 @@ A memory operand still costs 7 to 15 clocks more than a register: the address ro
 - **FMOD and FREM are one uninterrupted instruction**, as everything in the FPU so far. The worst case, operands 32,767 powers of two apart, holds an
   interrupt off for about 330 us at 14x. F-33 had counted on about 250 clocks. Such operands are rare; see the log, open points.
 - Size and time of `b64_top`: the table in `docs/LOG.md`, session A10, part 3.
+
+**The fourth step: conditionals, FMOVEM, the state frames.** Clocks on the core, measured the same way, (A1) in memory:
+
+| | Clocks | | Clocks |
+|---|---|---|---|
+| FBcc.W, not taken (FNOP) | 6 | FMOVEM of 2 registers, out / in | 73 / 50 |
+| FBcc.W, taken | 11 | FMOVEM of 8 registers, out / in | 241 / 158 |
+| FScc to Dn | 8 | FMOVEM of the three control registers, out | 25 |
+| FDBcc, condition true | 9 | FSAVE, idle frame | 126 |
+| FTRAPcc, condition false | 8 | FSAVE and FRESTORE, idle frame | 177 |
+
+- FMOVEM out takes 28 clocks a register: each one is a command of its own to the FPU, and the core waits for it. Reading ahead would save about 10.
+- With OVFL or UNFL enabled, FDIV and FSQRT work out all 64 bits whatever the precision (65 steps), because the exceptional operand needs them.

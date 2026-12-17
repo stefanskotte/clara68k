@@ -1,5 +1,112 @@
 # Log (newest first)
 
+## 16 and 17 December 2026: session A10, part 3: timing round, the rest of the arithmetic, exceptions (simulation and builds only)
+
+**Goal.** The four steps the owner asked for, each with its own commit: the timing round of O-28; the cheap clocks; the arithmetic that does not
+wait for the probe; the exceptions, conditionals, FMOVEM and provisional state frames, with F-2 in the adapter. **Nothing was run on hardware.** No bitstream was made
+for the board and `~/Devel/cleanroom-68020-bitstreams/` was not touched. The probe has not run on the owner's 68882 yet.
+
+**Read.** This repository's documents: `PLAN.md`, this log, `FPU_SPEC.md`, `FPU_ARCH.md`, `docs/spec/fpu-*.md`, `ARCH.md`, `SPEC.md`, `INTERFACE.md`,
+the adapter's documents, `tests/FPU_TEST_PLAN.md`. No Motorola manual and no web page was opened. The forbidden directory was not opened, listed or
+searched; its name was seen in `CLAUDE.md` only. No FPU source of anyone else was read.
+
+**Oracles, as black boxes.** WinUAE's cputest data, in step 1: EXTSRC, EXTDST, AE, ODDSTK, ODDEXC, ODDIRQ, IRQ and BASIC at waits 0 and 0 to 3, 0 failures. (BASIC at waits 0 to 3
+finished after the commit: 20,643,656 rounds, 0 failures.) Musashi: its reference records and opcode map. No source of either was read.
+
+**Produced** (four commits).
+1. The timing round (`ADAPTER_ARCH.md` 9.15).
+2. Zeros without the detour; the transfer's direction without a word of its own.
+3. FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM; FMOVE to memory and Dn in B, W, L, S, D.
+4. Pending exceptions, frame `$9` and its RTE, FBcc, FScc, FDBcc, FTRAPcc, FMOVEM of both kinds, FSAVE and FRESTORE, the reset of the registers, F-2 in the adapter; a second
+   bank of the flow ROM for line F.
+
+**Size and time of `b64_top`**, seeds 1 to 16 each:
+
+| After step | Build | Cells | Flip-flops | Block RAMs | Multipliers | Mean (ns) | Worst (ns) | Margin |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 12x, without | 10,228 | 4,793 | 32 | 4 | 9.38 | 10.09 | 1.66 |
+| 1 | 14x, without | 10,290 | 4,836 | 32 | 4 | 9.24 | 9.79 | 0.28 |
+| 1 | 12x, with | 13,734 | 6,558 | 38 | 8 | 9.64 | 10.28 | 1.47 |
+| 1 | 14x, with | 13,845 | 6,601 | 38 | 8 | 9.05 | 9.52 | **0.55** |
+| 2 | 12x, with | 13,845 | 6,558 | 38 | 8 | 9.52 | 10.54 | 1.21 |
+| 2 | 14x, with | 13,956 | 6,601 | 38 | 8 | 9.22 | 9.65 | 0.42 |
+| 3 | 12x, with | 15,070 | 6,959 | 39 | 8 | 10.02 | 10.83 | 0.92 |
+| 3 | 14x, with | 15,181 | 7,002 | 39 | 8 | 9.56 | 10.30 | **-0.23: 1 of 16 misses** |
+| 4 | 12x, with | 15,986 | 7,119 | 43 | 8 | 10.23 | 10.74 | 1.01 |
+| 4 | 14x, with | 16,021 | 7,162 | 43 | 8 | 9.72 | 10.14 | **-0.07: 2 of 16 miss** |
+
+Without the FPU the source after the preprocessor and the ROM images are the same after steps 2, 3 and 4 as after step 1, file by file. So its rows were not built again.
+
+**14x with the FPU is not reached** at the end of part 3: 14 of 16 seeds. It was reached after steps 1 and 2. `ADAPTER_ARCH.md` 9.16 says what was cut
+and what is left. No clock was spent on timing. O-28's answer holds meanwhile: 12x with the FPU, 14x without it.
+
+**Results after step 4.**
+
+| | |
+|---|---|
+| FPU unit against the model | 1,000,000 cases, 0 wrong |
+| FPU on the core against the model | 1,691,770 values in 100 random programs of each of five kinds, 0 wrong: plain, with bus errors, with random interrupts whose handler uses the FPU, the same in user state, and with every instruction traced by such a handler; with and without wait states |
+| Broken variants that must fail | unit 54 of 54 noticed; core 63 of 63 noticed (62 with six programs of two kinds; "FMOVEM: no early read" needs more, it has 24) |
+| Integer records on the core with the FPU | 33,934 of 33,934 at waits 0 and 0 to 3. Two records are left out: they expect the line-F trap of an FBcc and an FScc, which now run |
+| Decode of all operation words with the FPU | 131,072 (both privilege levels), 0 differences to the map with the FPU's words added |
+| `make -C tb adapter` | 235 of 235; 8 are new and run a test ROM with FP instructions (`tb/adapter/rom/fpu.s`) on the whole design, one of them must fail |
+| `make -C tb a7` | 15 of 15 |
+| Core without the FPU | 33,936 of 33,936 records at waits 0 and 0 to 3, opcode map 131,072, directed logs, smoke: all equal (waits 0, directed and smoke on the final tree; the others on the same preprocessed text earlier in step 4) |
+
+Bench c was measured after step 1: 31,021 clocks on the core (4.202 a step), 34,967 from fast RAM, as before. The FPU's clocks are in `FPU_ARCH.md` 10.4.
+
+**Decided here** (each can be changed in one place).
+- F-2: every access with function code 7 that is not an interrupt acknowledge and would go to the Amiga's bus ends in a bus error, not just the FPU's 32 bytes. One to an
+  address in fast RAM or on a board is still answered there, as before.
+- The state frames, the null frame's word `$0038` and the formats FRESTORE refuses are built as the specification's provisional decisions say. `FPU_ARCH.md` 10.1
+  names the four places to change when the probe has run.
+- FSCALE by 2^14 or more: the exponent field of the exceptional operand is 0. Provisional (F-18).
+
+**Found.**
+- A bug from part 2, fixed in step 2: an integer instruction with (An)+ or -(An) right behind an FP instruction stepped An by the length of the FP operand.
+- In the integer core, **not changed**: `SPEC.md` D-28 says that the address error's frame has the odd target as its fault address. The core puts the last data address there. It
+  concerns BRA and Bcc as well as FBcc. The field has a meaning only for a data fault, which this is not, and no test looked at it.
+- The random programs had gaps that the must-fail runs showed: the modes of FMOVEM and FRESTORE, the predicate OLE, SNAN against OPERR, the exceptional operand of a
+  store out of range, and the pending exception against the line-F trap. Programs for each were added, and each is noticed now.
+- Also in the integer core, **not changed**: if the supervisor stack faults in the middle of an exception frame, An of the instruction that caused the exception is not put back before it
+  runs again (`ARCH.md` section 15). FMOVE with frame `$9` has it from there.
+
+**A review by a fresh reader** (a helper agent that had not seen the work, on the finished change) found no case that ordinary software would see. It found the limit
+above, three sentences in the documents that said too much (corrected), and that **six must-fail entries no longer matched the source** after a register had been
+renamed, so they were not built. They match again, and the whole list was run again. Its trials with interrupts, trace and user state are now kinds of program of their own in
+`tb/fpu/gen_core.py`.
+
+**Slips** (all found by tests before the commit).
+- In step 4 the operand counter wrapped; FScc worked its condition out again after the address routine had changed the word; the exceptional operand of a short division had too
+  few bits; FMOVE.X to memory did not normalise; a bus error with function code 7 was taken for a spurious interrupt.
+- For a while TRAPcc tested the carry only, also in the integer core. The comparison of the ROM images with the old ones showed it.
+- In the fifth timing round the FPU's command was chosen by a signal from the stall logic. That cost 0.4 ns on the mean; the next round undid it.
+
+**What is not shown.**
+- Nothing about the real chip: the model and the RTL both follow the specification, and the probe is the check on that.
+- Not tested: instruction fetches with a bus error inside FP instructions other than FDBcc; FP exceptions with the master stack in use; RTE of a frame `$9` with an odd PC; MOVES
+  with function code 7 to fast RAM; an FP instruction as the very first one after a reset.
+- On the whole design only one ROM with FP instructions runs (`make -C tb adapter`); the random programs run on the core alone. `make -C tb a7` has no FP instruction in it.
+- The command words are tested in the forms that run and in a sample of the illegal ones, not all 65,536 (T-14).
+
+**For the owner.**
+1. **Run the probe** (`tools/fpu/probe/README.md`). It is now the most useful thing for part 4.
+2. **O-31, the size (new).** The FPU takes 5,758 cells; the whole was estimated at 4,600 and accepted at that (O-27). What is missing comes on top. About 2,000 cells are left
+   to the 18,000 line. Recommended: go on, but build the transcendental functions as microcode on the units that are there, measure after the first one, and stop if
+   the design passes 17,500 cells.
+3. **O-32, FMOD and FREM (new).** They hold an interrupt off for up to 330 us at 14x (operands 32,767 powers of two apart), against F-33's 2.5 us. Recommended: let an
+   interrupt abandon the instruction, which then starts again; it changes no register before its end. The limit must be such that it can finish between two interrupts.
+
+**Part 4 should do, in this order:**
+1. **Take in the probe's results**, if they are there: the frames, FMOVECR's other offsets, packed decimal, the sign of FATANH, FSCALE's exceptional operand.
+2. **The last 0.07 ns at 14x**, with some margin, and the cells. Both together: look for logic that is there twice before cutting paths, since the full device is the cause.
+3. FMOVECR and the redundant codes (F-4); then T-14, the decode test over all command words.
+4. The transcendental functions. The microcode has 491 free words, but **all 72 columns are in use**; new fields mean a wider ROM or shared columns. Measure size after the first.
+5. Packed decimal.
+6. FMOD and FREM as the owner decides (O-32).
+7. Cheaper clocks, if room is left: FMOVEM out reads ahead (28 clocks a register, about 10 less); a divider with two bits a clock (FDIV 81, 53 were sketched).
+8. WinUAE's FPU data as a black box, every difference judged on its own. (It gives 53-bit results and no exceptions, see the probe's entry below.)
+
 ## 16 December 2026: the 68882 probe made robust (software for the owner's machine; no RTL)
 
 **Goal.** The probe must survive whatever the FPU does, before it runs on the owner's A1200. The coordinator had run it in WinUAE (A1200, 68030,

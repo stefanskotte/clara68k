@@ -1503,6 +1503,35 @@ Simulation and placement only. The aim (O-28): `b64_top` with the FPU at 14x (10
 Without the FPU both speeds keep their result (16 of 16; before: 12x worst 9.84, 14x 9.81) for about 170 cells.
 The worst paths are now spread over the whole design and are three quarters wire. `syn/worst.py` prints them.
 
+### 9.16 Session A10, part 3: 14x after the whole of part 3
+
+Simulation and placement only. Each step added logic (`docs/LOG.md` has the sizes), and the margin that 9.15 had won was used up:
+**14x with the FPU passes on 14 of 16 seeds; the worst is 10.14 ns, 0.07 over.** 12x with the FPU passes on all 16 (worst 10.74 ns,
+1.01 ns of margin). Without the FPU nothing has changed since 9.15.
+
+As the exceptions first worked, 10 of 16 seeds met 14x (worst 10.53 ns). Five rounds of cuts followed. They spent no clocks:
+
+| Where | Cut |
+|---|---|
+| Data port | an access to CPU space goes the bus's way as before and is cancelled a clock later, so the new decoder line is not in the late path; the "queue not empty" gate is instantiated |
+| FPU, result | the constants for overflow and zero join behind the result register |
+| FPU, jumps | the conditions of the slow ones are registers worked out a clock ahead, and so is the amount of the normalising shift |
+| FPU, command | it arrives one clock before its strobe, so the entry address starts from a register. **It must be chosen by the micro-word only, not by whether the word goes on:** that is the stall logic, and it cost 0.4 ns on the mean |
+| Core | a copy of the command word for the legality check; the special status word and the control register read-out are registers; the prefetch pointer is an AND-OR sum |
+
+Tried and taken out: the registers inside the multiplier blocks. Mean 9.93 and worst 11.23 ns against 9.72 and 10.14, and the vendor's block cannot
+be simulated here.
+
+**What is left.** The paths over or near 10.07 ns have nothing in common: the condition to the chosen word of the flow ROM (10.14), the BCD correction of the
+integer core to the ALU's second operand (10.10), the FPU's incoming operand to its "not normalised" flag (10.03), the SDRAM's open-row check (9.98). Each is 5 to 8 levels with two thirds or more
+of wire. So single cuts no longer help much; the fuller device is the reason (16,021 cells). Until that is better, O-28's answer holds: two builds, 12x with
+the FPU and 14x without it.
+
+| `b64_top`, seeds 1 to 16 | Cells | Flip-flops | Block RAMs | Multipliers | Mean | Worst | Margin |
+|---|---|---|---|---|---|---|---|
+| 12x, with the FPU | 15,986 | 7,119 | 43 | 8 | 10.23 | 10.74 | 1.01 |
+| 14x, with the FPU | 16,021 | 7,162 | 43 | 8 | 9.72 | 10.14 | **-0.07: 2 of 16 miss** |
+
 ## 10. Risks
 
 | # | Risk | What is done about it |

@@ -229,6 +229,11 @@ handler need to know.
   dispatch of the handler's first instruction; or while RTE loads a bus
   fault frame). Both ports are then quiet; only `rst` ends it.
 - `d_berr` on an interrupt acknowledge is still the spurious interrupt.
+  Without the FPU the core takes every `d_berr` with function code 7 that
+  way, also one on a MOVES to CPU space. **With the FPU**
+  (`CR68020_FPU`) only the acknowledge itself counts; MOVES gets a bus
+  error, vector 2. The adapter gives one for every access to CPU space that would
+  otherwise go to the Amiga's bus, `$00022000` among them (`FPU_SPEC.md` F-2).
 
 ## What the speed target assumes
 

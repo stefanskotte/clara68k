@@ -106,6 +106,7 @@ PRIV_WORDS = sorted(set(PRIV_WORDS + _cp_priv()))
 
 # fixed flow addresses
 FPX_ENTRY = 1008                                 # FPU: where the address routine returns to (UA_FPX, a block of 8)
+FPD_ENTRY = 1022                                 # FPU: FMOVE to Dn with an exception enabled (UA_FPD)
 FPW_ENTRY = 1023                                 # FPU: the last word of an FP instruction (UA_FPW in cr68020.v)
 RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY = 2, 4, 6, 8, 10
 EAR_BASE, IR50_BASE = 16, 64                     # EAR: 48 words (no read, read, update only)
@@ -168,9 +169,10 @@ class Flow:
             self.addr[label] = at
         return label
 
-    def place(self):
+    def place(self, taken=()):
         used = set(self.addr.values())
         assert len(used) == len(self.addr)
+        used |= set(taken)
 
         def copy(lab, at):
             if lab in self.addr:                     # already placed elsewhere: copy it
@@ -227,6 +229,31 @@ class Flow:
                 used.add(free)
         assert max(used) < 1024
 
+    def place_beside(self, low):
+        """Place this flow in the bank above `low`: the address routine and the first words of the exceptions stay
+        where they are there, as copies; their successors are `low`'s once an exception is being processed."""
+        rev = {a: l for l, a in low.addr.items()}
+        self.raw, own = {}, set(self.addr.values())
+        # the words an exception begins with; a word that follows a VECK has already been fetched from this bank
+        for a in (INT_ENTRY, TRACE_ENTRY, BERR_ENTRY, RESET_ENTRY): self.raw[a] = low.word(rev[a])
+        for l in ('exc0', 'exc2'): self.words[l] = dict(low.words[l], next=low.target(low.words[l]['next']))
+        self.addr['exc0'] = EXC_ENTRY
+        # (the address routine: everything that can be reached from its entries before it returns)
+        todo = [a for a in list(range(EAR_BASE, EAR_BASE + 48)) + list(range(FTN_BASE, FREE_BASE)) if a not in own]
+        while todo:
+            a = todo.pop()
+            if a in self.raw or a in own: continue
+            f = low.words[rev[a]]
+            self.raw[a] = low.word(rev[a])
+            t = low.target(f.get('next'))
+            if f.get('disp') == 'XB' or f.get('last') or f.get('sp') == 'VECK': continue
+            n = {'EWB': 8, 'EWI': 16}.get(f.get('disp'), 2 if isinstance(f.get('next'), tuple) else 1)
+            todo += range(t, t + n)
+        assert not own & set(self.raw)
+        for l, f in self.words.items():                         # ('other', label): a word of the other bank
+            if isinstance(f.get('next'), tuple) and f['next'][0] == 'other': f['next'] = low.addr[f['next'][1]]
+        self.place(self.raw)
+
     def target(self, nx):
         if nx is None:
             return 0
@@ -238,15 +265,17 @@ class Flow:
             return nx
         return self.addr[nx]
 
+    def word(self, lab):
+        f = self.words[lab]
+        return enc({k: x for k, x in f.items() if k != 'next'}, UW) | self.target(f.get('next')) << FPOS['next'][0]
+
     def image(self):
         rom = [enc(dict(last=1), UW)] * 1024       # unused words: idle
+        for a, v in getattr(self, 'raw', {}).items():
+            rom[a] = v
         for lab, f in self.words.items():
-            g = dict(f)
-            g['next'] = None
-            v = enc({k: x for k, x in g.items() if k != 'next'}, UW)
-            v |= self.target(f.get('next')) << FPOS['next'][0]
-            rom[self.addr[lab]] = v
-        return rom
+            rom[self.addr[lab]] = self.word(lab)
+        return rom + (self.upper.image() if hasattr(self, 'upper') else [])
 
 
 def build(fpu=False):
@@ -548,7 +577,11 @@ def build(fpu=False):
     # with BF a bus error halts.  Fault address to T1, PC to T3, the data output buffer stays in DIN;
     # SP over the 32 bytes, the SR, the frame's write again if the handler left it to be rerun.
     RDK = lambda r, k, sz, **f: dict(ra=r, bsel='IMM', src='K', k=k, fn='SUM', mar='ALU', bus='READ', sz=sz, **f)
-    w('rte_y', ra='SP', bsel='ZERO', fn='SUM', wa='T2', we=1, sz='L', cond='RFAB', next=('rte_bad', 'rab0'))
+    w('rte_y', ra='SP', bsel='ZERO', fn='SUM', wa='T2', we=1, sz='L', cond='RFAB', next=('rte_9' if fpu else 'rte_bad', 'rab0'))
+    if fpu:                                             # format $9: 20 bytes; on at the stacked PC (F-29).  (ROX in RTE: is it $9?)
+        w('rte_9', cond='ROX', next=('rte_bad', 'rte_9a'))
+        w('rte_9a', ra='SP', bsel='IMM', src='K', k=2, fn='SUM', mar='ALU', bus='READ', sz='L', next='rte_9b')
+        w('rte_9b', ra='SP', bsel='IMM', src='K', k=20, fn='SUM', wa='SP', we=1, sz='L', next='rte_sr')
     w('rab0', cond='FB12', next=('rab_a', 'rab_b'), **RDK('SP', 10, 'W'))
     w('rab_a', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_c')
     w('rab_b', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_b2')
@@ -884,32 +917,12 @@ def build(fpu=False):
           dict(asel='MAR', bsel='IMM', src='K', k=4, binv=1, cin='ONE', fn='SUM', mar='ALU',
                rb='T2', dsel='RFB', bus='WRITE', sz='L', last=1))
 
-    # ---- the general FP instruction (FPU builds only; docs/FPU_ARCH.md 10.3).  The command word is latched;
-    # the core has checked it and sent it to the FPU, or has left for the trap or (register to register) for
-    # fp_w, before the word after the first one acts.  In this row DIVHI hands a word to the FPU, DQ is the
-    # FPU's output, RSTBUSY says that the operand has more words, and DCSAME that the FPU is the source, or of
-    # an immediate that it is one word long.
-    if fpu:
-        K4 = dict(asel='MAR', bsel='IMM', src='K', k=4, fn='SUM', mar='ALU')
-        w('fp_w', at=FPW_ENTRY, bsel='XBUS', src='DQ', fn='PASSB', sz='L', last=1)       # wait for the FPU
-        w('fp_d', rb='RY_D', bsel='RFB', fn='PASSB', sz='L', sp='DIVHI', cond='DCSAME', next=('fp_w', 'fp_do'))
-        w('fp_do', wa='RY_D', we=1, bsel='XBUS', src='DQ', fn='PASSB', sz='ISZ', last=1)
-        # Memory.  The address routine has started the first read (the core keeps it back if the FPU is the source) and
-        # returns to one of these, chosen by the core from the command word (xbase).
-        # From memory: the next read starts while a word is handed over.
-        w('fp_rn', at=FPX_ENTRY + 1, bus='READ', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('fp_rl', 'fp_rn'), **K4)
-        w('fp_rl', at=FPX_ENTRY, asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', next='fp_w')
-        # to memory
-        w('fp_o', at=FPX_ENTRY + 2, bsel='XBUS', src='DQ', fn='PASSB', dsel='RES', bus='WRITE', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('done', 'fp_on'))
-        w('fp_on', sz='L', next='fp_o', **K4)
-        # immediate: one word, or one to three long words
-        w('fp_i', cond='DCSAME', next=('fp_il', 'fp_iw'))
-        w('fp_iw', bsel='IMM', src='Q16S', cons='C1', fn='PASSB', sz='L', sp='DIVHI', next='fp_w')
-        w('fp_il', bsel='IMM', src='Q32', cons='C2', fn='PASSB', sz='L', sp='DIVHI', cond='RSTBUSY', next=('fp_w', 'fp_il'))
-
     def eas(dn, mem, idx, imm):
         """A table by mode class for rows that latch an extension word first."""
         return F.tab(dn, 'unimpl', mem, mem, mem, mem, idx, mem, mem, mem, idx, imm, *(['unimpl'] * 4))
+    if fpu:
+        G = Flow()
+        fp_rows = fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL)
 
     E = [None] * 1024           # entry rows
     P = [('NONE', 0)] * 1024    # predecode: (eak, isz)
@@ -930,10 +943,8 @@ def build(fpu=False):
         e = None
         if line == 0xA:
             e = dict(sp='VECK', k=10 + NOTRACE, next='exc0', vclass='ANY')
-        elif fpu and r == 0xF200 >> 6:                              # FPU: the general type
-            P[r] = ('RD', 2)                                        # (the routine forms the address, steps An and reads)
-            e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
-                     next=eas('fp_d', 'unimpl', 'unimpl', 'fp_i'))
+        elif fpu and r >> 3 == 0xF200 >> 9:                         # FPU: coprocessor 1
+            P[r], e = fp_rows[om]
         elif line == 0xF:
             e = dict(sp='VECK', k=11 + NOTRACE, next='exc0', vclass='ANY')
         elif line == 0 and b8:                                      # BTST/BCHG/BCLR/BSET Dn,<ea>; MOVEP
@@ -1186,11 +1197,13 @@ def build(fpu=False):
                          next='mmw0')
             elif r == 0x4C00 >> 6:                                  # MULU.L, MULS.L
                 P[r] = ('RD', 2)
-                e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
+                # (with the FPU: ANY, so that the FP rows can share the first word.  The only mode more is An,
+                # and the table sends it to the illegal instruction trap.)
+                e = dict(sp='EWLD', cons='C1', sz='L', vclass='ANY' if fpu else 'DATA', ear=1, disp='EAS',
                          next=eas('ml_r', 'ml_m', 'ml_x', 'ml_i'))
             elif r == 0x4C40 >> 6:                                  # DIVU.L, DIVS.L
                 P[r] = ('RD', 2)
-                e = dict(sp='EWLD', cons='C1', sz='L', vclass='DATA', ear=1, disp='EAS',
+                e = dict(sp='EWLD', cons='C1', sz='L', vclass='ANY' if fpu else 'DATA', ear=1, disp='EAS',
                          next=eas('dv_r', 'dv_m', 'dv_x', 'dv_i'))
             elif r in (0x4C80 >> 6, 0x4CC0 >> 6):                   # MOVEM memory to registers
                 lng = r == 0x4CC0 >> 6
@@ -1257,7 +1270,8 @@ def build(fpu=False):
             P[r] = ('NONE', 0)      # no operand is fetched for an illegal word
         E[r] = e if e is not None else ILL
 
-    for e in E:
+    for r, e in enumerate(E):
+        if fpu and r >> 3 == 0xF200 >> 9: continue
         if isinstance(e.get('next'), tuple) and e['next'] not in F.entry_pairs:
             F.entry_pairs.append(e['next'])
     # The core inverts the B operand on its way into the operand register (S-polish), so a word that
@@ -1267,13 +1281,179 @@ def build(fpu=False):
     for lab, f in list(F.words.items()) + [('row %03x' % r, e) for r, e in enumerate(E)]:
         assert not (f.get('binv') and f.get('sp') in RAWB), lab
     F.place()
+    if fpu:
+        G.place_beside(F)
     erom = []
     for r in range(1024):
         f = dict(E[r])
         nx = f.pop('next', None)
-        v = enc(f, EW) | (F.target(nx) << FPOS['next'][0])
+        v = enc(f, EW) | ((G if fpu and r >> 3 == 0xF200 >> 9 else F).target(nx) << FPOS['next'][0])
         erom.append(v)
+    if fpu: F.upper = G
     return F, erom, P
+
+
+# ------------------------------------------------------------------ the FPU's instructions (docs/FPU_ARCH.md 10.3)
+def fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL):
+    """The flows of line F with coprocessor number 1, in a bank of the flow ROM of their own.  The core reads that
+    bank while such an instruction runs and no exception is being processed.  The address routine, the first
+    words of every exception and a few others stand there too, at the same addresses, as copies (place_beside).
+
+    In these rows some codes mean something else:
+      special functions  DIVHI   hand a word to the FPU, or take the next one from it
+                         MMNEXT  the list's next register: send the FPU the command that moves it
+                         FCDATA  send the FPU command number k (SV_*)
+                         FCPROG  the register list is this word's result
+                         VECK    with k = 0: the vector the FPU says
+      special sources    DQ      the FPU's output;  MMASK  the operation word
+      conditions         C       the FPU's condition;  RSTBUSY  the operand, or the state frame, has more words
+                         DCSAME  the FPU is the source; with an immediate: it is one word long
+                         MC3     (An)+; in FSAVE and FMOVEM to memory: -(An)
+                         ROX     FMOVE out: an enabled exception has happened; FSAVE: the FPU is in its reset state
+                         RF02    the state frame just read is a null one;  RF1  it is an idle one
+    Returns what the eight rows need: (EA kind, size) and first word."""
+    w = G.w
+    MAR = lambda n, **f: dict(asel='MAR', bsel='IMM', src='K', k=abs(n), fn='SUM', mar='ALU', **(dict(binv=1, cin='ONE') if n < 0 else {}), **f)
+    ANMAR = lambda n, **f: dict(wa='RY_A', we=1, **dict(MAR(n, **f), mar='HOLD'))
+    WAITMAR = dict(asel='MAR', bsel='ZERO', fn='SUM', mar='ALU', sz='L')      # nothing; but it waits until the last access is over
+    DQ = dict(bsel='XBUS', src='DQ', fn='PASSB')
+    SV_SAVE, SV_NULL, SV_COMMIT, SV_CLEAR, SV_LOAD = range(5)                 # (rtl/cr_fpu.v, class 001)
+    w('done', last=1)
+    w('unimpl', sp='VECK', k=11 + NOTRACE, next='exc0')
+    w('fp_w', at=FPW_ENTRY, sz='L', last=1, **DQ)                             # wait for the FPU
+
+    # ---- the general type.  The core has checked the command word and sent it to the FPU, or has left for the
+    # trap, for fp_w (register to register) or for fp_x, before the word after the first one acts.
+    w('fp_d', rb='RY_D', bsel='RFB', fn='PASSB', sz='L', sp='DIVHI', cond='DCSAME', next=('fp_w', 'fp_do'))
+    w('fp_do', wa='RY_D', we=1, sz='ISZ', last=1, **DQ)
+    w('fp_a', rb='RY_A', bsel='RFB', fn='PASSB', sz='L', sp='DIVHI', cond='DCSAME', next=('fp_w', 'fp_ao'))
+    w('fp_ao', wa='RY_A', we=1, sz='L', last=1, **DQ)
+    # Memory.  The address routine has started the first read (the core keeps it back if the FPU is the source, and for
+    # FMOVEM) and returns to one of these, chosen by the core from the command word (xbase).
+    # From memory: the next read starts while a word is handed over.
+    w('fp_rn', at=FPX_ENTRY + 1, bus='READ', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('fp_rl', 'fp_rn'), **MAR(4))
+    w('fp_rl', at=FPX_ENTRY, asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', next='fp_w')
+    # to memory
+    w('fp_o', at=FPX_ENTRY + 2, dsel='RES', bus='WRITE', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('done', 'fp_on'), **DQ)
+    w('fp_on', sz='L', next='fp_o', **MAR(4))
+    # immediate: one word, or one to three long words
+    w('fp_i', cond='DCSAME', next=('fp_il', 'fp_iw'))
+    w('fp_iw', bsel='IMM', src='Q16S', cons='C1', fn='PASSB', sz='L', sp='DIVHI', next='fp_w')
+    w('fp_il', bsel='IMM', src='Q32', cons='C2', fn='PASSB', sz='L', sp='DIVHI', cond='RSTBUSY', next=('fp_w', 'fp_il'))
+
+    # ---- FMOVE out with an exception enabled: the same, but it looks for one at the end, when the store is over
+    w('fp_xo0', at=FPX_ENTRY + 3, asel='MAR', bsel='ZERO', fn='SUM', wa='T2', we=1, sz='L', next='fp_xo')
+    w('fp_xo', dsel='RES', bus='WRITE', sz='ISZ', sp='DIVHI', cond='RSTBUSY', next=('fp_xe', 'fp_xn'), **DQ)
+    w('fp_xn', sz='L', next='fp_xo', **MAR(4))
+    w('fp_x', at=FPD_ENTRY, bsel='ZERO', fn='PASSB', wa='T2', we=1, sz='L', next='fp_xd')          # to Dn: no address
+    w('fp_xd', wa='RY_D', we=1, sz='ISZ', next='fp_xe', **DQ)
+    w('fp_xe', cond='ROX', next=('done', 'x9_0'), **WAITMAR)
+    # frame $9 (FX 6.2), from its end: operand's address; 0 and the operation word; the instruction's address; format; PC; SR
+    w('x9_0', next='x9_1', **dict(SAVE, sp='SETS'))
+    w('x9_1', next='x9_2', **PUSHL('T2'))
+    w('x9_2', next='x9_3', **T1X('MMASK'))
+    w('x9_3', next='x9_4', **PUSHL('T1'))
+    w('x9_4', next='x9_5', **T1X('IPC'))
+    w('x9_5', next='x9_6', **PUSHL('T1'))
+    w('x9_6', sp='VECK', k=0, next='x9_7')                                    # (from here on the other bank)
+    w('x9_7', next=('other', 'e2d'), **T1X('FMTVEC', 9))
+
+    # ---- FMOVEM of FP0 to FP7.  An changes at the end, so that the instruction can start again after a bus error.
+    # A dynamic list comes from Dn: its number was put into bits 14-12 of the extension word that EWRST brings back.
+    w('fm_i', at=FPX_ENTRY + 4, sp='EWRST', cond='EW11', next=('fm_i1', 'fm_id'))
+    w('fm_id', rb='EW_D12', bsel='RFB', fn='PASSB', sz='L', sp='FCPROG', next='fm_i1')
+    w('fm_i1', cond='MMEMPTY', next=('fm_i2', 'fp_w'))
+    w('fm_i2', bus='READ', sp='MMNEXT', next='fm_i3', **WAITMAR)
+    w('fm_i3', bus='READ', sz='L', sp='DIVHI', cond='RSTBUSY', next=('fm_i4', 'fm_i3'), **MAR(4))
+    w('fm_i4', asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', cond='MMEMPTY', next=('fm_i5', 'fm_i6'))
+    w('fm_i5', bus='READ', sz='L', sp='MMNEXT', next='fm_i3', **MAR(4))
+    w('fm_i6', cond='MC3', next=('fp_w', 'fm_i7'))
+    w('fm_i7', next='fp_w', sz='L', **ANMAR(4))
+    w('fm_o', at=FPX_ENTRY + 6, sp='EWRST', cond='EW11', next=('fm_o1', 'fm_od'))
+    w('fm_od', rb='EW_D12', bsel='RFB', fn='PASSB', sz='L', sp='FCPROG', next='fm_o1')
+    w('fm_o1', cond='MMEMPTY', next=('fm_o2', 'done'))
+    w('fm_o2', cond='MC3', next=('fm_o3', 'fm_op'))
+    w('fm_o3', sp='MMNEXT', next='fm_o4')
+    w('fm_op', sz='L', sp='MMNEXT', next='fm_o4', **MAR(-12))                 # -(An)
+    w('fm_o4', dsel='RES', bus='WRITE', sz='L', sp='DIVHI', cond='RSTBUSY', next=('fm_o6', 'fm_o5'), **DQ)
+    w('fm_o5', sz='L', next='fm_o4', **MAR(4))
+    w('fm_o6', cond='MMEMPTY', next=('fm_o7', 'fm_o8'))
+    w('fm_o7', cond='MC3', next=('fm_o9', 'fm_oq'))
+    w('fm_o9', sz='L', sp='MMNEXT', next='fm_o4', **MAR(4))
+    w('fm_oq', sz='L', sp='MMNEXT', next='fm_o4', **MAR(-20))
+    w('fm_o8', cond='MC3', next=('fm_oz', 'fm_oy'), **WAITMAR)                # (the last write is over before An changes)
+    w('fm_oz', last=1)
+    w('fm_oy', sz='L', last=1, **ANMAR(-8))
+
+    # ---- FScc, FDBcc, FTRAPcc; FBcc.  The core has the condition ready for the word after the first one.
+    SET = lambda v: dict(bsel='IMM', src='K', k=0, fn='PASSB', sz='B', last=1, **(dict(binv=1) if v else {}))
+    w('fs_d', cond='C', next=('fs_d0', 'fs_d1'))
+    w('fs_m', cond='C', next=('fs_m0', 'fs_m1'))
+    for v in (0, 1):
+        w('fs_d%d' % v, wa='RY_D', we=1, **SET(v))
+        w('fs_m%d' % v, dsel='RES', bus='WRITE', **SET(v))
+    w('fdb0', wa='T0', we=1, ra='RY_D', bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W', cond='C', next=('fdb1', 'fdb_s'))
+    w('fdb_s', cons='C1', last=1)
+    w('fdb1', wa='RY_D', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='W', cond='HC', next=('fdb_x', 'fdb_b'))
+    w('fdb_x', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR_CC', cons='C1', last=1)
+    w('fdb_b', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR', cons='C1', last=1)
+    for x, c in (('w', dict(cons='C1')), ('l', dict(cons='C2')), ('n', {})):
+        w('ftr_' + x, sp='VECK', k=7, cond='C', next=('done', 'exc2'), **c)
+    w('fb_w', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR_CC', cons='C1', last=1)
+    w('fb_l', asel='SPC', bsel='IMM', src='Q32', fn='SUM', sz='L', sp='REDIR_CC', cons='C2', last=1)
+
+    # ---- FSAVE.  T2 := the frame's address; the format word first, then from the top down.  The pending exception is
+    # cleared after the last write, and only then An changes.
+    w('sv_0', cond='ROX', next=('sv_i', 'sv_n'))
+    w('sv_i', sp='FCDATA', k=SV_SAVE, cond='MC3', next=('sv_b', 'sv_ip'))
+    w('sv_n', sp='FCDATA', k=SV_SAVE, cond='MC3', next=('sv_b', 'sv_np'))
+    for x, n in (('i', 60), ('n', 4)):
+        w('sv_%sp' % x, ra='RY_A', bsel='IMM', src='K', k=n, binv=1, cin='ONE', fn='SUM', mar='ALU', wa='T2', we=1, sz='L', next='sv_f')
+    w('sv_b', asel='MAR', bsel='ZERO', fn='SUM', wa='T2', we=1, sz='L', next='sv_f')
+    w('sv_f', dsel='RES', bus='WRITE', sz='L', sp='DIVHI', cond='ROX', next=('sv_a', 'sv_e'), **DQ)
+    w('sv_a', sz='L', next='sv_w', **MAR(56))
+    w('sv_w', dsel='RES', bus='WRITE', sz='L', sp='DIVHI', cond='RSTBUSY', next=('sv_e', 'sv_d'), **DQ)
+    w('sv_d', sz='L', next='sv_w', **MAR(-4))
+    w('sv_e', cond='MC3', next=('sv_c', 'sv_p'), **WAITMAR)
+    w('sv_p', ra='T2', bsel='ZERO', fn='SUM', wa='RY_A', we=1, sz='L', next='sv_c')
+    w('sv_c', sp='FCDATA', k=SV_CLEAR, next='fp_w')
+    # the address routine's entry for -(An), address only: the base is An, and nothing has changed
+    w('ear_pre', at=EAR_BASE + 4, ra='RY_A', mar='A', sz='ISZ', disp='XB')
+
+    # ---- FRESTORE.  Of an idle frame only the words that mean something are read: the exceptional operand, the flags, the
+    # command word.  The FPU's state changes after the last of them.
+    w('rs_0', bus='READ', next='rs_1', **WAITMAR)
+    w('rs_1', bsel='DIN', fn='PASSB', sz='L', next='rs_2')
+    w('rs_2', cond='RF02', next=('rs_3', 'rs_n'))
+    w('rs_3', cond='RF1', next=('rs_bad', 'rs_i0'))
+    w('rs_bad', sp='FCDATA', k=SV_CLEAR, next='rs_bd1')
+    w('rs_bd1', sp='VECK', k=14 + NOTRACE, next='exc0')
+    w('rs_n', sp='FCDATA', k=SV_NULL, cond='MC3', next=('fp_w', 'rs_np'))
+    w('rs_np', sz='L', next='fp_w', **ANMAR(4))
+    w('rs_i0', sp='FCDATA', k=SV_LOAD, next='rs_i1')
+    w('rs_i1', bus='READ', sz='L', next='rs_i2', **MAR(40))
+    w('rs_i2', bus='READ', sz='L', sp='DIVHI', next='rs_i3', **MAR(4))
+    w('rs_i3', bus='READ', sz='L', sp='DIVHI', next='rs_i4', **MAR(4))
+    w('rs_i4', bus='READ', sz='L', sp='DIVHI', next='rs_i5', **MAR(8))
+    w('rs_i5', bus='READ', sz='L', sp='DIVHI', next='rs_i6', **MAR(-52))
+    w('rs_i6', asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', cond='MC3', next=('rs_i8', 'rs_i7'))
+    w('rs_i7', sz='L', next='rs_i8', **ANMAR(56))
+    w('rs_i8', sp='FCDATA', k=SV_COMMIT, next='fp_w')
+
+    def tab(dn, an, mem, m9, m10, m11):
+        return G.tab(dn, an, *[mem] * 7, m9, m10, m11, *['unimpl'] * 4)
+    LF = (('NONE', 0), dict(sp='VECK', k=11 + NOTRACE, next='exc0', vclass='ANY'))
+    EXT = dict(sp='EWLD', cons='C1', ear=1, disp='EAS')
+    return [
+        # (the routine forms the address, steps An and reads)
+        (('RD', 2), dict(sz='L', vclass='ANY', next=tab('fp_d', 'fp_a', 'unimpl', 'unimpl', 'unimpl', 'fp_i'), **EXT)),
+        # modes 7.2 to 7.4: FTRAPcc.  (A row cannot be told from a TRAPcc's by more than the mode: see wfact in the core.)
+        (('WR', 0), dict(sz='B', vclass='ANY', next=tab('fs_d', 'fdb0', 'fs_m', 'ftr_w', 'ftr_l', 'ftr_n'), **EXT)),
+        (('NONE', 0), dict(sz='L', vclass='ANY', next='fb_w')),
+        (('NONE', 0), dict(sz='L', vclass='ANY', next='fb_l')),
+        (('AD', 2), dict(sz='L', vclass='ANY', ear=1, next='sv_0')),
+        (('AD', 2), dict(sz='L', vclass='ANY', ear=1, next='rs_0')),
+        LF, LF]
 
 
 CUBES = {}
@@ -1333,12 +1513,12 @@ def write(outdir):
 
 
 def write_files(outdir):
-    # with the FPU first: the two .vh files it writes are then replaced by the plain core's, and must be the same
+    # with the FPU first: the ufields.vh it writes is then replaced by the plain core's, and must be the same
     vh = []
     for fpu in (True, False):
         write_set(outdir, fpu)
-        vh.append([open(os.path.join(outdir, n)).read() for n in ('ufields.vh', 'predecode.vh')])
-    assert vh[0] == vh[1], 'the FPU rows must not change the early decode'
+        vh.append(open(os.path.join(outdir, 'ufields.vh')).read())
+    assert vh[0] == vh[1], 'the FPU must not change the codes'
 
 
 def write_set(outdir, fpu):
@@ -1362,7 +1542,7 @@ def write_set(outdir, fpu):
                 % (RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY))
         f.write('localparam UA_EAR = %d; localparam UA_FTN = %d; localparam UA_FTR = %d;\n'
                 % (EAR_BASE, FTN_BASE, FTR_BASE))
-    with open(os.path.join(outdir, 'predecode.vh'), 'w') as f:
+    with open(os.path.join(outdir, 'predecode%s.vh' % ('_fpu' if fpu else '')), 'w') as f:
         f.write('// generated by tools/ucode/ucode.py -- do not edit\n')
         f.write('// early decode: the fields of the rows\' first micro-words and their validity classes (the\n')
         f.write('// row class ROM, prom.hex, says which one a row has), the privileged operation words\n')
@@ -1408,7 +1588,7 @@ def write_set(outdir, fpu):
             assert ucf(w, 'rb') not in (RC['SP'], RC['ZERO'], RC['IRD_R']), 'port B code'
             assert ucf(w, 'wa') not in (RC['IRD_R'], RC['ZERO']), 'write port code'
             assert ucf(w, 'sp') != SC['SRW'] or ucf(w, 'fl') == 0, 'SRW with flags of its own'
-            assert ucf(w, 'cond') != CODES['cond']['MMEMPTY'] or ucf(w, 'sp') in (0, SC['MMNEXT']), 'MMEMPTY with another mask step'
+            assert ucf(w, 'cond') != CODES['cond']['MMEMPTY'] or ucf(w, 'sp') in (0, SC['MMNEXT'], SC['DIVHI']), 'MMEMPTY with another mask step'
 
         # The row class ROM (session A2b), rtl/gen/prom.hex: 18 bits per opcode row that the core
         # reads when a word enters the prefetch queue, so that the early decode of the word in IRD
@@ -1509,6 +1689,7 @@ def write_set(outdir, fpu):
     n_e = sum(1 for r in range(1024) if erom[r] != erom[0x3FF] and (r >> 6) not in (0xA,))
     print(('with the FPU: ' if fpu else '') + 'flow words used: %d, highest address %d; entry rows with microcode: %d of 1024'
           % (len(F.words), max(F.addr.values()), n_e))
+    if fpu: print('    bank of line F: %d words of its own, %d copies' % (len(F.upper.words), len(F.upper.raw)))
 
 
 if __name__ == '__main__':

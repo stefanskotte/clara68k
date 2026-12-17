@@ -62,13 +62,31 @@ module cr68020 (
 );
 
 `include "gen/ufields.vh"
+`ifdef CR68020_FPU
+`include "gen/predecode_fpu.vh"
+`else
 `include "gen/predecode.vh"
+`endif
 `ifdef CR68020_FPU
     // ------------------------------------------------------------------
     // floating-point unit (what stands between it and the microcode is near the end)
     // ------------------------------------------------------------------
     localparam [9:0] UA_FPX = 10'd1008;   // FPX_ENTRY there: the address routine's returns
     localparam [9:0] UA_FPW = 10'd1023;   // FPW_ENTRY in tools/ucode/ucode.py
+    localparam [9:0] UA_FPD = 10'd1022;   // FPD_ENTRY: FMOVE to Dn that may have to trap
+    reg         fp_line;      // the instruction is one of line F with coprocessor number 1 (it changes with `ir`)
+    reg         fp_dn3;       // its first word is followed by the flow at UA_FPD
+    reg  [7:0]  fp_vec;       // ... by the trap with this vector
+    wire        fp_due, fp_any, fp_null, fp_ena;      // of the FPU: an exception is to be reported; EXC and the enables have a bit
+    wire [2:0]  fp_vl;                                // in common, and its vector is 48 + this; reset state; something is enabled
+    (* keep *) reg [15:0] fp_ek;                      // the command word or predicate: `ew` once more, at the instruction's first word
+    reg         fp_nord;      // the address routine shall not start a read
+    reg         fp_pre;       // FMOVEM: the list is the one for -(An)
+    wire        fp_first;     // the ALU clock of its first word
+    reg         fp_tq;        // the condition of FBcc, FScc, FDBcc, FTRAPcc
+    reg  [3:0]  fp_ix;        // FSAVE: which long word of the frame
+    reg         fp_n0, fp_i0; // FRESTORE: the long word just read begins a null frame, an idle frame
+    function [7:0] revb(input [7:0] v); revb = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]}; endfunction
     reg         fp_row;       // the instruction is a general FP instruction (it changes with `ir`)
     reg         fp_rd;        // its first word is followed by something else: the trap, or the last word
     reg         fp_bad;       // ... the trap
@@ -430,6 +448,21 @@ module cr68020 (
     assign cache_frz = cacr[1];
     reg  [15:0] mm_mask;
     // special sources that are stable when a flow word is decoded
+`ifdef CR68020_FPU
+    // (two of them once more through registers: nothing changes them in the clock before they are read)
+    wire [31:0] ssw_n = f_data ? {16'd0, 4'b0011, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
+                               : {16'd0, ~f_ae, 1'b0, 2'b11, 12'd0};
+    wire [2:0]  ctl_n = (ew[1:0] == 2'd0) ? sfc : (ew[1:0] == 2'd1) ? dfc : {1'b0, cacr};
+    reg  [15:0] ssw_q;
+    reg  [2:0]  ctl_q;
+    always @(posedge clk) begin ssw_q <= ssw_n[15:0]; ctl_q <= ctl_n; end
+`ifdef CR_CHECK
+    always @(posedge clk) if (!rst && ld_flow && fw && (xq[F_BSEL +: 3] == BSEL_XBUS)) begin
+        if ((xq[F_SRC +: 4] == XBUS_SSW) && (ssw_q !== ssw_n[15:0])) $display("CHECK ssw");
+        if ((xq[F_SRC +: 4] == XBUS_CTL) && (ctl_q !== ctl_n)) $display("CHECK ctl");
+    end
+`endif
+`endif
     function [31:0] xstat(input [3:0] src, input [5:0] kk);
         case (src)
             XBUS_SR:     xstat = {16'd0, sr_now};
@@ -438,6 +471,11 @@ module cr68020 (
             // (k = 10: a bus fault frame, $A at a boundary and $B inside an instruction)
             XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, fmid | f_ae} : kk[3:0], 2'b00, vec, 2'b00};
             XBUS_BCD:    xstat = {24'd0, bcd_res};
+`ifdef CR68020_FPU
+            XBUS_CTL:    xstat = {29'd0, ctl_q};
+            XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
+            XBUS_SSW:    xstat = {16'd0, ssw_q};
+`else
             XBUS_CTL:    xstat = (ew[1:0] == 2'd0) ? {29'd0, sfc} : (ew[1:0] == 2'd1) ? {29'd0, dfc}
                                  : {30'd0, cacr};
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
@@ -445,6 +483,7 @@ module cr68020 (
             // changed since; else a fetch fault (FC) or an odd address; RC and RB are always set
             XBUS_SSW:    xstat = f_data ? {16'd0, 4'b0011, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
                                         : {16'd0, ~f_ae, 1'b0, 2'b11, 12'd0};
+`endif
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
             // rearrangements of the last result (PACK, UNPK), and the bit-field values: offset or
             // width when the extension word holds it (else 0), the field mask, the BFFFO count
@@ -453,9 +492,25 @@ module cr68020 (
                                  : (kk[2:0] == 3'd1) ? {20'd0, r[7:4], 4'd0, r[3:0]}
                                  : (kk[2:0] == 3'd2) ? {24'd0, r[7:0]}
                                  : (kk[2:0] == 3'd6) ? bf_mask : {26'd0, ffo_q};
+`ifdef CR68020_FPU
+            default:     xstat = {16'd0, ir};         // (only frame $9 uses this code)
+`else
             default:     xstat = {16'd0, mm_mask};
+`endif
         endcase
     endfunction
+`ifdef CR68020_FPU
+    // (the choice between the special sources and the constants is the last gate, whatever the mapper thinks)
+    wire        cq_sx = fw & (xq[F_BSEL +: 3] == BSEL_XBUS);
+    wire [31:0] cq_x  = xstat(xq[F_SRC +: 4], xq[F_K +: 6]), cq_n;
+    wire [31:0] cq_c  = (fw & (xq[F_SRC +: 4] == IMM_K)) ? {26'd0, xq[F_K +: 6]}
+                      : (fw & (xq[F_SRC + 1 +: 3] == IMM_UNDO0 / 2)) ? (xq[F_SRC] ? {{28{uv1[4]}}, uv1[3:0]} : {{28{uv0[4]}}, uv0[3:0]})
+                      : constv(fw ? xq[F_SRC +: 4] : pd[28:25], irs);
+    genvar gq;
+    generate for (gq = 0; gq < 32; gq = gq + 1) begin : u_cqm
+        cr_mux2 u (.a(cq_c[gq]), .b(cq_x[gq]), .s(cq_sx), .y(cq_n[gq]));
+    end endgenerate
+`endif
     // results of the multiplier and the divider: read directly, they arrive late
     reg  [31:0] resq;
     always @* begin
@@ -464,7 +519,7 @@ module cr68020 (
             3'd1:    resq = mul_p[63:32];
             3'd2:    resq = sh_res;
 `ifdef CR68020_FPU
-            3'd3:    resq = fp_row ? fp_q : dv_q;
+            3'd3:    resq = fp_line ? fp_q : dv_q;
 `else
             3'd3:    resq = dv_q;
 `endif
@@ -663,7 +718,7 @@ module cr68020 (
             fneed[2] = (wd[F_BSEL +: 3] == BSEL_DIN) | (wd[F_ASEL +: 2] == ASEL_DIN)
 `ifdef CR68020_FPU
                      | ((wd[F_BUS +: 2] == BUS_WRITE) & (wd[F_DSEL +: 2] == DSEL_DIN))
-                     | (fp_row & (wd[F_SP +: 5] == SP_DIVHI) & (wd[F_ASEL +: 2] == ASEL_MAR));
+                     | (fp_line & (wd[F_SP +: 5] == SP_DIVHI) & (wd[F_ASEL +: 2] == ASEL_MAR));
 `else
                      | ((wd[F_BUS +: 2] == BUS_WRITE) & (wd[F_DSEL +: 2] == DSEL_DIN));
 `endif
@@ -674,6 +729,9 @@ module cr68020 (
                      | (wd[F_SP +: 5] == SP_MULS) | (wd[F_SP +: 5] == SP_SHIFT)
                      | (wd[F_SP +: 5] == SP_ROLK) | (wd[F_SP +: 5] == SP_LSLK) | (wd[F_SP +: 5] == SP_LSRK);
             fneed[5] = (xb & (wd[F_SRC +: 4] == XBUS_DQ || wd[F_SRC +: 4] == XBUS_DREM))
+`ifdef CR68020_FPU
+                     | (fp_line & ((wd[F_SP +: 5] == SP_MMNEXT) | (wd[F_SP +: 5] == SP_FCDATA)))      // (commands to the FPU)
+`endif
                      | (wd[F_SP +: 5] == SP_DIVGO) | (wd[F_SP +: 5] == SP_ROX);
         end
     endfunction
@@ -731,7 +789,12 @@ module cr68020 (
     // (REDIR_CC in a flow word, S-polish: DBcc with an expired counter.  It does not branch, but the
     // 68020 has already asked for the target: with an odd displacement the word redirects, and the
     // address error of the odd target follows.)
+`ifdef CR68020_FPU
+    // (FBcc, ir[7] set: the FPU's condition.  FDBcc with an expired counter is as DBcc.)
+    wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & (first ? cc_true : (fp_line & ir[7]) ? fp_tq : ird[0])));
+`else
     wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & (first ? cc_true : ird[0])));
+`endif
     wire       redir  = av & ex & rdq;
     wire [31:1] spc_p1 = spc + 31'd1;
     wire [31:1] spc_p2 = spc + 31'd2;
@@ -750,7 +813,12 @@ module cr68020 (
     reg        exf;          // exception processing: its reads are data space whatever the opcode's mode
     reg  [2:0] ipl_r, ipl_s, ilv_p;
     reg        avec_r, iberr_r;
+`ifdef CR68020_FPU
+    wire       ae_tgt = (ir[15:6] == 10'b0100_1110_10) | ((ir[15:12] == 4'h5) & (ir[7:3] == 5'b11001))     // JSR, DBcc, FDBcc
+                      | (fp_line & (ir[8:3] == 6'b001001));
+`else
     wire       ae_tgt = (ir[15:6] == 10'b0100_1110_10) | ((ir[15:12] == 4'h5) & (ir[7:3] == 5'b11001));   // JSR, DBcc
+`endif
     wire       ae_p2  = (ir[15:6] == 10'b0100_1110_11) | (ir == 16'h4E77);                                 // JMP, RTR
     wire       w_last = u_last & ~w1_alt;
     wire       end_i  = endq;                        // the instruction ends in this clock
@@ -805,7 +873,11 @@ module cr68020 (
         begin
             m = mclass(w[5:0]);
             scc = (w[15:12] == 4'h5) & (w[7:6] == 2'd3);
+`ifdef CR68020_FPU
+            tcc = (scc | (w[15:6] == 10'h3C9)) & (m >= 4'd9) & (m <= 4'd11);       // (FTRAPcc sits in the FScc row the same way)
+`else
             tcc = scc & (m >= 4'd9) & (m <= 4'd11);
+`endif
             wfact[3:0] = m;
             wfact[6:4] = (m == 4'd2) ? 3'd1 : ((m == 4'd3) | (m == 4'd4)) ? 3'd2 : (m == 4'd8) ? 3'd3
                        : ((m == 4'd6) | (m == 4'd10)) ? 3'd4 : 3'd5;
@@ -968,6 +1040,9 @@ module cr68020 (
             // rows whose effective address follows other extension words leave
             // it to the routine: no built-in step for them
             memm = (m >= 4'd2) & (m <= 4'd10);
+`ifdef CR68020_FPU
+            if ((w[15:6] == 10'h3C9) & (m >= 4'd9)) memm = 1'b0;                // (FTRAPcc, likewise)
+`endif
             earm = ear & memm;
             immt = (rc[7:6] == PFX_IMMT) & memm;
             mmld = (rc[7:6] == PFX_MMLD) & memm;
@@ -1162,29 +1237,50 @@ module cr68020 (
             COND_CC:      cs_s = CS_CC;
             COND_Z:       cs_s = CS_Z;
             COND_N:       cs_s = CS_N;
+`ifdef CR68020_FPU
+            COND_C:       cnd_s = fp_line ? fp_tq : cc_c;
+`else
             COND_C:       cnd_s = cc_c;
+`endif
             COND_V:       cnd_s = cc_v;
             COND_MMEMPTY: cnd_s = (u_sp == SP_MMNEXT) ? mm_le1 : mm_zero;   // (the word's own step counted)
             COND_EAREG:   cnd_s = (mc <= 4'd1);
             COND_RFAB:    cnd_s = (din[15:13] == 3'b101);   // RTE: format $A or $B
             COND_EW8:     cs_s = CS_EW8;
+`ifdef CR68020_FPU
+            // (in RTE: frame $9.  FMOVE to memory: an enabled exception has happened.  FSAVE: the FPU is in its reset state.)
+            COND_ROX:     cnd_s = fp_line ? (ir[8] ? fp_null : fp_any) : ~ir[13] ? (din[15:12] == 4'd9) : (ir[4:3] == 2'd2);
+`else
             COND_ROX:     cnd_s = (ir[4:3] == 2'd2);
+`endif
             COND_RRW:     cnd_s = rsw[5];                   // RTE: the frame's write is to be rerun
             COND_FB12:    cnd_s = din[12];
             COND_EAIMM:   cnd_s = (mc == 4'd11);
             COND_EACPLX:  cnd_s = (mc == 4'd6) | (mc == 4'd10);
             COND_HC:      cnd_s = hc;
             COND_BF5:     cnd_s = bf_5q;                    // the bit field reaches into a fifth byte
+`ifdef CR68020_FPU
+            COND_MC3:     cnd_s = (mc == 4'd3) | (fp_line & (mc == 4'd4));      // (An)+, -(An): each FP instruction has one of them
+`else
             COND_MC3:     cnd_s = (mc == 4'd3);
+`endif
             COND_EAMEM:   cnd_s = (mc >= 4'd2) & (mc <= 4'd10);
             COND_GT:      cs_s = CS_GT;
             COND_CRBAD:   cs_s = CS_CRBAD;
             COND_EW11:    cs_s = CS_EW11;
             COND_MC9UP:   cnd_s = (mc >= 4'd9);
             // RTE: the format code of the word just read
+`ifdef CR68020_FPU
+            COND_RF02:    cnd_s = fp_line ? fp_n0 : (din[15:14] == 2'd0) & ~din[12];
+`else
             COND_RF02:    cnd_s = (din[15:14] == 2'd0) & ~din[12];
+`endif
             COND_RF2:     cnd_s = din[13];
+`ifdef CR68020_FPU
+            COND_RF1:     cnd_s = fp_line ? fp_i0 : (din[15:12] == 4'd1);
+`else
             COND_RF1:     cnd_s = (din[15:12] == 4'd1);
+`endif
             COND_M:       cnd_s = sr_m;
 `ifdef CR68020_FPU
             COND_RSTBUSY: cnd_s = (rst_cnt[7:1] != 7'd0) | fp_more;   // (not zero in the next clock)
@@ -1207,7 +1303,7 @@ module cr68020 (
             CS_GT:    cond_t = ~cc_z & ~(cc_n ^ cc_v);
             // CAS2: the two compare registers are the same one (ew: second extension word, iw: first)
 `ifdef CR68020_FPU
-            CS_SAME:  cond_t = fp_row ? fp_dir : (ew[2:0] == iw[2:0]);
+            CS_SAME:  cond_t = fp_line ? fp_dir : (ew[2:0] == iw[2:0]);
 `else
             CS_SAME:  cond_t = (ew[2:0] == iw[2:0]);
 `endif
@@ -1228,20 +1324,32 @@ module cr68020 (
             COND_CC:      cond_o = cctest(ir[11:8], cc_n, cc_z, cc_v, cc_c);
             COND_Z:       cond_o = cc_z;
             COND_N:       cond_o = cc_n;
+`ifdef CR68020_FPU
+            COND_C:       cond_o = fp_line ? cnd_q : cc_c;
+`else
             COND_C:       cond_o = cc_c;
+`endif
             COND_V:       cond_o = cc_v;
             COND_MMEMPTY: cond_o = (mm_mask == 16'd0);
             COND_EAREG:   cond_o = (mc <= 4'd1);
             COND_RFAB:    cond_o = (din[15:13] == 3'b101);   // RTE: format $A or $B
             COND_EW8:     cond_o = ew[8];
+`ifdef CR68020_FPU
+            COND_ROX:     cond_o = (fp_line | ~ir[13]) ? cnd_q : (ir[4:3] == 2'd2);
+`else
             COND_ROX:     cond_o = (ir[4:3] == 2'd2);
+`endif
             COND_RRW:     cond_o = rsw[5];                   // RTE: the frame's write is to be rerun
             COND_FB12:    cond_o = din[12];
             COND_EAIMM:   cond_o = (mc == 4'd11);
             COND_EACPLX:  cond_o = (mc == 4'd6) | (mc == 4'd10);
             COND_HC:      cond_o = hc;
             COND_BF5:     cond_o = bf_5;                     // the bit field reaches into a fifth byte
+`ifdef CR68020_FPU
+            COND_MC3:     cond_o = (mc == 4'd3) | (fp_line & (mc == 4'd4));
+`else
             COND_MC3:     cond_o = (mc == 4'd3);
+`endif
             COND_EAMEM:   cond_o = (mc >= 4'd2) & (mc <= 4'd10);
             COND_GT:      cond_o = ~cc_z & ~(cc_n ^ cc_v);
             // MOVEC: a control register code the 68020 does not have
@@ -1249,12 +1357,20 @@ module cr68020 (
             COND_EW11:    cond_o = ew[11];
             COND_MC9UP:   cond_o = (mc >= 4'd9);
             // RTE: the format code of the word just read
+`ifdef CR68020_FPU
+            COND_RF02:    cond_o = fp_line ? cnd_q : (din[15:14] == 2'd0) & ~din[12];
+`else
             COND_RF02:    cond_o = (din[15:14] == 2'd0) & ~din[12];
+`endif
             COND_RF2:     cond_o = din[13];
+`ifdef CR68020_FPU
+            COND_RF1:     cond_o = fp_line ? cnd_q : (din[15:12] == 4'd1);
+`else
             COND_RF1:     cond_o = (din[15:12] == 4'd1);
+`endif
             COND_M:       cond_o = sr_m;
 `ifdef CR68020_FPU
-            COND_RSTBUSY: cond_o = fp_row ? cnd_q : (rst_cnt != 8'd0);
+            COND_RSTBUSY: cond_o = fp_line ? cnd_q : (rst_cnt != 8'd0);
 `else
             COND_RSTBUSY: cond_o = (rst_cnt != 8'd0);
 `endif
@@ -1262,7 +1378,7 @@ module cr68020 (
             COND_EW15:    cond_o = ew[15];
             // CAS2: the two compare registers are the same one (ew: second extension word, iw: first)
 `ifdef CR68020_FPU
-            COND_DCSAME:  cond_o = fp_row ? fp_dir : (ew[2:0] == iw[2:0]);
+            COND_DCSAME:  cond_o = fp_line ? fp_dir : (ew[2:0] == iw[2:0]);
 `else
             COND_DCSAME:  cond_o = (ew[2:0] == iw[2:0]);
 `endif
@@ -1317,11 +1433,15 @@ module cr68020 (
     // decode (the dispatch waits for that anyway).
     wire        ird_load;
     reg  [71:0] erom [0:1023];
-    reg  [71:0] from [0:1023];
 `ifdef CR68020_FPU
+    // Two banks: the second one serves line F, coprocessor 1, until an exception begins.  The address routine and the first
+    // words of the exceptions stand in both at the same addresses.
+    reg  [71:0] from [0:2047];
+    wire        fp_bank = fp_line & ~exf;
     initial $readmemh("rtl/gen/erom_fpu.hex", erom);
     initial $readmemh("rtl/gen/from_fpu.hex", from);
 `else
+    reg  [71:0] from [0:1023];
     initial $readmemh("rtl/gen/erom.hex", erom);
     initial $readmemh("rtl/gen/from.hex", from);
 `endif
@@ -1330,8 +1450,13 @@ module cr68020 (
     reg  [71:0] xq;           // the chosen word of the pair, registered for the decode clock
     always @(posedge clk) begin
         xe_q <= erom[ird[15:6]];
+`ifdef CR68020_FPU
+        x0   <= from[{fp_bank, ua_n[9:1], 1'b0}];
+        x1   <= from[{fp_bank, ua_n[9:1], 1'b1}];
+`else
         x0   <= from[{ua_n[9:1], 1'b0}];
         x1   <= from[{ua_n[9:1], 1'b1}];
+`endif
     end
     assign xe = xe_q;
 
@@ -1387,6 +1512,9 @@ module cr68020 (
             w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
             kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0;
             tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; ilv <= 3'd0; exf <= 1'b0;
+`ifdef CR68020_FPU
+            fp_row <= 1'b0; fp_line <= 1'b0;
+`endif
             eakr <= 3'd0; isz <= 2'd2; xbase <= 10'd0; dterm <= 10'd0; dabs <= 1'b0; eargo <= 1'b0;
             flt_r <= 1'b0; fmid <= 1'b0; f_data <= 1'b0; f_ae <= 1'b0;
         end else begin
@@ -1410,10 +1538,14 @@ module cr68020 (
                 wa_i <= rfpick(cand_w, fw ? xq[F_WA +: 4] : w1_wa);
                 // (A5b) The special sources of a flow word, the k field and the undo values are stable in its
                 // decode clock: they are taken here.  (Not SR and CCR, and not the BFFFO count.)
+`ifdef CR68020_FPU
+                cq_r <= cq_n;
+`else
                 cq_r <= (fw & (xq[F_BSEL +: 3] == BSEL_XBUS)) ? xstat(xq[F_SRC +: 4], xq[F_K +: 6])
                       : (fw & (xq[F_SRC +: 4] == IMM_K)) ? {26'd0, xq[F_K +: 6]}
                       : (fw & (xq[F_SRC + 1 +: 3] == IMM_UNDO0 / 2)) ? (xq[F_SRC] ? {{28{uv1[4]}}, uv1[3:0]} : {{28{uv0[4]}}, uv0[3:0]})
                       : constv(fw ? xq[F_SRC +: 4] : pd[28:25], irs);
+`endif
                 {sh_opb_r, sh_left_r, sh_type_r, sh_cnt_r} <= shctl(fw ? xq[F_SP +: 5] : SP_NONE, xq[F_K +: 6], irs);
                 dterm <= dispt(fw ? xq[F_DISP +: 3] : pd[52:50], fw ? mc : mc_d, irs);
             end
@@ -1457,7 +1589,9 @@ module cr68020 (
                 // first word would have chosen it
 `ifdef CR68020_FPU
                 // (an FP instruction: to the words for its direction, and for one word or more)
-                if (first & earr) xbase <= fp_row ? {UA_FPX[9:3], 1'b0, ew[13], ~ew[13] & (fp_x3 | fp_x2)} : {ua_c[9:1], ua_c[0] ^ cond_t};
+                // (the same block: two entries for FMOVEM, and one for a store that may have to trap)
+                if (first & earr) xbase <= fp_row ? {UA_FPX[9:3], (fp_cl[2] & fp_cl[1]) ? {1'b1, ew[13], 1'b0}
+                                                     : {1'b0, ew[13], ew[13] ? ~ew[15] & fp_ena : (fp_x3 | fp_x2)}} : {ua_c[9:1], ua_c[0] ^ cond_t};
 `else
                 if (first & earr) xbase <= {ua_c[9:1], ua_c[0] ^ cond_t};
 `endif
@@ -1483,7 +1617,7 @@ module cr68020 (
                         kill_r <= ~d_valid | d_priv | d_alt;
                         ir <= ird; mc <= mc_d; eakr <= pre_eak;
 `ifdef CR68020_FPU
-                        fp_row <= (irs[15:6] == 10'h3C8);
+                        fp_row <= (irs[15:6] == 10'h3C8); fp_line <= (irs[15:9] == 7'h79);
 `endif
                         brd_w <= (ird[7:0] == 8'h00); brd_l <= (ird[7:0] == 8'hFF);
                         w1_exc_r <= ~d_valid | d_priv; w1_alt_r <= d_alt; w1_priv_r <= d_priv;
@@ -1508,7 +1642,7 @@ module cr68020 (
             // trap or at the last word.  (ph 3: the flow ROM reads the new address.)
             if (ph == 2'd3) ph <= 2'd2;
             if (fp_rd) begin
-                ua_r <= fp_bad ? UA_EXC[9:0] : UA_FPW; ph <= 2'd3; frc <= 1'b1; av <= 1'b0; opi <= 1'b0;
+                ua_r <= fp_bad ? UA_EXC[9:0] : fp_dn3 ? UA_FPD : UA_FPW; ph <= 2'd3; frc <= 1'b1; av <= 1'b0; opi <= 1'b0;
                 if (fp_bad) begin tp <= 1'b0; t0q <= 1'b0; exf <= 1'b1; end
             end
 `endif
@@ -1624,7 +1758,11 @@ module cr68020 (
             dok <= dok_n;
             // (only after a fetch fault, where a clock does not matter: from the registered decode)
             istarve <= fbad & ((~ird_v & ~rv[0]) | (ird_v & ~ird_load & pdv & pd[12] & ~rv[1]));
+`ifdef CR68020_FPU
+            spc <= (spc_p2 & {31{take == 2'd2}}) | (spc_p1 & {31{take == 2'd1}}) | (spc & {31{(take != 2'd2) & (take != 2'd1)}});
+`else
             spc <= (take == 2'd2) ? spc_p2 : (take == 2'd1) ? spc_p1 : spc;
+`endif
             // (A10) ... as a sum without a clock enable: `take` is late, and its enable was the longest path
             spn <= {spn[2] ^ take[1] ^ (take[0] & ~spn[1]), spn[1] ^ take[0]};
             // (an exception between instructions, and a fault at a boundary, belong to the next one;
@@ -1719,8 +1857,8 @@ module cr68020 (
             if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
             zn_pend <= 1'b0;
 `ifdef CR68020_FPU
-            if (w1_exc & act) vec <= w1_priv ? 8'd8 : fp_row ? 8'd11 : 8'd4;
-            if (fp_rd & fp_bad) vec <= 8'd11;
+            if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
+            if (fp_rd & fp_bad) vec <= fp_vec;
 `else
             if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
 `endif
@@ -1755,7 +1893,11 @@ module cr68020 (
                 // acknowledge cycle (autovector, the device's byte, or spurious)
                 if (seti_q) begin sr_i <= ilv; vec <= iberr_r ? 8'd24 : avec_r ? {5'b00011, ilv} : din[7:0]; end
                 if (clrm_q) sr_m <= 1'b0;
+`ifdef CR68020_FPU
+                if (veck_q) vec <= (u_k[4:0] == 5'd0) ? {5'b00110, fp_vl} : {3'b000, u_k[4:0]};      // (0: what the FPU says)
+`else
                 if (veck_q) vec <= {3'b000, u_k[4:0]};
+`endif
                 if (vectrap_q) vec <= {4'h2, ir[3:0]};
                 if (ctlw_q) begin
                     if (~ew[11] & (ew[1:0] == 2'd0)) sfc <= r0[2:0];
@@ -1774,7 +1916,11 @@ module cr68020 (
     wire [31:0] xn = xw[2] ? rfb_q : {{16{rfb_q[15]}}, rfb_q[15:0]};
     wire [31:0] xn_s = (xw[1:0] == 2'd0) ? xn : (xw[1:0] == 2'd1) ? {xn[30:0], 1'b0}
                      : (xw[1:0] == 2'd2) ? {xn[29:0], 2'b00} : {xn[28:0], 3'b000};
+`ifdef CR68020_FPU
+    wire        mm_pre = fp_line ? fp_pre : (ir[5:3] == 3'd4);
+`else
     wire        mm_pre = (ir[5:3] == 3'd4);
+`endif
     reg  [3:0]  mm_lo;
     integer mi;
     always @* begin
@@ -1785,6 +1931,10 @@ module cr68020 (
     // the operand clock of a word, so that the number is there when the
     // register addresses of the following word are prepared.
     always @(posedge clk) ffo_q <= (r == 32'd0) ? bf_wd : {1'b0, clz32(r)};
+`ifdef CR68020_FPU
+    // commands the microcode sends to the FPU: for the list's next register; number k
+    wire [15:0] fp_c_mm = {2'b11, fp_out_q, 3'b010, mm_reg[2:0], 7'd0}, fp_c_fc = {3'b001, 3'b010, u_k[2:0], 7'd0};
+`endif
     reg  [3:0]  mm_reg_r;
     always @(posedge clk) mm_reg_r <= mm_pre ? ~mm_lo : mm_lo;   // -(An): mask bit 0 is A7, and A7 goes first
     assign mm_reg = mm_reg_r;
@@ -1810,15 +1960,34 @@ module cr68020 (
             reset_out <= (rst_cnt != 8'd0);
             if (sgo) begin                  // these use the stream head, which moves on at this edge
                 case (u_sp)
+`ifdef CR68020_FPU
+                    // (FMOVEM with its list in a register: that register's number goes where a flow word can name it)
+                    SP_EWLD:   begin ew <= ird; fp_ek <= ird; if (first) iw <= (fp_row & ird[15] & ird[14]) ? {1'b0, ird[6:4], ird[11:0]} : ird; end
+                    // commands to the FPU: the list's next register; a step of FSAVE or FRESTORE
+                    SP_FCDATA: if (fp_line) ew <= fp_c_fc;
+`else
                     SP_EWLD:   begin ew <= ird; if (first) iw <= ird; end
+`endif
                     SP_EWRST:  ew <= iw;
                     SP_XSLD:   begin xs <= xn_s; ew <= ird; end
                     SP_XSEW:   xs <= xn_s;
                     SP_MMLD:   mm_mask <= ird;
+`ifdef CR68020_FPU
+                    SP_MMNEXT: begin
+                        mm_mask <= mm_mask & (mm_mask - 16'd1);
+                        if (fp_line) ew <= fp_c_mm;
+                    end
+`else
                     SP_MMNEXT: mm_mask <= mm_mask & (mm_mask - 16'd1);
+`endif
                     default: ;
                 endcase
             end
+`ifdef CR68020_FPU
+            // (bit 0 of mm_mask is the register that goes first: FP0, or FP7 for -(An))
+            if (fp_first) mm_mask <= {8'd0, revb(fp_ek[7:0])};
+            if (run & fp_line & (u_sp == SP_FCPROG)) mm_mask <= {8'd0, revb(r0[7:0])};
+`endif
             // a word that adds a bit field's offset or width (MISC source, k bit 5) loads the latch
             if (run & (u_bsel == BSEL_XBUS) & (u_src == XBUS_MISC) & u_k[5]) begin
                 if (u_k[0]) bfw <= r0[4:0]; else bfo <= r0[4:0];
@@ -1853,13 +2022,18 @@ module cr68020 (
     reg fc_prog, fc_cpu;
 `ifdef CR68020_FPU
     // (the address routine's last word starts the operand's read; not if the FPU is the source)
-    wire bus_go = run & (u_bus != BUS_NONE) & ~aej & ~(fp_row & fp_out_q & dabs);
+    wire bus_go = run & (u_bus != BUS_NONE) & ~aej & ~(fp_row & fp_nord & dabs);
 `else
     wire bus_go = run & (u_bus != BUS_NONE) & ~aej;
 `endif
     wire is_tas = (ir[15:6] == 10'b0100_1010_11);
     wire dacc = d_req & d_arm & (d_ack | d_berr);
+`ifdef CR68020_FPU
+    reg  d_iak;                                 // the access is an interrupt acknowledge: a bus error means "spurious"
+    wire dfault = d_berr & ~d_iak;              // (MOVES with function code 7 gets its bus error: FPU_SPEC.md F-2)
+`else
     wire dfault = d_berr & (d_fc != 3'd7);      // (on an interrupt acknowledge it means: spurious)
+`endif
     wire bf_wr = (u_sp == SP_BF) & (u_bus == BUS_WRITE);
     wire [31:0] rdat = d_hold2 ? sub_d : d_rdata;
     assign d_addr = mar;
@@ -1906,6 +2080,9 @@ module cr68020 (
                 d_we <= (u_bus == BUS_WRITE);
                 d_size <= bf_wr ? {~(rsw[4] ^ rsw[3]), rsw[4]} : szq;
                 // a read of an instruction with a PC-relative operand is that operand
+`ifdef CR68020_FPU
+                d_iak <= (u_sp == SP_FCCPU);
+`endif
                 d_fc <= (u_sp == SP_FCCPU) ? 3'd7
                       : bf_wr ? rsw[2:0]
                       : (u_sp == SP_FCALT) ? ((u_bus == BUS_WRITE) ? dfc : sfc)     // MOVES
@@ -1983,52 +2160,122 @@ module cr68020 (
 
 `ifdef CR68020_FPU
     // The floating-point unit and what stands between it and the microcode (docs/FPU_ARCH.md 10.3).
-    reg         fp_short, fp_last_q, fp_cmd_v, fp_op_v, fp_op_l;
+    reg         fp_last_q, fp_cmd_v, fp_op_v, fp_op_l, fp_cnd_v, fp_bs_v, fp_xt_v;
     reg  [1:0]  fp_cnt;                  // words after the next one to be moved
     reg  [31:0] fp_op_d;
-    wire        fp_ubusy_nx;
+    wire        fp_ubusy_nx, fp_enb;
+    wire [3:0]  fp_cc;                   // N Z I NAN
     // the command word, checked in the ALU clock of the instruction's first word
-    wire [2:0]  fp_cl = ew[15:13], fp_fm = ew[12:10];
+    wire [2:0]  fp_cl = fp_ek[15:13], fp_fm = fp_ek[12:10];
     // (all but the transcendental functions: $00 $01 $03 $04 $18 $1A $1E $1F $20-$28 $38 $3A)
-    wire        fp_opok = (ew[6:3] == 4'd0) ? ~ew[2] & (ew[1:0] != 2'd2) | (ew[2:0] == 3'd4)
-                     : (ew[6:3] == 4'd3) ? ~ew[0] & (ew[2] == ew[1]) | (ew[2:0] == 3'd2) | (ew[2:0] == 3'd7)
-                     : (ew[6:3] == 4'd4) | (ew[6:0] == 7'h28) | (ew[6:0] == 7'h38) | (ew[6:0] == 7'h3A);
-    wire        fp_one  = (fp_fm == 3'd1) | (fp_fm == 3'd2) | (fp_fm == 3'd4);          // one control register
+    wire        fp_opok = (fp_ek[6:3] == 4'd0) ? ~fp_ek[2] & (fp_ek[1:0] != 2'd2) | (fp_ek[2:0] == 3'd4)
+                     : (fp_ek[6:3] == 4'd3) ? ~fp_ek[0] & (fp_ek[2] == fp_ek[1]) | (fp_ek[2:0] == 3'd2) | (fp_ek[2:0] == 3'd7)
+                     : (fp_ek[6:3] == 4'd4) | (fp_ek[6:0] == 7'h28) | (fp_ek[6:0] == 7'h38) | (fp_ek[6:0] == 7'h3A);
     wire        fp_dn = (mc == 4'd0), fp_an = (mc == 4'd1), fp_memw = (mc >= 4'd2) & (mc <= 4'd8);
+    wire        fp_mem  = (mc >= 4'd2) & (mc <= 4'd10), fp_imm = (mc == 4'd11);
     wire        fp_big  = (fp_fm == 3'd2) | (fp_fm == 3'd5);                         // X and D
-    wire        fp_ok   = (fp_cl == 3'd0) ? fp_opok
-                     : fp_an ? 1'b0
-                     : (fp_cl == 3'd2) ? fp_opok & (fp_fm != 3'd3) & (fp_fm != 3'd7) & ~(fp_dn & fp_big)
-                     : (fp_cl == 3'd3) ? (fp_fm != 3'd3) & (fp_fm != 3'd7) & (fp_memw | (fp_dn & ~fp_big))
-                     : (fp_cl == 3'd4) ? fp_one
-                     : (fp_cl == 3'd5) & fp_one & (fp_dn | fp_memw);
+    wire        fp_dfm  = (fp_fm != 3'd3) & (fp_fm != 3'd7);                         // a format, and not packed decimal
+    // control registers: none (which is FPIAR) or FPIAR; one of the others; more than one
+    wire        fp_cia = (fp_fm[2:1] == 2'd0), fp_cmu = (fp_fm == 3'd3) | (fp_fm[2] & (fp_fm[1:0] != 2'd0));
+    reg         fp_ok0;                  // the general type
+    always @*
+        case (fp_cl)
+            3'd0:    fp_ok0 = fp_opok;
+            3'd1:    fp_ok0 = 1'b0;
+            3'd2:    fp_ok0 = fp_opok & fp_dfm & (fp_mem | fp_imm | (fp_dn & ~fp_big));
+            3'd3:    fp_ok0 = fp_dfm & (fp_memw | (fp_dn & ~fp_big));
+            3'd4:    fp_ok0 = fp_mem | fp_imm | (~fp_cmu & fp_dn) | (fp_cia & fp_an);
+            3'd5:    fp_ok0 = fp_memw | (~fp_cmu & fp_dn) | (fp_cia & fp_an);
+            3'd6:    fp_ok0 = fp_mem & (mc != 4'd4);
+            default: fp_ok0 = fp_memw & (mc != 4'd3);
+        endcase
+    wire [2:0]  fp_ty = ir[8:6];
+    wire        fp_cnd = ~fp_ty[2] & (fp_ty[1:0] != 2'd0);                           // FScc, FDBcc, FTRAPcc; FBcc.W; FBcc.L
+    wire        fp_ok   = (fp_ty == 3'd0) ? fp_ok0 : (fp_ty == 3'd1) ? (mc != 4'd12)
+                        : (fp_ty == 3'd4) ? fp_memw & (mc != 4'd3) : (fp_ty == 3'd5) ? fp_mem & (mc != 4'd4) : 1'b1;
+    // the condition: bit 5 of the predicate is ignored, bit 4 asks for BSUN if the last result was a NaN
+    wire [4:0]  fp_p = ir[7] ? ir[4:0] : fp_ek[4:0];
+    reg         fp_tr;
+    always @* begin
+        case (fp_p[2:0])                 // (the upper eight are the same with "or NaN", in the other order)
+            3'd0:    fp_tr = 1'b0;
+            3'd1:    fp_tr = fp_cc[2];
+            3'd2:    fp_tr = ~(fp_cc[0] | fp_cc[2] | fp_cc[3]);
+            3'd3:    fp_tr = fp_cc[2] | ~(fp_cc[0] | fp_cc[3]);
+            3'd4:    fp_tr = fp_cc[3] & ~(fp_cc[0] | fp_cc[2]);
+            3'd5:    fp_tr = fp_cc[2] | (fp_cc[3] & ~fp_cc[0]);
+            3'd6:    fp_tr = ~(fp_cc[0] | fp_cc[2]);
+            default: fp_tr = ~fp_cc[0];
+        endcase
+        if (fp_p[3])
+            case (fp_p[2:0])
+                3'd0:    fp_tr = fp_cc[0];
+                3'd1:    fp_tr = fp_cc[0] | fp_cc[2];
+                3'd2:    fp_tr = fp_cc[0] | ~(fp_cc[3] | fp_cc[2]);
+                3'd3:    fp_tr = fp_cc[0] | fp_cc[2] | ~fp_cc[3];
+                3'd4:    fp_tr = fp_cc[0] | (fp_cc[3] & ~fp_cc[2]);
+                3'd5:    fp_tr = fp_cc[0] | fp_cc[2] | fp_cc[3];
+                3'd6:    fp_tr = ~fp_cc[2];
+                default: fp_tr = 1'b1;
+            endcase
+    end
+    reg  [4:0]  fp_pq;
+    always @(posedge clk) fp_pq <= fp_p;
+    wire        fp_bsun = fp_cnd & fp_p[4] & fp_cc[0];
+    // A pending exception goes before everything else in an arithmetic instruction and in a conditional, also before the
+    // line-F trap of a command word or an addressing mode that does not exist.  The other types have no command word to send.
+    wire        fp_pend = fp_due & (fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15]);
+    wire        fp_trap = fp_pend | ~fp_ok | (fp_bsun & fp_enb);
+    wire        fp_out3 = (fp_ty == 3'd0) & (fp_cl == 3'd3) & fp_dn & fp_ena;
     wire        fp_byt = ~fp_cl[2] & (fp_fm == 3'd6), fp_wrd = ~fp_cl[2] & (fp_fm == 3'd4);
-    assign      fp_x3 = ~fp_cl[2] & (fp_fm == 3'd2), fp_x2 = ~fp_cl[2] & (fp_fm == 3'd5);
-    wire        fp_first = run & first & fp_row;
-    wire        fp_give = fp_row & (u_sp == SP_DIVHI);
+    assign      fp_x3 = fp_cl[2] ? &fp_fm : (fp_fm == 3'd2), fp_x2 = fp_cl[2] ? fp_cmu & ~&fp_fm : (fp_fm == 3'd5);
+    wire        fp_mv = fp_cl[2] & fp_cl[1];                                         // FMOVEM of FP0 to FP7
+    assign      fp_first = run & first & fp_line;
+    wire        fp_give = fp_line & (u_sp == SP_DIVHI);
+    wire        fp_send = sgo & fp_line & ((u_sp == SP_MMNEXT) | (u_sp == SP_FCDATA));       // (the word puts the command in `ew`)
+    // What the FPU sees of `ew` is a register of its own, inside it, one clock before `fp_cmd_v`: so `ew` can stand where the core wants it, beside its register file.
+    wire [15:0] fp_ew = (u_sp == SP_MMNEXT) ? fp_c_mm : (u_sp == SP_FCDATA) ? fp_c_fc : fp_ek;   // (not by `sgo`, which is late: a word that waits gives it again)
+    wire        fp_go1  = fp_first & (fp_ty == 3'd0) & ~fp_trap & ~fp_mv & ~hrst;
     always @(posedge clk) begin
-        fp_rd <= fp_first & (~fp_ok | (fp_cl == 3'd0)) & ~hrst; fp_bad <= ~fp_ok;
-        fp_cmd_v <= fp_first & fp_ok & ~hrst;
+        fp_rd <= fp_first & (fp_trap | ((fp_ty == 3'd0) & (fp_cl == 3'd0)) | fp_out3) & ~hrst;
+        fp_bad <= fp_trap; fp_dn3 <= fp_out3;
+        fp_vec <= fp_pend ? {5'b00110, fp_vl} : ~fp_ok ? 8'd11 : 8'd48;
+        fp_cmd_v <= (fp_go1 | fp_send) & ~hrst;
+        fp_cnd_v <= fp_first & fp_cnd & ~fp_pend & fp_ok & ~hrst; fp_bs_v <= fp_bsun;
+        fp_xt_v <= run & fp_line & veck_q & (u_k[4:0] == 5'd0) & ~hrst;             // an FMOVE to memory or Dn takes its exception
+        if (fp_first) fp_tq <= fp_tr;                          // (the EA routine puts its own words in `ew` afterwards)
+        fp_n0 <= (din[31:24] == 8'd0); fp_i0 <= (din[31:16] == 16'h1F38);
         if (fp_first) begin
             fp_cnt <= fp_x3 ? 2'd2 : fp_x2 ? 2'd1 : 2'd0;
-            fp_step <= fp_x3 ? 4'd12 : fp_x2 ? 4'd8 : fp_byt ? ((ir[2:0] == 3'd7) ? 4'd2 : 4'd1) : fp_wrd ? 4'd2 : 4'd4;
-            fp_out_q <= fp_cl[0]; fp_short <= fp_byt | fp_wrd;
-        end else if (sgo & fp_give) begin
-            fp_last_q <= (fp_cnt == 2'd0);
-            if (fp_cnt != 2'd0) fp_cnt <= fp_cnt - 2'd1;
+            fp_step <= fp_mv ? 4'd0 : fp_x3 ? 4'd12 : fp_x2 ? 4'd8 : fp_byt ? ((ir[2:0] == 3'd7) ? 4'd2 : 4'd1) : fp_wrd ? 4'd2 : 4'd4;
+            fp_out_q <= (fp_ty == 3'd0) ? fp_cl[0] : ~fp_ty[0];
+            fp_nord <= fp_cl[0] | fp_mv; fp_pre <= ~fp_ek[12];
+        end else if (fp_send) fp_cnt <= 2'd2;
+        else if (sgo & fp_give) begin                                                 // (the words after FRESTORE's operand are not its last one)
+            fp_last_q <= (fp_cnt == 2'd0); if (ir[8] | (fp_cnt != 2'd0)) fp_cnt <= fp_cnt - 2'd1;
         end
+        if (sgo & fp_line & (u_sp == SP_FCDATA)) fp_ix <= 4'd0;
+        else if (sgo & fp_give) fp_ix <= (fp_ix == 4'd0) ? 4'd14 : fp_ix - 4'd1;
         un_bsy <= dv_busy_nx | fp_bsy_nx;
         fp_op_v <= run & fp_give & ~fp_out_q; fp_op_l <= fp_last_q;
         fp_op_d <= (u_asel == ASEL_MAR) ? din : r0;
     end
-    assign fp_bsy_nx = fp_ubusy_nx | (fp_first & fp_ok & ~hrst) | (run & fp_give & ~fp_out_q);
+    assign fp_bsy_nx = fp_ubusy_nx | fp_go1 | fp_send | (run & fp_give & ~fp_out_q);
     assign fp_isz = fp_byt ? 2'd0 : fp_wrd ? 2'd1 : 2'd2;
-    assign fp_dir = (mc == 4'd11) ? fp_short : fp_out_q;
+    reg    fp_dq;                        // (decided with the instruction's first word: the mode does not change after it)
+    always @(posedge clk) if (fp_first) fp_dq <= fp_imm ? fp_byt | fp_wrd : (fp_ty == 3'd0) ? fp_cl[0] : ~fp_ty[0];
+    assign fp_dir = fp_dq;
     // (a word that hands over read data has started the next read: it asks about the one after that)
-    assign fp_more = fp_row & ((fp_give & (u_asel == ASEL_MAR)) ? fp_cnt[1] : (fp_cnt != 2'd0));
+    assign fp_more = fp_line & (ir[8] ? (fp_ix != 4'd1) : (fp_give & (u_asel == ASEL_MAR)) ? fp_cnt[1] : (fp_cnt != 2'd0));
+    wire   fp_busy;
     cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex")) u_fpu (
-        .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd(ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
-        .busy(), .busy_nx(fp_ubusy_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q(fp_q));
+        .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd_n(fp_ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
+        .cnd_v(fp_cnd_v), .cnd_bsun(fp_bs_v), .cnd_p(fp_pq), .take(fp_xt_v),
+        .busy(fp_busy), .busy_nx(fp_ubusy_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q_ix(fp_ix), .q(fp_q),
+        .cc(fp_cc), .en_bsun(fp_enb), .en_any(fp_ena), .any(fp_any), .due(fp_due), .vl(fp_vl), .null_st(fp_null));
+`ifdef CR_CHECK
+    always @(posedge clk) if (!rst && fp_busy && (fp_first || fp_cmd_v)) $display("CHECK fpu busy %h", ir);
+`endif
 
 `endif
     // decimal adjust of the last byte result (ABCD, SBCD, NBCD)

@@ -19,21 +19,21 @@ static void put(int i, X x) {                            // {18'b0, sign, 17-bit
 }
 int main(int c, char **v) {
     FILE *f = fopen(v[1], "r"); int show = 20;
-    t = new Vcr_fpu; t->rst = 1; t->cmd_v = 0; t->op_v = 0; clk(); clk(); clk(); t->rst = 0; clk();
+    t = new Vcr_fpu; t->rst = 1; t->cmd_v = 0; t->op_v = 0; clk(); clk(); clk(); t->rst = 0; clk(); while (t->busy) clk();      // (a reset writes FP0 to FP7)
     char sa[32], sb[32], sr[32]; unsigned cmd, cr, psr, n, w[3], xp; long cnt = 0, bad = 0;
     std::map<int, std::map<int, long>> hist;
     while (fscanf(f, "%x %x %x %s %s %u %x %x %x %s %x", &cmd, &cr, &psr, sa, sb, &n, w, w + 1, w + 2, sr, &xp) == 11) {
         auto *r = t->rootp; X a = rd(sa), b = rd(sb), e = rd(sr);
         put(0, a); put(1, b); r->cr_fpu__DOT__fpcr = cr >> 4; r->cr_fpu__DOT__fpsr = psr >> 3;
-        t->cmd = cmd; t->cmd_v = 1; clk(); t->cmd_v = 0;
-        bool o = cmd >> 13 == 3, qbad = false; unsigned nq = n; if (o) { n = 0; t->q_sel = nq == 2 ? 1 : 2; }       // (a store: the words are the result)
+        t->cmd_n = cmd; clk(); t->cmd_v = 1; clk(); t->cmd_v = 0;
+        bool o = cmd >> 13 == 3, qbad = false; unsigned nq = n; if (o) { n = 0; t->q_sel = 3 - nq; }       // (a store: the words are the result)
         for (unsigned i = 0; i < n; i++) { clk(); t->op_v = 1; t->op_d = w[i]; t->op_last = i == n - 1; clk(); t->op_v = 0; t->op_last = 0; }
         int k = 1; while (t->busy && k < 40000) { clk(); k++; }
         hist[o ? 128 + (cmd >> 10 & 7) : n ? 64 + (cmd & 63) : cmd & 63][k]++;
         if (o) for (unsigned i = 0; i < nq; i++) {
             unsigned f = cmd >> 10 & 7, mk = f == 4 ? 0xffff : f == 6 ? 0xff : ~0u;
             if ((t->q ^ w[i]) & mk) { qbad = true; if (show > 0) printf("word %u: %08x  ", i, t->q); }
-            t->q_sel = 2; clk();
+            t->q_sel = i + 1 + 3 - nq; clk();
         }
         for (int i = 0; i < 4; i++) clk();
         auto &q = r->cr_fpu__DOT__rf[0];

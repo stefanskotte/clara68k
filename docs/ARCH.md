@@ -1317,6 +1317,11 @@ bench c: 4.058 clocks per instruction, D0 = `$61FEF797`, unchanged.
   faults are not undone (running them again gives the same A7).
 - The undo log holds two updates. No instruction is known to make more
   before its last read (the two-operand -(An) and (An)+ forms make two).
+- The pushes of an exception frame count too. If the second or a later push
+  of an exception that the instruction itself causes takes a bus error, An of
+  the instruction's operand is no longer in the log, and after RTE the
+  instruction steps it again: DIVU (A1)+,D0 by zero, and with the FPU
+  FMOVE to (A1)+ with frame `$9`. It takes a supervisor stack that faults.
 - STOP reached with a write fault pending is run again after RTE.
 - A fault in the reset vectors' reads, or an odd reset PC, halts. This
   follows from `bfm` but no test reaches it (the bench cannot make the

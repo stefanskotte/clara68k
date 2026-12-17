@@ -72,11 +72,11 @@ for _ in range(N):
     if op == 0x26 and R.random() < .8: b = integral() if R.random() < .6 else R.getrandbits(1) << 79 | 0x3fff + R.randrange(8, 16) << 64 | 1 << 63 | R.getrandbits(63)
     if R.random() < .03: b &= ~F64              # a zero whose exponent field says something else
     if op == 'out':                             # FMOVE FP1,<ea>: the words are what must come out; FP0 stays
-        f = R.choice('LSWDBLSD'); b = integral() if f in 'LWB' and R.random() < .8 else b
+        f = R.choice('LSWDBLSDX'); b = integral() if f in 'LWB' and R.random() < .8 else b
         if f == 'S' and R.random() < .5: b = b & ~(0x7fff << 64) | R.choice((0x3f81, 0x407e, 0x3f70, 0x3f69)) + R.randrange(-3, 3) << 64
         if f == 'D' and R.random() < .5: b = b & ~(0x7fff << 64) | R.choice((0x3c01, 0x43fe, 0x3bf0, 0x3bcd)) + R.randrange(-3, 3) << 64
         v, exc = M.store(f, b, fpcr); n = len(v); v = int.from_bytes(v, 'big')
-        w = [v] if n <= 4 else [v >> 32, v & 0xffffffff]
+        w = [v] if n <= 4 else [v >> 32, v & 0xffffffff] if n == 8 else [v >> 64, v >> 32 & 0xffffffff, v & 0xffffffff]
         out.append('%04x %04x %08x %020x %020x %d %s %020x %08x' % (0x6000 | 'LSXPWDB'.index(f) << 10 | 1 << 7, fpcr, psr, a, b, len(w),
                    ' '.join('%08x' % x for x in (w + [0] * 3)[:3]), a, M.fpsr_after(psr, M.R(None, None, exc, None))))
         continue
