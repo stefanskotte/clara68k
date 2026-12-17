@@ -1,5 +1,110 @@
 # Log (newest first)
 
+## 17 December 2026: session A10, part 4: the FPU complete (simulation and builds only)
+
+**Goal.** Items 2 to 8 of the list at the end of part 3, each with its own commit. Item 1 (the probe's results) waits: the probe has not run on the owner's 68882. **Nothing was run on
+hardware.** No bitstream was made for the board and `~/Devel/cleanroom-68020-bitstreams/` was not touched.
+
+**Read.** This repository's documents (`PLAN.md`, this log, `FPU_SPEC.md`, `FPU_ARCH.md`, `docs/spec/fpu-*.md`, `ADAPTER_ARCH.md`, `tests/*.md`), its RTL, tools and the probe's source; the simulation models of the ECP5's cells that come
+with Yosys (LUT4, CCU2C, MULT18X18D); the WinUAE generator's `cputestgen.full.ini` and `PORT_NOTES.md` outside the repository. No Motorola manual and no web page was opened. The forbidden directory was not opened, listed or searched; its
+name was seen in `CLAUDE.md` only. No FPU source of anyone else was read.
+
+**Oracles, as black boxes.** WinUAE's cputest generator made FBASIC, FCPX, FINT and FPACK; the layout of the FPU's items was worked out from the data, and **WinUAE's source was not read**. Musashi: its reference
+records and opcode map, as before. mpmath for the transcendental functions (general mathematics).
+
+**Produced** (seven commits, and this entry with the plan).
+1. The owner's answers to O-31 and O-32 (the entry below).
+2. Logic that was there twice: 704 cells fewer with the FPU (`ADAPTER_ARCH.md` 9.17).
+3. FMOVECR and the redundant codes; T-14, the decode test over all command words (`tb/fpu/decode.sh`).
+4. The transcendental functions: 19 codes as macro programs (`tools/ucode/fpmacro.py`, `FPU_ARCH.md` 10.2.1).
+5. Packed decimal, in and out, static and dynamic k-factor (10.2.2).
+6. FMOD and FREM abandoned for an interrupt (10.3.1).
+7. The reader for WinUAE's FPU sets, and the judgement of every difference (`tests/WINUAE.md`).
+
+**Size and time of `b64_top`**, seeds 1 to 16 each:
+
+| After item | Build | Cells | Flip-flops | Block RAMs | Multipliers | Mean (ns) | Worst (ns) | Margin |
+|---|---|---|---|---|---|---|---|---|
+| 2, duplicated logic | 12x, with | 15,160 | 6,720 | 43 | 8 | 9.87 | 10.53 | 1.22 |
+| 2, duplicated logic | 14x, with | 15,317 | 6,763 | 43 | 8 | 9.68 | 10.13 | **-0.06: 1 of 16 misses** |
+| 3, FMOVECR | 12x, with | 15,128 | 6,719 | 43 | 8 | 9.79 | 10.70 | 1.05 |
+| 3, FMOVECR | 14x, with | 15,285 | 6,762 | 43 | 8 | 9.65 | 10.28 | **-0.21: 2 of 16 miss** |
+| 4, transcendental functions | 12x, with | 15,544 | 6,826 | 44 | 8 | 9.97 | 10.70 | 1.05 |
+| 4, transcendental functions | 14x, with | 15,701 | 6,869 | 44 | 8 | 9.68 | 10.63 | **-0.56: 3 of 16 miss** |
+| 5, packed decimal | 12x, with | 15,692 | 6,840 | 45 | 8 | 9.88 | 11.09 | 0.66 |
+| 5, packed decimal | 14x, with | 15,849 | 6,883 | 45 | 8 | 9.61 | 10.47 | **-0.40: 2 of 16 miss** |
+| 6, FMOD and FREM abandoned | 12x, with | 15,620 | 6,850 | 45 | 8 | 9.92 | 10.87 | 0.88 |
+| 6, FMOD and FREM abandoned | 14x, with | 15,777 | 6,893 | 45 | 8 | 9.58 | 10.25 | **-0.18: 1 of 16 misses** |
+| 6 | 12x, without | 10,228 | 4,793 | 32 | 4 | 9.37 | 9.67 | 2.08 |
+| 6 | 14x, without | 10,290 | 4,836 | 32 | 4 | 9.42 | 9.96 | 0.11 |
+
+**Without the FPU** the source after the preprocessor is the same after every step as after part 3 (checked file by file; the only change is a second name for one wire in `b64_top`). Both builds were placed again from the final tree: the same cells and flip-flops
+as after part 3; worst 9.67 ns at 12x (10.09 then) and 9.96 ns at 14x (9.79 then), which is the placement only.
+
+**The limit of 17,500 cells (O-31) was never near.** The whole FPU takes about 5,400 cells, less than part 3 had needed (5,758) without the functions and packed decimal.
+
+**14x with the FPU still misses, on 1 of 16 seeds by 0.18 ns**, so item 2's aim, a margin there, was not reached. The steps before it missed on 1 to 3 seeds. This session does not know how to win a margin without spending clocks. Builds that differ by a few cells move the worst of 16 seeds by up to 1 ns. The paths that miss are mostly the integer core's
+own, 5 to 8 levels with two thirds of wire. O-28's answer holds: 12x with the FPU, 14x without it.
+
+**Results on the final tree.**
+
+| | |
+|---|---|
+| FPU by itself (`tb/fpu/run.sh`) | 1,000,000 cases, 0 wrong |
+| Functions (`trans.sh`) and packed decimal (`pack.sh`) | 19,000 and 100,000 cases, 0 wrong; 262 of 19,675 function results and 318 of 54,848 packed ones are one unit from the nearest, which is allowed |
+| Packed stores given up at a random clock | 44,789, all ended, no register changed |
+| FPU on the core (`core.sh`), waits 0 and 3 | 1,829,416 values, and 1,507,500 more in programs with bus errors, 0 wrong; FMOD or FREM abandoned 39,949 times |
+| Decode, T-14 | 105 of 105 runs |
+| Integer records and opcode map on the core with the FPU, waits 0 and 3 | pass, 0 differences |
+| `make -C tb adapter`, `make -C tb a7` | 235 of 235, 15 of 15 |
+| Reference records, core without the FPU | 33,936 of 33,936 |
+| Must-fail runs | 64 unit, 15 functions, 18 packed decimal, 83 core: all noticed (one core entry only with 12 programs instead of 6: the list says so now) |
+| WinUAE's FPU sets | 4,164,912 rounds; 240,036 differ, all judged, none an error of the core |
+
+**Item 7, cheaper clocks: not done.** There is room in cells, but not in time at 14x. A divider with two bits a clock would put a deep path (two subtractions in a row, about 400 cells) beside paths that are at
+the limit already; FMOVEM out reading ahead needs a buffer of 96 bits for about 10 of 28 clocks a register. Both are better after the probe, at 12x only, if the owner wants them.
+
+**Decided here** (each can be changed in one place).
+- The redundant codes do what is cheapest (F-4); FMOVECR gives +0 for an offset the manual does not name (F-24). Both provisional.
+- The transcendental functions are programs of whole instructions, not a data path. That costs 4 to 5 times the clocks of the sketch (FSIN about 550, FETOX 543), and a 68882 at 33 MHz is still 2 to 2.7 times slower.
+- An FMOD or FREM is abandoned only with more than 256 steps left, and at most seven times in a row, so it always ends.
+- INEX2 of a transcendental function is set whatever the last step says, but for the exact cases of the tables (F-22).
+
+**Found.**
+- F-33's "longest instruction, 250 clocks" no longer holds: a packed store takes up to about 3,450 clocks and holds an interrupt that long, 35 us at 14x. A real 68882 needs about 60 us for one at 33 MHz.
+- WinUAE's data differs from the core in twelve ways, none of them an error of the core. Three are questions **the probe does not ask yet**: N after FCMP with a negative NaN; the predicates OR and NE with Z and NAN both set; FSGLMUL far
+  below the range, rounded away from zero.
+
+**Slips** (all found by tests before the commit).
+- A temporary whose exponent happened to be `$7FFF` was taken for an infinity; FPCR's mode leaked into temporaries; the power tables ran into FMOVECR's page (there is an assertion now).
+- An abandoned instruction fetched its first word from the wrong bank of the flow ROM.
+- **Item 5 was committed with a fault**, named in its message: a packed store whose pointer in memory met a bus error was abandoned by the core but not by the FPU. The conversion ran on for up to 3,400 clocks and could spoil the
+  next FPU command: a wrong result in one run, an FPU that never ended in another. 30 random programs of each kind (4 of 300 runs) showed it first, as "fpu busy"; of 100 of each kind 16 runs. Cured in item 6; two must-fail entries. The bench's
+  script had reported such runs only by the check's line and not that values were wrong as well.
+- The shared changes of item 2 made the 14x build **without** the FPU worse (worst 10.38 ns against 9.79). They are in the FPU build only now.
+- Two must-fail entries tested nothing: one broke a term that had become redundant (the term is gone), and one ("an infinity's integer bit") stood in the unit's list, where nothing can see it. It is in the core's list now, and noticed there.
+- The reader for WinUAE's data read the last bytes of a register in the wrong order, and started FPIAR with 0.
+
+**What is not shown.**
+- Nothing about the real chip: model and RTL follow the same specification, and the probe is the check on that.
+- **The registers inside the multiplier blocks are used for the first time**, in the FPU build only. The simulations use the behavioural text, and no board has run them.
+- Two conditions of the abandoned FMOD cannot be reached by the bench: a posted write still running at that moment, and the gate that keeps it from counting as a bus error in a frame.
+- T-6 asks for a million arguments a function; 10,000 to 50,000 each were run on the simulated programs, and about 49,000 cases on the RTL.
+- Real programs (T-16) were not run: no compiled C with FP code yet.
+- On the whole design only one small ROM with FP instructions runs; the random programs run on the core alone. FILLG was not run.
+
+**For the owner.**
+1. **Run the probe.** It is the only thing that can settle the provisional points, and it blocks nothing else.
+2. **No new decision is needed to go on.** If the delay of an interrupt by a packed store (35 to 41 us) matters to you, it can be abandoned like FMOD; nothing was done about it, since the 68882 itself is slower.
+
+**What is left.**
+1. Take in the probe's results: FMOVECR's other offsets, the redundant codes, the state frames, packed decimal's odd cases, FATANH's sign, precision and range of FINT and its like, NaNs from S and D, FSGLDIV's operands. Add the three cases above to the probe.
+2. The first bitstream with the FPU, 12x, and the owner's test on the board (T-17). It is the first use of the multiplier blocks' registers on hardware.
+3. T-16, compiled C with `-m68882`; T-6 at full length; FILLG.
+4. 14x with the FPU, if wanted: a further stage in the core's operand path, which costs clocks. A decision for the owner when the board has run.
+5. Cheaper clocks: item 7 above; a polynomial's step without normalising in between; later the overlap with integer instructions (answer (c) of row A10).
+6. In the integer core, unchanged since part 3: the fault address of an address error (D-28), and An after a fault inside an exception frame.
+
 ## 17 December 2026: the owner's answers to O-31 and O-32 (documents only)
 
 The owner, on the two open points of A10 part 3, in their own words:
