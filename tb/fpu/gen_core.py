@@ -11,15 +11,17 @@ logs the stack frame, FPSR, FPIAR and the state frame, marks the exception as de
 encoded here, not by the assembler.
 """
 import os, random, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools', 'fpu'))
-import fpu_model as M
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools', d) for d in ('fpu', 'ucode')]
+import fpu_model as M, fpmacro
 N, R, OUT = int(sys.argv[1]), random.Random(int(sys.argv[2])), sys.argv[3]
 KIND = sys.argv[4] if len(sys.argv) > 4 else 'plain'         # plain, faults; with random interrupts whose handler uses the FPU: irq, user (user state), trace (T1 always on, its handler uses the FPU too)
 IRQ = KIND in ('irq', 'user', 'trace'); SR = dict(irq=0x2000, user=0, trace=0xA000).get(KIND, 0x2700)
 FAULTS = KIND == 'faults' or IRQ and int(sys.argv[2]) % 2 == 0      # operands in the bench's bus error region
 F64 = (1 << 64) - 1
 OPS = [0x22] * 4 + [0x28] * 3 + [0x23] * 3 + [0] * 3 + [0x18, 0x1A, 0x38, 0x3A, 0x20, 0x20, 0x24, 0x27, 0x04, 0x01, 0x03, 0x1E, 0x1F, 0x21, 0x25, 0x26]
-REDUNDANT = {0x05: 0x04, 0x1B: 0x1A, **dict.fromkeys(range(0x29, 0x30), 0x28), 0x39: 0x38, 0x3C: 0x38, 0x3D: 0x38, 0x3B: 0x3A, 0x3E: 0x3A, 0x3F: 0x3A}
+TRANS = sorted(fpmacro.CODES.values()); OPS += TRANS[::2] if int(sys.argv[2]) % 2 else TRANS[1::2]      # (half of the transcendental functions in a program)
+REDUNDANT = {0x05: 0x04, 0x1B: 0x1A, **dict.fromkeys(range(0x29, 0x30), 0x28), 0x39: 0x38, 0x3C: 0x38, 0x3D: 0x38, 0x3B: 0x3A, 0x3E: 0x3A, 0x3F: 0x3A,
+             0x07: 0x06, 0x0B: 0x0A, 0x13: 0x12, 0x17: 0x16}
 SIZE = dict(L=4, S=4, X=12, W=2, D=8, B=1)
 code, data, exp, lab = [], [], [], [0]
 fp = [0] * 8
@@ -159,8 +161,32 @@ def status(note):
     if k < .3:
         words(0xf200, 0xa400)
         emit('        move.l  %d0,(%a6)+'); want(iar(), 'FPIAR ' + note)
+def certain(op, b, f):
+    """Is the FPU's result the nearest one for this argument?  Its last step rounds a number that is off by a little: not next to a point where
+    the rounding changes.  (In a chain of instructions every bit counts; tb/fpu/trans.sh measures the error itself.)"""
+    x, _ = M.to_extended(b, M.rounding_mode(cr['cr']), f); k, s, m, e_ = M.unpack(x)
+    if k != M.NUM: return True
+    if op in (0x0e, 0x0f, 0x1d, 0x30) and x >> 64 & 0x7fff >= 0x4042: return False
+    true = M._transc(op, x, cr['cr'])
+    if any(not isinstance(v.val, M.Exact) for v in true): return True
+    n = m.bit_length(); got, _ = fpmacro.run(op, (s, m << 72 - n, e_ - 72 + n))
+    for v, g in zip(true, sorted(got, key=lambda g: g[0])):                  # (the sine, 'last', comes first in both)
+        def half(m, e):                                                        # in halves of the last of 64 bits, with 8 bits more
+            n = m.bit_length() - 73; return (m >> n if n >= 0 else m << -n), e + n
+        a, c = half(v.val.m, v.val.e), half(g[2], g[3])
+        if a[0] >> 8 != c[0] >> 8 or a[1] != c[1] or not 8 < c[0] & 255 < 248: return False
+    return True
 def arith(op, b, f, src, e, x, t, after, d):
     """an instruction with its result in FPd"""
+    if op in TRANS:
+        if certain(op, b, f):
+            code = R.choice([c for c, o in REDUNDANT.items() if o == op] or [op]) if R.random() < .15 else op; c = R.randrange(8) if op == 0x30 else 0
+            r = M.transc(op, b, cr['cr'], f)
+            l = instr(0xf200 | e, src << 10 | d << 7 | code | c, x, t, after, (r[0].exc, r[0].cc, None, M.exceptional_operand(op, 0, b, cr['cr'], f)))
+            if op == 0x30 and r[1].val is not None: fp[c] = r[1].val
+            if r[0].val is not None: fp[d] = r[0].val
+            return l
+        op = 0x22
     cmd = src << 10 | d << 7 | (R.choice([c for c, o in REDUNDANT.items() if o == op] or [op]) if R.random() < .15 else op); r = M.op(op, fp[d], b, cr['cr'], f)
     l = instr(0xf200 | e, cmd, x, t, after, (r.exc, r.cc, r.quot, M.exceptional_operand(op, fp[d], b, cr['cr'], f)))
     if r.val is not None: fp[d] = r.val
@@ -436,9 +462,9 @@ for n in range(N):
         if R.random() < .4: due_now()
         a = R.randrange(4); l = label()
         ind, inc, dec = 0x10 | a, 0x18 | a, 0x20 | a
-        op, cmd = R.choice(((0x140 | dec, None), (0x100 | inc, None), (inc, 0xf0ff), (dec, 0xd0ff), (ind, 0x2032), (0, 0x0002), (d, 0x6800), (d, 0x7480))) if R.random() < .4 else R.choice((
-            *((ea, c) for c in (0x4c00 | d << 7, 0x400e, 0x4010, 0x6c00, 0x7c00, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
-            (0, 0x0002), (0, 0x0442), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
+        op, cmd = R.choice(((0x140 | dec, None), (0x100 | inc, None), (inc, 0xf0ff), (dec, 0xd0ff), (ind, 0x2032), (0, 0x0042), (d, 0x6800), (d, 0x7480))) if R.random() < .4 else R.choice((
+            *((ea, c) for c in (0x4c00 | d << 7, 0x404e, 0x4050, 0x6c00, 0x7c00, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
+            (0, 0x0042), (0, 0x0442), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
             *((8 | a, c) for c in (0x4400, 0x4022, 0x6400, 0x9000, 0x8800, 0xb000, 0xa800, 0x9c00, 0xac00, 0xd080, 0xf080)),          # An
             (dec, 0xd0ff), (inc, 0xf0ff), (0x3a, 0x6400), (0x3b, 0xb000), (0x3a, 0xf0ff), (0x3c, 0xd0ff), (0x3c, 0x6400), (0x3c, 0xa400), (0x3d, 0x4400),
             (0x7d, 5), (0x7f, 0), *((0x100 | ea, None) for ea in (d, 8 | a, inc, 0x3a, 0x3b, 0x3c)),                                                # FScc, FSAVE

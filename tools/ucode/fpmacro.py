@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""The FPU's transcendental functions, as programs made of the FPU's own instructions (session A10, part 4).
+
+Written from docs/FPU_SPEC.md (F-22 to F-26) and docs/FPU_ARCH.md section 5.  fpucode.py writes the programs into the macro memory
+(rtl/gen/fpu_macro.hex) and the constants and tables into the register file.
+
+A macro word runs one instruction on temporaries: numbers with 72 bits of mantissa and 17 of exponent, cut and not rounded.  The word with
+LAST gives the function's result, with the caller's precision, rounding and exceptions.  The argument stands in TX, normalised.
+A branch looks at what the last instruction left, at the argument, or at the function's own code, so that functions can share their parts.
+
+  36 bits: 35-30 operation | 29-21 address of the source B | 20-16 A (32 + it) | 15-11 destination (32 + it) | flags
+  a branch: 29-21 where to | 20-17 condition | 16 taken if it is *not* so
+
+usage: fpmacro.py test [N] [function code ...]     the error against mpmath (simulated with the data path's word lengths)
+"""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'fpu'))
+BIAS = 16383
+F_LAST, F_TO, F_IDX, F_BR, F_INX = (1 << i for i in range(5))
+OP = dict(MOVE=0x00, INT=0x01, SQRT=0x04, ABS=0x18, NEG=0x1A, GEXP=0x1E, GMAN=0x1F, DIV=0x20, ADD=0x22, MUL=0x23, SCALE=0x26, SUB=0x28, CMP=0x38)
+# conditions: LT, EQ of the last CMP (EQ first: a tie of negative numbers has both); the sign of the argument; the last source: zero,
+# infinity or NaN, NaN; bits of the integer that the last INT gave; bits of the function's code
+COND = dict(AL=0, LT=1, EQ=2, SX=3, ZB=4, XB=5, NB=6, Q0=7, Q1=8, C0=9, C1=10, C3=11, C4=12, C5=13)
+
+# ---------------------------------------------------------------- numbers, with integers only
+P = 400
+def _atanh_inv(n):                                       # artanh(1/n) x 2^P
+    s, t, k = 0, (1 << P + 20) // n, 1
+    while t: s += t // k; t //= n * n; k += 2
+    return s >> 20
+def _atan_inv(n):
+    s, t, k, g = 0, (1 << P + 20) // n, 1, 1
+    while t: s += g * (t // k); t //= n * n; k += 2; g = -g
+    return s >> 20
+def _ln(a, b):                                           # ln(a/b) x 2^P, for a/b between 1/2 and 2
+    x = ((a - b) << P + 20) // (a + b); z = x * x >> P + 20; s, t, k = 0, x, 1
+    while t not in (0, -1): s += t // k; t = t * z >> P + 20; k += 2
+    return s >> 19
+def _atan(a, b):                                         # arctan(a/b), a <= b; halved once or twice so that the series is short
+    if a == b: return PI // 4
+    x = (a << P + 20) // b; z = x * x >> P + 20; s, t, k, g = 0, x, 1, 1
+    while t: s += g * (t // k); t = t * z >> P + 20; k += 2; g = -g
+    return s >> 20
+def _exp(x):
+    s, t, k = 0, 1 << P + 20, 1
+    x <<= 20
+    while t not in (0, -1): s += t; t = (t * x >> P + 20) // k; k += 1
+    return s >> 20
+PI = 4 * (4 * _atan_inv(5) - _atan_inv(239))
+LN2 = 2 * _atanh_inv(3)
+LN10 = 3 * LN2 + 2 * _atanh_inv(9)
+ONE = 1 << P
+def q(a, b): return (a << P) // b
+
+def cut(v, bits=72, at=None):
+    """(sign, mantissa of 72 bits, exponent of its last bit): v x 2^-P to the nearest of `bits` bits; `at`: the last bit's weight instead"""
+    s, v = v < 0, abs(v)
+    if v == 0: return (0, 0, -BIAS - 71)
+    n = v.bit_length() - bits if at is None else P + at
+    m = (v + (1 << n - 1) >> n) if n > 0 else v << -n
+    e = n - P
+    k = 72 - m.bit_length(); assert k >= 0
+    return (int(s), m << k, e - k)
+def rest(v, *parts):
+    for p in parts: v -= (-1) ** p[0] * (p[1] << p[2] + P if p[2] + P >= 0 else p[1] >> -(p[2] + P))
+    return v
+def word(n):
+    s, m, e = n
+    return 0 if m == 0 else s << 89 | ((e + 71 + BIAS) & 0x1ffff) << 72 | m
+
+# ---------------------------------------------------------------- the register file above FP7
+RF, SYM = {}, {}
+def const(name, at, value):
+    assert at not in RF and name not in SYM, (name, at)
+    SYM[name] = at; RF[at] = value
+# 32 to 63 can be the source A too
+for i, n in enumerate(('TX', 'TA', 'TB', 'TC', 'TE', 'TF', 'TJ', 'TK', 'TL', 'TM', 'TP', 'TR', 'TS', 'TT', 'TU', 'TV', 'TZ', 'T1', 'T2', 'TH')): SYM[n] = 32 + i
+for i, (n, v) in enumerate((('ZERO', 0), ('ONE', ONE), ('MONE', -ONE), ('TWO', 2 * ONE), ('PIO2', PI // 2))): const(n, 63 - i, cut(v))
+for j in range(-16, 17):                                 # 2^(j/32)
+    if j == 16: continue                                 # (INT gives 16 only for a half, which goes to the even number: see `exp`)
+    RF[64 | j & 63] = cut(_exp(LN2 * j // 32))
+RF[64 | 16] = cut(_exp(LN2 // 2))
+SYM['EXPT'] = 64
+for j in range(96, 193): RF[256 | j] = cut(_ln(j, 128) // 2)            # ln(j/128) / 2
+for j in range(65): RF[256 | j] = cut(_atan(j, 64))
+SYM['LNT'] = SYM['ATT'] = 256
+_free = iter([*range(449, 512), *range(321, 352), *range(64 + 17, 64 + 48)])
+def c(name, v, **k): const(name, next(_free), cut(v, **k))
+f = 1
+for n in range(2, 22):
+    f *= n
+    c('F%d' % n, q(1, f))                                # 1/n!
+for n in (3, 5, 7, 9): c('O%d' % n, q(1, n))
+for n, v in (('HALF', q(1, 2)), ('MHALF', q(-1, 2)), ('C1_5', q(3, 2)), ('C32', 32 * ONE), ('R32', q(1, 32)), ('C64', 64 * ONE), ('R64', q(1, 64)), ('C128', 128 * ONE), ('R128', q(1, 128)),
+             ('BIG', 30000 * ONE), ('MBIG', -30000 * ONE), ('E15', ONE << 15), ('E14', ONE << 14), ('E13', ONE << 13), ('TINY', ONE >> 100), ('MTINY', -(ONE >> 100)),
+             ('PI', PI), ('L2E', ONE * ONE // LN2), ('L210', LN10 * ONE // LN2), ('LN2', LN2), ('LN10', LN10), ('LN2H', LN2 // 2),
+             ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E31', ONE << 31), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
+def parts(name, v, *at):
+    """v in parts: each but the last one ends at a given weight, the last one has 72 bits"""
+    got = []
+    for i, a in enumerate(at): p = cut(rest(v, *got), at=a); got.append(p); const('%s%d' % (name, i + 1), next(_free), p)
+    const('%s%d' % (name, len(at) + 1), next(_free), cut(rest(v, *got)))
+parts('LA', LN2, -48)                                    # Q has up to 21 bits (|x| < 2^15)
+parts('LG', LN2 * ONE // LN10, -48)
+parts('PB', PI // 2, -37, -76)                           # for k below 2^32: 38, 39 and 72 bits
+parts('PC', PI // 2, -32, -66, -100)                     # for a multiple of 2^30, with 37 bits: 33 or 34 bits each
+
+# ---------------------------------------------------------------- the programs
+prog, labels = [], {}
+def L(n): assert n not in labels, n; labels[n] = len(prog)
+def op(o, d, b, a='ZERO', flags=0): prog.append((OP[o], b, a, d, flags))
+def last(o, b, a='ZERO', inx=1): op(o, 'TX', b, a, F_LAST | (F_INX if inx else 0))
+def exact(o, b, a='ZERO'): last(o, b, a, 0)
+def to(o, b, a='ZERO', inx=1): op(o, 'TX', b, a, F_TO | (F_INX if inx else 0))
+def br(cond, where): n = cond.startswith('!'); prog.append((None, where, COND[cond.lstrip('!')], n, F_BR))
+def go(where): br('AL', where)
+CODES = dict(SINH=0x02, LOGNP1=0x06, ETOXM1=0x08, TANH=0x09, ATAN=0x0A, ASIN=0x0C, ATANH=0x0D, SIN=0x0E, TAN=0x0F, ETOX=0x10, TWOTOX=0x11, TENTOX=0x12,
+             LOGN=0x14, LOG10=0x15, LOG2=0x16, COSH=0x19, ACOS=0x1C, COS=0x1D, SINCOS=0x30)
+entry = {v: k for k, v in CODES.items()}; entry.update({0x30 + i: 'SINCOS' for i in range(8)})
+entry.update({0x07: 'LOGNP1', 0x0B: 'ATAN', 0x13: 'TENTOX', 0x17: 'LOG2'})           # (the redundant codes, F-4: the programs must not mind their last bit)
+for i in range(64): go(entry.get(i, 'ETOX'))             # (a program starts at its function's code)
+
+def odd(s, d, terms, minus=False, tail=None):
+    """d = s + s z (1/3 + z (1/5 + ...)), z = s^2; with `minus` the signs alternate.  `terms`: the last divisor"""
+    op('MUL', 'TZ', s, s); op('MUL', 'TP', 'O%d' % terms, 'TZ')
+    for n in range(terms - 2, 1, -2):
+        op('SUB' if minus and n % 4 == 3 else 'ADD', 'TP', 'O%d' % n, 'TP'); op('MUL', 'TP', 'TZ', 'TP')
+    op('MUL', 'TP', s, 'TP'); op('ADD', d, 'TP', s)
+
+# ------------------------------------------------ e^x, 2^x, 10^x, e^x - 1 and the hyperbolic ones: x = Q ln2 + r, Q = k + j/32
+L('ETOX'); L('TWOTOX'); L('TENTOX')
+br('XB', 'exp_x'); br('ZB', 'one')
+op('ABS', 'TA', 'TX'); br('C1', 'exp10')
+op('CMP', 'TA', 'E15', 'TA'); br('!LT', 'exp_far'); br('C0', 'exp2')
+L('expe')
+op('MUL', 'TB', 'L2E', 'TX')
+for n, nm in (('LA', ''), ('LG', '10')):
+    if nm: L('exp10'); op('CMP', 'TA', 'E13', 'TA'); br('!LT', 'exp_far'); op('MUL', 'TB', 'L210', 'TX')
+    op('INT', 'TK', 'TB'); op('SUB', 'TF', 'TK', 'TB'); op('MUL', 'TF', 'C32', 'TF'); op('INT', 'TJ', 'TF'); op('MUL', 'TJ', 'R32', 'TJ'); op('ADD', 'TJ', 'TJ', 'TK')
+    op('MUL', 'T1', n + '1', 'TJ'); op('SUB', 'TR', 'T1', 'TX'); op('MUL', 'T1', n + '2', 'TJ'); op('SUB', 'TR', 'T1', 'TR')
+    if nm: op('MUL', 'TR', 'LN10', 'TR')
+    else: go('exp_p')
+go('exp_p')
+L('exp2')
+op('INT', 'TK', 'TX'); op('SUB', 'TF', 'TK', 'TX'); op('MUL', 'TJ', 'C32', 'TF'); op('INT', 'TJ', 'TJ'); op('MUL', 'TJ', 'R32', 'TJ'); op('SUB', 'TR', 'TJ', 'TF')
+op('MUL', 'TR', 'LN2', 'TR')
+L('exp_p')                                               # TP = e^r - 1
+op('MUL', 'TP', 'F8', 'TR')
+for n in range(7, 1, -1): op('ADD', 'TP', 'F%d' % n, 'TP'); op('MUL', 'TP', 'TR', 'TP')
+op('MUL', 'TP', 'TR', 'TP'); op('ADD', 'TP', 'TP', 'TR')
+op('MOVE', 'TT', 'EXPT', flags=F_IDX); op('MUL', 'T1', 'TP', 'TT')
+br('!C4', 'em1')
+op('ADD', 'T2', 'T1', 'TT'); br('C3', 'cosh_e')
+last('SCALE', 'TK', 'T2')
+L('cosh_e'); op('SCALE', 'TE', 'TK', 'T2'); op('DIV', 'T1', 'TE', 'ONE'); op('ADD', 'TE', 'T1', 'TE'); last('MUL', 'HALF', 'TE')
+L('em1'); op('SCALE', 'TU', 'TK', 'T1'); op('SCALE', 'TV', 'TK', 'TT'); op('SUB', 'TV', 'ONE', 'TV')
+br('C1', 'sinh_e'); br('C0', 'tanh_e')
+last('ADD', 'TU', 'TV')
+L('sinh_e'); op('ADD', 'TM', 'TU', 'TV'); op('ADD', 'T1', 'ONE', 'TM'); op('DIV', 'T1', 'T1', 'TM'); op('ADD', 'T1', 'T1', 'TM')
+br('SX', 'sinh_n'); last('MUL', 'HALF', 'T1'); L('sinh_n'); last('MUL', 'MHALF', 'T1')
+L('tanh_e'); op('ADD', 'TM', 'TU', 'TV'); op('ADD', 'T1', 'TWO', 'TM')
+br('!SX', 'tanh_p'); op('NEG', 'TM', 'TM'); L('tanh_p'); last('DIV', 'T1', 'TM')
+
+L('exp_far'); br('SX', 'exp_fn'); L('over'); last('SCALE', 'BIG', 'ONE'); L('exp_fn'); last('SCALE', 'MBIG', 'ONE')
+L('exp_x'); br('NB', 'nan'); br('!SX', 'x'); L('zero'); exact('MOVE', 'ZERO')
+L('one'); exact('MOVE', 'ONE')
+L('mone'); exact('MOVE', 'MONE')
+L('nan'); br('!C5', 'x'); br('!NB', 'x'); to('MOVE', 'TX', inx=0)
+L('x'); exact('MOVE', 'TX')                              # the argument itself: NaN, infinity, zero
+
+L('COSH'); br('XB', 'cosh_x'); br('ZB', 'one')
+op('ABS', 'TX', 'TX'); op('CMP', 'TX', 'E14', 'TX'); br('LT', 'expe'); go('over')
+L('cosh_x'); br('NB', 'nan'); exact('ABS', 'TX')
+L('SINH'); br('XB', 'x'); br('ZB', 'x')
+op('ABS', 'TX', 'TX'); op('CMP', 'TX', 'E14', 'TX'); br('LT', 'expe')
+br('!SX', 'over'); last('SCALE', 'BIG', 'MONE')
+L('TANH'); br('XB', 'tanh_x'); br('ZB', 'x')
+op('ABS', 'TX', 'TX'); op('ADD', 'TX', 'TX', 'TX'); op('CMP', 'TX', 'E14', 'TX'); br('LT', 'expe')
+br('SX', 'near_m1'); last('ADD', 'MTINY', 'ONE'); L('near_m1'); last('ADD', 'TINY', 'MONE')
+L('tanh_x'); br('NB', 'nan'); br('SX', 'mone'); go('one')
+L('ETOXM1'); br('XB', 'em1_x'); br('ZB', 'x')
+op('ABS', 'TA', 'TX'); op('CMP', 'TA', 'E14', 'TA'); br('LT', 'expe')
+br('SX', 'near_m1'); go('over')
+L('em1_x'); br('NB', 'nan'); br('SX', 'mone'); go('x')
+
+# ------------------------------------------------ logarithms: x = 2^e m, m from 3/4 to 3/2; ln(m)/2 = ln(c)/2 + artanh((m - c)/(m + c)), c = j/128
+L('LOGN'); L('LOG10'); L('LOG2')
+br('XB', 'log_x'); br('ZB', 'log_0'); br('SX', 'bad')
+L('log')
+op('GEXP', 'TE', 'TX'); op('GMAN', 'TM', 'TX'); op('CMP', 'TA', 'C1_5', 'TM'); br('LT', 'log_1')
+op('MUL', 'TM', 'HALF', 'TM'); op('ADD', 'TE', 'ONE', 'TE')
+L('log_1')
+op('MUL', 'TJ', 'C128', 'TM'); op('INT', 'TJ', 'TJ'); op('MUL', 'TC', 'R128', 'TJ')
+op('SUB', 'T1', 'TC', 'TM'); op('ADD', 'T2', 'TC', 'TM'); op('DIV', 'TS', 'T2', 'T1')
+odd('TS', 'TV', 7)
+op('ADD', 'TL', 'LNT', 'TV', F_IDX)
+br('!C4', 'log_h'); br('C1', 'log2_e')
+L('log_h')
+op('MUL', 'T1', 'LN2H', 'TE'); op('ADD', 'TH', 'TL', 'T1')
+br('C3', 'atanh_e'); br('!C4', 'log_2h'); br('C0', 'log10_e')
+L('log_2h'); last('ADD', 'TH', 'TH')
+L('log10_e'); last('MUL', 'LGE2', 'TH')
+L('log2_e'); op('MUL', 'TL', 'L2E2', 'TL'); last('ADD', 'TL', 'TE')
+L('atanh_e'); br('SX', 'atanh_n'); last('MOVE', 'TH'); L('atanh_n'); last('NEG', 'TH')
+L('log_x'); br('NB', 'nan'); br('!SX', 'x')
+L('bad'); br('!C5', 'bad1'); to('DIV', 'ZERO', 'ZERO', 0); L('bad1'); exact('DIV', 'ZERO', 'ZERO')
+L('log_0'); exact('DIV', 'ZERO', 'MONE')
+L('LOGNP1'); br('XB', 'log_x'); br('ZB', 'x')
+op('ABS', 'TA', 'TX'); op('CMP', 'TA', 'R64', 'TA'); br('LT', 'lnp1_s')
+op('CMP', 'TA', 'MONE', 'TX'); br('EQ', 'log_0'); br('LT', 'bad')
+op('ADD', 'TX', 'ONE', 'TX'); go('log')
+L('lnp1_s'); op('ADD', 'T2', 'TWO', 'TX'); op('DIV', 'TX', 'T2', 'TX')
+L('odd_s'); odd('TX', 'TH', 9); br('C3', 'odd_1'); last('ADD', 'TH', 'TH'); L('odd_1'); last('MOVE', 'TH')
+L('ATANH'); br('XB', 'nan_bad'); br('ZB', 'x')
+op('ABS', 'TA', 'TX'); op('CMP', 'TB', 'ONE', 'TA'); br('EQ', 'atanh_1'); br('!LT', 'bad')
+op('CMP', 'TB', 'R128', 'TA'); br('LT', 'odd_s')
+op('ADD', 'T1', 'TA', 'ONE'); op('SUB', 'T2', 'TA', 'ONE'); op('DIV', 'TX', 'T2', 'T1'); go('log')
+L('atanh_1'); exact('DIV', 'ZERO', 'TX')                 # (F-25: the sign of the argument)
+L('nan_bad'); br('NB', 'nan'); go('bad')
+
+# ------------------------------------------------ arc functions: arctan(y) = arctan(c) + arctan((y - c)/(1 + yc)), c = j/64
+L('ATAN'); br('XB', 'atan_x'); br('ZB', 'x'); op('ABS', 'TA', 'TX')
+L('atan')
+op('CMP', 'TB', 'ONE', 'TA'); br('LT', 'atan_s')
+op('DIV', 'TA', 'TA', 'ONE')
+for w_ in ('', '_s'):
+    if w_: L('atan_s')
+    op('MUL', 'TJ', 'C64', 'TA'); op('INT', 'TJ', 'TJ'); op('MUL', 'TC', 'R64', 'TJ')
+    op('SUB', 'T1', 'TC', 'TA'); op('MUL', 'T2', 'TC', 'TA'); op('ADD', 'T2', 'ONE', 'T2'); op('DIV', 'TS', 'T2', 'T1')
+    odd('TS', 'TV', 9, minus=True)
+    op('ADD', 'TL', 'ATT', 'TV', F_IDX)
+    if not w_: op('SUB', 'TL', 'TL', 'PIO2'); go('atan_e')
+L('atan_e')
+br('C4', 'acos_e'); br('SX', 'atan_n'); last('MOVE', 'TL'); L('atan_n'); last('NEG', 'TL')
+L('acos_e'); last('ADD', 'TL', 'TL')
+L('atan_x'); br('NB', 'nan')
+L('pio2'); br('SX', 'pio2_n'); last('MOVE', 'PIO2'); L('pio2_n'); last('NEG', 'PIO2')
+L('ASIN'); br('XB', 'nan_bad'); br('ZB', 'x')
+op('ABS', 'TA', 'TX'); op('CMP', 'TB', 'ONE', 'TA'); br('EQ', 'pio2'); br('!LT', 'bad')
+op('SUB', 'T1', 'TA', 'ONE'); op('ADD', 'T2', 'TA', 'ONE'); op('MUL', 'T1', 'T2', 'T1'); op('SQRT', 'T1', 'T1'); op('DIV', 'TA', 'T1', 'TA'); go('atan')
+L('ACOS'); br('XB', 'nan_bad')
+op('ABS', 'TA', 'TX'); op('CMP', 'TB', 'ONE', 'TA'); br('EQ', 'acos_1'); br('!LT', 'bad')
+op('SUB', 'T1', 'TX', 'ONE'); op('ADD', 'T2', 'TX', 'ONE'); op('DIV', 'T1', 'T2', 'T1'); op('SQRT', 'TA', 'T1'); go('atan')
+L('acos_1'); br('!SX', 'zero'); last('MOVE', 'PI')
+
+# ------------------------------------------------ sine, cosine, tangent: x = k pi/2 + r
+L('SIN'); L('COS'); L('TAN'); L('SINCOS')
+br('XB', 'nan_bad'); br('ZB', 'trig_0')
+op('ABS', 'TA', 'TX'); op('CMP', 'TB', 'E31', 'TA'); br('!LT', 'trig_l')
+L('trig_r')
+op('MUL', 'TK', 'TOPI', 'TX'); op('INT', 'TK', 'TK')
+op('MUL', 'T1', 'PB1', 'TK'); op('SUB', 'TR', 'T1', 'TX')
+for n in '23': op('MUL', 'T1', 'PB' + n, 'TK'); op('SUB', 'TR', 'T1', 'TR')
+L('trig')
+op('MUL', 'TZ', 'TR', 'TR')
+br('C5', 'sine'); br('C4', 'for_cos'); br('C0', 'sine'); br('Q0', 'cosine'); go('sine')
+L('for_cos'); br('!Q0', 'cosine')
+L('sine')                                                # TS = sin r
+op('NEG', 'TP', 'TZ'); op('MUL', 'TP', 'F19', 'TP')
+for n in range(17, 2, -2): op('ADD' if n % 4 == 1 else 'SUB', 'TP', 'F%d' % n, 'TP'); op('MUL', 'TP', 'TZ', 'TP')
+op('MUL', 'TP', 'TR', 'TP'); op('ADD', 'TS', 'TP', 'TR')
+br('C5', 'cosine'); br('C4', 'cos_s'); br('C0', 'cosine')
+br('Q1', 'sin_n'); L('sin_p'); last('MOVE', 'TS')
+L('cos_s'); br('Q1', 'sin_p'); L('sin_n'); last('NEG', 'TS')
+L('cosine')                                              # TV = cos r
+op('MUL', 'TP', 'F20', 'TZ')
+for n in range(18, 1, -2): op('SUB' if n % 4 == 2 else 'ADD', 'TP', 'F%d' % n, 'TP'); op('MUL', 'TP', 'TZ', 'TP')
+op('ADD', 'TV', 'TP', 'ONE')
+br('C5', 'sc_e'); br('C4', 'cos_c'); br('C0', 'tan_e')
+L('cos_c'); br('Q1', 'cos_n'); last('MOVE', 'TV'); L('cos_n'); last('NEG', 'TV')
+L('tan_e'); br('Q0', 'tan_o'); last('DIV', 'TV', 'TS')
+L('tan_o'); op('NEG', 'TS', 'TS'); last('DIV', 'TS', 'TV')
+L('sc_e'); br('Q0', 'sc_o'); br('Q1', 'sc_2')
+to('MOVE', 'TV'); go('sin_p')
+L('sc_2'); to('NEG', 'TV'); go('sin_n')
+L('sc_o'); br('Q1', 'sc_3')
+to('NEG', 'TS'); last('MOVE', 'TV')
+L('sc_3'); to('MOVE', 'TS'); last('NEG', 'TV')
+L('trig_0'); br('C5', 'sc_0'); br('C4', 'one'); go('x')
+L('sc_0'); to('MOVE', 'ONE', inx=0); go('x')
+# above 2^31: first a multiple of 2^30 quarter turns, TR less TL is what is left; above 2^67 nothing is promised (F-23): the mantissa
+L('trig_l'); op('CMP', 'TB', 'E67', 'TA'); br('LT', 'trig_m')
+op('GMAN', 'TX', 'TX'); go('trig_r')
+L('trig_m')
+op('MUL', 'TK', 'TOPI', 'TX'); op('MUL', 'TK', 'R30', 'TK'); op('INT', 'TK', 'TK'); op('MUL', 'TK', 'E30', 'TK')
+op('MUL', 'T1', 'PC1', 'TK'); op('SUB', 'TR', 'T1', 'TX'); op('MUL', 'T1', 'PC2', 'TK'); op('SUB', 'TX', 'T1', 'TR')
+op('MUL', 'TL', 'PC3', 'TK'); op('MUL', 'TM', 'PC4', 'TK')
+op('MUL', 'TK', 'TOPI', 'TX'); op('INT', 'TK', 'TK')
+op('MUL', 'T1', 'PB1', 'TK'); op('SUB', 'TR', 'T1', 'TX'); op('SUB', 'TR', 'TL', 'TR')
+op('MUL', 'T1', 'PB2', 'TK'); op('SUB', 'TR', 'T1', 'TR'); op('SUB', 'TR', 'TM', 'TR')
+op('MUL', 'T1', 'PB3', 'TK'); op('SUB', 'TR', 'T1', 'TR'); go('trig')
+assert len(prog) <= 512, len(prog)
+
+def encode(w):
+    o, b, a, d, fl = w
+    if o is None: return labels[b] << 21 | a << 17 | int(d) << 16 | fl
+    return o << 30 | SYM[b] << 21 | SYM[a] - 32 << 16 | SYM[d] - 32 << 11 | fl
+def words(): return [encode(w) for w in prog] + [0] * (512 - len(prog))
+
+# ---------------------------------------------------------------- the simulation: what the data path makes of each word
+INF = (0, 1, None)
+def norm(s, v, e, sticky=0, bits=72):
+    """v x 2^e cut to `bits` bits"""
+    if v == 0: return (s, 0, 0)
+    n = v.bit_length() - bits
+    v = v >> n << 72 - bits if n >= 0 else v << -n + 72 - bits
+    return (s, v, e + n - 72 + bits)
+def val(n):
+    from mpmath import mpf
+    return (-1) ** n[0] * mpf(n[1]) * mpf(2) ** n[2]
+def arith(o, a, b):
+    """exact result (sign, integer, exponent), or the cut one for what has no end"""
+    if o in (0x00, 0x18, 0x1A): return (b[0] if o == 0 else 0 if o == 0x18 else 1 - b[0], b[1], b[2])
+    if o == 0x1E:
+        x = b[2] + 71; return (int(x < 0), abs(x), 0)
+    if o == 0x1F: return (b[0], b[1], -71)
+    if o == 0x01:
+        if b[2] >= -8: return b                          # (2^63 or more)
+        n = -b[2]; m = b[1]
+        if n > 80: return (b[0], 0, 0)
+        i = m >> n; f = m & (1 << n) - 1; h = 1 << n - 1
+        return (b[0], i + (f > h or (f == h and i & 1)), 0)
+    if o in (0x22, 0x28):
+        if o == 0x28: b = (1 - b[0], b[1], b[2])
+        if not a[1]: return b if b[1] else (a[0] & b[0], 0, 0)
+        if not b[1]: return a
+        # (bit 0 of either operand counts as "something is there" at most: it is left out here)
+        if (a[1].bit_length() + a[2], a[1]) < (b[1].bit_length() + b[2], b[1]): a, b = b, a
+        a = (a[0], a[1] & ~1, a[2]); e = min(a[2], max(b[2], a[2] - 90))
+        x = (-1) ** a[0] * (a[1] << a[2] - e); y = b[1] << b[2] - e if b[2] >= e else b[1] >> e - b[2]
+        v = x + (-1) ** b[0] * y
+        return (int(v < 0), abs(v), e)
+    if o == 0x23: return (a[0] ^ b[0], a[1] * b[1], a[2] + b[2])
+    if o == 0x20: return (a[0] ^ b[0], (a[1] << 140) // (b[1] & ~1) if a[1] else 0, a[2] - b[2] - 140)
+    if o == 0x04:
+        from math import isqrt
+        k = b[2] & 1; return (0, isqrt(b[1] << 140 + k), (b[2] - k) // 2 - 70)
+    if o == 0x26:
+        n = b[1] >> -b[2] if b[2] < 0 else b[1] << b[2]
+        return (a[0], a[1], a[2] + (-n if b[0] else n))
+    assert 0, o
+KEEP = {0x22: 71, 0x28: 71, 0x23: 71, 0x20: 71, 0x04: 68}
+def run(code, x, count=None):
+    """x = (sign, 72-bit mantissa, exponent): the results before the last rounding, [(which, sign, integer, exponent)]"""
+    import itertools
+    r = {k: v for k, v in RF.items()}; r[SYM['TX']] = x
+    sx, src, cc, i_m, out, pc, clocks = x[0], x, (0, 0), 0, [], code, 30
+    for _ in range(400):
+        o, b, a, d, fl = prog[pc]; pc += 1
+        if fl & F_BR:
+            clocks += 3
+            v = {'AL': 1, 'LT': cc[0], 'EQ': cc[1], 'SX': sx, 'ZB': src[1] == 0, 'XB': 0, 'NB': 0, 'Q0': i_m & 1, 'Q1': i_m >> 1 & 1, 'C0': code & 1, 'C1': code >> 1 & 1,
+                 'C3': code >> 3 & 1, 'C4': code >> 4 & 1, 'C5': code >> 5 & 1}[[k for k, v in COND.items() if v == a][0]]
+            if bool(v) != bool(d): pc = labels[b]
+            continue
+        at = SYM[b]
+        if fl & F_IDX: at |= i_m & 63 | (0 if i_m < 0 else i_m & 0xc0)
+        src, A = r.get(at, (0, 0, 0)), r.get(SYM[a], (0, 0, 0))
+        clocks += {0x20: 90, 0x04: 85, 0x23: 18, 0x01: 20, 0x38: 8, 0x26: 17}.get(o, 15)
+        if o == 0x38:
+            u, v = [(-1) ** n[0] * (n[1] << max(0, n[2] + 20000)) >> max(0, -n[2] - 20000) for n in (A, src)]
+            cc = (u < v, u == v); continue
+        if o == 0x20 and src[1] == 0: out.append(('dz' if A[1] else 'oe',) + A); return out, clocks
+        v = arith(o, A, src)
+        if o == 0x01: i_m = -v[1] if v[0] else v[1]
+        if fl & (F_LAST | F_TO):
+            out.append(('last' if fl & F_LAST else 'to',) + tuple(v) + (bool(fl & F_INX),))
+            if fl & F_LAST: return out, clocks
+            continue
+        v = norm(*v, bits=KEEP.get(o, 72)) if v[1] else (v[0], 0, 0)
+        assert v[1] == 0 or -60000 < v[2] + 71 + BIAS < 65000, (hex(code), o, d, v[2])
+        r[SYM[d]] = v
+    assert 0, 'no end'
+
+def arguments(R, code, n):
+    """as T-6 asks: all exponents, near the poles and zeros, at the tables' borders, near 1 and near the multiples of pi/2"""
+    import mpmath
+    def mk(v):
+        if v == 0: return None
+        e = int(mpmath.floor(mpmath.log(abs(v), 2))) - 63; m = int(mpmath.nint(abs(v) / mpmath.mpf(2) ** e))
+        if m >> 64: m >>= 1; e += 1
+        return (int(v < 0), m, e)
+    name = entry[code]
+    hi = dict(SINH=13, COSH=13, TANH=8, ETOXM1=13, ETOX=13, TWOTOX=13, TENTOX=12, ASIN=-1, ACOS=-1, ATANH=-1, SIN=66, COS=66, TAN=66, SINCOS=66).get(name, 16383)
+    for _ in range(n):
+        k = R.random(); s = R.getrandbits(1) if name not in ('LOGN', 'LOG10', 'LOG2') else 0
+        m = R.getrandbits(63) | 1 << 63
+        if k < .2: x = (s, m, R.randint(-16445, hi) - 63)
+        elif k < .6: x = (s, m, R.randint(-9, min(hi, 12)) - 63)
+        elif k < .75:
+            j = R.randrange(1, 200 if hi > 0 else 64); x = mk(mpmath.mpf((-1) ** s * (2 * j + 1)) / (2 * R.choice((32, 64, 128))) * (1 + mpmath.mpf(R.randint(-99, 99)) / 2 ** 62))
+        elif k < .88:                                    # near 1
+            d = R.getrandbits(R.randint(1, 62)) | 1; x = (s, (1 << 63) + d, -63) if R.getrandbits(1) and hi > 0 else (s, (1 << 64) - d, -64)
+        elif name in ('SIN', 'COS', 'TAN', 'SINCOS'): x = mk(mpmath.pi / 2 * R.randint(1, 1 << R.randint(1, 66)))
+        else: x = mk(R.randint(1, 99) * mpmath.ln(2) / R.choice((1, 32, 64)) * (-1) ** s)
+        if x is None or (x[2] + 63 > hi) or (name in ('LOGN', 'LOG10', 'LOG2') and x[0]) or (name == 'LOGNP1' and x[0] and x[2] + 63 >= 0): continue
+        yield x
+def test(n, codes):
+    import random, mpmath
+    from mpmath import mpf
+    mpmath.mp.prec = 400
+    F = dict(SINH=mpmath.sinh, LOGNP1=lambda x: mpmath.log1p(x), ETOXM1=mpmath.expm1, TANH=mpmath.tanh, ATAN=mpmath.atan, ASIN=mpmath.asin, ATANH=mpmath.atanh, SIN=mpmath.sin, TAN=mpmath.tan,
+             ETOX=mpmath.exp, TWOTOX=lambda x: mpf(2) ** x, TENTOX=lambda x: mpf(10) ** x, LOGN=mpmath.ln, LOG10=mpmath.log10, LOG2=lambda x: mpmath.log(x, 2), COSH=mpmath.cosh, ACOS=mpmath.acos, COS=mpmath.cos)
+    for code in codes:
+        R = random.Random(code); worst = tot = cnt = 0; at = None; ck = []
+        for x in arguments(R, code, n):
+            X = (x[0], x[1] << 8, x[2] - 8); v = val(X)
+            res, cl = run(code, X); ck.append(cl)
+            fs = [F['COS'], F['SIN']] if code >= 0x30 else [F[entry[code]]]
+            for rr, fn in zip(res, fs):
+                mpmath.mp.prec = 400 if abs(v) > mpf(2) ** -200 else 400 + 2 * 17000
+                ref = fn(v); got = (-1) ** rr[1] * mpf(rr[2]) * mpf(2) ** rr[3]
+                if ref == 0: assert got == 0; continue
+                u = float(abs(got - ref) / mpf(2) ** (int(mpmath.floor(mpmath.log(abs(ref), 2))) - 63)); mpmath.mp.prec = 400
+                tot += u; cnt += 1
+                if u > worst: worst, at = u, v
+        print('$%02X %-7s %7d arguments: error before the last rounding: worst %.3f, mean %.4f units of extended (worst at %s); clocks %d to %d, mean %d'
+              % (code, entry[code], cnt, worst, tot / max(cnt, 1), mpmath.nstr(at, 12), min(ck), max(ck), sum(ck) / len(ck)), flush=True)
+if __name__ == '__main__':
+    print('%d words, %d numbers in the register file' % (len(prog), len(RF)))
+    if sys.argv[1:2] == ['test']:
+        test(int(sys.argv[2]) if len(sys.argv) > 2 else 2000, [int(a, 16) for a in sys.argv[3:]] or sorted(CODES.values()))

@@ -49,10 +49,10 @@ t "FREM: a tie"            'dv_ge & (dv_nz | dv_q7[0])' 'dv_ge'
 t "FREM: below a half"     'dab[16] & ~(o_rem & (&dab))' 'dab[16]'
 t "FREM: quotient"         "dv_q7 + {6'd0, rup}" 'dv_q7'
 t "FREM: sign"             'o_mod ? sa ^ rup' 'o_mod ? sa'
-t "small destination: quotient" "if (cmd_v) begin rup <= 1'b0; quo <= 7'd0; end" "if (cmd_v) rup <= 1'b0;"
+t "small destination: quotient" "if (go) begin rup <= 1'b0; quo <= 7'd0; end" "if (go) rup <= 1'b0;"
 t "quotient kept if invalid" 'x_qw <= o_mod & ~q_nan & ~q_oe' 'x_qw <= o_mod & ~q_nan'
 t "FINTRZ"                 'r_rz <= iph & o_irz' "r_rz <= 1'b0"
-t "bits lost by FINT"      '(inex & ~rzx) | inx0' '(inex & ~rzx)'
+t "bits lost by FINT"      '& ~rzx) | inx0' '& ~rzx)'
 t "FSCALE, 2^14"           '(eb[3] & eb[2] & (eb[1] | eb[0]))' '(eb[3] & eb[2] & eb[1])'
 t "FSCALE, source 0"       'sc_far = ~zrob &' 'sc_far ='
 t "divide by zero"         'o_div & zrob & ~zroa & ~xa' 'o_div & zrob & ~zroa'

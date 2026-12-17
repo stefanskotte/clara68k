@@ -2255,11 +2255,8 @@ module cr68020 (
     wire [3:0]  fp_cc;                   // N Z I NAN
     // the command word, checked in the ALU clock of the instruction's first word
     wire [2:0]  fp_cl = fp_ek[15:13], fp_fm = fp_ek[12:10];
-    // (codes with bit 6 set do not exist; the transcendental functions are not here yet: all but
-    // $00 $01 $03-$05 $18 $1A $1B $1E $1F $20-$2F $38-$3F, the redundant ones (F-4) included)
-    wire        fp_opok = ~fp_ek[6] & ((fp_ek[5:3] == 3'd0) ? (fp_ek[2:1] == 2'd0) | (fp_ek[2:0] == 3'd3) | (fp_ek[2:1] == 2'd2)
-                     : (fp_ek[5:3] == 3'd3) ? (fp_ek[2:0] == 3'd0) | (fp_ek[2:1] == 2'd1) | (fp_ek[2:1] == 2'd3)
-                     : fp_ek[5] & (fp_ek[4:3] != 2'd2));
+    // (codes with bit 6 set do not exist; all the others do something, the redundant ones (F-4) included)
+    wire        fp_opok = ~fp_ek[6];
     wire        fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);                                // FMOVECR: no operand, every offset is legal
     wire        fp_reg  = (fp_cl == 3'd0) | fp_mcr;                                  // what the EA field says does not matter
     wire        fp_dn = (mc == 4'd0), fp_an = (mc == 4'd1), fp_memw = (mc >= 4'd2) & (mc <= 4'd8);
@@ -2359,7 +2356,7 @@ module cr68020 (
     // (a word that hands over read data has started the next read: it asks about the one after that)
     assign fp_more = fp_line & (ir[8] ? (fp_ix != 4'd1) : (fp_give & (u_asel == ASEL_MAR)) ? fp_cnt[1] : (fp_cnt != 2'd0));
     wire   fp_busy;
-    cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex")) u_fpu (
+    cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex"), .MCODE("rtl/gen/fpu_macro.hex")) u_fpu (
         .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd_n(fp_ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
         .cnd_v(fp_cnd_v), .cnd_bsun(fp_bs_v), .cnd_p(fp_pq), .take(fp_xt_v),
         .busy(fp_busy), .busy_nx(fp_ubusy_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q_ix(fp_ix), .q(fp_q),

@@ -136,6 +136,8 @@ That is evidence, not a proof; the bound for the digit should be proved in part 
 
 ## 5. Transcendental functions
 
+*(The sketch. Section 10.2.1 says what was built: the same idea, but as programs made of whole FPU instructions, which takes 4 to 5 times the clocks.)*
+
 **Method: a table and a short polynomial in 72-bit fixed point** on the same
 multiplier row and adder. Each function brings its argument into a small
 range, evaluates a polynomial by Horner's rule (one product and one addition,
@@ -361,7 +363,7 @@ With the FPU these command words run:
 
 | Command class | Runs | Still takes the line-F trap |
 |---|---|---|
-| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM; since part 4 their redundant codes | the transcendental functions |
+| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM; since part 4 the transcendental functions, and the redundant codes | codes with bit 6 set |
 | 010, EA to register | the same operations, formats B, W, L, S, D, X; Dn for B, W, L, S; immediates; FMOVECR, every offset | format P, other operations |
 | 011, register to EA | FMOVE in the formats B, W, L, S, D, X to memory; B, W, L, S to Dn | format P |
 | 100 and 101, control registers | every list, the empty one included (it means FPIAR); Dn and an immediate where the specification has them; An for FPIAR | modes the instruction does not have |
@@ -385,13 +387,14 @@ FRESTORE refuses, and the exceptional operand of FSCALE by 2^14 or more, whose e
 one place in each of four files: the lines under "The state frames" in `rtl/cr_fpu.v`, `fp_n0` and `fp_i0` in `rtl/cr68020.v`, the FSAVE and
 FRESTORE flows in `tools/ucode/ucode.py`, and `want_frame` in `tb/fpu/gen_core.py`.
 
-What is still missing (packed decimal, the transcendental functions) takes the line-F trap. So this
+What is still missing (packed decimal) takes the line-F trap. So this
 build is **not yet a 68882** and should not go to the owner's board as one.
 
 **FMOVECR** is a move from a page of 128 words of the register file, one for each offset. An offset that the manual does not name gives +0. **Provisional** (F-24):
 what the owner's 68882 answers goes into `fmovecr_constants` in `tools/ucode/fpucode.py`, and nowhere else.
 
-**The redundant codes** (F-4) do what the decoder finds cheapest: `$05` is FSQRT, `$1B` FNEG, `$29` to `$2F` are FSUB; from `$38` to `$3F` bit 1 tells FTST from FCMP.
+**The redundant codes** (F-4) do what the decoder finds cheapest: `$05` is FSQRT, `$1B` FNEG, `$29` to `$2F` are FSUB; from `$38` to `$3F` bit 1 tells FTST from FCMP;
+`$07` is FLOGNP1, `$0B` FATAN, `$13` FTENTOX, `$17` FLOG2.
 These are guesses too, made in one place of `rtl/cr_fpu.v` (the registers `o_...`) and in `CODE` of `fpucode.py`.
 
 ### 10.2 The unit, `rtl/cr_fpu.v`
@@ -412,6 +415,55 @@ These are guesses too, made in one place of `rtl/cr_fpu.v` (the registers `o_...
 **Rules of the microcode:** a jump acts one word late (one delay slot). `END` may stand
 before the word that writes the result: with `END` in clock k the result can be read by a
 command that arrives in clock k+4 or later. The core's earliest next command is at k+5.
+
+### 10.2.1 The transcendental functions, as built (part 4)
+
+**They are programs made of the FPU's own instructions**, not a data path of their own. A second, small program memory holds *macro words* of 36 bits
+(`tools/ucode/fpmacro.py` makes them, `rtl/gen/fpu_macro.hex`): an operation, its source, the second operand, where the result goes, or a branch. The function's microcode
+puts the argument into a temporary and hands over; from there each macro word starts one of the unit's instructions (FADD, FMUL, FDIV, FINT, FSCALE ...) when the one before writes its result. So
+the functions needed about 420 cells and one block RAM, and no new column in the microcode. The price is clocks: 4 to 5 times the sketch of section 5, because a step of a polynomial is an FMUL and an FADD
+with all their words, not one product and one addition.
+
+| | |
+|---|---|
+| Temporaries | 72 bits of mantissa and 17 of exponent, cut and not rounded; they stand in the register file beside the constants and tables |
+| The last word | gives the result, with FPCR's precision, rounding and exceptions. INEX2 is set whatever that step says, where the function is not exact (F-22) |
+| Branches | on the last compare, the argument's sign and kind, bits of the last whole number, bits of the function's own code. So functions share their parts: e^x, 2^x, 10^x, e^x - 1, sinh, cosh and tanh are one program |
+| `xen` | an exponent of `$7FFF` in a temporary is a number, not an infinity: only the argument can be one |
+
+| Function | How |
+|---|---|
+| FETOX, FTWOTOX, FTENTOX, FETOXM1, FSINH, FCOSH, FTANH | x = (k + j/32) ln 2 + r, table of 2^(j/32), 32 entries; e^r - 1 by a polynomial of 8 terms. The others are put together from e^x - 1 |
+| FLOGN, FLOG2, FLOG10, FLOGNP1, FATANH | x = 2^e m; c = j/128 near m, table of ln(c)/2, 97 entries; then artanh((m - c)/(m + c)) by 4 terms |
+| FATAN, FASIN, FACOS | above 1 the reciprocal; c = j/64, table of 65 entries; arctan((y - c)/(1 + yc)) by 5 terms. FASIN and FACOS through a square root |
+| FSIN, FCOS, FTAN, FSINCOS | x less a multiple of pi/2 in three parts, above 2^31 in two steps and seven parts; then one polynomial each, 10 terms. Above 2^67 the argument's mantissa is taken (F-23: nothing is promised there) |
+
+**Accuracy** (`fpmacro.py test`: the programs, simulated with the data path's word lengths, against mpmath at 400 bits; units of extended precision, before the last rounding):
+
+| Function | Arguments | Worst | Mean |
+|---|---|---|---|
+| FSINH | 50,000 | 0.089 | 0.0078 |
+| FLOGNP1 | 35,902 | 0.018 | 0.0049 |
+| FETOXM1 | 50,000 | 0.079 | 0.0046 |
+| FTANH | 50,000 | 0.086 | 0.0042 |
+| FATAN | 50,000 | 0.014 | 0.0047 |
+| FASIN | 45,614 | 0.066 | 0.0123 |
+| FATANH | 45,583 | 0.498 | 0.0291 |
+| FSIN | 50,000 | 0.034 | 0.0050 |
+| FTAN | 50,000 | 0.052 | 0.0093 |
+| FETOX | 10,000 | 0.014 | 0.0037 |
+| FTWOTOX | 10,000 | 0.014 | 0.0036 |
+| FTENTOX | 10,000 | 0.014 | 0.0039 |
+| FLOGN | 10,000 | 0.018 | 0.0061 |
+| FLOG10 | 10,000 | 0.027 | 0.0074 |
+| FLOG2 | 10,000 | 0.027 | 0.0022 |
+| FCOSH | 10,000 | 0.021 | 0.0048 |
+| FACOS | 9,056 | 0.124 | 0.0201 |
+| FCOS | 10,000 | 0.030 | 0.0065 |
+| FSINCOS | 20,000 | 0.034 | 0.0058 |
+
+The 68882's documentation allows 2,048 units. On the RTL (`tb/fpu/trans.sh`) a result may be one unit of its precision away from the correctly rounded one, and about 1 to 1.5 % are; all others are
+the nearest number.
 
 ### 10.3 The border to the core
 

@@ -35,7 +35,7 @@ FIELDS = [                     # name, bits
     # RADR with WR: the address written; with IPC: B comes from the register file from now on.  CTL: what the class says.
 ]
 CODES = dict(
-    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP', 'XUN', 'XSL', 'XB', 'XNN'],
+    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP', 'XUN', 'XSL', 'XB', 'XNN', 'MACRO'],
     SIN=['B', 'SMALL', 'R', 'N', 'A', 'SP'],    # what is shifted (SMALL: the operand with the smaller magnitude; SP: the NaN that stays)
     CNT=['DIFF', 'LZ', 'TINY', 'TOP', 'ZERO', 'ODD'],   # by how much: exponent difference, leading zeros, below the range, 0 or 1 by R's top bit
     EN=['HOLD', 'B', 'NORM', 'MIN', 'A', 'SCL', 'SP'],     # (SP: that of a NaN)
@@ -52,6 +52,10 @@ prog, labels, entries = [], {}, {}
 def L(n): assert n not in labels, n; labels[n] = len(prog)
 def w(jump=None, to=None, **f): prog.append((jump, to, f))
 def j(c): return VAL['J_' + c]
+
+def asis(**f):
+    """N on its way into the register file, unchanged; WR or SPEC is the next word"""
+    w(RND2=1, NORUP=1, SUBF=1, **f)
 
 def fixup(x):
     """Operand x (A or B) normalised; a zero gets the smallest exponent there is."""
@@ -138,10 +142,10 @@ def body(o):
     elif o == 'int':                                                # FINT, FINTRZ
         move('B', 'B', *slow); w(SH2=1)
         w('TINY', 'int_sh'); w()
-        w(IPC=1); w(); w(); finish()                                # it is one already
+        w(IPC=1); w(RND2=1, NORUP=1); w(IABS=1, ICAP=1); finish()   # it is one already
         L('int_sh')
         to_integer()
-        w(ADD=1, XSEL=VAL['XS_Q'], ER=VAL['ER_N'], IPC=1)
+        w(ADD=1, XSEL=VAL['XS_Q'], ER=VAL['ER_N'], IPC=1, IABS=1, ICAP=1)         # (the integer itself: a macro program looks at it)
         normalise(); finish()
     elif o == 'gexp':                                               # FGETEXP: the exponent as an integer
         w(*slow, RADR=1, RAC=ONE); w()
@@ -151,6 +155,9 @@ def body(o):
     elif o == 'gman':                                               # FGETMAN: the mantissa with the exponent of 1
         w(*slow, RADR=1, RAC=ONE); w()
         w(LDA=1); move('B', 'A'); w(SH2=1); finish()
+    elif o == 'tran':                                               # a transcendental function: the argument to TX, the macro program goes on
+        move('B', 'B', *slow); L('tran_go'); w(SH2=1); asis()
+        w('MACRO', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=TX); w()
     else: assert 0, o
 
 def divider(*jump):
@@ -168,6 +175,8 @@ def to_integer():
 # The register file above FP7: 1.0; the exceptional operand; what FP0 to FP7 hold after a reset; a temporary; 2^-$6000 and 2^$6000
 # as exponents to be added (each with the bias that a product takes off again)
 ONE, XOP, XNAN, XTMP, XDOWN, XUP = range(16, 22)
+import fpmacro
+TX = fpmacro.SYM['TX']                                             # the argument of a transcendental function; the constants and tables of those are there
 # FMOVECR's constants stand in a page of 128 words, at their offsets; where the manual names none the word is 0, which is +0
 # (F-24, **provisional**: the owner's 68882 will be asked; what it answers goes into `fmovecr_constants`, and nowhere else)
 CONST = 128
@@ -190,14 +199,14 @@ L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 # The first word also jumps to the rest; the second one is its delay slot.
 TABLE, OTHER = 768, 736
 table = {}
-CODE = dict(mono=(0x00, 0x18, 0x1A, 0x1B), int=(0x01, 0x03), sqrt=(0x04, 0x05), gexp=(0x1E,), gman=(0x1F,), div=(0x20, 0x24), mod=(0x21, 0x25),
+CODE = dict(tran=tuple(fpmacro.entry), mono=(0x00, 0x18, 0x1A, 0x1B), int=(0x01, 0x03), sqrt=(0x04, 0x05), gexp=(0x1E,), gman=(0x1F,), div=(0x20, 0x24), mod=(0x21, 0x25),
             add=(0x22, *range(0x28, 0x30)), mul=(0x23,), scale=(0x26,), smul=(0x27,), cmp=(0x38, 0x39, 0x3C, 0x3D), tst=(0x3A, 0x3B, 0x3E, 0x3F))     # (the redundant codes: F-4)
 def enter(at, first, second, to):
     """two words at a fixed address: the first one jumps to `to`"""
     assert first[0] is None and at not in table and at + 1 not in table, at
     table[at], table[at + 1] = ('ALWAYS', to, first[2]), second
 
-OPS = ('mono', 'add', 'mul', 'cmp', 'tst', 'div', 'smul', 'mod', 'scale', 'sqrt', 'int', 'gexp', 'gman')
+OPS = ('mono', 'add', 'mul', 'cmp', 'tst', 'div', 'smul', 'mod', 'scale', 'sqrt', 'int', 'gexp', 'gman', 'tran')
 for o in OPS:
     n = len(prog); L('b_' + o); body(o)
     if o not in TWO: labels['b1_' + o] = n + 1
@@ -216,7 +225,8 @@ for o in OPS:
 for o in OPS:
     if o == 'tst': continue
     L(o + '_slow')
-    w('SPECIAL' if o in TWO else 'SPECB', 'special'); w()
+    if o == 'tran': w('SPECB', 'tran_go'); move('B', 'B')           # (infinities and NaNs are the macro program's business)
+    else: w('SPECIAL' if o in TWO else 'SPECB', 'special'); w()
     if o in TWO: fixup('A')
     if o == 'mod': w('SPECB', 'mod_inf'); w()                       # (an infinite source)
     fixup('B')
@@ -224,9 +234,6 @@ for o in OPS:
 
 L('mod_inf'); move('A', 'A'); w(SH2=1); finish()
 
-def asis(**f):
-    """N on its way into the register file, unchanged; WR or SPEC is the next word"""
-    w(RND2=1, NORUP=1, SUBF=1, **f)
 def special(): w(SH1=1, SIN=VAL['SIN_SP'], CNT=VAL['CNT_ZERO'], EN=VAL['EN_SP'])          # (a NaN; for the others it does not matter)
 L('special'); special(); w(SH2=1, END=1); asis(); w('ALWAYS', 'idle', SPEC=1); w()
 
@@ -307,6 +314,8 @@ w('ALWAYS', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=7, CTL=1, END=1); w()
 L('x_src')                                                          # SNAN, OPERR, DZ: the source, normalised as far as the format can
 w('XSL', 'x_src2', IPC=1); w()
 L('x_src1'); xop()
+L('x_tsrc'); w(RADR=1, RAC=TX, IPC=1); w(); w(LDB=1)                # (of a transcendental function: it is in TX, normalised)
+move('B', 'B'); w(SH2=1); w(); w('TINY', 'x_src3'); w(); w('ALWAYS', 'x_src1'); w()
 L('x_src2'); w('XB', 'x_src1'); w()
 w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); w(LZ=1)
 w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM']); w(SH2=1)
@@ -354,11 +363,13 @@ def main():
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
         const = {ONE: 16383 << 72 | 1 << 71, XNAN: nan, XDOWN: 0x1A000 + 0x3FFF << 72, XUP: 0x6000 + 0x3FFF << 72}
         const.update({CONST + k: number(v) for k, v in CONSTANTS.items()})
+        const.update({k: fpmacro.word(v) for k, v in fpmacro.RF.items()})
         f.write(''.join('%027x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(512)))
     with open(os.path.join(d, 'fpu_fields.vh'), 'w') as f:
         f.write('// written by tools/ucode/fpucode.py: do not edit\n')
         for n, (o, width) in OFF.items(): f.write('localparam U_%s = %d;\n' % (n, o))
         for n, v in VAL.items(): f.write('localparam %s = %d;\n' % (n, v))
         for n, a in labels.items(): f.write("localparam [9:0] A_%s = 10'd%d;\n" % (n.upper(), a))
-    print('fpu microcode: %d words, %d below %d and the entries' % (len(prog) + len(table), len(prog), OTHER))
+    with open(os.path.join(d, 'fpu_macro.hex'), 'w') as f: f.write(''.join('%09x\n' % v for v in fpmacro.words()))
+    print('fpu microcode: %d words, %d below %d and the entries; %d macro words' % (len(prog) + len(table), len(prog), OTHER, len(fpmacro.prog)))
 main()

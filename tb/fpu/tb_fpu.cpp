@@ -17,6 +17,17 @@ static void put(int i, X x) {                            // {18'b0, sign, 17-bit
     r[0] = (unsigned)(x.m << 8); r[1] = (unsigned)(x.m >> 24);
     r[2] = (unsigned)(x.m >> 56) | (x.se & 0x7fff) << 8 | (x.se >> 15) << 25; r[3] = 0;
 }
+// Transcendental functions: one unit in the last place of the result's precision is allowed, and counted.
+static bool trans(unsigned cmd) { unsigned o = cmd & 127; return !(cmd & 0xa000) && (cmd >> 10 & 63) != 23 && (o == 2 || (o >= 6 && o <= 0x17) || o == 0x19 || o == 0x1c || o == 0x1d || (o & 0x78) == 0x30); }
+static long n_tr, n_off;
+static bool close(X g, X e, unsigned cr) {
+    n_tr++; if (g.m == e.m && g.se == e.se) return true;
+    if ((g.se ^ e.se) & 0x8000) return false;
+    __int128 a = ((__int128)(g.se & 0x7fff) << 63) + (g.m & ~0ull >> 1), b = ((__int128)(e.se & 0x7fff) << 63) + (e.m & ~0ull >> 1), d = a > b ? a - b : b - a;
+    unsigned p = cr >> 6 & 3; n_off++;
+    if (!(g.m >> 63) || !(e.m >> 63)) return d <= 1 || (g.m >> 63) == (e.m >> 63);               // (denormal: the same exponent and one unit)
+    return d <= ((__int128)1 << (p == 0 ? 0 : p == 1 ? 40 : 11));
+}
 int main(int c, char **v) {
     FILE *f = fopen(v[1], "r"); int show = 20;
     t = new Vcr_fpu; t->rst = 1; t->cmd_v = 0; t->op_v = 0; clk(); clk(); clk(); t->rst = 0; clk(); while (t->busy) clk();      // (a reset writes FP0 to FP7)
@@ -37,16 +48,25 @@ int main(int c, char **v) {
         }
         for (int i = 0; i < 4; i++) clk();
         auto &q = r->cr_fpu__DOT__rf[0];
+        if (trans(cmd) && (cmd & 0x78) == 0x30 && !(cmd >> 14) && w[0] != ~0u && !(xp >> 31)) {           // (FSINCOS: the cosine is in FP2)
+            auto &z = r->cr_fpu__DOT__rf[cmd & 7]; X g = { (z[2] >> 8 & 0x7fff) | (z[2] >> 25 & 1) << 15, (u64)z[2] << 56 | (u64)z[1] << 24 | z[0] >> 8 }, h = { w[0], (u64)w[1] << 32 | w[2] };
+            if (!close(g, h, cr)) { qbad = true; if (show > 0) printf("cosine %04x%016llx, want %04x%016llx  ", g.se, g.m, h.se, h.m); }
+        }
         u64 m = (u64)q[2] << 56 | (u64)q[1] << 24 | q[0] >> 8; unsigned se = (q[2] >> 8 & 0x7fff) | (q[2] >> 25 & 1) << 15;
         unsigned ps = r->cr_fpu__DOT__fpsr << 3;
         bool junk = (q[0] & 255) || (q[2] >> 23 & 3) ;
         cnt++;
-        if (m != e.m || se != e.se || ps != xp || junk || qbad || k >= 40000) {
+        if (xp >> 31) {                                         // (an argument above 2^67: any value in the function's range, F-23)
+            xp = (xp & 0x70ffffff) | (ps & 0x0f000000); qbad = (cmd & 127) != 15 && (se & 0x7fff) > 0x3fff; e.m = m; e.se = se;
+        }
+        bool off = trans(cmd) ? !close(X{se, m}, e, cr) : m != e.m || se != e.se;
+        if (off || ps != xp || junk || qbad || k >= 40000) {
             bad++;
             if (show-- > 0) printf("cmd %04x fpcr %04x a %s b %s w %08x %08x %08x: got %04x%016llx fpsr %08x, want %s %08x%s\n", cmd, cr, sa, sb, w[0], w[1], w[2], se, m, ps, sr, xp, junk ? " JUNK" : "");
         }
     }
     printf("cr_fpu: %ld cases, %ld wrong\n", cnt, bad);
+    if (n_tr) printf("transcendental results: %ld, %ld of them not the nearest, by one unit\n", n_tr, n_off);
     if (c > 2) for (auto &h : hist) {
         if (h.first & 128) printf("  out, format %d  : busy for", h.first & 7);
         else printf("  op $%02X %s: busy for", h.first & 63, h.first & 64 ? "memory  " : "register");

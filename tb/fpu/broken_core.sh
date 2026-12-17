@@ -44,9 +44,8 @@ t "the FPU's row ends"         "fp_row <= (irs[15:6] == 10'h3C8)" "fp_row <= (ir
 t "output: packed decimal" "fp_ok0 = fp_dfm & (fp_memw" "fp_ok0 = (fp_memw"
 t "output: no long format to Dn" "fp_ok0 = fp_dfm & (fp_memw | (fp_dn & ~fp_big))" "fp_ok0 = fp_dfm & (fp_memw | fp_dn)"
 t "output: Dn at all"           "(fp_memw | (fp_dn & ~fp_big))" "fp_memw"
-d "an operation left out"         ": fp_ek[5] & (fp_ek[4:3] != 2'd2)" ": fp_ek[5] & (fp_ek[4:3] != 2'd2) & (fp_ek[2:0] != 3'd5)"
-d "a transcendental let in"       "(fp_ek[2:0] == 3'd0) | (fp_ek[2:1] == 2'd1)" "~fp_ek[2] | (fp_ek[2:1] == 2'd1)"
-d "codes with bit 6 set"          "fp_opok = ~fp_ek[6] &" "fp_opok ="
+d "an operation left out"         "fp_opok = ~fp_ek[6];" "fp_opok = ~fp_ek[6] & (fp_ek[5:0] != 6'h1D);"
+d "codes with bit 6 set"          "fp_opok = ~fp_ek[6];" "fp_opok = 1'b1;"
 # part 4, step 2: FMOVECR
 t "FMOVECR has no operand"        "fp_reg  = (fp_cl == 3'd0) | fp_mcr;" "fp_reg  = (fp_cl == 3'd0);"
 d "FMOVECR: any EA field"         "fp_ok0 = fp_mcr | fp_opok" "fp_ok0 = fp_mcr & (mc != 4'd1) | fp_opok"
@@ -98,5 +97,8 @@ u "empty list is FPIAR"            "if (cw[10] | ~(cw[12] | cw[11])) fpiar" "if 
 t "the stream's copy waits"       "(need_s[5] & un_bsy_s)" "1'b0"
 u "a state frame's NaN untouched"  "qs_qb = mb[70] | (nanb & o_st)" "qs_qb = mb[70] | nanb"
 u "a state frame's infinity"       "qs_j1 = mb[71] & ~(infb & o_st)" "qs_j1 = mb[71] & ~infb"
+# (part 4, step 3: the transcendental functions)
+u "exceptional operand of a function" "(mfn ? A_X_TSRC : A_X_SRC)" "A_X_SRC"
+u "busy until the last macro word" "ended = uw[U_END] & ~mnl &" "ended = uw[U_END] &"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss
