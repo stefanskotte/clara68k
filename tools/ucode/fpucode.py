@@ -8,6 +8,7 @@ word register, so the address given in clock k names the word that acts in clock
 delay slot**, the word of clock k + 1, which always acts.
 """
 import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'fpu'))
 
 WIDTH, DEPTH = 72, 1024
 FIELDS = [                     # name, bits
@@ -167,6 +168,18 @@ def to_integer():
 # The register file above FP7: 1.0; the exceptional operand; what FP0 to FP7 hold after a reset; a temporary; 2^-$6000 and 2^$6000
 # as exponents to be added (each with the bias that a product takes off again)
 ONE, XOP, XNAN, XTMP, XDOWN, XUP = range(16, 22)
+# FMOVECR's constants stand in a page of 128 words, at their offsets; where the manual names none the word is 0, which is +0
+# (F-24, **provisional**: the owner's 68882 will be asked; what it answers goes into `fmovecr_constants`, and nowhere else)
+CONST = 128
+def number(v):
+    """v = mantissa x 2^exponent as a word of the register file: 72 bits, the last one 1 if something is cut off"""
+    m, e = v; n = m.bit_length() - 72
+    m = m << -n if n <= 0 else m >> n | (m & (1 << n) - 1 != 0)
+    return (e + n + 71 + 16383) << 72 | m
+def fmovecr_constants():
+    import fpu_model
+    return dict(fpu_model.CONSTANTS)
+CONSTANTS = fmovecr_constants()
 
 L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 
@@ -340,6 +353,7 @@ def main():
     with open(os.path.join(d, 'fpu_rf.hex'), 'w') as f:
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
         const = {ONE: 16383 << 72 | 1 << 71, XNAN: nan, XDOWN: 0x1A000 + 0x3FFF << 72, XUP: 0x6000 + 0x3FFF << 72}
+        const.update({CONST + k: number(v) for k, v in CONSTANTS.items()})
         f.write(''.join('%027x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(512)))
     with open(os.path.join(d, 'fpu_fields.vh'), 'w') as f:
         f.write('// written by tools/ucode/fpucode.py: do not edit\n')

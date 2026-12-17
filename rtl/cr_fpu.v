@@ -4,7 +4,7 @@
 // docs/FPU_ARCH.md.  No source of any other FPU was read.
 //
 // What runs: every arithmetic instruction but the transcendental ones, from a register or from memory in the
-// formats B, W, L, S, D and X, in all four rounding modes and three precisions; FMOVE to an EA in the same
+// formats B, W, L, S, D and X, in all four rounding modes and three precisions; FMOVECR; FMOVE to an EA in the same
 // formats, the moves of the control registers and of FP0 to FP7, and what FSAVE and FRESTORE need.  Everything else is
 // not here yet and must not be sent (cr68020.v takes the line-F trap for it).
 //
@@ -57,8 +57,9 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     always @(posedge clk) cmd <= cmd_n;
     wire [2:0]  ccls = cmd[15:13];
     wire        cld  = (ccls == 3'd1) & cmd[9];                                          // FRESTORE's operand
-    wire        cmem = (ccls == 3'd2) | (ccls == 3'd6) | cld;
-    wire        cgo  = (ccls == 3'd0) | (ccls == 3'd3) | (ccls == 3'd7) | ((ccls == 3'd1) & ~cmd[9]);     // it starts without an operand
+    wire        ccr  = (ccls == 3'd2) & (&cmd[12:10]);                                    // FMOVECR: a move from a page of constants, at the offset
+    wire        cmem = ((ccls == 3'd2) & ~ccr) | (ccls == 3'd6) | cld;
+    wire        cgo  = (ccls == 3'd0) | ccr | (ccls == 3'd3) | (ccls == 3'd7) | ((ccls == 3'd1) & ~cmd[9]);     // it starts without an operand
     wire        cmint = (cmd[12:10] == 3'd0) | (cmd[12:10] == 3'd4) | (cmd[12:10] == 3'd6);
     reg         o_add, o_sub, o_mul, o_cmp, o_tst, o_abs, o_neg, f_rf, f_int, f_s, f_d;
     reg         o_div, o_sgl, o_mod, o_rem, o_scl, o_sqrt, o_irz, o_gexp, o_gman;        // (o_mul, o_div: FSGLMUL, FSGLDIV too)
@@ -67,24 +68,27 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg  [2:0]  fmt;
     reg         iph;                    // the result is being rounded to an integer
     wire        cst = (ccls == 3'd3);
-    reg  [6:0]  cop;                   // (made with ent_c below, a clock before it is used)
+    // The operation.  The redundant codes (F-4: what each of them does is a guess, made here and in CODE of fpucode.py, nowhere
+    // else): $05 is $04, $1B $1A, $29 to $2F are $28; $38 to $3F are FTST if bit 1 is set and FCMP if not.
+    reg  [5:0]  cop;                   // (made with ent_c below, a clock before it is used)
+    wire        csub = (cop[5:3] == 3'd5), ctc = (cop[5:3] == 3'd7);
     always @(posedge clk) begin
         if (rst) cw <= 16'h2880;
         else if (cmd_v) begin
             cw <= cmd;
-            o_add <= (cop == 7'h22); o_sub <= (cop == 7'h28); o_mul <= (cop == 7'h23) | (cop == 7'h27);
-            o_cmp <= (cop == 7'h38); o_tst <= (cop == 7'h3A); o_abs <= (cop == 7'h18); o_neg <= (cop == 7'h1A);
-            o_div <= (cop == 7'h20) | (cop == 7'h24); o_sgl <= (cop == 7'h24) | (cop == 7'h27);
-            o_mod <= (cop == 7'h21) | (cop == 7'h25); o_rem <= (cop == 7'h25); o_scl <= (cop == 7'h26);
-            o_sqrt <= (cop == 7'h04); o_irz <= (cop == 7'h03); o_gexp <= (cop == 7'h1E); o_gman <= (cop == 7'h1F);
-            o_dm <= (cop == 7'h20) | (cop == 7'h24) | (cop == 7'h21) | (cop == 7'h25); o_sge <= (cop == 7'h04) | (cop == 7'h1E) | (cop == 7'h1F);
+            o_add <= (cop == 6'h22); o_sub <= csub; o_mul <= (cop == 6'h23) | (cop == 6'h27);
+            o_cmp <= ctc & ~cop[1]; o_tst <= ctc & cop[1]; o_abs <= (cop == 6'h18); o_neg <= (cop[5:1] == 5'h0D);
+            o_div <= (cop == 6'h20) | (cop == 6'h24); o_sgl <= (cop == 6'h24) | (cop == 6'h27);
+            o_mod <= (cop == 6'h21) | (cop == 6'h25); o_rem <= (cop == 6'h25); o_scl <= (cop == 6'h26);
+            o_sqrt <= (cop[5:1] == 5'h02); o_irz <= (cop == 6'h03); o_gexp <= (cop == 6'h1E); o_gman <= (cop == 6'h1F);
+            o_dm <= (cop == 6'h20) | (cop == 6'h24) | (cop == 6'h21) | (cop == 6'h25); o_sge <= (cop[5:1] == 5'h02) | (cop == 6'h1E) | (cop == 6'h1F);
             o_st <= cst; st_x <= cst & (cmd[12:10] == 3'd2); st_i <= cst & cmint;
             f_rf  <= ~cmem; fmt <= cmd[12:10];
             f_int <= cmint;
             f_s   <= (cmd[12:10] == 3'd1); f_d <= (cmd[12:10] == 3'd5);
         end else if (uw[U_IEXP]) begin f_rf <= 1'b0; f_int <= 1'b1; end
         else if (uw[U_RADR] & uw[U_IPC]) begin f_rf <= 1'b1; f_int <= 1'b0; end     // (B from the register file from now on)
-        if (cmd_v) iph <= (cst & cmint) | (cop == 7'h01) | (cop == 7'h03) | (cop == 7'h26);
+        if (cmd_v) iph <= (cst & cmint) | (cop == 6'h01) | (cop == 6'h03) | (cop == 6'h26);
         else if (uw[U_IPC]) iph <= 1'b0;
     end
     // Where its program starts (a command with operands: with the last of them) is made of its own bits, two words of microcode
@@ -99,9 +103,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg  [9:0]  ent_m;
     // (worked out while the command is on its way into `cmd`, so that the ROM's address starts at a register)
     reg  [9:0]  ent_c;
+    wire [5:0]  nop = cmd_n[5:0] & {6{~(ncl[1] & (&cmd_n[12:10]))}};        // (0 for FMOVECR)
     always @(posedge clk) begin
-        ent_c <= (~ncl[2] & ~ncl[0]) ? {2'b11, ncl[1] & nint, cmd_n[5:0], 1'b0} : {5'b10111, nix, 1'b0};
-        cop <= cmd_n[6:0] & {7{~ncl[2] & ~ncl[0]}};                         // (0 for every command that is not an operation)
+        ent_c <= (~ncl[2] & ~ncl[0]) ? {2'b11, ncl[1] & nint, nop, 1'b0} : {5'b10111, nix, 1'b0};
+        cop <= nop & {6{~ncl[2] & ~ncl[0]}};                                // (0 for every command that is not an operation)
     end
     wire [9:0]  ent_x;
     always @(posedge clk) if (cmd_v) ent_m <= ent_c; else if (xev) ent_m <= ent_x;
@@ -172,7 +177,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire [88:0]  wkx = {2'b00, 1'b1, {4{wk[5]}}, {3{wk[4]}}, 6'h3F, wk[3], {24{wk[2]}}, {29{wk[1]}}, {11{wk[0]}}, 8'd0};
     wire [89:0]  wd = {wdr[89], wz ? 89'd0 : wo ? wkx : wdr[88:0]};
     wire [8:0]   radr = uw[U_RADR] ? uw[U_RAC +: 9]
-                      : {6'd0, cmd_v ? ((ccls[1:0] == 2'd3) ? cmd[9:7] : cmd[12:10]) : cw[9:7]};
+                      : (cmd_v & ccr) ? {2'b01, cmd[6:0]} : {6'd0, cmd_v ? ((ccls[1:0] == 2'd3) ? cmd[9:7] : cmd[12:10]) : cw[9:7]};
     always @(posedge clk) begin
         rfo <= rf[radr];
         rfq <= rfo;

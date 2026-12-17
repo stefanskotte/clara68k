@@ -19,6 +19,7 @@ IRQ = KIND in ('irq', 'user', 'trace'); SR = dict(irq=0x2000, user=0, trace=0xA0
 FAULTS = KIND == 'faults' or IRQ and int(sys.argv[2]) % 2 == 0      # operands in the bench's bus error region
 F64 = (1 << 64) - 1
 OPS = [0x22] * 4 + [0x28] * 3 + [0x23] * 3 + [0] * 3 + [0x18, 0x1A, 0x38, 0x3A, 0x20, 0x20, 0x24, 0x27, 0x04, 0x01, 0x03, 0x1E, 0x1F, 0x21, 0x25, 0x26]
+REDUNDANT = {0x05: 0x04, 0x1B: 0x1A, **dict.fromkeys(range(0x29, 0x30), 0x28), 0x39: 0x38, 0x3C: 0x38, 0x3D: 0x38, 0x3B: 0x3A, 0x3E: 0x3A, 0x3F: 0x3A}
 SIZE = dict(L=4, S=4, X=12, W=2, D=8, B=1)
 code, data, exp, lab = [], [], [], [0]
 fp = [0] * 8
@@ -160,10 +161,14 @@ def status(note):
         emit('        move.l  %d0,(%a6)+'); want(iar(), 'FPIAR ' + note)
 def arith(op, b, f, src, e, x, t, after, d):
     """an instruction with its result in FPd"""
-    cmd = src << 10 | d << 7 | op; r = M.op(op, fp[d], b, cr['cr'], f)
+    cmd = src << 10 | d << 7 | (R.choice([c for c, o in REDUNDANT.items() if o == op] or [op]) if R.random() < .15 else op); r = M.op(op, fp[d], b, cr['cr'], f)
     l = instr(0xf200 | e, cmd, x, t, after, (r.exc, r.cc, r.quot, M.exceptional_operand(op, fp[d], b, cr['cr'], f)))
     if r.val is not None: fp[d] = r.val
     return l
+def movecr(d):
+    k = R.choice(list(M.CONSTANTS) * 2 + list(range(128))); r = M.movecr(k, cr['cr'])
+    instr(0xf200 | (R.choice((0x18, 0x23, 0x2a, 0x31, 0x39, 0x3c)) if R.random() < .2 else 0), 0x5c00 | d << 7 | k, [], '', done=(r.exc, r.cc, None, M.movecr_exceptional_operand(k, cr['cr'])))
+    if r.val is not None: fp[d] = r.val
 def stored(f, n, e, where_):
     b, exc = M.store(f, fp[n], cr['cr'])
     return b, (exc, None, None, M.store_exceptional_operand(f, fp[n], cr['cr']), (0xf200 | e, 0 if e < 8 else '@%s+0' % where_))
@@ -404,6 +409,7 @@ for n in range(N):
             ea = R.choice((0x18, 0x23, 0x2a, 0x31, 0x39, 0x3c)) if R.random() < .1 else 0     # the field means nothing here
             arith(op, fp[s], 'X', s, ea, [], '', False, d)
             s, d, op = d, R.randrange(8), R.choice(OPS)
+            if R.random() < .1: movecr(s)
         note = 'after op $%02X' % op
         if R.random() < .5: show(s, note)
         status(note)
@@ -430,9 +436,9 @@ for n in range(N):
         if R.random() < .4: due_now()
         a = R.randrange(4); l = label()
         ind, inc, dec = 0x10 | a, 0x18 | a, 0x20 | a
-        op, cmd = R.choice(((0x140 | dec, None), (0x100 | inc, None), (inc, 0xf0ff), (dec, 0xd0ff), (ind, 0x5c32), (0, 0x0002), (d, 0x6800), (d, 0x7480))) if R.random() < .4 else R.choice((
-            *((ea, c) for c in (0x4c00 | d << 7, 0x5c32, 0x400e, 0x4010, 0x6c00, 0x7c00, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
-            (0, 0x0002), (0, 0x043f), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
+        op, cmd = R.choice(((0x140 | dec, None), (0x100 | inc, None), (inc, 0xf0ff), (dec, 0xd0ff), (ind, 0x2032), (0, 0x0002), (d, 0x6800), (d, 0x7480))) if R.random() < .4 else R.choice((
+            *((ea, c) for c in (0x4c00 | d << 7, 0x400e, 0x4010, 0x6c00, 0x7c00, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
+            (0, 0x0002), (0, 0x0442), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
             *((8 | a, c) for c in (0x4400, 0x4022, 0x6400, 0x9000, 0x8800, 0xb000, 0xa800, 0x9c00, 0xac00, 0xd080, 0xf080)),          # An
             (dec, 0xd0ff), (inc, 0xf0ff), (0x3a, 0x6400), (0x3b, 0xb000), (0x3a, 0xf0ff), (0x3c, 0xd0ff), (0x3c, 0x6400), (0x3c, 0xa400), (0x3d, 0x4400),
             (0x7d, 5), (0x7f, 0), *((0x100 | ea, None) for ea in (d, 8 | a, inc, 0x3a, 0x3b, 0x3c)),                                                # FScc, FSAVE
@@ -443,7 +449,7 @@ for n in range(N):
         want(0, 'An after the trap of $%04X $%04X' % (0xf200 | op, cmd or 0)); want(0, 'stacked PC'); want(0x2c, 'format word')
         status('after a trap')
     elif k < .98 and not pend and not enabled() and KIND not in ('user', 'trace'):                                                                  # traced: an instruction that runs, and one that traps
-        for cmd, cnt in ((s << 10 | d << 7, 2), (0x5c00, 1)):
+        for cmd, cnt in ((s << 10 | d << 7, 2), (0x2000, 1)):
             l = label(); emit('        lea     %sn,%%a5\n        move.w  #0x%X,%%sr' % (l, SR | 0x8000)); arith(0, fp[s], 'X', s, 0, [], '', False, d) if cnt == 2 else instr(0xf200, cmd, [], '', ar=False)
             emit('%sn:    move.w  #0x%X,%%sr\n        move.l  traces,(%%a6)+\n        clr.l   traces' % (l, SR)); want(cnt + FAULTS, 'trace exceptions')      # (the arming of the bus error is traced too)
             if cnt == 2:

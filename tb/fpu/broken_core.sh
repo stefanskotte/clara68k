@@ -15,8 +15,17 @@ P
   r=$(tb/fpu/core.sh ${P:-6} 300 $D/cr68020.v $D/cr_fpu.v)
   case "$r" in *"SOME WRONG"*) echo "$1: noticed ($(echo "$r" | grep -c waits) of $((${P:-6} * 4)) runs)";; *) echo "$1: NOT NOTICED"; miss=1;; esac
 }
+d() {   # the same for the decode test (T-14)
+  python3 - "$2" "$3" rtl/$F > $D/$F <<'P'
+import sys
+s = open(sys.argv[3]).read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])
+sys.stdout.write(s.replace(sys.argv[1], sys.argv[2]))
+P
+  [ -s $D/$F ] || { echo "$1: NOT BUILT"; miss=1; return; }
+  r=$(J=12 tb/fpu/decode.sh $D/$F); case "$r" in *"105 of 105"*|"") echo "$1: NOT NOTICED"; miss=1;; *) echo "$1: noticed, $(echo "$r" | tail -1)";; esac
+}
 t "legality check" "fp_rd <= fp_first & (fp_trap |" "fp_rd <= fp_first & (fp_pend | (fp_bsun & fp_enb) |"
-t "register form skips the EA" "(fp_trap | ((fp_ty == 3'd0) & (fp_cl == 3'd0)) | fp_out3)" "(fp_trap | fp_out3)"
+t "register form skips the EA" "(fp_trap | ((fp_ty == 3'd0) & fp_reg) | fp_out3)" "(fp_trap | fp_out3)"
 t "vector 11, command word" "if (fp_rd & fp_bad) vec <= fp_vec;" ""
 t "no trace after the trap"     "if (fp_bad) begin tp <= 1'b0; t0q <= 1'b0; exf" "if (fp_bad) begin exf"
 t "step of 12"                  "fp_x3 ? 4'd12 :" "fp_x3 ? 4'd8 :"
@@ -35,8 +44,13 @@ t "the FPU's row ends"         "fp_row <= (irs[15:6] == 10'h3C8)" "fp_row <= (ir
 t "output: packed decimal" "fp_ok0 = fp_dfm & (fp_memw" "fp_ok0 = (fp_memw"
 t "output: no long format to Dn" "fp_ok0 = fp_dfm & (fp_memw | (fp_dn & ~fp_big))" "fp_ok0 = fp_dfm & (fp_memw | fp_dn)"
 t "output: Dn at all"           "(fp_memw | (fp_dn & ~fp_big))" "fp_memw"
-t "an operation left out"        ": (fp_ek[6:3] == 4'd4) | (fp_ek" ": ((fp_ek[6:3] == 4'd4) & (fp_ek[2:0] != 3'd5)) | (fp_ek"
-t "a transcendental let in"     "~fp_ek[2] & (fp_ek[1:0] != 2'd2) | (fp_ek[2:0] == 3'd4)" "~fp_ek[2] | (fp_ek[2:0] == 3'd4)"
+d "an operation left out"         ": fp_ek[5] & (fp_ek[4:3] != 2'd2)" ": fp_ek[5] & (fp_ek[4:3] != 2'd2) & (fp_ek[2:0] != 3'd5)"
+d "a transcendental let in"       "(fp_ek[2:0] == 3'd0) | (fp_ek[2:1] == 2'd1)" "~fp_ek[2] | (fp_ek[2:1] == 2'd1)"
+d "codes with bit 6 set"          "fp_opok = ~fp_ek[6] &" "fp_opok ="
+# part 4, step 2: FMOVECR
+t "FMOVECR has no operand"        "fp_reg  = (fp_cl == 3'd0) | fp_mcr;" "fp_reg  = (fp_cl == 3'd0);"
+d "FMOVECR: any EA field"         "fp_ok0 = fp_mcr | fp_opok" "fp_ok0 = fp_mcr & (mc != 4'd1) | fp_opok"
+d "FMOVECR: any offset"           "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);" "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm) & ~fp_ek[6];"
 # part 3, step 4: exceptions, conditionals, FMOVEM, the state frames
 t "vector of the trap"            "fp_vec <= fp_pend ? {5'b00110, fp_vl} :" "fp_vec <= fp_pend ? 8'd49 :"
 t "pending before line F"         "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15])" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15] & fp_ok)"

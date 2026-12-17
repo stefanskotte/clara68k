@@ -2255,10 +2255,13 @@ module cr68020 (
     wire [3:0]  fp_cc;                   // N Z I NAN
     // the command word, checked in the ALU clock of the instruction's first word
     wire [2:0]  fp_cl = fp_ek[15:13], fp_fm = fp_ek[12:10];
-    // (all but the transcendental functions: $00 $01 $03 $04 $18 $1A $1E $1F $20-$28 $38 $3A)
-    wire        fp_opok = (fp_ek[6:3] == 4'd0) ? ~fp_ek[2] & (fp_ek[1:0] != 2'd2) | (fp_ek[2:0] == 3'd4)
-                     : (fp_ek[6:3] == 4'd3) ? ~fp_ek[0] & (fp_ek[2] == fp_ek[1]) | (fp_ek[2:0] == 3'd2) | (fp_ek[2:0] == 3'd7)
-                     : (fp_ek[6:3] == 4'd4) | (fp_ek[6:0] == 7'h28) | (fp_ek[6:0] == 7'h38) | (fp_ek[6:0] == 7'h3A);
+    // (codes with bit 6 set do not exist; the transcendental functions are not here yet: all but
+    // $00 $01 $03-$05 $18 $1A $1B $1E $1F $20-$2F $38-$3F, the redundant ones (F-4) included)
+    wire        fp_opok = ~fp_ek[6] & ((fp_ek[5:3] == 3'd0) ? (fp_ek[2:1] == 2'd0) | (fp_ek[2:0] == 3'd3) | (fp_ek[2:1] == 2'd2)
+                     : (fp_ek[5:3] == 3'd3) ? (fp_ek[2:0] == 3'd0) | (fp_ek[2:1] == 2'd1) | (fp_ek[2:1] == 2'd3)
+                     : fp_ek[5] & (fp_ek[4:3] != 2'd2));
+    wire        fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);                                // FMOVECR: no operand, every offset is legal
+    wire        fp_reg  = (fp_cl == 3'd0) | fp_mcr;                                  // what the EA field says does not matter
     wire        fp_dn = (mc == 4'd0), fp_an = (mc == 4'd1), fp_memw = (mc >= 4'd2) & (mc <= 4'd8);
     wire        fp_mem  = (mc >= 4'd2) & (mc <= 4'd10), fp_imm = (mc == 4'd11);
     wire        fp_big  = (fp_fm == 3'd2) | (fp_fm == 3'd5);                         // X and D
@@ -2270,7 +2273,7 @@ module cr68020 (
         case (fp_cl)
             3'd0:    fp_ok0 = fp_opok;
             3'd1:    fp_ok0 = 1'b0;
-            3'd2:    fp_ok0 = fp_opok & fp_dfm & (fp_mem | fp_imm | (fp_dn & ~fp_big));
+            3'd2:    fp_ok0 = fp_mcr | fp_opok & fp_dfm & (fp_mem | fp_imm | (fp_dn & ~fp_big));
             3'd3:    fp_ok0 = fp_dfm & (fp_memw | (fp_dn & ~fp_big));
             3'd4:    fp_ok0 = fp_mem | fp_imm | (~fp_cmu & fp_dn) | (fp_cia & fp_an);
             3'd5:    fp_ok0 = fp_memw | (~fp_cmu & fp_dn) | (fp_cia & fp_an);
@@ -2325,7 +2328,7 @@ module cr68020 (
     wire [15:0] fp_ew = (u_sp == SP_MMNEXT) ? fp_c_mm : (u_sp == SP_FCDATA) ? fp_c_fc : fp_ek;   // (not by `sgo`, which is late: a word that waits gives it again)
     wire        fp_go1  = fp_first & (fp_ty == 3'd0) & ~fp_trap & ~fp_mv & ~hrst;
     always @(posedge clk) begin
-        fp_rd <= fp_first & (fp_trap | ((fp_ty == 3'd0) & (fp_cl == 3'd0)) | fp_out3) & ~hrst;
+        fp_rd <= fp_first & (fp_trap | ((fp_ty == 3'd0) & fp_reg) | fp_out3) & ~hrst;
         fp_bad <= fp_trap; fp_dn3 <= fp_out3;
         fp_vec <= fp_pend ? {5'b00110, fp_vl} : ~fp_ok ? 8'd11 : 8'd48;
         fp_cmd_v <= (fp_go1 | fp_send) & ~hrst;

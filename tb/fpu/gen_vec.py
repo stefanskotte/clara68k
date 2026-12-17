@@ -9,8 +9,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import fpu_model as M
 N, R = int(sys.argv[1]), random.Random(int(sys.argv[2]))
 OPS = [0x22] * 5 + [0x28] * 4 + [0x23] * 4 + [0] * 3 + [0x18, 0x1a, 0x38, 0x38, 0x3a]
-OPS += [0x20] * 4 + [0x24] * 3 + [0x27] * 3 + [0x04] * 3 + [0x01] * 2 + [0x03] * 2 + [0x1e, 0x1f] + [0x26] * 2 + [0x21] * 2 + [0x25] * 3 + ['out'] * 6
-if len(sys.argv) > 3: OPS = ['out' if x == 'out' else int(x, 16) for x in sys.argv[3].split(',')]      # only these operations
+OPS += [0x20] * 4 + [0x24] * 3 + [0x27] * 3 + [0x04] * 3 + [0x01] * 2 + [0x03] * 2 + [0x1e, 0x1f] + [0x26] * 2 + [0x21] * 2 + [0x25] * 3 + ['out'] * 6 + ['cr'] * 2 + ['red'] * 2
+# the redundant codes and what each of them does here (F-4: a guess)
+REDUNDANT = {0x05: 0x04, 0x1B: 0x1A, **dict.fromkeys(range(0x29, 0x30), 0x28), 0x39: 0x38, 0x3C: 0x38, 0x3D: 0x38, 0x3B: 0x3A, 0x3E: 0x3A, 0x3F: 0x3A}
+if len(sys.argv) > 3: OPS = [x if x in ('out', 'cr', 'red') else int(x, 16) for x in sys.argv[3].split(',')]      # only these operations
 F64 = (1 << 64) - 1
 
 def mant():
@@ -58,7 +60,8 @@ def integral():
 
 out = []
 for _ in range(N):
-    op = R.choice(OPS)
+    op = R.choice(OPS); code = None
+    if op == 'red': code = R.choice(list(REDUNDANT)); op = REDUNDANT[code]
     fpcr = R.choice((0, 0, 0x40, 0x80, 0xc0)) | R.choice((0, 0, 0x10, 0x20, 0x30))
     if R.random() < .15: fpcr |= R.choice((0x4000, 0x2000, 0x0800, 0x1000, 0x7f00))
     psr = R.choice((0, R.getrandbits(32) & 0x0ffffff8))
@@ -71,6 +74,10 @@ for _ in range(N):
     if op == 0x04 and R.random() < .2: b = R.randrange(0x7ffe) << 64 | (lambda q: q << 64 - q.bit_length())(R.getrandbits(R.choice((4, 11, 32))) ** 2 + R.choice((0, 0, 1)) or 1)
     if op == 0x26 and R.random() < .8: b = integral() if R.random() < .6 else R.getrandbits(1) << 79 | 0x3fff + R.randrange(8, 16) << 64 | 1 << 63 | R.getrandbits(63)
     if R.random() < .03: b &= ~F64              # a zero whose exponent field says something else
+    if op == 'cr':                              # FMOVECR: a constant, or an offset that the manual does not name
+        k = R.choice(list(M.CONSTANTS) * 4 + list(range(128))); r = M.movecr(k, fpcr)
+        out.append('%04x %04x %08x %020x %020x 0 %s %020x %08x' % (0x5c00 | k, fpcr, psr, a, b, ' '.join(['%08x' % 0] * 3), a if r.val is None else r.val, M.fpsr_after(psr, r)))
+        continue
     if op == 'out':                             # FMOVE FP1,<ea>: the words are what must come out; FP0 stays
         f = R.choice('LSWDBLSDX'); b = integral() if f in 'LWB' and R.random() < .8 else b
         if f == 'S' and R.random() < .5: b = b & ~(0x7fff << 64) | R.choice((0x3f81, 0x407e, 0x3f70, 0x3f69)) + R.randrange(-3, 3) << 64
@@ -96,6 +103,7 @@ for _ in range(N):
         m = v.to_bytes(n, 'big')
         cmd = 0x4000 | 'LSXPWDB'.index(f) << 10 | op; r = M.op(op, a, m, fpcr, f)
         w = [v] if n <= 4 else [v >> 32 * i & 0xffffffff for i in reversed(range(n // 4))]
+    if code is not None: cmd = cmd & ~127 | code
     out.append('%04x %04x %08x %020x %020x %d %s %020x %08x' % (cmd, fpcr, psr, a, b, len(w), ' '.join('%08x' % x for x in (w + [0] * 3)[:3]),
                a if r.val is None else r.val, M.fpsr_after(psr, r)))
 print('\n'.join(out))

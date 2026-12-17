@@ -361,8 +361,8 @@ With the FPU these command words run:
 
 | Command class | Runs | Still takes the line-F trap |
 |---|---|---|
-| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM | the transcendental functions, the redundant codes |
-| 010, EA to register | the same operations, formats B, W, L, S, D, X; Dn for B, W, L, S; immediates | format P, FMOVECR, other operations |
+| 000, register to register | FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FCMP, FTST; since part 3 FDIV, FSGLDIV, FSQRT, FSGLMUL, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FMOD, FREM; since part 4 their redundant codes | the transcendental functions |
+| 010, EA to register | the same operations, formats B, W, L, S, D, X; Dn for B, W, L, S; immediates; FMOVECR, every offset | format P, other operations |
 | 011, register to EA | FMOVE in the formats B, W, L, S, D, X to memory; B, W, L, S to Dn | format P |
 | 100 and 101, control registers | every list, the empty one included (it means FPIAR); Dn and an immediate where the specification has them; An for FPIAR | modes the instruction does not have |
 | 110, 111, FMOVEM of FP0 to FP7 | every list, both orders, also with the list in a data register | modes the instruction does not have |
@@ -382,11 +382,17 @@ the first word. A register to register command ignores its EA field, as the spec
 
 **Provisional, until the probe has run:** what an idle frame holds and that the null frame's word is `$0038` (F-30, F-31), which formats
 FRESTORE refuses, and the exceptional operand of FSCALE by 2^14 or more, whose exponent field is 0 here. The frame stands in
-one place in each of four files: the `case (q_ix)` under "The state frames" in `rtl/cr_fpu.v`, `fp_n0` and `fp_i0` in `rtl/cr68020.v`, the FSAVE and
+one place in each of four files: the lines under "The state frames" in `rtl/cr_fpu.v`, `fp_n0` and `fp_i0` in `rtl/cr68020.v`, the FSAVE and
 FRESTORE flows in `tools/ucode/ucode.py`, and `want_frame` in `tb/fpu/gen_core.py`.
 
-What is still missing (packed decimal, FMOVECR, the transcendental functions, the redundant codes) takes the line-F trap. So this
+What is still missing (packed decimal, the transcendental functions) takes the line-F trap. So this
 build is **not yet a 68882** and should not go to the owner's board as one.
+
+**FMOVECR** is a move from a page of 128 words of the register file, one for each offset. An offset that the manual does not name gives +0. **Provisional** (F-24):
+what the owner's 68882 answers goes into `fmovecr_constants` in `tools/ucode/fpucode.py`, and nowhere else.
+
+**The redundant codes** (F-4) do what the decoder finds cheapest: `$05` is FSQRT, `$1B` FNEG, `$29` to `$2F` are FSUB; from `$38` to `$3F` bit 1 tells FTST from FCMP.
+These are guesses too, made in one place of `rtl/cr_fpu.v` (the registers `o_...`) and in `CODE` of `fpucode.py`.
 
 ### 10.2 The unit, `rtl/cr_fpu.v`
 

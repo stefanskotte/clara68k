@@ -69,5 +69,13 @@ t "default NaN"            "{3{uw[U_SPEC] & q_oe}}" "3'b000"
 t "integer out: no INEX2 with OPERR" 'inx0 & ~nanb & ~i_ov' 'inx0 & ~nanb'
 t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
 t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"
+# (session A10, part 4: FMOVECR and the redundant codes)
+t "FMOVECR: the page"      "{2'b01, cmd[6:0]}" "{2'b00, cmd[6:0]}"
+t "FMOVECR: no operand"    '((ccls == 3'"'"'d2) & ~ccr)' '(ccls == 3'"'"'d2)'
+t "FMOVECR: its entry"     '& {6{~(ncl[1] & (&cmd_n[12:10]))}}' ''
+t "\$05 is FSQRT"          "o_sqrt <= (cop[5:1] == 5'h02)" "o_sqrt <= (cop == 6'h04)"
+t "\$1B is FNEG"           "o_neg <= (cop[5:1] == 5'h0D)" "o_neg <= (cop == 6'h1A)"
+t "\$29 to \$2F are FSUB"  "csub = (cop[5:3] == 3'd5)" "csub = (cop == 6'h28)"
+t "\$3E is FTST"           "o_tst <= ctc & cop[1]" "o_tst <= (cop == 6'h3A)"
 tb/fpu/run.sh $N 1
 exit $miss

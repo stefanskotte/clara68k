@@ -24,7 +24,8 @@ static const uint32_t BASE = 0x08000000u, SIZE = 0x40000u;
 static const uint32_t LOAD = 0x08010000u, STACK = 0x08030000u, STOP = 0x08000100u, MAGIC = 0x08000200u;
 static const uint32_t DEV = 0x08000300u, LOGA = 0x08020000u;
 static uint8_t mem[SIZE];
-static uint8_t low[8];
+static uint8_t low[0x10000];
+static uint32_t low_end = 8;            // TB_LOW set: RAM at 0 to $FFFF, for the short absolute mode (tb/fpu/decode.py)
 static bool bad_access = false;
 static const uint32_t FR_LO = 0x08038000u, FR_HI = 0x08040000u;
 static bool fault_hit(int dev, uint32_t a, int n, bool write = false) {
@@ -38,12 +39,13 @@ static bool fault_hit(int dev, uint32_t a, int n, bool write = false) {
 }
 
 static uint8_t rd8(uint32_t a) {
-    if (a < 8) return low[a];
+    if (a < low_end) return low[a];
     if (a - BASE < SIZE) return mem[a - BASE];
     bad_access = true; fprintf(stderr, "read outside memory: %08x\n", a); return 0;
 }
 static void wr8(uint32_t a, uint8_t v) {
     if (a - BASE < SIZE) mem[a - BASE] = v;
+    else if (a >= 8 && a < low_end) low[a] = v;
     else { bad_access = true; fprintf(stderr, "write outside memory: %08x\n", a); }
 }
 static uint32_t rd(uint32_t a, int n) { uint32_t v = 0; for (int i = 0; i < n; i++) v = (v << 8) | rd8(a + i); return v; }
@@ -82,7 +84,9 @@ int main(int argc, char **argv) {
     std::map<uint16_t, std::pair<uint64_t, uint64_t>> hist;   // opcode -> (count, clocks)
     top->rst = 1; top->ipl = 0;
     uint32_t irq_rng = 777; int irq_cd = 50;
-    for (; cyc < (mem[0x310] ? 60000000u : 20000000u) && !bad_access; cyc++) {
+    if (getenv("TB_LOW")) low_end = sizeof low;
+    const uint64_t limit = getenv("TB_CLOCKS") ? strtoull(getenv("TB_CLOCKS"), 0, 0) : 0;
+    for (; cyc < (limit ? limit : mem[0x310] ? 60000000u : 20000000u) && !bad_access; cyc++) {
         if (cyc == 4) top->rst = 0;
         if (top->halted && !top->rst) {
             if (top->i_req || top->d_req) { printf("FAIL: bus activity while halted\n"); return 1; }

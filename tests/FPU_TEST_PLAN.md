@@ -97,7 +97,7 @@ that run FP code are not compared with it.
 | T-11 | **State frames:** null after reset, after one instruction, idle with and without an exception, restore to another state, wrong format words, the detection routine (a 68882 must come out) | directed program | log equal |
 | T-12 | **Faults and restarts:** a bus error on every operand access of every form, FMOVEM and FSAVE included; the repeated instruction must end as if there had been no fault | the bench's fault device | equal to the run without fault |
 | T-13 | Interrupts and trace at every boundary of an FP program; the longest latency | random IPL | results unchanged; latency in the log |
-| T-14 | **Decode:** all 65,536 command words x the EA classes, the 512 first words, against the counts of `spec/fpu-encoding.md` A.9 | table made from the specification | 0 differences |
+| T-14 | **Decode:** all 65,536 command words x the EA classes, the 512 first words, against the counts of `spec/fpu-encoding.md` A.9. **Built (A10, part 4):** `tb/fpu/decode.py` and `decode.sh`, 65,536 command words with 13 kinds of EA and the 512 first words | table made from the specification | 0 differences |
 | T-15 | Wait states 0 to 3 on both ports, in all of the above | | the same results |
 | T-16 | Real programs: compiled C with `-m68882`, a matrix and an FFT program, against the same source run on this Mac in double | | within double rounding; clocks in the log |
 | T-17 | On the board, after A10: SysInfo, AIBB's FPU tests and a program that prints the open points of `FPU_SPEC.md` section 6 | the owner | |
