@@ -23,6 +23,12 @@
 // With CR68020_FPU defined the core has the floating-point unit (cr_fpu.v, docs/FPU_ARCH.md section 10; not
 // finished).  It is a define and not a parameter, so that without it the tools see the source
 // from before: the same netlist, cell by cell.
+// (A10) with the FPU: assignments to the copies of flip-flops
+`ifdef CR68020_FPU
+`define SC(x) x
+`else
+`define SC(x)
+`endif
 module cr68020 (
     input  wire        clk,
     input  wire        rst,        // synchronous, active high
@@ -97,6 +103,9 @@ module cr68020 (
     wire        fp_bsy_nx;
     wire        fp_x3, fp_x2;         // the operand has three long words, two
     reg         fp_out_q;             // the FPU is the source
+    (* keep *) reg [5:0] need_s;         // copies of `need`, `opi`, `kill_r`, `un_bsy` for the stream (see `sgo_s`)
+    (* keep *) reg       opi_s, kill_s, un_bsy_s;
+    wire        mul_bsy_s;
     reg         un_bsy;       // (A10) the divider or the floating-point unit is busy: one register
     wire [31:0] fp_q;
 `endif
@@ -463,6 +472,25 @@ module cr68020 (
     end
 `endif
 `endif
+    // rearrangements of the last result (PACK, UNPK), and the bit-field values: offset or
+    // width when the extension word holds it (else 0), the field mask, the BFFFO count
+`ifdef CR68020_FPU
+    function [31:0] xmisc(input [5:0] kk);
+        xmisc = kk[5] ? (kk[0] ? {27'd0, ew[5] ? 5'd0 : ew[4:0]} : {27'd0, ew[11] ? 5'd0 : ew[10:6]})
+              : (kk[2:0] == 3'd0) ? {24'd0, r[11:8], r[3:0]}
+              : (kk[2:0] == 3'd1) ? {20'd0, r[7:4], 4'd0, r[3:0]}
+              : (kk[2:0] == 3'd2) ? {24'd0, r[7:0]}
+`ifdef CR68020_FPU
+`ifndef CR_CHECK
+              : bf_mask;
+`else
+              : (kk[2:0] == 3'd6) ? bf_mask : {26'd0, ffo_q};
+`endif
+`else
+              : (kk[2:0] == 3'd6) ? bf_mask : {26'd0, ffo_q};
+`endif
+    endfunction
+`endif
     function [31:0] xstat(input [3:0] src, input [5:0] kk);
         case (src)
             XBUS_SR:     xstat = {16'd0, sr_now};
@@ -470,7 +498,13 @@ module cr68020 (
             XBUS_VECA:   xstat = {22'd0, vec, 2'b00};
             // (k = 10: a bus fault frame, $A at a boundary and $B inside an instruction)
             XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, fmid | f_ae} : kk[3:0], 2'b00, vec, 2'b00};
+`ifndef CR68020_FPU
             XBUS_BCD:    xstat = {24'd0, bcd_res};
+`else
+`ifdef CR_CHECK
+            XBUS_BCD:    xstat = {24'd0, bcd_res};
+`endif
+`endif
 `ifdef CR68020_FPU
             XBUS_CTL:    xstat = {29'd0, ctl_q};
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
@@ -485,13 +519,18 @@ module cr68020 (
                                         : {16'd0, ~f_ae, 1'b0, 2'b11, 12'd0};
 `endif
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
-            // rearrangements of the last result (PACK, UNPK), and the bit-field values: offset or
-            // width when the extension word holds it (else 0), the field mask, the BFFFO count
+            // rearrangements of the last result (PACK, UNPK), and the bit-field values: see xmisc
+`ifndef CR68020_FPU
             XBUS_MISC:   xstat = kk[5] ? (kk[0] ? {27'd0, ew[5] ? 5'd0 : ew[4:0]} : {27'd0, ew[11] ? 5'd0 : ew[10:6]})
                                  : (kk[2:0] == 3'd0) ? {24'd0, r[11:8], r[3:0]}
                                  : (kk[2:0] == 3'd1) ? {20'd0, r[7:4], 4'd0, r[3:0]}
                                  : (kk[2:0] == 3'd2) ? {24'd0, r[7:0]}
                                  : (kk[2:0] == 3'd6) ? bf_mask : {26'd0, ffo_q};
+`else
+`ifdef CR_CHECK
+            XBUS_MISC:   xstat = xmisc(kk);
+`endif
+`endif
 `ifdef CR68020_FPU
             default:     xstat = {16'd0, ir};         // (only frame $9 uses this code)
 `else
@@ -513,6 +552,14 @@ module cr68020 (
 `endif
     // results of the multiplier and the divider: read directly, they arrive late
     reg  [31:0] resq;
+`ifdef CR68020_FPU
+    // (A10) the adjusted decimal digits, in the clock after the result they are made of: the word that takes them reads them in its operand clock
+    reg  [7:0]  bcd_q;
+    always @(posedge clk) bcd_q <= bcd_res;
+    // ... and the rearrangements have a register of their own beside cq_r, 0 for the digits and for the BFFFO count, which join them behind it
+    reg  [31:0] msc_r;
+    wire [31:0] msc_o = msc_r | {24'd0, ({8{u_src == XBUS_BCD}} & bcd_q) | {2'd0, {6{u_src[2] & u_k[2] & u_k[0]}} & ffo_q}};
+`endif
     always @* begin
         case (u_src[2:0])
             3'd0:    resq = mul_p[31:0];
@@ -539,7 +586,12 @@ module cr68020 (
             BSEL_RFB_S16: bmx = BM_S16;
             BSEL_RFB_S8:  bmx = BM_S8;
             BSEL_DIN:     bmx = BM_DIN;
-            BSEL_XBUS:    bmx = (src <= XBUS_DREM) ? BM_RES : (src == XBUS_SR || src == XBUS_CCR) ? BM_XST
+`ifdef CR68020_FPU
+            BSEL_XBUS:    bmx = (src == XBUS_BCD || src == XBUS_MISC) ? BM_FFO : (src <= XBUS_DREM) ? BM_RES :
+`else
+            BSEL_XBUS:    bmx = (src <= XBUS_DREM) ? BM_RES :
+`endif
+                              (src == XBUS_SR || src == XBUS_CCR) ? BM_XST
                               : (src == XBUS_MISC && kk[5:0] == 6'd7) ? BM_FFO : BM_CQ;
             BSEL_XS:      bmx = BM_XS;
             default:
@@ -582,7 +634,11 @@ module cr68020 (
             BM_CQ:   opb_s = cq_r;
             // (A5b: only SR and CCR are read here; their N and Z may still be pending)
             BM_XST:  opb_s = (u_src == XBUS_CCR) ? {27'd0, sr_now[4:0]} : {16'd0, sr_now};
+`ifdef CR68020_FPU
+            BM_FFO:  opb_s = msc_o;
+`else
             BM_FFO:  opb_s = {26'd0, ffo_q};
+`endif
             BM_XS:   opb_s = xs;
             // the stream words: ird is the next one, qw0 the one after it
             BM_Q16S: opb_s = {{16{ird[15]}}, ird};
@@ -782,7 +838,18 @@ module cr68020 (
     // ------------------------------------------------------------------
     // stream consumption, redirect
     // ------------------------------------------------------------------
+`ifdef CR68020_FPU
+    // (A10: the stream takes its words with a copy of `sgo`, from copies of the flip-flops it starts from:
+    // the queue stands at the instruction port, and the operand registers stand at the register file)
+    wire       sgo_s  = opi_s & ~kill_s & ~( (need_s[0] & ~ird_v) | (need_s[1] & ~rv[1]) | (need_s[2] & ~din_v)
+                         | (need_s[3] & pbusy) | (need_s[4] & mul_bsy_s) | (need_s[5] & un_bsy_s) );
+    wire [1:0] take_e = sgo_s ? cons_r : 2'd0;
+`ifdef CR_CHECK
+    always @(posedge clk) if (!rst && (sgo_s !== sgo)) $display("CHECK sgo_s");
+`endif
+`else
     wire [1:0] take_e = sgo ? cons_r : 2'd0;     // stream words are taken in the operand clock
+`endif
     // Whether the word redirects, and whether it ends the instruction, is
     // decided in its operand clock and registered (rdq, fin_q), so that the
     // ALU clock's dispatch decision starts from flip-flops.
@@ -1508,9 +1575,11 @@ module cr68020 (
         if (hrst) begin
             uw <= 72'd0; ph <= 2'd2; av <= 1'b0; ex <= 1'b0; idle <= 1'b0; first <= 1'b0; auto2 <= 1'b0;
             exi <= 1'b0; endq <= 1'b0; opi <= 1'b0; xsew_r <= 1'b0;
+            `SC(opi_s <= 1'b0;)
             ua_r <= UA_RESET[9:0]; earr <= 1'b0; ir <= 16'd0;
             w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
             kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0;
+            `SC(kill_s <= 1'b0;)
             tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; ilv <= 3'd0; exf <= 1'b0;
 `ifdef CR68020_FPU
             fp_row <= 1'b0; fp_line <= 1'b0;
@@ -1522,6 +1591,7 @@ module cr68020 (
             if (ph == 2'd2) begin xq <= xq_n; ph <= 2'd1; end
             if (opgo) begin
                 ex <= 1'b1; exi <= 1'b1; opi <= 1'b0;
+                `SC(opi_s <= 1'b0;)
                 rdq <= rd_now;
                 fin_q <= w_last & ~w1_exc & ~auto2 & ~rd_now;
                 endq  <= w_last & ~w1_exc & ~auto2 & ~rd_now;
@@ -1540,6 +1610,7 @@ module cr68020 (
                 // decode clock: they are taken here.  (Not SR and CCR, and not the BFFFO count.)
 `ifdef CR68020_FPU
                 cq_r <= cq_n;
+                msc_r <= xmisc(xq[F_K +: 6]) & {32{xq[F_SRC + 2] & ~(~xq[F_K + 5] & (&xq[F_K +: 3]))}};       // (of 9 and 15, BCD and MISC, bit 2 tells which)
 `else
                 cq_r <= (fw & (xq[F_BSEL +: 3] == BSEL_XBUS)) ? xstat(xq[F_SRC +: 4], xq[F_K +: 6])
                       : (fw & (xq[F_SRC +: 4] == IMM_K)) ? {26'd0, xq[F_K +: 6]}
@@ -1552,6 +1623,7 @@ module cr68020 (
             if (ld_disp) begin
                 bm   <= pd[49:46]; bm_rf <= (pd[49:46] <= BM_S8);
                 need <= pd[38:33];
+                `SC(need_s <= pd[38:33];)
                 ccimm_r <= pd[29]; amisc_r <= 1'b0;
                 dabs <= 1'b0;
                 eargo <= use_ear | use_earm;
@@ -1570,14 +1642,17 @@ module cr68020 (
                 // decode clock: prepare the register addresses and the B mux select
                 uw <= uw_n; ph <= 2'd0; av <= 1'b1; first <= 1'b0; auto2 <= 1'b0; ex <= 1'b0; idle <= 1'b0;
                 exi <= 1'b0; endq <= 1'b0; opi <= 1'b1; xsew_r <= (xq[F_SP +: 5] == SP_XSEW);
+                `SC(opi_s <= 1'b1;)
                 frc <= 1'b0;
                 bm   <= bmx(xq[F_BSEL +: 3], xq[F_SRC +: 4], xq[F_K +: 6], brd_w, brd_l);
                 bm_rf <= (xq[F_BSEL +: 3] == BSEL_RFB) | (xq[F_BSEL +: 3] == BSEL_RFB_S16) | (xq[F_BSEL +: 3] == BSEL_RFB_S8);
                 need <= fneed(xq);
+                `SC(need_s <= fneed(xq);)
                 ccimm_r <= (xq[F_BSEL +: 3] == BSEL_IMM) & (xq[F_SRC +: 4] == IMM_CC);
                 amisc_r <= (xq[F_BSEL +: 3] == BSEL_XBUS) & (xq[F_SRC +: 4] == XBUS_MISC) & (xq[F_ASEL +: 2] == ASEL_SPC);
                 dabs <= (xq[F_DISP +: 3] == DISP_XB); eargo <= 1'b0;
                 cons_r <= fcons(xq); kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
+                `SC(kill_s <= 1'b0;)
             end else if (act) begin
                 ex <= 1'b0; exi <= 1'b0; endq <= 1'b0;
 `ifdef CR68020_FPU
@@ -1606,15 +1681,20 @@ module cr68020 (
                 end else if (first & auto2) begin
                     // indexed mode, step 1 done: step 2 runs while the flow word is fetched
                     uw <= uw_n; av <= 1'b1; opi <= 1'b1; first <= 1'b0; bm <= BM_XS; bm_rf <= 1'b0; ccimm_r <= 1'b0; amisc_r <= 1'b0;
+                    `SC(opi_s <= 1'b1;)
                     cons_r <= 2'd0; kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
+                    `SC(kill_s <= 1'b0;)
                     need <= 6'b001000;      // MAR changes: the data port must be free
+                    `SC(need_s <= 6'b001000;)
                 end else if (auto2) begin
                     av <= 1'b0;             // step 2 done before the flow word is ready
                 end else if (w_last) begin
                     if (ld_disp) begin
                         uw <= uw_n; first <= 1'b1; av <= 1'b1; opi <= 1'b1; xsew_r <= 1'b0; idle <= 1'b0;
+                        `SC(opi_s <= 1'b1;)
                         cons_r <= pd[44:43];
                         kill_r <= ~d_valid | d_priv | d_alt;
+                        `SC(kill_s <= ~d_valid | d_priv | d_alt;)
                         ir <= ird; mc <= mc_d; eakr <= pre_eak;
 `ifdef CR68020_FPU
                         fp_row <= (irs[15:6] == 10'h3C8); fp_line <= (irs[15:9] == 7'h79);
@@ -1627,7 +1707,9 @@ module cr68020 (
                         dbg_insn <= 1'b1; dbg_pc <= {spc, 1'b0};
                     end else begin
                         uw <= uw_n; first <= 1'b0; av <= 1'b1; idle <= 1'b1; need <= 6'd0;
+                        `SC(need_s <= 6'd0;)
                         cons_r <= 2'd0; kill_r <= 1'b1; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
+                        `SC(kill_s <= 1'b1;)
                         fin_q <= 1'b1; rdq <= 1'b0; exi <= 1'b1; endq <= 1'b1;
                     end
                 end else begin
@@ -1643,6 +1725,7 @@ module cr68020 (
             if (ph == 2'd3) ph <= 2'd2;
             if (fp_rd) begin
                 ua_r <= fp_bad ? UA_EXC[9:0] : fp_dn3 ? UA_FPD : UA_FPW; ph <= 2'd3; frc <= 1'b1; av <= 1'b0; opi <= 1'b0;
+                `SC(opi_s <= 1'b0;)
                 if (fp_bad) begin tp <= 1'b0; t0q <= 1'b0; exf <= 1'b1; end
             end
 `endif
@@ -1666,7 +1749,9 @@ module cr68020 (
                 av <= 1'b0; ph <= 2'd2; frc <= 1'b1; first <= 1'b0; earr <= 1'b0; auto2 <= 1'b0; idle <= 1'b0;
                 ex <= 1'b0; exf <= 1'b1; tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; eargo <= 1'b0;
                 exi <= 1'b0; endq <= 1'b0; opi <= 1'b0;
+                `SC(opi_s <= 1'b0;)
                 w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; kill_r <= 1'b0; fin_q <= 1'b0; rdq <= 1'b0;
+                `SC(kill_s <= 1'b0;)
                 f_data <= df_p; f_ae <= ~df_p & pc0;
             end
         end
@@ -2150,6 +2235,9 @@ module cr68020 (
         .start_mul(run & mul_q), .mul_signed(msg_q), .a_signed(asg_q),
         .start_sh(run & shs_q), .sh_sel(shs_q), .sh_left(sh_left), .sh_type(sh_type), .sh_cnt(sh_cnt), .sh_k(sh_kq),
         .size(szq), .a(opa), .b(opb),
+`ifdef CR68020_FPU
+        .busy_s(mul_bsy_s),
+`endif
         .busy(mul_busy), .p(mul_p), .sh_res(sh_res), .sh_c(sh_c), .sh_v(sh_v),
         .sh_cvalid(sh_cvalid), .mul_v(mul_v));
 
@@ -2256,7 +2344,7 @@ module cr68020 (
         end
         if (sgo & fp_line & (u_sp == SP_FCDATA)) fp_ix <= 4'd0;
         else if (sgo & fp_give) fp_ix <= (fp_ix == 4'd0) ? 4'd14 : fp_ix - 4'd1;
-        un_bsy <= dv_busy_nx | fp_bsy_nx;
+        un_bsy <= dv_busy_nx | fp_bsy_nx; un_bsy_s <= dv_busy_nx | fp_bsy_nx;
         fp_op_v <= run & fp_give & ~fp_out_q; fp_op_l <= fp_last_q;
         fp_op_d <= (u_asel == ASEL_MAR) ? din : r0;
     end
@@ -2304,6 +2392,9 @@ endmodule
 // right result.
 // ----------------------------------------------------------------------
 module cr_mulsh (
+`ifdef CR68020_FPU
+    output wire        busy_s,
+`endif
     input  wire        clk, rst,
     input  wire        start_mul, mul_signed,
     input  wire        a_signed,     // the A operand is signed (signed multiply or arithmetic shift)
@@ -2332,6 +2423,11 @@ module cr_mulsh (
     wire [32:0] mb = sh_sel ? bs : bm;
 
     reg [2:0] st;
+`ifdef CR68020_FPU
+    (* keep *) reg busy_rs;              // (A10) ... and once more for the stream
+    assign busy_s = busy_rs;
+    always @(posedge clk) busy_rs <= ~rst & (start_mul | start_sh | ((st != 3'd0) & (st != 3'd1)));
+`endif
     (* keep *) reg busy_r;               // (A10) its only reader is the stall logic: it stands there, and `st` here
     assign busy = busy_r;
     reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_c32, r_over, r_gt, r_sgn;
@@ -2405,10 +2501,29 @@ endmodule
 
 // 18 x 18 signed multiplier with input and output registers (one DSP block)
 module cr_mul18 (input wire clk, input wire [17:0] a, b, output wire [35:0] p);
+`ifdef CR68020_FPU
+`ifdef YOSYS
+`define CR_DSP_REGS
+`endif
+`endif
+`ifdef CR_DSP_REGS
+    // (A10) the block's own input and output registers, named by hand: Yosys leaves them outside, and the wires to them were as long as a path may be
+    MULT18X18D #(.REG_INPUTA_CLK("CLK0"), .REG_INPUTA_CE("CE0"), .REG_INPUTA_RST("RST0"), .REG_INPUTB_CLK("CLK0"), .REG_INPUTB_CE("CE0"), .REG_INPUTB_RST("RST0"),
+            .REG_OUTPUT_CLK("CLK0"), .REG_OUTPUT_CE("CE0"), .REG_OUTPUT_RST("RST0")) m (
+            .CLK0(clk), .CE0(1'b1), .RST0(1'b0), .SIGNEDA(1'b1), .SIGNEDB(1'b1), .SOURCEA(1'b0), .SOURCEB(1'b0),
+            .A0(a[0]), .A1(a[1]), .A2(a[2]), .A3(a[3]), .A4(a[4]), .A5(a[5]), .A6(a[6]), .A7(a[7]), .A8(a[8]), .A9(a[9]), .A10(a[10]), .A11(a[11]),
+            .A12(a[12]), .A13(a[13]), .A14(a[14]), .A15(a[15]), .A16(a[16]), .A17(a[17]),
+            .B0(b[0]), .B1(b[1]), .B2(b[2]), .B3(b[3]), .B4(b[4]), .B5(b[5]), .B6(b[6]), .B7(b[7]), .B8(b[8]), .B9(b[9]), .B10(b[10]), .B11(b[11]),
+            .B12(b[12]), .B13(b[13]), .B14(b[14]), .B15(b[15]), .B16(b[16]), .B17(b[17]),
+            .P0(p[0]), .P1(p[1]), .P2(p[2]), .P3(p[3]), .P4(p[4]), .P5(p[5]), .P6(p[6]), .P7(p[7]), .P8(p[8]), .P9(p[9]), .P10(p[10]), .P11(p[11]),
+            .P12(p[12]), .P13(p[13]), .P14(p[14]), .P15(p[15]), .P16(p[16]), .P17(p[17]), .P18(p[18]), .P19(p[19]), .P20(p[20]), .P21(p[21]), .P22(p[22]), .P23(p[23]),
+            .P24(p[24]), .P25(p[25]), .P26(p[26]), .P27(p[27]), .P28(p[28]), .P29(p[29]), .P30(p[30]), .P31(p[31]), .P32(p[32]), .P33(p[33]), .P34(p[34]), .P35(p[35]));
+`else
     reg signed [17:0] ar, br;
     reg signed [35:0] pr;
     always @(posedge clk) begin ar <= a; br <= b; pr <= ar * br; end
     assign p = pr;
+`endif
 endmodule
 
 // ----------------------------------------------------------------------

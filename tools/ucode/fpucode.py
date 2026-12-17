@@ -29,16 +29,15 @@ FIELDS = [                     # name, bits
     ('SUBF', 1),                # subtract, whatever the signs say
     ('IPC', 1),                 # rounding to an integer is over
     ('IEXP', 1), ('ICAP', 1),   # integer operand: the source's exponent; the rounded result, to be stored
-    ('MWR', 1),                 # write B as it is
     # Some bits mean one thing more where they would be useless.  SUBF: in RND1 and RND2, round to 64 bits; in WR, the rounded
-    # result goes to a temporary and the instruction has not ended; in MWR, the exponent is eA + eB.
-    # RADR with WR and MWR: the address written; with IPC: B comes from the register file from now on.  CTL: what the class says.
+    # result goes to a temporary and the instruction has not ended.  NORUP with SUBF, in RND2 and WR: N goes there as it is, with B's sign.
+    # RADR with WR: the address written; with IPC: B comes from the register file from now on.  CTL: what the class says.
 ]
 CODES = dict(
     J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP', 'XUN', 'XSL', 'XB', 'XNN'],
-    SIN=['B', 'SMALL', 'R', 'N', 'A'],          # what is shifted (SMALL: the operand with the smaller magnitude)
+    SIN=['B', 'SMALL', 'R', 'N', 'A', 'SP'],    # what is shifted (SMALL: the operand with the smaller magnitude; SP: the NaN that stays)
     CNT=['DIFF', 'LZ', 'TINY', 'TOP', 'ZERO', 'ODD'],   # by how much: exponent difference, leading zeros, below the range, 0 or 1 by R's top bit
-    EN=['HOLD', 'B', 'NORM', 'MIN', 'A', 'SCL'],
+    EN=['HOLD', 'B', 'NORM', 'MIN', 'A', 'SCL', 'SP'],     # (SP: that of a NaN)
     XS=['A', 'B', 'Q', 'ACC', 'BIG'],
     ER=['A', 'B', 'N', 'X', 'BIG'],
 )
@@ -106,7 +105,7 @@ def body(o):
     elif o == 'cmp':
         w(*slow, CMP=1); w(); w('ALWAYS', 'idle', CC=1, END=1); w()
     elif o == 'tst':
-        w(); w('ALWAYS', 'idle', SPEC=1, END=1); w()
+        w(); w('ALWAYS', 'idle', SPEC=1, END=1); w()                # (nothing is written: the operand need not move)
     elif o == 'div':                                                # FDIV, FSGLDIV
         move('A', 'HOLD', *slow, CMP=1, T24=1); w(SH2=1)
         divider()
@@ -166,21 +165,34 @@ def to_integer():
     w(RND2=1)
 
 # The register file above FP7: 1.0; the exceptional operand; what FP0 to FP7 hold after a reset; a temporary; 2^-$6000 and 2^$6000
-# as exponents to be added
+# as exponents to be added (each with the bias that a product takes off again)
 ONE, XOP, XNAN, XTMP, XDOWN, XUP = range(16, 22)
 
 L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 
+# **Where a command starts** is made of its own bits (ent_c in rtl/cr_fpu.v), two words for each:
+#   TABLE + 2 x operation code           from a register, or a memory operand that is not an integer
+#   TABLE + 128 + 2 x operation code     an integer operand
+#   OTHER + 2 x index                    the other classes (the list at the end)
+# The first word also jumps to the rest; the second one is its delay slot.
+TABLE, OTHER = 768, 736
+table = {}
+CODE = dict(mono=(0x00, 0x18, 0x1A, 0x1B), int=(0x01, 0x03), sqrt=(0x04, 0x05), gexp=(0x1E,), gman=(0x1F,), div=(0x20, 0x24), mod=(0x21, 0x25),
+            add=(0x22, *range(0x28, 0x30)), mul=(0x23,), scale=(0x26,), smul=(0x27,), cmp=(0x38, 0x39, 0x3C, 0x3D), tst=(0x3A, 0x3B, 0x3E, 0x3F))     # (the redundant codes: F-4)
+def enter(at, first, second, to):
+    """two words at a fixed address: the first one jumps to `to`"""
+    assert first[0] is None and at not in table and at + 1 not in table, at
+    table[at], table[at + 1] = ('ALWAYS', to, first[2]), second
+
 OPS = ('mono', 'add', 'mul', 'cmp', 'tst', 'div', 'smul', 'mod', 'scale', 'sqrt', 'int', 'gexp', 'gman')
 for o in OPS:
-    L('m_' + o); L('r_' + o)
-    w(LDB=1)
-    if o in TWO: w(LDA=1)
-    L('b_' + o); body(o)
+    n = len(prog); L('b_' + o); body(o)
+    if o not in TWO: labels['b1_' + o] = n + 1
+    for c in CODE[o]: enter(TABLE + 2 * c, (None, None, dict(LDB=1)), (None, None, dict(LDA=1)) if o in TWO else prog[n], ('b_' if o in TWO else 'b1_') + o)
 # An integer: sign and magnitude first, then normalised as it is loaded.  The common ones go straight on.
 for o in OPS:
     L('i_' + o)
-    w(IABS=1); w(LDB=1)
+    for c in CODE[o]: enter(TABLE + 128 + 2 * c, (None, None, dict(IABS=1)), (None, None, dict(LDB=1)), 'i_' + o)
     w(LDA=1, ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B'])
     w(LZ=1)
     w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM'])
@@ -199,7 +211,11 @@ for o in OPS:
 
 L('mod_inf'); move('A', 'A'); w(SH2=1); finish()
 
-L('special'); w('ALWAYS', 'idle', SPEC=1, END=1); w()
+def asis(**f):
+    """N on its way into the register file, unchanged; WR or SPEC is the next word"""
+    w(RND2=1, NORUP=1, SUBF=1, **f)
+def special(): w(SH1=1, SIN=VAL['SIN_SP'], CNT=VAL['CNT_ZERO'], EN=VAL['EN_SP'])          # (a NaN; for the others it does not matter)
+L('special'); special(); w(SH2=1, END=1); asis(); w('ALWAYS', 'idle', SPEC=1); w()
 
 # The result is below the range of its precision: shift it right until its exponent is the smallest one, round there,
 # and normalise again if the precision is single or double (the register holds extended numbers).
@@ -228,7 +244,7 @@ L('outs_slow')
 w('SPECB', 'outs_sp'); w()
 fixup('B')
 w('ALWAYS', 'b_outs'); w()
-L('outs_sp'); w(SPEC=1); w('ALWAYS', 'idle', END=1); w()
+L('outs_sp'); special(); w(SH2=1); asis(); w(SPEC=1); w('ALWAYS', 'idle', END=1); w()
 
 # ... in the formats B, W and L
 L('outi'); w(LDB=1)
@@ -258,41 +274,56 @@ w('ALWAYS', 'outx_e', WBB=1); w()
 L('ctl'); w('ALWAYS', 'idle', CTL=1, END=1); w()
 
 # FMOVEM: every pattern unchanged, no status
-L('mmin'); w(LDB=1); w('ALWAYS', 'idle', MWR=1, END=1); w()
+L('mmin'); w(LDB=1); move('B', 'B'); w(SH2=1, END=1); asis(); w('ALWAYS', 'idle', WR=1, SUBF=1, NORUP=1); w()
 L('mmout'); w(LDB=1); w('ALWAYS', 'idle', END=1); w()
 
 # FSAVE, FRESTORE, reset
+def xop(n=False, **f):
+    """the exceptional operand: B, or what is in N"""
+    if not n: move('B', 'B'); w(SH2=1); f['IPC'] = 1               # (IPC: an infinity's and a zero's other bits become 0)
+    asis(); w('ALWAYS', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=XOP, END=1, **f); w()
 L('xsave'); w(RADR=1, RAC=XOP, IPC=1); w(); w('ALWAYS', 'idle', LDB=1, END=1); w()
 L('xload'); w(LDB=1); w('ALWAYS', 'idle', END=1); w()
-L('xcom'); w('ALWAYS', 'idle', MWR=1, RADR=1, RAC=XOP, CTL=1, END=1); w()
+L('xcom'); xop(CTL=1)
 L('xnull'); w(RADR=1, RAC=XNAN, IPC=1); w(); w(LDB=1)
-for i in range(7): w(MWR=1, RADR=1, RAC=i)
-w('ALWAYS', 'idle', MWR=1, RADR=1, RAC=7, CTL=1, END=1); w()
+move('B', 'B'); w(SH2=1); asis()
+for i in range(7): w(WR=1, SUBF=1, NORUP=1, RADR=1, RAC=i)
+w('ALWAYS', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=7, CTL=1, END=1); w()
 
 # The exceptional operand, after an instruction that ended with an enabled exception (FPU_SPEC.md F-31).
-def xop(**f): w('ALWAYS', 'idle', MWR=1, RADR=1, RAC=XOP, END=1, **f); w()
 L('x_src')                                                          # SNAN, OPERR, DZ: the source, normalised as far as the format can
 w('XSL', 'x_src2', IPC=1); w()
 L('x_src1'); xop()
 L('x_src2'); w('XB', 'x_src1'); w()
 w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); w(LZ=1)
 w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM']); w(SH2=1)
-w('TINY', 'x_src3', WBB=1); w()
-xop()
-L('x_src3'); w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN']); w(SH2=1)
-w('ALWAYS', 'x_src1', WBB=1); w()
+w('TINY', 'x_src3'); w()
+L('x_n'); xop(n=True)
+L('x_src3'); w('ALWAYS', 'x_n', SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN']); w(SH2=1)
+def biased():
+    """the temporary in B times the power of two in A"""
+    w(); w(); w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_X'])
+    w('ALWAYS', 'x_n', SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_TOP'], EN=VAL['EN_NORM']); w(SH2=1)
 L('x_ov')                                                           # OVFL: N is still there
 w(RND1=1, SUBF=1); w(RND2=1, SUBF=1, RADR=1, RAC=XDOWN); w(WR=1, SUBF=1, RADR=1, RAC=XTMP)
 w('ALWAYS', 'x_un1', LDA=1); w(RADR=1, RAC=XTMP, IPC=1)
 L('x_un')                                                           # UNFL: `tiny_x` kept it
-w(RADR=1, RAC=XUP); w(RADR=1, RAC=XTMP, IPC=1); w(LDA=1); w(LDB=1); w(); xop(SUBF=1)
-L('x_un1'); w(); w(LDB=1); w(); xop(SUBF=1)
+w(RADR=1, RAC=XUP); w(RADR=1, RAC=XTMP, IPC=1); w(LDA=1); w(LDB=1); biased()
+L('x_un1'); w(); w(LDB=1); biased()
 L('x_sov'); w(RND1=1); w(RND2=1); w('ALWAYS', 'idle', WR=1, SUBF=1, RADR=1, RAC=XOP, END=1); w()      # the same in a store
 L('x_sun'); w(RADR=1, RAC=XTMP, IPC=1); w(); w(LDB=1); xop()
-L('x_sx'); fixup('B'); xop()                                        # a denormalised number stored in the format X
+L('x_sx'); w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); normalise(); xop(n=True)                # a denormalised number stored in the format X
 L('tiny_x'); w('ALWAYS', 'tiny2', WR=1, SUBF=1, RADR=1, RAC=XTMP); w()
 
-assert len(prog) <= DEPTH
+# the other classes: the first two words of each program stand in the table, the rest where it is
+def cut(index, name):
+    n = labels[name]; labels[name + '_2'] = n + 2
+    a, b = prog[n], prog[n + 1]
+    if a[0] is None: enter(OTHER + 2 * index, a, b, name + '_2')
+    else: table[OTHER + 2 * index], table[OTHER + 2 * index + 1] = a, b      # (a program of one word: it goes to `idle` itself)
+for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', None, None, None, 'outs', 'outi', 'outx', None, 'ctl', 'ctl', 'mmin', 'mmout')):
+    if n: cut(i, n)
+assert len(prog) <= OTHER
 def encode(p):
     jc, to, f = p
     v = 0
@@ -304,15 +335,16 @@ def encode(p):
 def main():
     d = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'rtl', 'gen')
     words = [encode(p) for p in prog] + [0] * (DEPTH - len(prog))
+    for a, p in table.items(): words[a] = encode(p)
     with open(os.path.join(d, 'fpu_ucode.hex'), 'w') as f: f.write(''.join('%018x\n' % v for v in words))
     with open(os.path.join(d, 'fpu_rf.hex'), 'w') as f:
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
-        const = {ONE: 16383 << 72 | 1 << 71, XNAN: nan, XDOWN: 0x1A000 << 72, XUP: 0x6000 << 72}
+        const = {ONE: 16383 << 72 | 1 << 71, XNAN: nan, XDOWN: 0x1A000 + 0x3FFF << 72, XUP: 0x6000 + 0x3FFF << 72}
         f.write(''.join('%027x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(512)))
     with open(os.path.join(d, 'fpu_fields.vh'), 'w') as f:
         f.write('// written by tools/ucode/fpucode.py: do not edit\n')
         for n, (o, width) in OFF.items(): f.write('localparam U_%s = %d;\n' % (n, o))
         for n, v in VAL.items(): f.write('localparam %s = %d;\n' % (n, v))
         for n, a in labels.items(): f.write("localparam [9:0] A_%s = 10'd%d;\n" % (n.upper(), a))
-    print('fpu microcode: %d words' % len(prog))
+    print('fpu microcode: %d words, %d below %d and the entries' % (len(prog) + len(table), len(prog), OTHER))
 main()

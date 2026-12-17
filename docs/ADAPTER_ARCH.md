@@ -1532,6 +1532,37 @@ the FPU and 14x without it.
 | 12x, with the FPU | 15,986 | 7,119 | 43 | 8 | 10.23 | 10.74 | 1.01 |
 | 14x, with the FPU | 16,021 | 7,162 | 43 | 8 | 9.72 | 10.14 | **-0.07: 2 of 16 miss** |
 
+### 9.17 Session A10, part 4: cells back, and 14x with the FPU again
+
+Simulation and placement only. The aim was 14x with a margin, by looking for logic that is there twice first (a full device was the cause of 9.16).
+**The cells came back: 704 fewer with the FPU (15,317 against 16,021), and 399 fewer flip-flops. The margin at 14x did not:** one round had all 16 seeds (worst 10.04 ns),
+a later one, with 76 cells fewer, 15 of 16 (worst 10.13). 12x got better: worst 10.53 ns, 1.22 ns of margin (9.16: 1.01).
+
+| Where | What was there twice, or too wide |
+|---|---|
+| FPU, what goes out | one AND-OR sum instead of a chain of choices (470 cells, now about half) |
+| FPU, result | FMOVEM, the exceptional operand and the special results go through the rounder's register (a word that rounds nothing), not round it |
+| FPU, integers | the sign change and the limit of an integer share one adder |
+| FPU, adder | add, subtract and "let through" are chosen inside the carry cells, named by hand (`cr_addsub`; a SAT proof with Yosys's cell models says they do what the simulated text does: `tb/fpu/addsub.sh`) |
+| FPU, entry | the start of a program is made of the command's own bits, two words of microcode for each operation, instead of a decoder |
+| Both multipliers | the registers inside the blocks, named by hand. (Part 3 had tried to let the tools do it and lost 0.2 ns on the mean.) |
+| Core | PACK, UNPK and the bit field values have a register of their own in front of the operand choice; the prefetch queue has its own copies of the stall logic's inputs |
+| Adapter | the SDRAM's open-row check is loaded in every clock, as it counts in one state only; the bus master has its own copy of the reset |
+
+**All of this is in the build with the FPU only** (`CR68020_FPU`). The shared parts were first changed for both builds. Without the FPU that saved 237 cells at 14x, but the worst of 16 seeds
+went from 9.79 to 10.38 ns, so they were put behind the define. The build without the FPU has the source from before, after the preprocessor, and 9.15's numbers hold.
+
+| `b64_top`, seeds 1 to 16 | Cells | Flip-flops | Block RAMs | Multipliers | Mean | Worst | Margin |
+|---|---|---|---|---|---|---|---|
+| 12x, with the FPU | 15,160 | 6,720 | 43 | 8 | 9.87 | 10.53 | 1.22 |
+| 14x, with the FPU | 15,317 | 6,763 | 43 | 8 | 9.68 | 10.13 | **-0.06: 1 of 16 misses** |
+
+**What it shows.** Between builds that differ by a few cells, the worst of 16 seeds moves by up to 1 ns (10.04, 11.16 and 10.13 ns in three rounds in a row). The paths that miss are mostly the integer core's own
+long ones, 5 to 8 levels with two thirds of wire. A single cut does not give a margin any more. It would take a stage more in the core's operand path, which costs clocks. So O-28's answer holds: 12x with the
+FPU, 14x without it.
+
+**Not proven on hardware:** the registers inside the multiplier blocks are used for the first time here. The simulations use the behavioural text, not the vendor's block.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |

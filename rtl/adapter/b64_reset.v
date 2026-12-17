@@ -33,6 +33,9 @@ module b64_reset #(
     input  wire bus_idle,
     output wire pwr_ok,                  // the power-up hold is over
     output reg  core_rst,                // reset of the core and of everything that serves its ports
+`ifdef CR68020_FPU
+    (* keep *) output reg core_rst_b,    // (A10) the same once more, for the bus master: it stands at the pins
+`endif
     output reg  amiga_rst,               // the RESET line is low, whoever drives it (autoconfig starts again)
     output reg  bus_hold,                // start no bus access
     output reg  halt_hold,               // HALT is low (whoever drives it): start no bus cycle
@@ -56,6 +59,10 @@ module b64_reset #(
     reg [4:0] rc = 5'd16;                // clocks of 7M the core stays in reset after the lines are high
     initial begin reset_drv = 1'b1; halt_drv = 1'b1; core_rst = 1'b1; amiga_rst = 1'b1; bus_hold = 1'b1; halt_hold = 1'b1; end
 
+`ifdef CR68020_FPU
+    initial core_rst_b = 1'b1;
+`endif
+
     always @(posedge clk) begin
         ro_q <= core_reset_out;
         if (core_reset_out && !ro_q) ri_pend <= 1'b1;
@@ -73,6 +80,9 @@ module b64_reset #(
         if (!pwr_ok || ext_low) rc <= 5'd16;
         else if (tick_r && rc != 5'd0 && !rst_low && !halt_low) rc <= rc - 5'd1;
         core_rst  <= !pwr_ok || ext_low || rc != 5'd0;
+`ifdef CR68020_FPU
+        core_rst_b <= !pwr_ok || ext_low || rc != 5'd0;
+`endif
         amiga_rst <= !pwr_ok || rst_low;
         bus_hold  <= ri_pend || halt_low || !pwr_ok;
         halt_hold <= halt_low;

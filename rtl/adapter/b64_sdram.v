@@ -154,6 +154,9 @@ module b64_sdram #(
     wire        r_hit   = open_row[r_b] == rd_addr[22:10];
     // a read is taken only when every write before it is in the memory
     wire        rd_go   = rd_req && ((wb_empty && !wb_push) || fault[2]);
+`ifdef CR68020_FPU
+    wire        sel_w   = !wb_empty && !(fault[2] && rd_req);    // the write buffer goes first
+`endif
     assign wb_take = st == S_IDLE && !ref_due && !wb_empty && !(fault[2] && rd_req);
 
     // The moments of the power-up sequence, each compared one clock early into a register: the
@@ -188,6 +191,13 @@ module b64_sdram #(
         else ref_cnt <= ref_cnt + 11'd1;
         rc <= rc + 4'd1;
 
+`ifdef CR68020_FPU
+        // (A10) `cur_hit` and `cur_bopen` count in S_SEL only, the clock after S_IDLE, so they are loaded in
+        // every clock: the state, the refresh and the request stay out of them.
+        if (sel_w) begin cur_hit <= row_open[w_b] && w_hit; cur_bopen <= row_open[w_b]; end
+        else       begin cur_hit <= row_open[r_b] && r_hit; cur_bopen <= row_open[r_b]; end
+`endif
+
         case (st)
         // 200 us without a command; precharge all; 2 clocks; refresh; 6; refresh; 6; mode register; 2
         S_INIT: begin
@@ -209,11 +219,15 @@ module b64_sdram #(
                 end
             end else if (!wb_empty && !(fault[2] && rd_req)) begin
                 cur_we <= 1'b1; cur_a <= wb_head[58:36]; cur_be <= wb_head[35:32]; cur_d <= wb_head[31:0];
+`ifndef CR68020_FPU
                 cur_hit <= row_open[w_b] && w_hit; cur_bopen <= row_open[w_b];
+`endif
                 st <= S_SEL;                                     // (wb_take: the head moves on)
             end else if (rd_go) begin
                 cur_a <= rd_addr; cur_n <= rd_n; st <= S_SEL;
+`ifndef CR68020_FPU
                 cur_hit <= row_open[r_b] && r_hit; cur_bopen <= row_open[r_b];
+`endif
             end
         end
 

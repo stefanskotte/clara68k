@@ -343,7 +343,7 @@ the cells took several timing rounds, and the FPU takes the device to about 61 %
 and the sequencer, placed with the whole design on 8 seeds at 12x and 14x,
 before any instruction is built.
 
-## 10. As built (session A10, parts 2 and 3)
+## 10. As built (session A10, parts 2 to 4)
 
 Sections 3 to 9 are the sketch from before the RTL. This section says what exists, and it wins
 where it differs.
@@ -394,11 +394,12 @@ build is **not yet a 68882** and should not go to the owner's board as one.
 |---|---|
 | Numbers | sign, 17-bit signed exponent with the bias of extended precision, 72-bit mantissa with the integer bit on top |
 | Register file | 512 x 108 bits, 3 block RAMs; FP0 to FP7, the rest is for constants and temporaries |
-| Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, 533 words used after the fourth step of part 3 (221 in part 2), all 72 columns in use; 4 block RAMs |
-| Multiplier | 72 x 18 bits a clock, 4 blocks, 4 rows for a product |
+| Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, all 72 columns in use; 4 block RAMs. A command's entry address is made of its own bits: two words for each operation code at 768 (from a register, or a memory operand that is not an integer) and 896 (an integer), for the other classes at 736 |
+| Multiplier | 72 x 18 bits a clock, 4 blocks with their own registers, 4 rows for a product (since part 4 always four: FSGLMUL's operands are cut to 24 bits and take them too) |
 | Shifter | one, 72 bits, right; to the left with the bits in reverse order; 2 clocks, sticky bit collected |
 | Divide, root, remainder | `cr_fdiv`: one bit a clock by trial subtraction, 72 bits; the steps follow the precision (25, 54 or 65). FMOD and FREM: one step for each power of two between the operands, then the quotient's seven bits are there. What is taken off (divisor, or root with its next bit) stands in a register |
-| Rounding | 3 clocks: decision, increment, choice of the result (overflow, infinity, zero) |
+| Rounding | 3 clocks: decision, increment, choice of the result (overflow, infinity, zero). Numbers that are not to be rounded (FMOVEM, the exceptional operand, a NaN passed on) take the same way with a word that rounds nothing |
+| Adder | 74 bits, with the choice of add, subtract or neither inside the carry cells (`cr_addsub`); the proof that the cells do what the simulated text says is `tb/fpu/addsub.sh` |
 | Tiny results | a side path: shift right once more and round at the place the range gives, so no double rounding |
 | Special operands | a table in logic, one micro-word |
 

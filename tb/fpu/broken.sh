@@ -15,7 +15,7 @@ t "tie to even"            'gb & (sk | lb)' 'gb'
 t "sticky of the shifter"  's_st | (|sg) | (|lost)' 's_st | (|lost)'
 t "sticky, last step"      '(|sg) | (|lost)' '(|sg)'
 t "far operand dropped"    '| (s_far & (s1 != 72'"'"'d0))' ''
-t "product sticky"         'accst <= ~mf[2] & (accst | (acc[17:0] != 18'"'"'d0))' 'accst <= 1'"'"'b0'
+t "product sticky"         'accst <= accst | (acc[17:0] != 18'"'"'d0)' 'accst <= 1'"'"'b0'
 t "sign of x - x"          "? (rmode == 2'd2) : rs" "? 1'b0 : rs"
 t "double's largest exponent" "17'h043FE" "17'h043FF"
 t "single's smallest exponent" "17'h03F81" "17'h03F80"
@@ -27,7 +27,7 @@ t "enabled OPERR holds"    "wire        hold = (q_exc & fpcr[15:8]) != 8'd0" "wi
 t "accrued INEX"           'x_exc[4] | x_exc[1] | x_exc[0]}' 'x_exc[1] | x_exc[0]}'
 t "accrued UNFL needs INEX2" 'x_exc[3] & x_exc[1]' 'x_exc[3]'
 t "denormal single"        "ow2[23] | (ow2[30:24] == 7'd0)" 'ow2[23]'
-t "negative integer"       "+ {31'd0, ineg}" ''
+t "negative integer"       "{33{ineg & ~i_lim}}" "{{32{ineg & ~i_lim}}, 1'b0}"
 t "FCMP of equal magnitudes" '(sa ^ ~age)' '~age'
 t "a zero is the smaller one" 'age <= zrob | (~zroa & ~cmpd[89])' 'age <= ~cmpd[89]'
 t "zero without counting"  'if (uw[U_SH1] & (uw[U_EN +: 3] == EN_B)) rz <= zrob' "if (1'b0) rz <= zrob"
@@ -35,14 +35,14 @@ t "zero product"           'rz <= (zroa | zrob) & o_mul' 'rz <= zrob & o_mul'
 # (session A10, part 3: divide, square root, remainder, integers, the output formats)
 t "quotient's sticky"      '(dv_nz & ~o_mod & ~o_mul)' "1'b0"
 t "kept if equal"          'wire        b = ~t[72];' "wire        b = ~t[72] & (t[71:0] != 72'd0);"
-t "quotient's exponent"    "o_div ? 17'd16382" "o_div ? 17'd16383"
+t "quotient's exponent"    "x_div ? 17'd16382" "x_div ? 17'd16383"
 t "steps for single"       "p_s ? 17'd25" "p_s ? 17'd23"
 t "steps for double"       "17'd25 : 17'd54" "17'd25 : 17'd52"
 t "odd exponent of a root" '(cs == CNT_ODD) & eb[0]' "1'b0"
-t "root's exponent"        '{16'"'"'d0, o_sqrt & eb[0]}' "17'd0"
+t "root's exponent"        '{16'"'"'d0, x_sqr & eb[0]}' "17'd0"
 t "cut to 24 bits"         'uw[U_T24] & o_sgl & ja' "1'b0 & ja"
 t "dividend cut too"       'n[47:1] & {47{~sgl}}' 'n[47:1]'
-t "two rows"               "(dg == {o_sgl, 1'b0})" "(dg == 2'd0)"
+t "old product left"       'if (uw[U_LDB] | uw[U_WBB]) begin acc' 'if (uw[U_LDB]) begin acc'
 t "FSGLDIV's range"        "emax <= (b_x | o_sgl)" "emax <= b_x"
 t "smallest, 24 bits"      'o_sgl & ((tm1[15:6]' "1'b0 & ((tm1[15:6]"
 t "FREM: a tie"            'dv_ge & (dv_nz | dv_q7[0])' 'dv_ge'
@@ -62,7 +62,10 @@ t "root of -0"             '(zrob & (o_sqrt | o_gexp | o_gman)) | (sb & o_sqrt)'
 t "integer out: range"     '(iz | (im_s == sb))' "1'b1"
 t "integer out: -2^n"      '(im_s == sb)' '(im_s & ~im_s | ~im_s)'
 t "integer out: word"      '((fmt == 3'"'"'d4) | hz3)' "1'b1"
-t "integer out: saturated" 'i_sat ?' "1'b0 ?"
+t "integer out: saturated" 'i_lim = uw[U_WR] & st_i' "i_lim = 1'b0 & st_i"
+t "integer out: which limit" '{(fmt == 3'"'"'d0) ? sb : ~sb' '{(fmt == 3'"'"'d0) ? ~sb : ~sb'
+t "a NaN gets quiet"       'mb[70] | (nanb & o_st)' 'mb[70]'
+t "default NaN"            "{3{uw[U_SPEC] & q_oe}}" "3'b000"
 t "integer out: no INEX2 with OPERR" 'inx0 & ~nanb & ~i_ov' 'inx0 & ~nanb'
 t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
 t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"

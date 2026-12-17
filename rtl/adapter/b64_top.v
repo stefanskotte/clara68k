@@ -119,10 +119,19 @@ module b64_top #(
     wire reset_drv, halt_drv, pwr_ok, core_rst, amiga_rst, bus_hold, halt_hold, ri_active, bus_idle;
     wire q_quiet;                        // the Chip RAM queue is empty and the ports have nothing with the bus master
     wire reset_out, halted;
+`ifdef CR68020_FPU
+    wire core_rst_b;                     // (a copy for the bus master; the build without the FPU stays as it was)
+`else
+    wire core_rst_b = core_rst;
+`endif
     b64_reset #(.PWRUP_BIT(PWRUP_BIT), .PWRUP_FROM(PWRUP_FROM)) u_reset (
         .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
         .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(reset_out), .core_halted(halted),
-        .bus_idle(bus_idle && q_quiet), .pwr_ok(pwr_ok), .core_rst(core_rst), .amiga_rst(amiga_rst),
+        .bus_idle(bus_idle && q_quiet), .pwr_ok(pwr_ok), .core_rst(core_rst),
+`ifdef CR68020_FPU
+        .core_rst_b(core_rst_b),
+`endif
+        .amiga_rst(amiga_rst),
         .bus_hold(bus_hold), .halt_hold(halt_hold), .ri_active(ri_active));
     assign cpu_reset_n = reset_drv ? 1'b0 : 1'bz;
     assign cpu_halt_n  = halt_drv  ? 1'b0 : 1'bz;
@@ -251,7 +260,7 @@ module b64_top #(
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
         .done(ab_done), .ok_nx(ab_ok_nx), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
-        .abort(core_rst), .idle(bus_idle),
+        .abort(core_rst_b), .idle(bus_idle),
         .a_o(a_q), .d_o(d_q), .d_oe(d_oe), .d_i(cpu_d), .as_n_o(as_q), .uds_n_o(uds_q), .lds_n_o(lds_q),
         .rw_o(rw_q), .vma_n_o(vma_q), .fc_o(fc_q),
         .dtack_n_i(cpu_dtack_n), .vpa_n_i(cpu_vpa_n), .berr_n_i(cpu_berr_n), .dsw_on(dsw_on),
