@@ -336,6 +336,7 @@ make -C tb wuae-fpu SET=FBASIC DATA=/where/the/data/is      # the core with the 
 | `$60` to `$67` | FP0 to FP7. The next byte says what follows: `$FF` all ten bytes (sign and exponent, mantissa); else the high digit is the number of leading bytes that change and the low digit the number of trailing ones, the last byte first |
 | registers 20, 21, 22 | FPIAR, FPSR, FPCR, coded like the integer registers. FPIAR starts as `$FFFFFFFF` |
 | the round's number | gives FPCR's precision and mode (bits 7 to 4), and for FBcc, FDBcc, FScc and FTRAPcc the condition codes of FPSR instead |
+| a set of two rounds an instruction (FILLG) | the first round has FPSR and FPCR at 0; the second has FPSR's four condition codes set (`$0F000000`) and FPCR's precision and mode all ones (`$F0`). Seen in the data: after a line-F trap, which changes neither register, the data shows these values |
 
 A limit that the integer sets have too: the data does not list a write whose value the generator's memory already held. If this bench's memory differs there, the round is
 reported ("exp unchanged") although the core is right.
@@ -348,6 +349,7 @@ reported ("exp unchanged") although the core is right.
 | FINT | 1,877,120 | 79,520 | 2, 5, 6 |
 | FCPX | 852,836 | 86,900 | 1, 2, 7, 9, 10 |
 | FPACK | 81,756 | 3,328 | 2, 4, 8, 11 |
+| FILLG | 153,324 | 1,150 | 6, 11 |
 
 **Every difference was judged, and none is an error of the core.** Where the specification is provisional the probe on the owner's 68882 decides; nothing was changed to please the data.
 
@@ -367,4 +369,29 @@ reported ("exp unchanged") although the core is right.
 | 12 | FSGLMUL (48 rounds) far below the extended range, rounded away from zero | the smallest extended number, last bit of 64 (U-FM-15) | one in the last bit of 24 | provisional. **The probe asks only nearer to the range: a case should be added** |
 
 What agreed bit for bit: FMOVE, FABS, FNEG, FADD, FSUB, FMUL, FDIV, FSQRT, FSGLMUL (but for 12) and FTST in all formats, modes and precisions with FPSR, stores in packed decimal with all their digits, FMOVEM of both
-kinds, all other predicates of the conditionals, FPIAR, traces and the stacked frames. FILLG was not run.
+kinds, all other predicates of the conditionals, FPIAR, traces and the stacked frames.
+
+### FILLG, and the other sets again after the speed round (18 December 2026)
+
+FILLG is the set of command words and addressing modes that do not exist: 387 instruction directories, 153,324 rounds, each expected to end in the line-F trap
+(vector 11) with nothing changed. The core agrees in 152,174 rounds, in 385 of the 387 directories. The 1,150 others are two kinds that the table above already has:
+
+| Directory | Rounds that differ | What | Kind |
+|---|---|---|---|
+| FMOVECR.X | 1,024 of 1,024 | FMOVECR with offsets `$40` to `$7F`, all eight registers: the data traps (vector 11); the core loads +0 and sets Z | 6: provisional, the probe asks for all 128 offsets. Not changed |
+| FMOVE.P | 126 of 636 | FMOVE.P FPn,Dn with a static k-factor: both trap, but the data has INEX2 set in FPSR's exception byte (94 rounds), or OPERR and INEX2 (32 rounds); the core leaves FPSR alone | 11: a trace of how the emulator does it. Not changed |
+
+The four other sets were made again with the same generator and run against the faster FPU (branch `a10-fpu-speed`):
+
+| Set | Rounds | Differ before | Differ now | |
+|---|---|---|---|---|
+| FBASIC | 1,353,200 | 70,288 | 70,288 | the same |
+| FINT | 1,877,120 | 79,520 | 79,520 | the same |
+| FPACK | 81,756 | 3,328 | 3,328 | the same |
+| FCPX | 852,836 | 86,900 | 86,749 | 14 directories have other counts; the rounds were compared one by one with a run of the unit as it was |
+
+In FCPX 381 rounds that differed agree now and 230 that agreed differ now, all of kind 9: a transcendental result that is one unit of its precision away from the data's
+(FCOSH, FETOX, FSIN and FSINH: 10 new, 7 gone; FTENTOX: 220 new, 374 gone). The FTENTOX rounds are 10^n for a whole n with FPCR rounding towards zero or an infinity:
+the data has the exact power of ten, and the core is one unit off in the direction of the rounding in some of them, before as now (1,527 to 1,530 rounds of
+FTENTOX.L differ either way). FPSR differs in the same 17,496 rounds as before.
+

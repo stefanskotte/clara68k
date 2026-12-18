@@ -533,6 +533,8 @@ static void run_chunk(const u8 *p) {
                 cur.ssp = sstack - 0x80; cur.msp = sstack;
                 // (the round's number gives FPCR's mode and precision, or for a conditional the condition codes of FPSR; the other one is 0)
                 { bool cc = strstr(inst_name, "cc") != nullptr; cur.fpc[1] = cc ? (u32)(ccr & 15) << 24 : 0; cur.fpc[2] = cc ? 0 : (u32)(ccr & 15) << 4; }
+                // (a set of two rounds, FILLG: none of the bits, then the four condition codes and FPCR's mode and precision all set; seen in its data)
+                if (maxccr == 2) { cur.fpc[1] = (ccr & 1) ? 0x0F000000u : 0; cur.fpc[2] = (ccr & 1) ? 0xF0u : 0; }
                 Regs t = cur; t.pc = startpc;
                 // the user stack's first bytes are also put on the interrupt stack (for RTE and the like in supervisor state)
                 for (int i = 0; i < stackcopy; i++) wrn(t.ssp + i, 1, rd8(t.r[15] + i));
