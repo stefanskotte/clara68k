@@ -1,5 +1,18 @@
 # Log (newest first)
 
+## 18 December 2026: session A14b, the owner's answers to P-1 to P-5; the micro-code matters; the branch predictor (branch `pipe-study`, not merged)
+
+**The owner's answers.** On 18 December 2026 the owner answered the open points P-1 to P-5 of the pipelining study (the entry below), in these words:
+"use your recommendations for P-1 to P-5". So:
+
+| | Answered (18 December 2026) |
+|---|---|
+| P-1 | The predictor's table is in distributed RAM, 32 entries, the size a parameter; what real code needs is measured on the board later |
+| P-2 | The predictor is built before the overlap of operand read and execute |
+| P-3 | The micro-code matters come first: the taken DBcc, register shifts in one word, a look at CMPM |
+| P-4 | No timing round for 14x with the FPU now. 12x with the FPU until the pipeline work has changed the structure, then one round for both |
+| P-5 | The overlap is built without forwarding first; place and route decides later whether the forwarding mux fits |
+
 ## 18 December 2026: pipelining study (branch `pipe-study`; a study with measurements, nothing merged, the core unchanged)
 
 **Goal.** The coordinator's task for the time the owner is away: where the clocks go today, on bench c and on a few more loads; what the options
@@ -63,7 +76,7 @@ integer loads, and their instruction traces for the predictor model. WinUAE was 
 - No 16-seed runs: no prototype survived that would need final figures. The baseline's 16-seed figures are those of A9 and A10.
 - The eight WinUAE integer sets were not run: no core file differs from `main`.
 
-**Open points for the owner, with a recommendation each.**
+**Open points for the owner, with a recommendation each.** (**All five answered on 18 December 2026**, in the owner's words: "use your recommendations for P-1 to P-5". The entry above records them.)
 
 | | Question | Recommendation |
 |---|---|---|

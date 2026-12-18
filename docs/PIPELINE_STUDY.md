@@ -1,7 +1,7 @@
 # Pipelining study (18 December 2026)
 
-A study with measurements, on the branch `pipe-study`. Nothing here is built into the core: the owner
-decides what is built. The owner's goal, in his words: "the important end for me is running an 68020
+A study with measurements, on the branch `pipe-study`. When it was written nothing of it was built into the core: the owner
+decides what is built (section 0 has the decisions, section 9 what was built since). The owner's goal, in his words: "the important end for me is running an 68020
 at a decent (amiga side) speed, with room for soft fpu and pipelining, which will secure good speeds
 without resorting to huge caches etc".
 
@@ -11,6 +11,22 @@ Two kinds of numbers appear below and they are kept apart:
   place and route;
 - **counted estimate**: worked out from those counts for a design that does not exist yet. No estimate
   below has been checked by building the thing.
+
+## 0. The owner's decisions (18 December 2026)
+
+The study ended with five open points, P-1 to P-5 (`docs/LOG.md`). The owner answered them on
+18 December 2026, in these words: "use your recommendations for P-1 to P-5". That is:
+
+| | Decision |
+|---|---|
+| P-1 | The predictor's table in distributed RAM, 32 entries, the size a parameter; measure on the board later |
+| P-2 | The predictor before the overlap of operand read and execute |
+| P-3 | The micro-code matters first: the taken DBcc, register shifts in one word, a look at CMPM |
+| P-4 | No timing round for 14x with the FPU now; 12x with the FPU until the pipeline work has changed the structure, then one round for both |
+| P-5 | The overlap is built without forwarding first; place and route decides later whether the forwarding mux fits |
+
+The sections below are the study as it was written, before anything was built. What was built
+afterwards, with measured numbers, is in section 9.
 
 ## 1. Summary
 
