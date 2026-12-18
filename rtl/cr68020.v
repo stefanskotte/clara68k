@@ -280,9 +280,18 @@ module cr68020 (
 
     reg         xsew_r;       // the word in uw scales the index of the latched extension word (SP_XSEW)
     wire [3:0] mm_reg;        // MOVEM: number of the next register
+`ifdef CR_SPCOPY
+    // (pipeline study, a trial: docs/PIPELINE_STUDY.md) S and M once more, for the choice of the stack
+    // pointer alone: written wherever sr_s and sr_m are, so always equal to them
+    (* keep *) reg sp_s, sp_m;
+    function [4:0] a7map(input [4:0] x);
+        a7map = (x == 5'd15) ? (sp_s ? (sp_m ? 5'd17 : 5'd16) : 5'd28) : x;
+    endfunction
+`else
     function [4:0] a7map(input [4:0] x);
         a7map = (x == 5'd15) ? (sr_s ? (sr_m ? 5'd17 : 5'd16) : 5'd28) : x;
     endfunction
+`endif
     // The three register-file addresses are worked out while the micro-word
     // is being loaded and are registered with it, so that the execute clock
     // starts at the RAM address pins.  All sixteen possible addresses are
@@ -1944,6 +1953,9 @@ module cr68020 (
     always @(posedge clk) begin
         if (rst) begin
             sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_s <= 1'b1; sr_m <= 1'b0; sr_i <= 3'd7;
+`ifdef CR_SPCOPY
+            sp_s <= 1'b1; sp_m <= 1'b0;
+`endif
             cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
             zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_sz <= 2'd2;
             vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0; srsh_v <= 1'b0;
@@ -1958,6 +1970,9 @@ module cr68020 (
             // (not for the address error of an odd vector: that exception's processing is complete,
             // and the frame of the address error holds the SR it left, as on the 68020)
             if (flt_r & srsh_v & (fmid | evx) & (df_p | ~pc0)) {sr_t1, sr_t0, sr_s, sr_m, sr_i} <= sr_sh;
+`ifdef CR_SPCOPY
+            if (flt_r & srsh_v & (fmid | evx) & (df_p | ~pc0)) {sp_s, sp_m} <= sr_sh[4:3];
+`endif
             if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
             zn_pend <= 1'b0;
 `ifdef CR68020_FPU
@@ -1993,6 +2008,11 @@ module cr68020 (
                     sr_i <= r0[10:8];
                 end
                 if (sets_q | seti_q) begin sr_s <= 1'b1; sr_t1 <= 1'b0; sr_t0 <= 1'b0; end
+`ifdef CR_SPCOPY
+                if (srw_q) begin sp_s <= r0[13]; sp_m <= r0[12]; end
+                if (sets_q | seti_q) sp_s <= 1'b1;
+                if (clrm_q) sp_m <= 1'b0;
+`endif
                 // interrupt: the mask becomes the level; the vector comes from the
                 // acknowledge cycle (autovector, the device's byte, or spurious)
                 if (seti_q) begin sr_i <= ilv; vec <= iberr_r ? 8'd24 : avec_r ? {5'b00011, ilv} : din[7:0]; end

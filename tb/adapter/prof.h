@@ -29,6 +29,9 @@ struct Prof {
     bool l_we = false, l_fl = false, l_bus = false, l_first = false, l_idle = false, l_alu = false; int l_wa = 0, l_cons = 0;
     std::map<std::string, std::pair<long, long>> byop;      // class of instruction -> (count, clocks)
     long last_k = 0; std::string last_cls;
+    // floating point: the clocks the core waits for the FPU in an instruction whose result stays in the FPU,
+    // and the integer clocks that follow before the next line-F instruction
+    long fp_n = 0, fp_reg_n = 0, fp_wait_all = 0, fp_wait_reg = 0, fp_gain = 0, fp_w = 0, fp_i = 0; bool fp_reg = false, fp_in = false, fp_open = false;
     long trace_n = getenv("PROF_TRACE") ? atol(getenv("PROF_TRACE")) : 0;
     static const char *cls(uint16_t op) {
         int hi = op >> 12;
@@ -50,7 +53,7 @@ struct Prof {
                    return tomem ? "ALU reg,mem" : mem ? "ALU mem,reg" : "ALU reg/imm,reg"; }
         }
     }
-    template <class R> void clock(R *r, long k) {
+    template <class R> void clock(R *r, long k, uint16_t ext = 0) {
         bool opi = PC(opi), exi = PC(exi), idle = PC(idle), av = PC(av), first = PC(first), auto2 = PC(auto2), kill = PC(kill_r);
         int need = PC(need), ph = PC(ph);
         bool stall = PC(stall);
@@ -65,6 +68,12 @@ struct Prof {
             after_redir = false; in_ear = false;
             if (!last_cls.empty()) { auto &e = byop[last_cls]; e.first++; e.second += k - last_k; }
             last_cls = cls(PC(ir)); last_k = k;
+            if ((PC(ir) >> 12) == 15) {
+                if (fp_open && fp_reg) fp_gain += fp_w < fp_i ? fp_w : fp_i;
+                fp_n++; fp_in = true; fp_open = true; fp_w = 0; fp_i = 0;
+                fp_reg = ((PC(ir) >> 6) & 7) == 0 && ((ext >> 13) == 0 || (ext >> 13) == 2);     // FPm or memory to FPn
+                if (fp_reg) fp_reg_n++;
+            } else fp_in = false;
             // the boundary just crossed, for the overlap of an operand clock with the ALU clock before it
             n_bound++;
             if (l_alu && !l_idle) {
@@ -115,6 +124,7 @@ struct Prof {
         }
         l_idle = av && idle; l_alu = exi && !idle;
         c[cat]++;
+        if (fp_in && cat == ST_DIV) { fp_wait_all++; if (fp_reg) { fp_wait_reg++; fp_w++; } } else if (!fp_in && fp_open) fp_i++;
         // for the estimate of an overlapped pipeline: what follows an ALU clock, and what follows a flow ROM clock
         {
             bool is_op = cat == OP_EA || cat == OP_W1 || cat == OP_FLOW;
@@ -183,6 +193,9 @@ struct Prof {
                    "(the word before chose by a condition %.3f); a stalled one follows a flow ROM clock %.3f\n",
                 (double)ov_pair / n_insn, (double)ov_first / n_insn, (double)ov_raw / n_insn, (double)ov_flag / n_insn, (double)ov_stall / n_insn,
                 (double)ov_flow / n_insn, (double)ov_flow_c / n_insn, (double)ov_flow_w / n_insn);
+        if (fp_n) fprintf(f, "PROFF  line-F instructions %ld (%.3f of all), %ld of them leave their result in the FPU; clocks waited for the FPU %ld, %ld in those; "
+                             "of these %ld (%.3f per instruction of the load) lie beside integer instructions that follow before the next line-F instruction\n",
+                          fp_n, (double)fp_n / n_insn, fp_reg_n, fp_wait_all, fp_wait_reg, fp_gain, (double)fp_gain / n_insn);
         for (auto &e : byop) fprintf(f, "PROFI  %-20s %6ld  %5.1f%%  %6.2f clocks\n", e.first.c_str(), e.second.first, 100.0 * e.second.first / n_insn, (double)e.second.second / e.second.first);
     }
 };

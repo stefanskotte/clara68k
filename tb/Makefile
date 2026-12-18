@@ -12,7 +12,9 @@ export PATH := $(ROOT)/.venv/bin:/opt/homebrew/bin:$(PATH)
 SCOPE ?= all
 WAITS ?= 0
 REFS  ?= $(wildcard $(ROOT)/tests/ref/random-*.t68.gz)
-VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020
+# XDEF=+define+NAME: a trial of the pipeline study (docs/PIPELINE_STUDY.md); use a clean build/ for it
+XDEF ?=
+VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020 $(XDEF)
 all: $(B)/tb_core $(B)/tb_ref
 
 gen:
@@ -124,7 +126,7 @@ A     := $(ROOT)/build/adapter
 ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
-         --public-flat-rw -CFLAGS "-O2 -std=c++17"
+         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF)
 APWR  ?= 10
 # the debug channel in the bench: 8 clocks a bit, a status line every 400,000 clocks
 AGEN  := -GPWRUP_BIT=$(APWR) -GDBG_BAUD=8 -GDBG_SEC=400000

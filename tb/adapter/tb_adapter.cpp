@@ -244,7 +244,7 @@ int main(int argc, char **argv) {
             if (prof_on && bc_on && !r->b64_top__DOT__core__DOT__dbg_insn) prof.clock(r, k);
             if (r->b64_top__DOT__core__DOT__dbg_insn) {
                 uint32_t pc = r->b64_top__DOT__core__DOT__dbg_pc;
-                if (prof_on && bc_on && pc != 0x08000200u) prof.clock(r, k);
+                if (prof_on && bc_on && pc != 0x08000200u) prof.clock(r, k, sd.word(0x1000000u + (pc & 0xFFFFFFu) + 2));
                 if (bc_on) { if (pc == 0x08000200u) { bc_on = false; bc_end = k; } else bc_insn++; }
                 if (pc == 0x08010000u && ++bc_calls == 2) { bc_on = true; bc_start = k; bc_insn = 1; }
                 if (pc == 0x08010000u && bc_calls == 2 && cold) {     // empty both caches at this moment

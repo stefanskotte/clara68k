@@ -18,6 +18,7 @@ export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 OUT=${OUT:-build/syn_adapter}; TOP=b64_top
 SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
 DEF=""; [ -z "$FPU" ] || { SRC="$SRC rtl/cr_fpu.v"; DEF="-DCR68020_FPU"; }
+DEF="$DEF $XDEF"                                 # XDEF="-DNAME ...": more defines (trials of the pipeline study)
 mkdir -p $OUT
 MUL=${MUL:-12}; [ $MUL = 12 ] || PAR="chparam -set MUL $MUL $TOP; $PAR"
 if [ -n "$PLAINMAP" ]; then
