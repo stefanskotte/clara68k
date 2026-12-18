@@ -142,7 +142,7 @@ $(ROOT)/fw/bootrom.hex: $(ROOT)/fw/bootrom.s $(ROOT)/fw/mkhex.py
 $(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null
@@ -222,6 +222,22 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
+# The pipeline study's loads (docs/PIPELINE_STUDY.md): one small ROM per load of bench/loads, which copies
+# it to fast RAM and calls it twice; tb_adapter with prof=1 says where the clocks of the second pass go.
+PLOADS = bench_c cc copy os fp
+$(ROOT)/build/loads/%.bin: $(wildcard $(ROOT)/bench/loads/*)
+	$(MAKE) -C $(ROOT)/bench/loads
+$(A)/prof_%.bin: adapter/rom/prof.s adapter/rom/rom.ld $(ROOT)/build/loads/%.bin
+	@mkdir -p $(A)/prof_$*
+	cp $(ROOT)/build/loads/$*.bin $(A)/prof_$*/load.bin
+	m68k-elf-as -m68020 -I $(A)/prof_$* adapter/rom/prof.s -o $(A)/prof_$*.o
+	m68k-elf-ld -T adapter/rom/rom.ld $(A)/prof_$*.o -o $(A)/prof_$*.elf
+	m68k-elf-objcopy -O binary $(A)/prof_$*.elf $@
+prof: $(A)/tb_adapter $(A)/tb_adapter_fpu $(foreach l,$(PLOADS),$(A)/prof_$(l).bin)
+	@cd $(ROOT) && for l in bench_c cc copy os; do $(A)/tb_adapter $(A)/prof_$$l.bin prof=1 2>&1 | grep -E '^PROF|bench c from' ; done
+	@cd $(ROOT) && $(A)/tb_adapter_fpu $(A)/prof_fp.bin prof=1 2>&1 | grep -E '^PROF|bench c from'
+.PRECIOUS: $(ROOT)/build/loads/%.bin
+.PHONY: prof
 $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
 	mkdir -p $(A)
 	m68k-elf-as -m68020 adapter/rom/$*.s -o $(A)/$*.o

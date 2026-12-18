@@ -73,6 +73,7 @@
 #include "Vb64_top___024root.h"
 #include "verilated.h"
 #include "amiga_model.h"
+#include "prof.h"
 #include "sdram_model.h"
 #include "dbg_check.h"
 #include "link_check.h"
@@ -131,6 +132,7 @@ int main(int argc, char **argv) {
     };
     long mark[16] = {0}, q_clk = -1, q_clk2 = -1, bc_calls = 0, bc_start = -1, bc_end = -1, bc_insn = 0;
     bool bc_on = false, d_was = false, cold = num("cold", 0) != 0;
+    Prof prof; bool prof_on = num("prof", 0) != 0;      // prof=1: where the clocks of the timed pass go (prof.h)
     long bc_ev[10] = {0};
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
@@ -239,8 +241,10 @@ int main(int argc, char **argv) {
                 h_dr = dr;
             }
             if (bc_on) for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) bc_ev[e]++;
+            if (prof_on && bc_on && !r->b64_top__DOT__core__DOT__dbg_insn) prof.clock(r, k);
             if (r->b64_top__DOT__core__DOT__dbg_insn) {
                 uint32_t pc = r->b64_top__DOT__core__DOT__dbg_pc;
+                if (prof_on && bc_on && pc != 0x08000200u) prof.clock(r, k);
                 if (bc_on) { if (pc == 0x08000200u) { bc_on = false; bc_end = k; } else bc_insn++; }
                 if (pc == 0x08010000u && ++bc_calls == 2) { bc_on = true; bc_start = k; bc_insn = 1; }
                 if (pc == 0x08010000u && bc_calls == 2 && cold) {     // empty both caches at this moment
@@ -334,6 +338,7 @@ int main(int argc, char **argv) {
     if (lnk) lnk->finish();
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
+    if (bc_end > 0 && prof_on) prof.report(stderr, argv[1], bc_end - bc_start);
     if (bc_end > 0) fprintf(stderr, "bench c from fast RAM%s: instructions=%ld clocks=%ld cpi=%.3f\n", cold ? ", caches emptied at its start" : "", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);
     if (bc_end > 0) fprintf(stderr, "  in that pass: instruction cache %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away; "
                             "data cache %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",
