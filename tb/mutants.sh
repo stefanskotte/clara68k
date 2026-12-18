@@ -29,13 +29,14 @@ P
   esac
 }
 # ---- DBcc: the redirect in the first word, the count behind it
-m "DBcc: the sense of the condition"                 ref              "(first ? (cc_true ^ dbf_r) : (~hc & ~pc0))" "(first ? cc_true : (~hc & ~pc0))"
-# (the reference records and the traced data do not notice this one: the count still follows a clock later.  What goes
-# wrong is a fault taken in that clock, before the count: the address error of an odd target, or a late bus error)
-m "DBcc: the first word is not the last when it redirects" "wuae AE DBcc.W" "end else if (w_last & ~(dbl & rdq)) begin" "end else if (w_last) begin"
-m "DBcc: an expired counter comes back behind the instruction" ref    "arpc_r ? {rpc, 1'b0} : {spc, pc0}" "{spc, pc0}"
-m "DBcc: an odd target keeps its address error"      "wuae AE DBcc.W"    "(first ? (cc_true ^ dbf_r) : (~hc & ~pc0))" "(first ? (cc_true ^ dbf_r) : ~hc)"
-m "DBcc: an expired counter is no change of flow for T0" "wuae BASIC DBcc.W" "else if (arpc_r) tp <= sr_t1; " ""
+m "DBcc: the sense of the condition"                      ref              "wire       db_go  = ~cc_true & (~dbz | ird[0]);" "wire       db_go  = cc_true & (~dbz | ird[0]);"
+m "DBcc: a counter of zero does not branch"               ref              "wire       db_go  = ~cc_true & (~dbz | ird[0]);" "wire       db_go  = ~cc_true;"
+m "DBcc: the counter is the register's low word"          ref              "wire       dbz    = (rfb_q[15:0] == 16'd0);" "wire       dbz    = (rfb_q == 32'd0);"
+m "DBcc: the count follows a first word that does not redirect" ref        "~auto2 & ~rd_now & ~(dbl & ~cc_true);
+                endq" "~auto2 & ~rd_now;
+                endq"
+m "DBcc: the first word is the last only if the condition holds" ref       "end else if (w_last & ~(dbl & ~cc_q)) begin" "end else if (w_last) begin"
+m "DBcc: an odd target keeps its address error when the counter is zero" "wuae AE DBcc.W" "wire       db_go  = ~cc_true & (~dbz | ird[0]);" "wire       db_go  = ~cc_true & ~dbz;"
 # ---- shifts: the sum as an OR, the result past its register
 m "shift: the low partial product is part of the sum"   ref  "{{14{mid_o[35]}}, mid_o, 16'd0} | {30'd0, p_ll};" "{{14{mid_o[35]}}, mid_o, 16'd0};"
 m "shift: the middle products are sign extended"         ref  "{{14{mid_o[35]}}, mid_o, 16'd0}" "{14'd0, mid_o, 16'd0}"

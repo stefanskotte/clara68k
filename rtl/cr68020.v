@@ -391,7 +391,6 @@ module cr68020 (
     reg         ccimm_r;      // the word's B operand is the condition of the opcode (Scc)
     reg         amisc_r;      // the word's B operand is a MISC source and its A code is SPC: A is the shift result
     reg         dbf_r;        // the instruction in execute is DBcc
-    reg         arpc_r;       // the word is DBcc's last one: its A code SPC means the return address of the redirect (rpc)
     function [9:0] shctl(input [4:0] sp, input [5:0] kk, input [15:0] irx);
         reg sk, mem;
         begin
@@ -630,7 +629,7 @@ module cr68020 (
         case (u_asel)
             ASEL_RFA: opa_s = rfa_q;
             // (with a MISC B operand: the shift result; DBcc's last word: the address behind the instruction)
-            ASEL_SPC: opa_s = amisc_r ? sh_res : arpc_r ? {rpc, 1'b0} : {spc, pc0};
+            ASEL_SPC: opa_s = amisc_r ? sh_res : {spc, pc0};
             ASEL_MAR: opa_s = mar;
             default:  opa_s = din;
         endcase
@@ -861,19 +860,23 @@ module cr68020 (
     // decided in its operand clock and registered (rdq, fin_q), so that the
     // ALU clock's dispatch decision starts from flip-flops.
     // (DBcc, A14b.  Its first word is built in: REDIR_CC there redirects to the target when the condition is
-    // false, and then it is not the last word (dbl).  The count follows while the target is fetched.  REDIR_CC in
-    // its last word redirects back, to the address behind the instruction, when the counter has expired: hc is
-    // the carry of the count.  Not after an odd target: the 68020 has asked for the target by then, and its
-    // address error follows whether the counter has expired or not, S-polish.  FDBcc keeps the old order: its
-    // REDIR_CC in a flow word redirects when the displacement is odd.)
+    // false and the counter's low word is not zero, and the count follows as the second and last word while the
+    // target is fetched.  The counter is the word's port B register, read here and not used by the ALU.  With the
+    // condition true the first word is the last.  With a counter of zero nothing is redirected and the count
+    // follows: the stream goes on behind the instruction.  An odd target redirects whatever the counter says:
+    // the 68020 has asked for the target by then and its address error follows, S-polish; the displacement word
+    // is the stream head in this clock.  FDBcc keeps its own order: its REDIR_CC in a flow word redirects when
+    // the displacement is odd.)
+    wire       dbz    = (rfb_q[15:0] == 16'd0);
+    wire       db_go  = ~cc_true & (~dbz | ird[0]);
 `ifdef CR68020_FPU
     // (FBcc, ir[7] set: the FPU's condition.  FDBcc with an expired counter is as DBcc.)
-    wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & (first ? (cc_true ^ dbf_r) : (fp_line & ir[7]) ? fp_tq : dbf_r ? (~hc & ~pc0) : ird[0])));
+    wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & (first ? (dbf_r ? db_go : cc_true) : (fp_line & ir[7]) ? fp_tq : ird[0])));
 `else
-    wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & (first ? (cc_true ^ dbf_r) : (~hc & ~pc0))));
+    wire       rd_now = ~kill & ((u_sp == SP_REDIR) | ((u_sp == SP_REDIR_CC) & (first ? (dbf_r ? db_go : cc_true) : ird[0])));
 `endif
     wire       redir  = av & ex & rdq;
-    wire       dbl    = first & dbf_r;      // DBcc's first word: the last one only if it does not redirect
+    wire       dbl    = first & dbf_r;      // DBcc's first word: the last one only if the condition is true
     wire [31:1] spc_p1 = spc + 31'd1;
     wire [31:1] spc_p2 = spc + 31'd2;
 
@@ -1262,7 +1265,7 @@ module cr68020 (
             aw[F_SP +: 5]   = SP_MMLD;
         end
         // DBcc: the address of the displacement word plus the displacement; the word redirects there unless the
-        // condition holds, and then it is not the last one: the count follows while the target is fetched
+        // condition holds or the counter is zero (rd_now), and it is the last one only if the condition holds
         if (use_dbf) begin
             aw = 72'd0;
             aw[F_ASEL +: 2] = ASEL_SPC;
@@ -1619,7 +1622,7 @@ module cr68020 (
             `SC(opi_s <= 1'b0;)
             ua_r <= UA_RESET[9:0]; earr <= 1'b0; ir <= 16'd0;
             w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
-            kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0; dbf_r <= 1'b0; arpc_r <= 1'b0;
+            kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0; dbf_r <= 1'b0;
             `SC(kill_s <= 1'b0;)
             tp <= 1'b0; t0q <= 1'b0; stopped <= 1'b0; ilv <= 3'd0; exf <= 1'b0;
 `ifdef CR68020_FPU
@@ -1634,11 +1637,11 @@ module cr68020 (
                 ex <= 1'b1; exi <= 1'b1; opi <= 1'b0;
                 `SC(opi_s <= 1'b0;)
                 rdq <= rd_now;
-                fin_q <= w_last & ~w1_exc & ~auto2 & ~rd_now;
-                endq  <= w_last & ~w1_exc & ~auto2 & ~rd_now;
+                fin_q <= w_last & ~w1_exc & ~auto2 & ~rd_now & ~(dbl & ~cc_true);
+                endq  <= w_last & ~w1_exc & ~auto2 & ~rd_now & ~(dbl & ~cc_true);
                 // a word that does not end the instruction: its successor is read
                 // from the flow ROM while it is in its ALU clock
-                if ((~w_last | w1_exc | (dbl & rd_now)) & ~(auto2 & ~first)) ph <= 2'd2;
+                if ((~w_last | w1_exc | (dbl & ~cc_true)) & ~(auto2 & ~first)) ph <= 2'd2;
                 if (w1_exc | eargo) frc <= 1'b1;     // (the routine's entry is not a pair)
             end
             if (ld_disp | ld_flow) begin
@@ -1665,7 +1668,7 @@ module cr68020 (
                 bm   <= pd[49:46]; bm_rf <= (pd[49:46] <= BM_S8);
                 need <= pd[38:33];
                 `SC(need_s <= pd[38:33];)
-                ccimm_r <= pd[29]; amisc_r <= 1'b0; arpc_r <= 1'b0;
+                ccimm_r <= pd[29]; amisc_r <= 1'b0;
                 dabs <= 1'b0;
                 eargo <= use_ear | use_earm;
                 // A full-format extension word behind the opcode: the built-in step
@@ -1691,7 +1694,6 @@ module cr68020 (
                 `SC(need_s <= fneed(xq);)
                 ccimm_r <= (xq[F_BSEL +: 3] == BSEL_IMM) & (xq[F_SRC +: 4] == IMM_CC);
                 amisc_r <= (xq[F_BSEL +: 3] == BSEL_XBUS) & (xq[F_SRC +: 4] == XBUS_MISC) & (xq[F_ASEL +: 2] == ASEL_SPC);
-                arpc_r <= (xq[F_SP +: 5] == SP_REDIR_CC) & dbf_r;
                 dabs <= (xq[F_DISP +: 3] == DISP_XB); eargo <= 1'b0;
                 cons_r <= fcons(xq); kill_r <= 1'b0; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
                 `SC(kill_s <= 1'b0;)
@@ -1730,7 +1732,7 @@ module cr68020 (
                     `SC(need_s <= 6'b001000;)
                 end else if (auto2) begin
                     av <= 1'b0;             // step 2 done before the flow word is ready
-                end else if (w_last & ~(dbl & rdq)) begin
+                end else if (w_last & ~(dbl & ~cc_q)) begin
                     if (ld_disp) begin
                         uw <= uw_n; first <= 1'b1; av <= 1'b1; opi <= 1'b1; xsew_r <= 1'b0; idle <= 1'b0;
                         `SC(opi_s <= 1'b1;)
@@ -1775,7 +1777,7 @@ module cr68020 (
             // a change of flow with T0 set; a transfer to an odd address ends in the address error,
             // which is part of the instruction: no trace exception follows it
             // (DBcc with an expired counter comes back: that is no change of flow, and only T1 traces it)
-            if (redir) begin if (r0[0]) tp <= 1'b0; else if (arpc_r) tp <= sr_t1; else if (t0q) tp <= 1'b1; end
+            if (redir) begin if (r0[0]) tp <= 1'b0; else if (t0q) tp <= 1'b1; end
             if (run) begin
                 if (veck_q) begin stopped <= 1'b0; exf <= 1'b1; if (u_k[5]) begin tp <= 1'b0; t0q <= 1'b0; end end
                 if (vectrap_q) exf <= 1'b1;

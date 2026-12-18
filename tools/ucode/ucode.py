@@ -724,12 +724,10 @@ def build(fpu=False):
     chain('xda', T0X('RX_D'), MOVR('RX_D', 'RY_A'), dict(MOVR('RY_A', 'T0'), last=1))
 
     # ---- DBcc.  Its first word is built into the core (cr68020.v, use_dbf): target := the address of the
-    # displacement word + the displacement, and the redirect there unless the condition holds; if it holds, that
-    # word is the last one.  The count follows here, while the target is being fetched.  Its carry (HC) is clear
-    # when the counter was 0: REDIR_CC in the last word then redirects back to the address behind the
-    # instruction (the core gives it as the A operand of that word), unless the target was odd.
-    w('db0', ra='RY_D', wa='RY_D', we=1, bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W', next='db1')
-    w('db1', asel='SPC', bsel='ZERO', fn='SUM', sz='L', sp='REDIR_CC', last=1)
+    # displacement word + the displacement, and the redirect there unless the condition holds or the counter's
+    # low word is zero; if the condition holds, that word is the last one.  The count follows here: while the
+    # target is being fetched, or, with a counter of zero, before the instruction behind this one.
+    w('db0', ra='RY_D', wa='RY_D', we=1, bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W', last=1)
     w('sccm', bsel='IMM', src='CC', fn='PASSB', dsel='RES', bus='WRITE', sz='B', last=1)
 
     # ---- immediate to CCR
@@ -1119,7 +1117,8 @@ def build(fpu=False):
             # TRAPcc is the row's "modes" 111/010, 011 and 100: the early decode
             # drops the first word for them and builds no effective address
             P[r] = ('WR', 0)
-            e = dict(wa='RY_D', we=1, bsel='IMM', src='CC', fn='PASSB', sz='B', last=1, aan=1,
+            # (port B: DBcc's built-in first word tests the counter there; Scc does not use it)
+            e = dict(wa='RY_D', we=1, rb='RY_D', bsel='IMM', src='CC', fn='PASSB', sz='B', last=1, aan=1,
                      vclass='ALL', cond='EAREG', next=('sccx', 'db0'))
         elif line == 6:                                             # Bcc, BRA, BSR
             if ((op >> 8) & 15) == 1:
