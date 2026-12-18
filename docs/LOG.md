@@ -1,5 +1,78 @@
 # Log (newest first)
 
+## 18 December 2026: pipelining study (branch `pipe-study`; a study with measurements, nothing merged, the core unchanged)
+
+**Goal.** The coordinator's task for the time the owner is away: where the clocks go today, on bench c and on a few more loads; what the options
+would gain (the stage that 14x with the FPU needs, overlap of decode and operand read with execute, branch handling, FPU concurrency), each with
+cells, clocks per instruction and the clock it allows; a prototype where one is needed to measure honestly; the study in `docs/PIPELINE_STUDY.md`
+with a ranking and an ordered plan. The owner decides what is built. Work on the branch `pipe-study` (a worktree, made from `main` at a38b738);
+`main` and the other worktree were not touched; nothing was pushed or merged. The A7 bitstreams were not touched.
+
+**Read.** `CLAUDE.md`; `docs/PLAN.md`; `docs/ARCH.md` sections 1 to 6 and 18 to 21; `docs/ADAPTER_ARCH.md` 9.12 to 9.18; `docs/FPU_ARCH.md` sections 1
+to 3 and 7 to 10; the newest entries of this log; `rtl/cr68020.v` whole; `tools/ucode/ucode.py` in parts (the words of DBcc, Bcc/BRA/BSR, JSR, the list
+of conditions); `tb/Makefile`, `tb/tb_core.cpp`, `tb/adapter/tb_adapter.cpp`, `tb/adapter/sdram_model.h` (its `word`), `tb/adapter/rom/rom.s` and
+`fpu.s`; `syn/adapter/run.sh`, `syn/synth.sh`, the heads of the `syn/*.py` tools; `tools/bench/` (the project's own Musashi harness). **No Motorola
+manual was opened, no web page, no search.** No HDL of any other 68k core and no FPU source of anyone else was read. The forbidden directory was not
+opened, listed or searched. No Kickstart image was read, run or needed: the "os" load is written for this study in the style of system code, from
+general knowledge.
+
+**Oracles.** Musashi as a black box, through the project's harness `tools/bench/musashi_bench` (its source was not read): the results of the four
+integer loads, and their instruction traces for the predictor model. WinUAE was not run.
+
+**Produced.**
+
+- `bench/loads/`: four loads beside bench c (`load_cc.c`, `load_copy.s`, `load_os.s`, `load_fp.c`) and a Makefile; linked like bench c.
+- `tb/adapter/prof.h`, `tb/adapter/rom/prof.s`, the key `prof=1` of the adapter bench, `make -C tb prof`: every clock of the timed pass given to a
+  cause; counts of what could overlap and what stands in the way; the FPU's waits; `PROF_TRACE=n` for a clock-by-clock trace.
+- `tools/bench/predict.py`: a small branch predictor run over the oracle's traces.
+- `syn/adapter/run.sh` takes `XDEF=-DNAME`, `tb/Makefile` takes `XDEF=+define+NAME` (both empty by default), for trials.
+- `docs/PIPELINE_STUDY.md`, row A14 of `docs/PLAN.md`, this entry.
+- **No RTL.** One trial was in `rtl/cr68020.v` for one commit (`CR_SPCOPY`, off by default) and is out again: `git diff a38b738 -- rtl/` is empty.
+
+**Results (the study has the tables).**
+
+- Measured, clocks per instruction from fast RAM on the adapter: bench c **4.737** (34,967 clocks, as before), cc 5.498, copy 11.030, os 7.284, fp
+  12.943 (with the FPU). Core alone with a 2-clock memory: 4.202, 4.915, 10.376, 6.460. The results of the four integer loads agree with Musashi
+  (`$61FEF797`, `$EF71B9C8`, `$4BBE49FC`, `$40083972`). The fp load's result has no oracle (Musashi's 68020 takes the line-F trap).
+- Measured on bench c: the micro-words 2.71 clocks per instruction (1.354 words, two clocks each), flow ROM clocks 0.32, waiting for read data 0.57,
+  for the data port 0.11, refill after a change of flow 0.92 (0.134 changes of flow, 6.84 clocks each), early decode at a boundary 0.06, the
+  shifter 0.05. Waiting for the fetch: 0.000. The other integer loads have the same shape: about half micro-words, a fifth refill, a tenth to a
+  seventh read data.
+- Measured: an operand clock follows an ALU clock at once 0.82 times per instruction (bench c); in 0.36 of them the word reads the register the
+  word before writes; 0.151 of the 0.155 conditional instructions follow the instruction that sets their flags.
+- Counted estimates, nothing built: a predictor at the fetch with 32 entries and a 4-deep return stack knows 94% / 77% / 100% / 95% of the taken
+  branches (bench c / cc / copy / os) and saves 0.67 / 0.53 / 1.80 / 1.01 clocks per instruction (10% to 16%), about +450 cells; the overlap saves
+  0.32 to 0.41 without forwarding, 0.82 / 1.05 / 2.81 / 1.13 complete (15% to 25%), about +500 to +900 cells; both together bench c about 3.25.
+- **14x with the FPU, measured.** As it is, 8 seeds: 15,777 cells, mean 9.53, worst 10.25 ns, 1 of 8 misses (the same picture as A10's 16 seeds). The
+  path: M bit, choice of the stack pointer, register-file address, the copy the shift count is read with; 6 levels, 8.38 of 10.25 ns wire. With the
+  trial (S and M once more for that choice): 15,378 cells, mean 9.87, worst 10.45 ns, **3 of 8 miss**, on three other paths. No single path, no single
+  stage; place-and-route noise is as large as what was looked for.
+- **FPU concurrency, measured ceiling.** On the fp load the core waits 22,809 clocks for the FPU; 2,610 of them (0.52 of 12.94 clocks per
+  instruction, 4%) lie beside integer instructions that follow before the next line-F instruction. An FPU instruction takes 18.5 clocks, of which
+  7.3 are waiting for the FPU and 11.2 the core's hand-over.
+- **Found on the way** (measured): a taken DBcc takes 17 clocks (four micro-words one after the other, the redirect in the last, then the refill);
+  a register shift 7 (two words, a flow ROM clock, two waits for the shifter); CMPM 18.5.
+
+**Regression.** The core is byte for byte that of `main` (`git diff a38b738 -- rtl/` empty); the adapter bench's source changed (the profiler, used only with `prof=1`), and both Makefiles got the empty `XDEF`. Run on the final tree: `make -C tb adapter` **235 of 235 runs pass**; `make -C tb a7` **15 of 15**; `make -C tb ref` 33,936 records, 0 failed, 0 of 414 groups fail (58.2 clocks per record); the same with `WAITS=3` 0 failed (66.1); `make -C tb opmap` 131,072 operation words, 0 differences; `make -C tb directed` equal to Musashi (292 lines) and to the manual-derived log (58 lines), with and without wait states. Bench c from fast RAM is 34,967 clocks, 4.737, as before.
+
+**Not done, and why.**
+
+- No option was prototyped in RTL beyond the trial for 14x. The overlap changes the timing of every micro-word, and a prototype that is not
+  correct measures nothing honestly; the predictor needs the queue redesigned. Both are sessions of their own. The study says for every number
+  whether it is measured or counted.
+- No 16-seed runs: no prototype survived that would need final figures. The baseline's 16-seed figures are those of A9 and A10.
+- The eight WinUAE integer sets were not run: no core file differs from `main`.
+
+**Open points for the owner, with a recommendation each.**
+
+| | Question | Recommendation |
+|---|---|---|
+| P-1 | The predictor's table: distributed RAM (32 entries, about +450 cells in all) or one of the 11 free block RAMs (512 entries)? Is a branch table a "cache" in the sense of "no huge caches"? | Distributed RAM, the size a parameter. The loads here are too small to say what Kickstart needs; measure on the board |
+| P-2 | Which first: the predictor or the overlap? | The predictor. It gains as much per load, costs half the cells, leaves the execute part alone, and removes clocks that nothing else removes |
+| P-3 | The micro-code matters (DBcc redirects first, shifts in one word, a look at CMPM) are not pipelining. Do them? | Yes, first: small, checked by the tests that exist, and they are what copy loops and system code spend their clocks in (copy: about 20% from DBcc alone, a counted estimate) |
+| P-4 | 14x with the FPU misses on 1 of 16 seeds. A timing round now? | No. A local fix moved the miss and made it worse. Stay at 12x with the FPU (16 of 16) until the pipeline work has changed the structure, then one round for both |
+| P-5 | Forwarding in the overlap puts a mux in front of the ALU (about 1 ns on the deepest cone; the margin at 12x with the FPU is 0.88 ns). Without it the overlap gains half as much on compiled code | Build the overlap without it first, then let place and route say whether the mux fits |
+
 ## 18 December 2026: the 68882 probe asks everything that is open, in one run (software for the owner's machine; no RTL)
 
 **Goal.** The owner, 18 December 2026: "rebuild the floppy to check all the things you need in one go if possible". The machine is an A1200 with a Blizzard 1230 MkIV (a 68030 and a

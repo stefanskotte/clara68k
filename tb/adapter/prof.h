@@ -43,13 +43,16 @@ struct Prof {
             return smem ? (dmem ? "MOVE mem,mem" : "MOVE mem,reg") : (dmem ? "MOVE reg/imm,mem" : "MOVE reg/imm,reg");
         }
         case 4: if ((op & 0xFFC0) == 0x4E80) return "JSR"; if (op == 0x4E75) return "RTS"; if ((op & 0xFFC0) == 0x4EC0) return "JMP";
-                if ((op & 0xFB80) == 0x4880 && ((op >> 3) & 7) >= 2) return "MOVEM"; if ((op & 0xF1C0) == 0x41C0) return "LEA"; return "4 misc";
+                if ((op & 0xFB80) == 0x4880 && ((op >> 3) & 7) >= 2) return "MOVEM"; if ((op & 0xF1C0) == 0x41C0) return "LEA";
+                if ((op & 0xFF00) == 0x4A00) return "TST"; return "4 misc";
         case 5: if ((op & 0xF0F8) == 0x50C8) return "DBcc"; if ((op & 0xC0) == 0xC0) return "Scc"; return ((op >> 3) & 7) >= 2 ? "ADDQ/SUBQ mem" : "ADDQ/SUBQ reg";
         case 6: return (op & 0xFF00) == 0x6100 ? "BSR" : (op & 0xFF00) == 0x6000 ? "BRA" : "Bcc";
         case 7: return "MOVEQ";
         case 14: return "shift";
         case 15: return "line F";
-        default: { int sm = (op >> 3) & 7; bool mem = sm >= 2 && !(sm == 7 && (op & 7) == 4); bool tomem = ((op >> 8) & 1) && ((op >> 6) & 3) != 3 && sm >= 2;
+        default: if ((hi == 8 || hi == 12) && (op & 0xC0) == 0xC0) return "MULx/DIVx.W";
+                 if (hi == 11 && (op & 0x138) == 0x108 && (op & 0xC0) != 0xC0) return "CMPM";
+                 { int sm = (op >> 3) & 7; bool mem = sm >= 2 && !(sm == 7 && (op & 7) == 4); bool tomem = ((op >> 8) & 1) && ((op >> 6) & 3) != 3 && sm >= 2;
                    return tomem ? "ALU reg,mem" : mem ? "ALU mem,reg" : "ALU reg/imm,reg"; }
         }
     }
