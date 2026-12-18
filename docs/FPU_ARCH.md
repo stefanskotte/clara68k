@@ -403,7 +403,7 @@ These are guesses too, made in one place of `rtl/cr_fpu.v` (the registers `o_...
 | Part | As built |
 |---|---|
 | Numbers | sign, 17-bit signed exponent with the bias of extended precision, 72-bit mantissa with the integer bit on top |
-| Register file | 512 x 108 bits, 3 block RAMs; FP0 to FP7, the rest is for constants and temporaries |
+| Register file | 1,024 x 90 bits, 5 block RAMs (until the speed round of 18 December 2026: 512 x 108 bits, 3 block RAMs); FP0 to FP7, the rest is for constants, tables and temporaries: 812 numbers are in use (10.5) |
 | Microcode | 1,024 x 72 bits, read through two registers; `tools/ucode/fpucode.py`, all 72 columns in use; 4 block RAMs. A command's entry address is made of its own bits: two words for each operation code at 768 (from a register, or a memory operand that is not an integer) and 896 (an integer), for the other classes at 736 |
 | Multiplier | 72 x 18 bits a clock, 4 blocks with their own registers, 4 rows for a product (since part 4 always four: FSGLMUL's operands are cut to 24 bits and take them too) |
 | Shifter | one, 72 bits, right; to the left with the bits in reverse order; 2 clocks, sticky bit collected |
@@ -417,13 +417,14 @@ These are guesses too, made in one place of `rtl/cr_fpu.v` (the registers `o_...
 before the word that writes the result: with `END` in clock k the result can be read by a
 command that arrives in clock k+4 or later. The core's earliest next command is at k+5.
 
-### 10.2.1 The transcendental functions, as built (part 4)
+### 10.2.1 The transcendental functions, as built (part 4; the methods are those of the speed round, 10.5)
 
 **They are programs made of the FPU's own instructions**, not a data path of their own. A second, small program memory holds *macro words* of 36 bits
 (`tools/ucode/fpmacro.py` makes them, `rtl/gen/fpu_macro.hex`): an operation, its source, the second operand, where the result goes, or a branch. The function's microcode
 puts the argument into a temporary and hands over; from there each macro word starts one of the unit's instructions (FADD, FMUL, FDIV, FINT, FSCALE ...) when the one before writes its result. So
-the functions needed about 420 cells and one block RAM, and no new column in the microcode. The price is clocks: 4 to 5 times the sketch of section 5, because a step of a polynomial is an FMUL and an FADD
-with all their words, not one product and one addition.
+the functions needed about 420 cells and one block RAM, and no new column in the microcode. The price was clocks: 4 to 5 times the sketch of section 5, because a step of a polynomial was an FMUL and an FADD
+with all their words, not one product and one addition. *The speed round of 18 December 2026 (10.5) gave the polynomials steps of their own, in fixed point, and shorter ways to the argument's rest: about 2 to 2.5 times
+the sketch now.*
 
 | | |
 |---|---|
@@ -432,12 +433,12 @@ with all their words, not one product and one addition.
 | Branches | on the last compare, the argument's sign and kind, bits of the last whole number, bits of the function's own code. So functions share their parts: e^x, 2^x, 10^x, e^x - 1, sinh, cosh and tanh are one program |
 | `xen` | an exponent of `$7FFF` in a temporary is a number, not an infinity: only the argument can be one |
 
-| Function | How |
+| Function | How (since the speed round; what it was before stands in 10.5) |
 |---|---|
-| FETOX, FTWOTOX, FTENTOX, FETOXM1, FSINH, FCOSH, FTANH | x = (k + j/32) ln 2 + r, table of 2^(j/32), 32 entries; e^r - 1 by a polynomial of 8 terms. The others are put together from e^x - 1 |
-| FLOGN, FLOG2, FLOG10, FLOGNP1, FATANH | x = 2^e m; c = j/128 near m, table of ln(c)/2, 97 entries; then artanh((m - c)/(m + c)) by 4 terms |
-| FATAN, FASIN, FACOS | above 1 the reciprocal; c = j/64, table of 65 entries; arctan((y - c)/(1 + yc)) by 5 terms. FASIN and FACOS through a square root |
-| FSIN, FCOS, FTAN, FSINCOS | x less a multiple of pi/2 in three parts, above 2^31 in two steps and seven parts; then one polynomial each, 10 terms. Above 2^67 the argument's mantissa is taken (F-23: nothing is promised there) |
+| FETOX, FTWOTOX, FTENTOX, FETOXM1, FSINH, FCOSH, FTANH | x = N ln 2/128 + r, N = 128 k + j; tables of 2^(j/128), 128 entries; e^r by a polynomial of degree 6 in fixed point. e^x - 1 needs e^r - 1 as exactly as r: a polynomial of degree 5 and a table of 2^(j/128) - 1. The hyperbolic ones are put together from e^x - 1 or e^x, with one division |
+| FLOGN, FLOG2, FLOG10, FLOGNP1, FATANH | x = 2^e m; c = j/128 near m; v = (m - c) 128/j with 128/j from a table (no division); ln(1 + v)/2 by a polynomial of degree 7 in fixed point; table of ln(c)/2, 97 entries. FLOGNP1 and FATANH near 0: the odd series of artanh, degree 4 in fixed point |
+| FATAN, FASIN, FACOS | above 1 the reciprocal; c = j/64, table of 65 entries; arctan((y - c)/(1 + yc)) by the odd series, degree 4 in fixed point. FASIN and FACOS through a square root and one division, which is made the way round that the arc tangent wants |
+| FSIN, FCOS, FTAN, FSINCOS | below 1/2 no reduction; below 2^10 x less a multiple of pi/2 in two parts (three if the rest is tiny, and from 2^10 on); above 2^31 in two steps and seven parts; then one polynomial each, degree 7 in fixed point. Above 2^67 the argument's mantissa is taken (F-23: nothing is promised there) |
 
 **Accuracy** (`fpmacro.py test`: the programs, simulated with the data path's word lengths, against mpmath at 400 bits; units of extended precision, before the last rounding):
 
@@ -622,7 +623,7 @@ A memory operand still costs 7 to 15 clocks more than a register: the address ro
 - FMOVEM out takes 28 clocks a register: each one is a command of its own to the FPU, and the core waits for it. Reading ahead would save about 10.
 - With OVFL or UNFL enabled, FDIV and FSQRT work out all 64 bits whatever the precision (65 steps), because the exceptional operand needs them.
 
-**Part 4: clocks of the new instructions**, from the unit's bench (from the command to the result; add about 3 for the core, and a memory operand's words):
+**Part 4: clocks of the new instructions**, from the unit's bench (from the command to the result; add about 3 for the core, and a memory operand's words). *This is the table from before the speed round: the transcendental functions' clocks of today are in 10.5. Packed decimal is as it stands here.*
 
 | Instruction | Clocks | 68882 at 33 MHz, in clocks of this FPU at 14x |
 |---|---|---|
@@ -637,5 +638,138 @@ A memory operand still costs 7 to 15 clocks more than a register: the address ro
 | Packed decimal in | 578 to 700, up to 2,316 | 2,650 |
 | Packed decimal out | 2,511 to 3,451 | 5,970 |
 
-So against a 68882 at 33 MHz FSIN and FETOX are 2.1 and 2.7 times as fast, not 9 and 15 times as section 7 sketched, and against one at 50 MHz 1.4 and 1.8 times. A shorter way through a polynomial's step
-(no normalising between product and sum) would be the first thing to look at if more speed is wanted; it costs microcode, not cells.
+So against a 68882 at 33 MHz FSIN and FETOX were 2.1 and 2.7 times as fast at 14x, not 9 and 15 times as section 7 sketched, and against one at 50 MHz 1.4 and 1.8 times. A shorter way through a polynomial's step
+(no normalising between product and sum) was the first thing to look at; the speed round below took it.
+
+### 10.5 The speed round (18 December 2026)
+
+The owner asked for the slowest instructions to be made faster without losing accuracy or room, with "at least 2x on FSIN and FETOX at the same cells, or say what it costs" as the target.
+**FSIN is 2.05 times as fast and FETOX 2.26 times, with 204 cells fewer; the cost is 2 block RAMs** (47 of 56 in the design now) for a register file of twice the length. Nothing that the probe on the real 68882 is to settle was touched.
+
+#### Where the clocks went
+
+A profile of the macro words (`FPU_PROF` in `tb/fpu/tb_fpu.cpp`, read by `tools/fpu/profile.py`) on the unit as it was:
+
+| | Clocks | Of FSIN's 549 |
+|---|---|---|
+| A step of a polynomial: an FMUL (18) and an FADD (15), each with its normalising and its cut | 33 a step, 10 steps | 60 % |
+| The argument less a multiple of pi/2: a product, FINT, three products and three differences | 136 | 25 % |
+| The rest: r^2, the products after the polynomial, the last difference, branches of 3 clocks each | 83 | 15 % |
+
+FETOX was alike: 8 steps of a polynomial, the reduction by ln 2/32 in two parts, and a table too coarse for a short polynomial. The single operations cost: FADD or FSUB 15, FMUL 18, FINT 19, FDIV 86, FSQRT 82, a branch 3.
+
+#### What was changed
+
+| # | Change | Where |
+|---|---|---|
+| 1 | **A polynomial's step in fixed point**, on the multiplier's rows: S becomes S u / 2^72 + C, with no normalising and no rounding between. Three routines of the microcode that a macro word names (bits 8 to 5): the first step (5 clocks), a middle step (9), the last step, which normalises (13). The sum goes from the adder straight into the multiplier's operand. All coefficients are positive, which a shift of the variable arranges (u = 1 - z/2 for the sine, r + 3/256 for e^r, and so on), and u's sign is dropped where it is loaded: only its size counts. The coefficients are not Taylor's: they meet the function at Chebyshev nodes of the range (`fit()` and `poly()` in `fpmacro.py`), which saves two to three steps; the constant term makes up for what the cuts lose on average | `fpucode.py` (`hmul`, `hrn`, `hrnl`), `rtl/cr_fpu.v` |
+| 2 | **The register file has 1,024 numbers** of 90 bits (it had 512 of 108). The new half holds the three tables of e^x (128 entries each), the reciprocals for the logarithms and most of the coefficients | 2 block RAMs |
+| 3 | **e^x with a table of 128** (it had 32): x = N ln 2/128 + r, so |r| is below 0.0028 and a polynomial of degree 6 will do. N comes from FINT's integer latch: its last 7 bits choose the table's entry and FSCALE takes k from the rest, so neither needs an instruction | macro words: an index of 7 bits |
+| 4 | **Sine and cosine: no reduction below 1/2, and pi/2 in two parts below 2^10** (62 and 72 bits, so the first product is exact). What is left is wrong by 2^-122 at most. If it is tiny itself (below 2^-40), and from 2^10 on, the three parts as before | a branch on an exponent |
+| 5 | **A macro branch on the exponent of the number written last** against a constant in the word, and on "k is 0" | 7 bits of the branch word |
+| 6 | **Two macro words a function in the entry table**: a program starts at twice its code, and where the argument's size decides first, that test is the first word, so it costs no jump | the macro program counter's load |
+| 7 | **Logarithms without their division**: v = (m - c) 128/j with 128/j from a table of 97 entries, and ln(1 + v)/2 as a polynomial of degree 7 in fixed point. They had divided (m - c) by (m + c): 86 clocks | 97 numbers of the register file |
+| 8 | **The odd series of the arc tangent and of artanh in fixed point**, degree 4 | |
+| 9 | **FASIN and FACOS with one division**: the quotient of x and the root of 1 - x^2 is made the way round that is below 1 or just above (from 181/256 on: the root over x, at most 1.0003), and goes into the half of the arc tangent that wants it. They had made x over the root and then, above 1, its reciprocal: a second division. FACOS of a negative argument takes the root of (1 + x)/(1 - x) the same way | macro words only |
+
+What the nine cost together: the macro programs have 948 of 1,024 words (613 before), the register file 812 of 1,024 numbers, the microcode 897 of 1,024 words (866) and no new column. The cells rose by 55 with step 1 and fell by 11 with step 2 and by 248 with step 3,
+204 fewer in all. Why step 3 took so many off was not looked into: what it changed is small (where the multiplier's operand is loaded from, and the macro program counter's load), and the mapper's result moved by more than that.
+
+#### Clocks, before and now
+
+From the unit's bench, from the command to the result (add about 3 for the core). The source is a register, the precision extended, rounding to nearest; 300 arguments for each of three ranges (1/64 to 1/2, 1/2 to 8, 8 to 1,000; FASIN, FACOS and FATANH: up to 1), spread evenly in the logarithm, either sign. The
+means of the two columns are over the same arguments. A 68882's clocks are those of the manual's table of execution times, register to register, with their effective address part (0). Its clock lasts 30 ns at 33.33 MHz and
+20 ns at 50 MHz; this FPU's lasts 11.75 ns at 12x. The last two columns say how many times as fast this FPU is, for the arguments from 1/2 on.
+
+| Function | Before (mean) | Now, below 1/2 | Now, from 1/2 to 1,000 | Now to before | 68882 | Against 33.33 MHz | Against 50 MHz |
+|---|---|---|---|---|---|---|---|
+| FSIN | 549 | 170 | 268 (261 to 279) | **2.05** | 394 | 3.8 | 2.5 |
+| FCOS | 541 | 152 | 271 (261 to 279) | 2.0 | 394 | 3.7 | 2.5 |
+| FTAN | 956 | 358 | 461 | 2.07 | 476 | 2.6 | 1.8 |
+| FSINCOS | 876 | 275 | 384 | 2.28 | 454 | 3.0 | 2.0 |
+| FETOX | 543 | 240 | 240 | **2.26** | 500 | 5.3 | 3.5 |
+| FTWOTOX | 474 | 228 | 228 | 2.08 | 570 | 6.4 | 4.3 |
+| FTENTOX | 558 | 261 | 261 | 2.14 | 570 | 5.6 | 3.7 |
+| FETOXM1 | 570 | 274 (270 to 324) | 324 | 1.76 | 548 | 4.3 | 2.9 |
+| FSINH | 704 | 421 (416 to 473) | 473 | 1.49 | 690 | 3.7 | 2.5 |
+| FCOSH | 656 | 359 | 359 | 1.83 | 610 | 4.3 | 2.9 |
+| FTANH | 687 | 414 (392 to 458) | 453 (449 to 458) | 1.52 | 664 | 3.7 | 2.5 |
+| FLOGN | 454 | 342 (328 to 361) | 341 (328 to 361) | 1.33 | 528 | 4.0 | 2.6 |
+| FLOG10 | 457 | 344 | 344 (331 to 364) | 1.33 | 584 | 4.3 | 2.9 |
+| FLOG2 | 431 | 317 | 318 (304 to 337) | 1.36 | 584 | 4.7 | 3.1 |
+| FLOGNP1 | 484 below 1/2, 499 | 371 | 386 (371 to 404) | 1.29 | 574 | 3.8 | 2.5 |
+| FATAN | 421 below 1, 525 above | 382 | 382 below 1, 486 above | 1.08 | 406 | 2.1 (above 1) | 1.4 |
+| FASIN | 654 to 758 | 615 | 625 (615 to 633) | 1.14 | 584 | 2.4 | 1.6 |
+| FACOS | 636 to 740 | 598 (589 to 607) | 597 (589 to 607) | 1.15 | 628 | 2.7 | 1.8 |
+| FATANH | 584 to 596 | 471 | 483 (466 to 499) | 1.23 | 696 | 3.7 | 2.4 |
+
+- **Every function is faster than a 68882 at 50 MHz, by 1.4 to 4.3 times**, and than one at 33.33 MHz by 2.1 to 6.4 times. The arc tangent is the nearest: its division (86 clocks) is still there, and above 1 a second one.
+- The steps, for the commonest path between 1/2 and 128: FSIN 567 (the unit as it was), 384 (step 1: the polynomials in fixed point), 276 to 300 (step 2: the short reduction), 268 on average (step 3: 9 clocks a step and the entry table).
+  FETOX 543, 411, 253, 240. The logarithms and the arc functions kept their clocks through steps 1 and 2 and lost 15 and 39 in step 3; in step 4 the logarithms and FATANH lost 98 more, FASIN and FACOS 86 more in their slower half.
+- What is left of FSIN, 279 clocks where the rest lies in a quarter turn that needs the sine (261 where it needs the cosine): the start 7, the two-part reduction 103, r^2 and the polynomial's variable 33, the polynomial 72, the two products after it 36,
+  the last difference with its rounding 13, five branches 15.
+- **Packed decimal was not shortened.** A store takes 2,569 clocks on its commonest path, and 70 % of that are the loops that turn the digits from base 16 to base 10: 94 clocks a round, about 19 rounds. Unrolling the loop takes its
+  branches out (70 clocks a round, 18 % of the whole) but needs about 64 macro words, and 76 are free. Anything better needs a routine of its own in the data path, which was reckoned at 100 to 150 cells and not built: the
+  owner asked for it only if it came cheaply. It stands as it was: in 578 to 700 clocks for exponents of ordinary size and up to 2,316, out up to 3,460. A 68882 takes 891 and 2,006 clocks, which are 26.7 and 60.2 us at 33.33 MHz and
+  17.8 and 40.1 us at 50 MHz; this FPU's longest are 27.2 and 40.7 us, its commonest store 30.2 us. So the longest store is as fast as a 68882's at 50 MHz and no faster, and the longest conversion inwards (a decimal exponent of thousands) takes as long as a 68882's at 33.33 MHz; with exponents of ordinary size it takes 6.8 to 8.2 us.
+
+#### Accuracy
+
+The rule is as before: a result may be one unit of its precision away from the correctly rounded one, and INEX2 is set as before. The model of the programs against mpmath at 400 bits, units of extended precision before the last
+rounding (`fpmacro.py test`): 50,000 arguments of the ordinary kind for each function, and 20,000 that stand at the programs' own borders (`EDGES=1`: powers of two, the tables' entries and the middles between them,
+multiples and half multiples of the reductions' steps, multiples of pi/2 with a small rest; each of them itself, a few units to either side, or a small part of itself to either side).
+
+| Function | Ordinary arguments | Worst | Mean | Border arguments | Worst | Mean | Worst before the round |
+|---|---|---|---|---|---|---|---|
+| FSIN | 50,000 | 0.031 | 0.0023 | 20,000 | 0.034 | 0.0031 | 0.034 |
+| FCOS | 50,000 | 0.025 | 0.0022 | 20,000 | 0.030 | 0.0031 | 0.030 |
+| FTAN | 50,000 | 0.052 | 0.0060 | 20,000 | 0.053 | 0.0081 | 0.052 |
+| FSINCOS | 100,000 | 0.034 | 0.0030 | 40,000 | 0.037 | 0.0057 | 0.034 |
+| FETOX | 50,000 | 0.014 | 0.0046 | 20,000 | 0.014 | 0.0047 | 0.014 |
+| FTWOTOX | 50,000 | 0.014 | 0.0045 | 20,000 | 0.014 | 0.0050 | 0.014 |
+| FTENTOX | 50,000 | 0.014 | 0.0045 | 20,000 | 0.014 | 0.0055 | 0.014 |
+| FETOXM1 | 50,000 | 0.023 | 0.0025 | 20,000 | 0.023 | 0.0029 | 0.079 |
+| FSINH | 50,000 | 0.031 | 0.0063 | 20,000 | 0.030 | 0.0075 | 0.089 |
+| FCOSH | 50,000 | 0.021 | 0.0047 | 20,000 | 0.062 | 0.0048 | 0.021 |
+| FTANH | 50,000 | 0.022 | 0.0017 | 20,000 | 0.021 | 0.0026 | 0.086 |
+| FLOGN | 50,000 | 0.030 | 0.0064 | 19,989 | 0.019 | 0.0064 | 0.018 |
+| FLOG10 | 50,000 | 0.028 | 0.0079 | 19,985 | 0.027 | 0.0077 | 0.027 |
+| FLOG2 | 50,000 | 0.030 | 0.0026 | 19,990 | 0.027 | 0.0010 | 0.027 |
+| FLOGNP1 | 35,902 | 0.018 | 0.0049 | 20,000 | 0.018 | 0.0059 | 0.018 |
+| FATAN | 50,000 | 0.014 | 0.0047 | 20,000 | 0.014 | 0.0051 | 0.014 |
+| FASIN | 45,614 | 0.066 | 0.0124 | 20,000 | 0.061 | 0.0177 | 0.066 |
+| FACOS | 45,543 | 0.125 | 0.0175 | 20,000 | 0.132 | 0.0234 | 0.124 |
+| FATANH | 45,583 | 0.498 | 0.0291 | 20,000 | 0.482 | 0.0099 | 0.498 |
+
+(FSINCOS: two results an argument. Fewer than 50,000 or 20,000: arguments outside the function's domain are left out. "Before the round" is the table of part 4, with 10,000 to 50,000 ordinary arguments.)
+
+- **Two functions have a larger worst error than before, both far below what matters; FSINH, FTANH and FETOXM1 have a smaller one** (0.03 and 0.02 where they had 0.09 and 0.08). The model as it was before the round was run on the same
+  arguments where the table shows more than it did: FLOGN has 0.030 where it had 0.018 (near 1), and FCOSH 0.062 where it had 0.020, at the border of 2^-33 below which it is now 1 + x^2, a number that only has to lie a little above 1.
+  FLOG2, FLOG10 and FACOS are as before on the same arguments (the older table had fewer). FATANH's 0.498 is at 0.0117, where it was before: its argument's quotient is cut there.
+  A result whose error before the last rounding is below 1 unit is at most one unit from the correctly rounded one.
+- **The run found a fault of the round, which is put right**: sine, cosine and tangent of arguments from 2^64 to 2^67 had errors up to 1.7 units (FSINCOS 5.5). Above 2^31 the reduction has two steps, and the second step's whole number of
+  quarter turns was taken before a part of the first step's product (up to 0.19) was taken off, so the rest could be that much beyond pi/4. The polynomials in fixed point are made for pi/4 and a little more (z up to 0.63), where
+  the ones before did not mind. The whole number is now taken of what is left less that part: one FSUB more above 2^31. The numbers above are from after that. `fpmacro.py test` ends with an error now if a function's worst is above 0.6.
+- On the RTL (`tb/fpu/trans.sh`, against the reference model that rounds correctly): 380,000 cases with ordinary arguments and 380,000 at the borders, none wrong; 5,121 of 393,764 and 4,960 of 393,637 results are one unit of their precision
+  from the nearest number (1.3 %; before the round 1.3 %), all others are the nearest. INEX2 is set as before: FPSR is compared in every case.
+- `tools/fpu/paths.py` compares, for every case, the macro words the unit went through with those of the model of the programs: a result can be right on a path that was not meant, only slower. 0 differences in 559,000 cases;
+  2 cases are ties (twice the argument over pi is a whole number and a half to the last bit of a temporary), where either way is right.
+
+#### Size and time
+
+`b64_top` with the FPU, seeds 1 to 16 for the last row and for the row before the round, 1 to 8 for the steps between. 11.75 ns is the limit at 12x, 10.07 at 14x.
+
+| | Cells | Flip-flops | Block RAMs | Multipliers | Mean (ns) | Worst (ns) | Margin |
+|---|---|---|---|---|---|---|---|
+| Before the round, 12x (9.18 of `ADAPTER_ARCH.md`) | 15,620 | 6,850 | 45 | 8 | 9.92 | 10.87 | 0.88 |
+| Step 1, the polynomials in fixed point (8 seeds) | 15,675 | | 47 | 8 | | 10.17 | 1.58 |
+| Step 2, e^x and the short reduction (8 seeds) | 15,664 | | 47 | 8 | | 10.24 | 1.51 |
+| Step 3, 9 clocks a step, the entry table (8 seeds) | 15,416 | 6,878 | 47 | 8 | | 10.97 | 0.78 |
+| **Step 4 (macro words and tables only), 12x, 16 seeds** | **15,416** | 6,878 | **47** | 8 | 10.02 | **11.16** | **0.59** |
+| Step 4, 14x, 16 seeds, for information | 15,573 | 6,921 | 47 | 8 | 9.81 | 10.20 | -0.13: 3 of 16 miss (before: -0.18, 1 of 16) |
+
+- **12x passes on all 16 seeds, but the worst seed has 0.29 ns less than before the round** (0.59 against 0.88), and the mean is 0.10 ns slower. The worst seed's path (seed 9) is not in the FPU: it runs from the core's data address
+  through the port's decoder to the autoconfig registers, 6 levels, and 9.45 of its 11.16 ns are wire. The next ones are the FPU's count of leading zeros to its shifter (seed 6, 10.97 ns, 9.22 ns wire; that logic was not changed) and the core's
+  register address (seed 4, 10.89). The paths that the round did change (the macro program counter with its new branch conditions) are the worst of seeds 2 and 12, at 9.73 and 10.06 ns.
+- The same netlist, asked for 10.07 ns instead of 11.75, comes to 10.20 ns at worst over 16 seeds (before the round: 10.25). So what the design can do did not get worse; what place and route leaves when it is asked for less did.
+  Whether a margin of 0.59 ns on the worst of 16 seeds is acceptable is the owner's to say (`docs/LOG.md`, open points).

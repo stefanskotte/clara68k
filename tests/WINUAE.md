@@ -395,3 +395,7 @@ In FCPX 381 rounds that differed agree now and 230 that agreed differ now, all o
 the data has the exact power of ten, and the core is one unit off in the direction of the rounding in some of them, before as now (1,527 to 1,530 rounds of
 FTENTOX.L differ either way). FPSR differs in the same 17,496 rounds as before.
 
+That run was on the branch's third step. FCPX was run once more on the finished round (the logarithms without their division, FASIN and FACOS with one division, the
+reduction above 2^31 put right): 86,749 rounds differ again, with the same count for every one of the 161 instructions and the same 17,496 for FPSR. The rounds were not
+compared one by one this time. FLOGN.X takes 250 clocks a round there, where it took 294.
+
