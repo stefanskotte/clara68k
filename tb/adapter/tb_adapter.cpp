@@ -38,6 +38,9 @@
 //     pll=ns        (only in a build with MUL above 12) the new clock's edge against the edge of the 12x clock
 //                   that makes the PLL's reference: the reference's way to the PLL, the PLL's own error, the
 //                   difference of the two clock trees                              (default 3)
+//     prof=1        the clocks of every instruction between $08010000 and $080101FF (tb/fpu/chiptime.sh): for each
+//                   address how often it ran, its clocks, and of those (in a build with the FPU) the clocks before the
+//                   FPU was first busy, while it was busy, and after.  Printed and cleared at each write to $09000028
 //     trace=1       print every instruction's address;  v=1  model messages
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
@@ -132,6 +135,8 @@ int main(int argc, char **argv) {
     long mark[16] = {0}, q_clk = -1, q_clk2 = -1, bc_calls = 0, bc_start = -1, bc_end = -1, bc_insn = 0;
     bool bc_on = false, d_was = false, cold = num("cold", 0) != 0;
     long bc_ev[10] = {0};
+    const bool prof = num("prof", 0) != 0;                       // the profile of prof=1
+    static long pf_n[256], pf_c[256], pf_pre[256], pf_busy[256]; int pf_cur = -1, pf_set = 0; bool pf_seen = false, pf_any = false;
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     const double P = m.period7 / MUL, P12 = m.period7 / 12.0;
@@ -225,6 +230,15 @@ int main(int argc, char **argv) {
                 if (n == 5) { q_clk = k - mark[4]; if (q_clk > 150 && !m.br_rand) m.bench_err(te, "eight Chip RAM writes from fast RAM held the core (more than 150 clocks)"); }
                 if (n == 7) q_clk2 = k - mark[6];
                 if (n == 8 && m.bus_away()) m.n_away++;
+                if (n == 10 && prof) {
+                    if (pf_any) {
+                        for (int i = 0; i < 256; i++) if (pf_n[i])
+                            fprintf(stderr, "prof %d %08X %ld %ld %ld %ld %ld\n", pf_set, 0x08010000u + 2 * i, pf_n[i], pf_c[i], pf_pre[i], pf_busy[i], pf_c[i] - pf_pre[i] - pf_busy[i]);
+                        pf_set++;
+                    }
+                    for (int i = 0; i < 256; i++) pf_n[i] = pf_c[i] = pf_pre[i] = pf_busy[i] = 0;
+                    pf_any = false;
+                }
             }
             d_was = d_now;
             for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) m.cev[e]++;
@@ -239,8 +253,19 @@ int main(int argc, char **argv) {
                 h_dr = dr;
             }
             if (bc_on) for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) bc_ev[e]++;
+            if (pf_cur >= 0) {                                   // (the clock in which an instruction is reported is its first)
+#ifdef TB_FPU
+                bool fb = r->b64_top__DOT__core__DOT__fp_busy;
+#else
+                bool fb = false;
+#endif
+                pf_c[pf_cur]++;
+                if (fb) { pf_busy[pf_cur]++; pf_seen = true; } else if (!pf_seen) pf_pre[pf_cur]++;
+            }
             if (r->b64_top__DOT__core__DOT__dbg_insn) {
                 uint32_t pc = r->b64_top__DOT__core__DOT__dbg_pc;
+                pf_cur = prof && pc >= 0x08010000u && pc < 0x08010200u ? (int)(pc - 0x08010000u) / 2 : -1;
+                if (pf_cur >= 0) { pf_n[pf_cur]++; pf_any = true; pf_seen = false; }
                 if (bc_on) { if (pc == 0x08000200u) { bc_on = false; bc_end = k; } else bc_insn++; }
                 if (pc == 0x08010000u && ++bc_calls == 2) { bc_on = true; bc_start = k; bc_insn = 1; }
                 if (pc == 0x08010000u && bc_calls == 2 && cold) {     // empty both caches at this moment

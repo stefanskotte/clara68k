@@ -773,3 +773,141 @@ multiples and half multiples of the reductions' steps, multiples of pi/2 with a 
   register address (seed 4, 10.89). The paths that the round did change (the macro program counter with its new branch conditions) are the worst of seeds 2 and 12, at 9.73 and 10.06 ns.
 - The same netlist, asked for 10.07 ns instead of 11.75, comes to 10.20 ns at worst over 16 seeds (before the round: 10.25). So what the design can do did not get worse; what place and route leaves when it is asked for less did.
   Whether a margin of 0.59 ns on the worst of 16 seeds is acceptable is the owner's to say (`docs/LOG.md`, open points).
+
+### 10.6 Against the real 68882: the probe's timing loops (18 December 2026)
+
+The owner asked for a comparison like for like with the real chip. The probe `fpuprobe 3` ran on the owner's A1200 with a Blizzard accelerator: a 68030 and an MC68882, both clocked from the same 50 MHz clock (the owner:
+"the blizzard is clocked synchronously 50mhz for 68030 cpu and 68882 fpu"). Its group Z times ten loops of 1,000 turns with timer.device's `ReadEClock` (709,379 ticks a second on that machine). The same ten loops, byte for byte,
+were run on this design in simulation: `b64_top` with the FPU, the loops and their data in fast RAM, user state, the caches as they are after a reset (on), at 12x and at 14x. **Nothing here was run on the board, and no RTL was changed.**
+
+How it was measured, and what the numbers do and do not say:
+- **The chip.** Each loop was measured 5 times in each of 2 runs; the least of the 10 is used (the program measures with multitasking and interrupts on, so the larger values hold a task switch or an interrupt). The ticks,
+  least to most: Z00 112 to 175, Z01 381 to 611, Z02 607 to 608, Z03 874 to 876, Z04 1,332 to 1,565, Z05 1,344 to 1,412, Z06 5,336 to 5,565, Z07 5,309 to 6,078, Z08 19,533 to 20,644, Z09 653 to 655. One tick over 1,000 turns
+  is 1.41 ns a turn, 0.07 clocks of 50 MHz. The time holds everything between the two calls of `ReadEClock`: the loop, a JSR, an RTS and a part of the calls themselves (well under a tick). Where the program and its data lay
+  on that machine, and whether the 68030's caches were on, the files do not say.
+- **Ours.** `tb/fpu/chiptime.sh` (new) builds a small ROM (`tb/adapter/rom/fputime.s`) that holds the probe's loops, made with the probe's own macro, checks that their 138 bytes equal those of `tools/fpu/probe/harness.s`,
+  copies them to fast RAM at `$08010000` and calls each twice with the registers as the probe sets them (FPCR 0, FP1 = `3FFF.C000000123456789`, FP0 = `4000.C90FDAA22168C235` at the start, A2 at the double `3FF8C00001234567`).
+  The bench counts the clocks of every instruction (`prof=1`, new) and, in each, the clocks before the FPU is first busy, while it is busy, and after. A loop's clocks run from its MOVE.W to the end of its RTS: the CPU's
+  loop, the hand-over to the FPU and the FPU are all in it, as on the chip. The second call is used; the first is up to 27 clocks longer in 1,000 turns (the caches fill their lines). No interrupt arrives.
+- **14x and 16x.** The same ROM on the 14x build gives the same clocks for every instruction of every loop in the calls that are used (in the first calls 7 of 106 differ, by 1 clock in 1,000 turns; why was not looked into), so 14x is measured in clocks and its nanoseconds follow.
+  16x is a projection: the same clocks at 8.81 ns. Neither is a build the owner can have today: with the FPU, 14x misses its time on 3 of 16 seeds (10.5), and 16x was never closed (`docs/PLAN.md`, A9).
+- **"A 68882 would need"** is the clock at which the owner's pair of chips would take our time, if their count of clocks stayed what it is at 50 MHz: 50 MHz times the chip's time over ours.
+
+#### The ten loops, the loop included
+
+A system clock lasts 11.75 ns at 12x (85.13 MHz), 10.07 ns at 14x, 8.81 ns at 16x; the chip's lasts 20 ns.
+
+| Loop of 1,000 | The chip: ticks | ns a turn | clocks of 50 MHz a turn | Ours: clocks a turn | ns at 12x | at 14x | at 16x (projection) | The chip's time over ours, 12x | The chips would need (MHz) |
+|---|---|---|---|---|---|---|---|---|---|
+| Z00 the loop alone (DBRA) | 112 | 158 | 7.9 | 17.0 | 200 | 171 | 150 | **0.79** | 40 |
+| Z01 FMOVE.X FP1,FP0 | 381 | 537 | 26.9 | 27.0 | 317 | 272 | 238 | 1.69 | 85 |
+| Z02 FADD.X FP1,FP0 | 607 | 856 | 42.8 | 33.0 | 388 | 332 | 291 | 2.21 | 110 |
+| Z03 FMUL.X FP1,FP0 | 874 | 1,232 | 61.6 | 36.0 | 423 | 363 | 317 | 2.91 | 146 |
+| Z04 FDIV.X FP1,FP0 | 1,332 | 1,878 | 93.9 | 98.0 | 1,151 | 987 | 864 | 1.63 | 82 |
+| Z05 FSQRT.X FP1,FP0 | 1,344 | 1,895 | 94.7 | 97.0 | 1,140 | 977 | 855 | 1.66 | 83 |
+| Z06 FSIN.X FP1,FP0 | 5,336 | 7,522 | 376.1 | 282.0 | 3,313 | 2,840 | 2,485 | 2.27 | 114 |
+| Z07 FETOX.X FP1,FP0 | 5,309 | 7,484 | 374.2 | 261.0 | 3,066 | 2,628 | 2,300 | 2.44 | 122 |
+| Z08 FMOVE.P FP1,12(A2){#17} | 19,533 | 27,535 | 1,376.8 | 2,576.0 | 30,261 | 25,938 | 22,696 | **0.91** | 45 |
+| Z09 FMOVE.D (A2),FP0 | 653 | 921 | 46.0 | 40.0 | 470 | 403 | 353 | 1.96 | 98 |
+
+- **Seven of the nine instructions run 1.6 to 2.9 times as fast as on the owner's chips**, in their loop, at 12x. FDIV and FSQRT take more clocks than the chips do (98 and 97 against 94 and 95) and are ahead only by the shorter clock.
+- **The packed store is slower than the chip's: 30.3 us against 27.5** (0.91). At 14x it would be 25.9 us.
+- **The loop alone is slower too: 200 ns against 158** (0.79). A DBRA that branches takes 17 clocks here (16 on the core alone, `docs/ARCH.md` section 11, where it stands first among the instructions worth shortening); the
+  68030 does it in 7.9 of its clocks. So in the short loops most of our time is the DBRA: 17 of FMOVE's 27 clocks, 17 of FADD's 33.
+
+#### The instruction by itself: the loop alone taken off
+
+The probe's file says to take Z00 off the others. On our side that is exact: the instruction's own clocks, counted. On the chip's side it is what the instruction adds to the loop, which may be less than the instruction takes: a 68882
+lets the processor go on while it works, so a part of the DBRA can run beside it. This design does not do that yet (10.3: the core waits).
+
+| | The chip adds: ns | clocks of 50 MHz | Ours: clocks | ns at 12x | at 14x | at 16x (projection) | The chip's time over ours, 12x | A 68882 would need (MHz) |
+|---|---|---|---|---|---|---|---|---|
+| FMOVE.X FP1,FP0 | 379 | 19.0 | 10 | 117 | 101 | 88 | 3.2 | 161 |
+| FADD.X FP1,FP0 | 698 | 34.9 | 16 | 188 | 161 | 141 | 3.7 | 186 |
+| FMUL.X FP1,FP0 | 1,074 | 53.7 | 19 | 223 | 191 | 167 | 4.8 | 241 |
+| FDIV.X FP1,FP0 | 1,720 | 86.0 | 81 | 952 | 816 | 714 | 1.8 | 90 |
+| FSQRT.X FP1,FP0 | 1,737 | 86.8 | 80 | 940 | 806 | 705 | 1.8 | 92 |
+| FSIN.X FP1,FP0 (of 1.5) | 7,364 | 368.2 | 265 | 3,113 | 2,668 | 2,335 | 2.4 | 118 |
+| FETOX.X FP1,FP0 (of 1.5) | 7,326 | 366.3 | 244 | 2,866 | 2,457 | 2,150 | 2.6 | 128 |
+| FMOVE.P FP1,12(A2){#17} | 27,377 | 1,368.9 | 2,559 | 30,062 | 25,767 | 22,546 | 0.91 | 46 |
+| FMOVE.D (A2),FP0 | 763 | 38.1 | 23 | 270 | 232 | 203 | 2.8 | 141 |
+
+FADD, FMUL and FDIV work on a destination that grows or shrinks from turn to turn (FP0 is not set again inside the loop); our clocks were the same in every turn. FSIN and FETOX have the same argument in every turn, 1.5 and a
+little: one point, not a mean. The chip's FSIN and FETOX at that point (368 and 366 clocks) are below the manual's figures quoted in 10.5 (394 and 500).
+
+#### Where our clocks go
+
+One turn of each loop, in clocks. "Before" is the instruction's start until the FPU is first busy: the two words fetched and decoded, the command word checked and handed over, and for a memory operand the address routine and the
+reads. "After" is what the core still does once the FPU is free: its last micro-word, which waits for the FPU (10.3), and for a store the writes.
+
+| | A turn | DBRA (the CPU's loop) | The instruction | Before the FPU is busy | The FPU busy | After |
+|---|---|---|---|---|---|---|
+| FMOVE.X FP1,FP0 | 27 | 17 | 10 | 2 | 5 | 3 |
+| FADD.X FP1,FP0 | 33 | 17 | 16 | 2 | 11 | 3 |
+| FMUL.X FP1,FP0 | 36 | 17 | 19 | 2 | 14 | 3 |
+| FDIV.X FP1,FP0 | 98 | 17 | 81 | 2 | 76 | 3 |
+| FSQRT.X FP1,FP0 | 97 | 17 | 80 | 2 | 75 | 3 |
+| FSIN.X FP1,FP0 | 282 | 17 | 265 | 2 | 260 | 3 |
+| FETOX.X FP1,FP0 | 261 | 17 | 244 | 2 | 239 | 3 |
+| FMOVE.P FP1,12(A2){#17} | 2,576 | 17 | 2,559 | 2 | 2,537 | 20 |
+| FMOVE.D (A2),FP0 | 40 | 17 | 23 | 15 | 5 | 3 |
+
+- **The hand-over costs 5 clocks around every instruction between registers** (2 before, 3 after): half of FMOVE, a third of FADD, a quarter of FMUL. A double from memory costs 13 more before the FPU starts (the address routine and two
+  reads, each word of the flow 3 clocks, a read hit of the data cache 3), so for FMOVE.D the hand-over is 18 of 23 clocks.
+- **In the short loops the order is: the CPU's loop, then the hand-over, then the FPU.** FMOVE: 17, 5, 5. FADD: 17, 5, 11. FMUL: 17, 5, 14. From FDIV on the FPU is nearly all of it.
+- **Inside the FPU** (the macro profiler of the speed round, `FPU_PROF` and `tools/fpu/profile.py`, on the unit's bench; the path that 1.5 takes):
+  - FSIN, 261 clocks: taking off the multiple of pi/2 103 (three products, FINT, two differences), the square of the rest and the polynomial's variable 33, the polynomial of 8 steps 72, the product after it 18, the last
+    difference with its rounding 13, the start 7, five branches 15.
+  - FETOX, 240 clocks: the reduction by ln 2/128 103 (the same six operations), the shift of the variable 15, the polynomial of 7 steps 63, the product and the sum after it 33, FSCALE 13, the start 7, two branches 6.
+  - The packed store, about 2,550 clocks: 204 macro words, of them 66 products (1,188 clocks), 22 FINTRZ (413), 27 sums and differences (405), 53 branches (159). It is the loops that turn digits between base 16 and base 10 (10.5).
+  - FADD (11), FMUL (14), FMOVE (5), FDIV (76) and FSQRT (75) are single routines of the microcode; there is no profiler below a macro word, so they are not split further here. The divider gives one bit a clock (10.4).
+
+#### What the chip did not time
+
+Group Z has FMOVE, FADD, FMUL, FDIV, FSQRT, FSIN and FETOX between registers in extended precision, the packed store, and FMOVE of a double from memory. **It has no FSUB, FCMP or FTST, no FBcc, no FMOVE to memory in a binary
+format, no arithmetic with an operand in memory, no move between Dn and the FPU, no FMOVEM and no FSAVE or FRESTORE.** For those there is no number from the chip, and none is given. Ours, in loops of the same shape on the
+same ROM (the same registers; stores go to 12(A2), the extended number read is the probe's `num`, D0 is 123,456,789), the instruction by itself:
+
+| | Clocks | Before | The FPU busy | After | ns at 12x | at 14x |
+|---|---|---|---|---|---|---|
+| FSUB.X FP1,FP0 | 16 | 2 | 11 | 3 | 188 | 161 |
+| FCMP.X FP1,FP0 | 11 | 2 | 6 | 3 | 129 | 111 |
+| FTST.X FP0 | 9 | 2 | 4 | 3 | 106 | 91 |
+| FBcc.W, not taken | 6 | 6 | | | 70 | 60 |
+| FBcc.W, taken | 11 | 11 | | | 129 | 111 |
+| FADD.S (A2),FP0 | 24 | 10 | 11 | 3 | 282 | 242 |
+| FADD.D (A2),FP0 | 29 | 15 | 11 | 3 | 341 | 292 |
+| FMUL.D (A2),FP0 | 32 | 15 | 14 | 3 | 376 | 322 |
+| FDIV.D (A2),FP0 | 94 | 15 | 76 | 3 | 1,104 | 947 |
+| FMOVE.S (A2),FP0 | 18 | 10 | 5 | 3 | 211 | 181 |
+| FMOVE.X 24(A2),FP0 | 28 | 20 | 5 | 3 | 329 | 282 |
+| FMOVE.L D0,FP0 | 16 | 5 | 8 | 3 | 188 | 161 |
+| FMOVE.S FP1,12(A2) | 16 | 2 | 8 | 6 | 188 | 161 |
+| FMOVE.D FP1,12(A2) | 23 | 2 | 8 | 13 | 270 | 232 |
+| FMOVE.X FP1,12(A2) | 25 | 2 | 3 | 20 | 294 | 252 |
+| FMOVE.L FP1,D0 | 19 | 2 | 14 | 3 | 223 | 191 |
+| FMOVE.L FPSR,D0 | 8 | 8 | | | 94 | 81 |
+
+(Every loop has the 17 clocks of its DBRA besides. FMOVEM, FSAVE and FRESTORE: 10.4, on the core alone.) A compare and a branch that is taken, the commonest pair in compiled code, are 22 clocks, 258 ns at 12x.
+A store costs 6 clocks a long word after the FPU has the result (a word of the flow for the write and one for the next address); a load costs 8 for its first long word, with the address routine, and 5 for each one more.
+
+#### What would gain most (estimates; nothing built)
+
+Ordered by what software that adds, multiplies, compares and moves would see. The clocks saved are counted from the tables above; the cells are guesses of the kind 10.4 found to be about 30 % short.
+
+| # | Change | Where | Gain | Cost, risk |
+|---|---|---|---|---|
+| 1 | **The core goes on while the FPU works** (the owner's point (c) of row A10: "later"). The instruction ends for the core when the command and the operand are handed over; the next FP instruction, a store, a conditional or a move of a control register waits for the FPU | the border, 10.3 | Up to the FPU's clocks and the 3 after it, as far as integer instructions follow: FADD and FMUL would cost the core 2 to 3 clocks where they cost 16 and 19, so this loop's FADD turn 33 to about 20 and FMUL 36 to about 20, FDIV 98 to about 81. Nothing where FP instructions stand back to back | A pending exception is reported by the next FP instruction already, as a 68882's; FPIAR and FSAVE in the middle of an instruction (a busy frame) are new. The stall path was the one the FPU made longer (10.4). Guess: 150 to 300 cells |
+| 2 | **The core's last word starts before the FPU is free**: the FPU says one or two clocks ahead that it ends (it has `busy_nx` already) | the border | 2 of the 3 clocks after, on every instruction that waits: FMOVE 10 to 8, FCMP 11 to 9, FADD 16 to 14, FMUL 19 to 17 (10 to 20 %) | Small (some tens of cells), but on the stall path |
+| 3 | **A store's write and its next address in one word** of the flow | the core's FP microcode | 3 clocks a long word after the first: FMOVE.D to memory 23 to 20, FMOVE.X 25 to 19, FMOVEM out by 6 a register | Microcode; whether the micro-word has the room is not looked into (10.3 says it is full) |
+| 4 | **A faster divider**: 15 bits a step on the multiplier's rows, as section 4 sketched and modelled (FDIV 53), or 2 bits a clock | the FPU | FDIV and FSQRT 81 and 80 to about 50 to 55: these loops 98 to about 70, which is 1.3 times fewer clocks than the chip where there are 4 % more now. The arc tangent, FASIN, FACOS and FTAN have a division each (86 clocks of theirs) | Section 4: control and two tables (2 block RAMs; 47 of 56 are in use), or about 350 cells for 2 bits a clock |
+| 5 | **A read hit of the data cache in 2 clocks** where it takes 3 (`ADAPTER_ARCH.md`) | the adapter | 1 clock a long word read: FMOVE.D and FADD.D from memory 23 and 29 to 21 and 27; all integer code gains too | The adapter's timing; it was built at 3 for that reason |
+| 6 | **The reductions of FSIN and FETOX in fixed point**, as the polynomials are: N times each part of the constant, taken off without normalising between | the FPU's macro programs and microcode | 103 of FSIN's 260 and of FETOX's 239 clocks are the reduction; if its four last operations (66 clocks) became two fused steps of about 10, about 45 clocks: FSIN 265 to about 220, FETOX 244 to about 200 (17 %) | Microcode words (127 of 1,024 are free) and a few macro words; the accuracy runs of 10.5 again |
+| 7 | **The packed store's loops taken apart** (10.5: 18 % for 64 of the 76 free macro words), or a routine of its own in the data path (three to four times, 100 to 150 cells) | the FPU | 2,559 to about 2,100 clocks: 24.7 us at 12x against the chip's 27.4, so ahead by 1.1. With the routine about 650 to 850 clocks, ahead by 3 to 4 | As 10.5 says; the owner left it ("unless the probe's times show that software waits for it"). The probe shows only that the chip is 9 % faster here |
+
+**Outside the FPU and its border, but the largest single item in every one of these loops: the DBRA that branches, 17 clocks.** Its flow was written for size (`docs/ARCH.md` section 11). If it came to about 9 (a taken FBcc.W, which
+also adds a displacement and fills the queue again, takes 11), every turn above would lose 8 clocks: the loop alone 200 ns to about 106 (the 68030: 158), FMOVE's turn 27 to 19, FADD's 33 to 25. It is the core's microcode, so it would
+need the core's whole regression and the WinUAE sets again.
+
+**Recommendation:** 2 first (small, every FP instruction), then 1 (the largest for mixed code, and the 68882's own way), then 4 if software that divides matters; the DBRA with the next change to the core's microcode. 7 only if the
+owner wants the packed store ahead of the chip at 12x.

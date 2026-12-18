@@ -178,11 +178,11 @@ $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 # the same top level with the FPU, for its small ROM (rom/fpu.s) and the test ROM, at 12x and 14x
 $(A)/tb_adapter_fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_fpu
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) +define+CR68020_FPU $(AGEN) --top-module b64_top $(ARTL) rtl/cr_fpu.v \
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_FPU" +define+CR68020_FPU $(AGEN) --top-module b64_top $(ARTL) rtl/cr_fpu.v \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_fpu -o ../tb_adapter_fpu >/dev/null
 $(A)/tb_adapter_14fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_14fpu
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) +define+CR68020_FPU -CFLAGS "-DMUL=14" $(AGEN) -GMUL=14 -GLOCK_BIT=4 --top-module b64_top $(ARTL) rtl/cr_fpu.v \
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) +define+CR68020_FPU -CFLAGS "-DMUL=14 -DTB_FPU" $(AGEN) -GMUL=14 -GLOCK_BIT=4 --top-module b64_top $(ARTL) rtl/cr_fpu.v \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_14fpu -o ../tb_adapter_14fpu >/dev/null
 
 # the same top level at 14x: the clock from the PLL (b64_clk.v), which the bench plays.  The variants:
@@ -222,7 +222,7 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
-$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
+$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
 	mkdir -p $(A)
 	m68k-elf-as -m68020 adapter/rom/$*.s -o $(A)/$*.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/$*.o -o $(A)/$*.elf

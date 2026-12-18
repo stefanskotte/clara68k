@@ -1,5 +1,98 @@
 # Log (newest first)
 
+## 18 December 2026: the FPU's times beside the real 68882's (branch `a10-timing`; simulation only, no RTL; not merged, not pushed)
+
+**Goal.** The owner, 18 December 2026: a timing comparison like for like with the real 68882. The probe `fpuprobe 3` has run on the owner's A1200 with a Blizzard, a 68030 and an MC68882 both from the same 50 MHz clock
+(the owner: "the blizzard is clocked synchronously 50mhz for 68030 cpu and 68882 fpu"). Its group Z (ten loops of 1,000 turns, timed in E-clock ticks) is to run unchanged on our design in simulation, the whole design with the
+FPU from fast RAM at 12x, the loop included; a table for the nine instructions with the clock a 68882 would need to match us; where our time goes; what the chip did not time; what would gain most. No RTL change. The work is on
+the branch `a10-timing`, made from main at 6599e5b, in a worktree of its own. The rest of the probe's results are being taken in on another branch (`a10-probe3`), which was not touched; of the chip's two files only the Z lines
+were used here.
+
+**Result in short.** In their loops, at 12x, seven of the nine instructions run 1.6 to 2.9 times as fast as on the owner's chips; FDIV and FSQRT are among them only by the shorter clock (they take 4 % and 2 % more clocks than
+the chips). **Two things are slower than the chip: the packed store (30.3 us against 27.5) and the loop itself (a DBRA that branches: 200 ns against the 68030's 158).** In the short loops most of our time is not the FPU: of
+FADD's 33 clocks a turn 17 are the DBRA, 5 the hand-over between core and FPU, 11 the FPU. The tables, the method and the list of what would gain most are `docs/FPU_ARCH.md` 10.6.
+
+| A turn of the loop | The chip: clocks of 50 MHz | Ours: clocks (12x and 14x) | ns at 12x | The chip's time over ours | The chips would need (MHz) |
+|---|---|---|---|---|---|
+| the loop alone (DBRA) | 7.9 | 17 | 200 | 0.79 | 40 |
+| FMOVE.X FP1,FP0 | 26.9 | 27 | 317 | 1.69 | 85 |
+| FADD.X FP1,FP0 | 42.8 | 33 | 388 | 2.21 | 110 |
+| FMUL.X FP1,FP0 | 61.6 | 36 | 423 | 2.91 | 146 |
+| FDIV.X FP1,FP0 | 93.9 | 98 | 1,151 | 1.63 | 82 |
+| FSQRT.X FP1,FP0 | 94.7 | 97 | 1,140 | 1.66 | 83 |
+| FSIN.X FP1,FP0 | 376.1 | 282 | 3,313 | 2.27 | 114 |
+| FETOX.X FP1,FP0 | 374.2 | 261 | 3,066 | 2.44 | 122 |
+| FMOVE.P FP1,12(A2){#17} | 1,376.8 | 2,576 | 30,261 | 0.91 | 45 |
+| FMOVE.D (A2),FP0 | 46.0 | 40 | 470 | 1.96 | 98 |
+
+**Read.** `CLAUDE.md`, `docs/PLAN.md` (row A10), this log's latest entries, `docs/FPU_ARCH.md` (sections 4 and 10), `tools/fpu/probe/README.md`, `harness.s` and `main.c` (the timing routines), `tb/adapter/README.md`, `tb_adapter.cpp`,
+`run.sh` and the ROMs there, `tb/fpu/clocks.sh`, `trans.sh`, `pack.sh`, `tools/fpu/profile.py`, the FP flows in `tools/ucode/ucode.py`, `docs/ARCH.md` section 11 (the clocks of DBcc), lines of `docs/ADAPTER_ARCH.md` and
+`ADAPTER_SPEC.md` on the caches. The chip's results: `build/hw1/run1.txt` and `run2.txt` (not in the repository), their lines Z and the header. **No manual was opened and no web page.** No FPU source of anyone else was read; the
+forbidden directory was not opened, listed or searched.
+
+**Oracles.** None for the comparison: it counts clocks. mpmath (the main checkout's `build/mpv`) made the unit bench's cases for the two profiler runs. Musashi and WinUAE were not run and not read.
+
+### What was done
+
+1. **The probe's loops on the whole design.** `tb/adapter/rom/fputime.s` (new): the ten loops with the probe's own macro, copied to fast RAM at `$08010000`, called twice each in user state with the registers as the probe's
+   `tm_run` sets them, the probe's numbers in fast RAM beside them. `tb/fpu/chiptime.sh` (new) assembles `harness.s` too and compares: **the ten loops are the probe's, byte for byte (138 bytes)**. Behind them stand 17 loops of the
+   same shape for instructions the chip did not time.
+2. **A profile in the adapter's bench** (`prof=1`, `tb_adapter.cpp`): for every instruction between `$08010000` and `$080101FF` how often it ran and its clocks, and in a build with the FPU the clocks before the FPU is first busy,
+   while it is busy and after (the core's `fp_busy`; the two FPU builds get `-DTB_FPU`). It is printed and cleared when the ROM writes to `$09000028`. Without `prof=1` the bench does what it did.
+3. **12x and 14x.** `tb_adapter_fpu` and `tb_adapter_14fpu` on the same ROM: in the calls that are used, every instruction of every loop takes the same clocks at both (in the first calls 7 of 106 lines differ by 1 clock in 1,000
+   turns). 16x is a projection only.
+4. **The table** (`tools/fpu/chiptime.py`, new): the chip's least of 10 measurements for each loop, ours, the split.
+5. **Inside the FPU**: the macro profiler of the speed round on the unit's bench (`FPU_PROF=... tb/fpu/trans.sh 300 1`, `tb/fpu/pack.sh 3000 1`, `tools/fpu/profile.py`): the paths that 1.5 takes through FSIN (261 clocks; the core
+   counts 260 busy) and FETOX (240; 239), and the packed store (2,567 on its commonest path; 2,537 for this number).
+
+### What the chip did not time
+
+Group Z has seven instructions between registers in extended precision, the packed store and a double from memory. It has no FSUB, FCMP, FTST, FBcc, no store in a binary format, no arithmetic from memory, no move between Dn
+and the FPU, no FMOVEM, FSAVE or FRESTORE. **No number of the chip is given for these** (the manual's table of execution times is not a measurement of the owner's chip and was not used). Ours, the instruction by itself:
+FSUB 16, FCMP 11, FTST 9, FBcc 6 not taken and 11 taken, FADD.S and FADD.D from memory 24 and 29, FMUL.D 32, FDIV.D 94, FMOVE.S and FMOVE.X from memory 18 and 28, FMOVE.L D0,FP0 16, FMOVE.S, .D and .X to memory 16, 23 and 25,
+FMOVE.L FP1,D0 19, FMOVE.L FPSR,D0 8.
+
+### What would gain most (the list with its estimates: `FPU_ARCH.md` 10.6)
+
+1. The core goes on while the FPU works (the owner's point (c), "later"): FADD and FMUL would cost the core 2 to 3 clocks where integer instructions follow; a turn of the FADD loop 33 to about 20.
+2. The core's last word starts before the FPU is free: 2 clocks off every FP instruction that waits (FMOVE 10 to 8, FADD 16 to 14).
+3. A store's write and its next address in one word of the flow: 3 clocks a long word after the first.
+4. A faster divider (section 4's, or 2 bits a clock): FDIV and FSQRT 81 and 80 to about 50 to 55.
+5. A read hit of the data cache in 2 clocks: 1 clock a long word read.
+6. The reductions of FSIN and FETOX in fixed point: about 45 of their 260 and 239 clocks.
+7. The packed store: its loops taken apart, 2,559 to about 2,100 clocks, which would put it 1.1 ahead of the chip at 12x.
+
+And outside the FPU: the DBRA that branches, 17 clocks, the largest single item in every one of these loops. **Recommended order: 2, 1, then 4; the DBRA with the next change to the core's microcode.**
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `tb/fpu/chiptime.sh build/hw1/run1.txt build/hw1/run2.txt` on the tree as committed | the loops equal the probe's; both builds end with the ROM's result 0 and no checker error; the tables of 10.6 |
+| `make -C tb adapter` (the bench and its Makefile were changed) | 235 of 235 runs pass |
+| `rtl/`, `tools/ucode/`, the ROM files in `rtl/gen` | unchanged (`git status`): the unit bench's scripts write the ROM files again, with the same contents |
+
+Not run, because nothing they test was changed: the core's regressions, the unit's benches beyond the two profiler runs, the WinUAE sets, the builds for size and time.
+
+### To keep in mind when reading the numbers
+
+- Ours are from simulation; the board has not run this design with the FPU.
+- The chip was measured under a running system, in user state; the least of 10 measurements is taken. Z00, Z01, Z04, Z05, Z06, Z07 and Z08 spread by 4 to 60 % between least and most, Z02, Z03 and Z09 by a tick or two.
+- "The loop taken off" is exact for us and a lower bound of the instruction's own time for the chip, where the 68030 may run a part of the DBRA while the 68882 works.
+- FSIN and FETOX are timed at one argument (1.5), not over a range; 10.5 has our means over ranges.
+- 14x with the FPU does not close on every seed, and 16x not at all: their columns say what the same clocks would give.
+
+### Open points for the owner
+
+1. **Which of the gains are wanted, and in which order** (the list above; the recommendation is 2, 1, 4). Each changes RTL or microcode and needs its regressions.
+2. **The DBRA.** It is the core's, not the FPU's, and it is why the loop alone is slower than the 68030's. Shortening it means the core's microcode and the core's whole regression. Wanted now, or with the next change to the core?
+3. **The packed store is 9 % slower than the chip's at 12x.** The speed round left it at the owner's word; 10.5's cheaper variant (64 macro words) would put it ahead. Wanted?
+
+### Files
+
+`tb/adapter/rom/fputime.s`, `tb/fpu/chiptime.sh`, `tools/fpu/chiptime.py` (new); `tb/adapter/tb_adapter.cpp` (`prof=1`), `tb/Makefile` (`-DTB_FPU` for the two FPU builds, the new ROM), `tb/adapter/README.md`;
+`docs/FPU_ARCH.md` (the new 10.6), `docs/PLAN.md` (row A10), this log.
+
 ## 18 December 2026: the FPU's speed round (branch `a10-fpu-speed`; not merged, not pushed)
 
 **Goal.** The owner, 18 December 2026: make the FPU faster where it is slowest, without losing accuracy or room. The transcendental functions first ("at least 2x on FSIN and FETOX at the same cells, or say
