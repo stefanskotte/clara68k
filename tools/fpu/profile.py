@@ -26,11 +26,12 @@ for line in open(sys.argv[1]):
 want = [int(a, 16) for a in sys.argv[2:]]
 for code in sorted(k for k in paths if not isinstance(k, tuple)):
     if want and code not in want: continue
-    path, n = paths[code].most_common(1)[0]; steps = paths[('t', code, path)]
+    path, n = paths[code].most_common()[int(os.environ.get('PROF_N', 0))]; steps = paths[('t', code, path)]      # (PROF_N=3: the fourth commonest path instead)
     if len(steps) < 3: continue
     tot = int(steps[-1][0]); kinds = collections.Counter(); cnt = collections.Counter()
-    print('$%02X %s: %d clocks on the commonest path (%d of %d cases), %d macro words' % (code, P.entry.get(code, 'packed' if code else 'packed in'), tot, n, sum(paths[code].values()), len(steps) - 1))
+    print('$%02X %s: %d clocks on this path (%d of %d cases), %d macro words' % (code, P.entry.get(code, 'packed' if code else 'packed in'), tot, n, sum(paths[code].values()), len(steps) - 1))
     print('   %d clocks before the first macro word' % int(steps[0][0]))
+    print('   the commonest paths, clocks (cases): ' + ', '.join('%s (%d)' % (paths[('t', code, q)][-1][0], m) for q, m in paths[code].most_common(6)))
     for (t, a), (t2, _) in zip(steps, steps[1:]):
         a = int(a); d = int(t2) - int(t); k = 'branch' if P.prog[a][0] is None else NAME.get(P.prog[a][0], '?'); kinds[k] += d; cnt[k] += 1
         if '-v' in os.environ.get('PROF', ''): print('   %4d %4d %-12s %s' % (d, a, ','.join(LAB.get(a, [])), text(a)))

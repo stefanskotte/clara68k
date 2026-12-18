@@ -24,7 +24,7 @@ t "rounded to 64 bits"             'mx | mrn | (fpcr[7:6]' 'mx | (fpcr[7:6]'
 t "a temporary's last bit"         '{n[7:1], n[0] | nst}' 'n[7:0]'
 t "a divisor that is not exact"    "(rem != 72'd0) | d[0]" "(rem != 72'd0)"
 t "compare kept over other words"  "if (uw[U_CC]) mcc <=" "if (uw[U_CC] | uw[U_WR]) mcc <="
-t "destination after the conversion" "mrq ? {6'd0, cw[9:7]} : {4'b0001, m_a}" "{4'b0001, m_a}"
+t "destination after the conversion" "mrq ? {7'd0, cw[9:7]} : {5'b00001, m_a}" "{5'b00001, m_a}"
 t "sign of the operand kept"       "& ~spk) | (uw[U_IEXP]" ") | (uw[U_IEXP]"
 t "sign of a store"                "{qs_p0 & sb, 31'd0}" "32'd0"
 t "given up: the program ends"     "stop | kq[0];" "stop;"
