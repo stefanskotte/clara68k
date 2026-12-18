@@ -35,6 +35,9 @@ t "the exponent test: its sign"    "{{11{eln[6]}}, eln}" "{11'd0, eln}"
 t "e^x: k to the nearest"          "{16'd0, mk ? i_m[6] : sb}" "{16'd0, mk ? 1'b0 : sb}"
 t "e^x: k is 0"                    "mw[13] ? k0 :" "mw[13] ? 1'b1 :"
 t "e^x: scale by k"                "mk <= mw[10] & ~mbr;" "mk <= 1'b0;"
+t "a polynomial's u: its sign"     "rfq[89] & (jc != J_MEV)" "rfq[89]"
+t "a polynomial's sum, from the adder" "ma <= uw[U_WBB] ? r : n;" "ma <= n;"
+t "a function's two words"         "{3'd0, cop, 1'b0}" "{4'd0, cop}"
 # A test that looks at the number before the last one gives the right results the long way round: only the paths say so.
 python3 - > $D/cr_fpu.v <<'P'
 s = open('rtl/cr_fpu.v').read(); a = "wexn = ~we ? wex :"; assert s.count(a) == 1

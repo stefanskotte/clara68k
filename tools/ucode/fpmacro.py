@@ -89,7 +89,6 @@ SYM['LNT'] = SYM['ATT'] = 256
 _free = iter([*range(449, 464), *range(321, 352), *range(81, 96), *range(8, 16), *range(24, 32), *range(56, 58), *range(474, 480), 23, *range(64, 81), *range(112, 128)])
 _up = iter(range(512, 640))                             # the upper half: only a macro word's B can name it
 def c(name, v, **k): const(name, next(_free), cut(v, **k))
-for n in (3, 5, 7, 9): c('O%d' % n, q(1, n))
 # ---------------------------------------------------------------- polynomials in fixed point (the speed round, 18 December 2026)
 # A polynomial P(u) with coefficients that are all positive is worked out on the multiplier row without a floating-point step in between:
 # S = (S u) + c, 11 clocks a step (rtl/cr_fpu.v, the routines HMUL, HRN and HRNL of fpucode.py).  u is the mantissa of a temporary whose
@@ -150,11 +149,17 @@ poly('WC', lambda u: _series(2 - 2 * u, lambda k: Fr((-1) ** k, _fact(2 * k + 2)
 RMAX = Fr(272, 100000)                                   # |r| up to ln(2)/256 and a little more; u = 64 (r + 3/256)
 def _er(u): return u / 64 - Fr(3, 256)
 poly('EQ', lambda u: _series(_er(u), lambda k: Fr(1, _fact(k))) * Fr(64, 63) - 1, 64 * (Fr(3, 256) - RMAX), 64 * (Fr(3, 256) + RMAX), 6)   # 64/63 e^r - 1
+# arctan(s) = s - s z A, z = s^2 up to 2^-14: A = 1/3 - z/5 + ... in u = 4096 (7/32768 - z), which makes every coefficient positive.
+# artanh(s) = s + s z B, B = 1/3 + z/5 + ...: for the logarithms z is up to 2^-17.2 and u = 32768 (z + 2^-16); for FLOGNP1 and
+# FATANH near 0 it is up to 2^-13.9 and u = 4096 (z + 2^-13).
+poly('AT', lambda u: _series(Fr(7, 32768) - u / 4096, lambda k: Fr((-1) ** k, 2 * k + 3)), Fr(62, 100), Fr(876, 1000), 4)
+poly('LT', lambda u: _series(u / 32768 - Fr(1, 65536), lambda k: Fr(1, 2 * k + 3)), Fr(1, 2), Fr(73, 100), 3)
+poly('LU', lambda u: _series(u / 4096 - Fr(1, 8192), lambda k: Fr(1, 2 * k + 3)), Fr(1, 2), Fr(77, 100), 4)
 poly('EH', lambda u: _series(_er(u), lambda k: Fr(1, _fact(k + 2))), 64 * (Fr(3, 256) - RMAX), 64 * (Fr(3, 256) + RMAX), 5)                # (e^r - 1 - r) / r^2
 for n, v in (('HALF', q(1, 2)), ('MHALF', q(-1, 2)), ('C1_5', q(3, 2)), ('C32', 32 * ONE), ('R32', q(1, 32)), ('C64', 64 * ONE), ('R64', q(1, 64)), ('C128', 128 * ONE), ('R128', q(1, 128)),
              ('BIG', 30000 * ONE), ('MBIG', -30000 * ONE), ('TINY', ONE >> 100), ('MTINY', -(ONE >> 100)),
              ('PI', PI), ('LN2', LN2), ('LN10', LN10), ('LN2H', LN2 // 2),
-             ('C3_256', q(3, 256)), ('C63_64', q(63, 64)), ('L2E128', 128 * ONE * ONE // LN2), ('L210C', 128 * LN10 * ONE // LN2), ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
+             ('C3_256', q(3, 256)), ('CAT', q(7, 32768)), ('CLT', q(1, 65536)), ('CLU', q(1, 8192)), ('C63_64', q(63, 64)), ('L2E128', 128 * ONE * ONE // LN2), ('L210C', 128 * LN10 * ONE // LN2), ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
 # packed decimal: 10^n for n from 0 to 31, 10^(32 n), 10^(512 n); beyond 10^27 the last bit says that they are not exact
 def odd_cut(v):
     n = v.bit_length() - 72
@@ -204,14 +209,21 @@ CODES = dict(SINH=0x02, LOGNP1=0x06, ETOXM1=0x08, TANH=0x09, ATAN=0x0A, ASIN=0x0
 entry = {v: k for k, v in CODES.items()}; entry.update({0x30 + i: 'SINCOS' for i in range(8)})
 entry.update({0x07: 'LOGNP1', 0x0B: 'ATAN', 0x13: 'TENTOX', 0x17: 'LOG2'})           # (the redundant codes, F-4: the programs must not mind their last bit)
 br('ST', 'POUT'); go('PIN')                              # (packed decimal starts at 0)
-for i in range(2, 64): go(entry.get(i, 'ETOX'))             # (a program starts at its function's code)
+# A program starts at twice its function's code.  Where the size of the argument decides first, that test is the first word.
+FIRST = dict(SIN=('!E<-1', 'SIN_g', 'SIN_s'), COS=('!E<-1', 'COS_g', 'COS_s'), TAN=('!E<-1', 'TAN_g', 'TAN_s'), SINCOS=('!E<-1', 'SC_g', 'SC_s'),
+             ETOX=('!E<-9', 'ETOX_m', 'exp_s'), TWOTOX=('!E<-60', 'TWO_m', 'two_t'), TENTOX=('!E<-60', 'TEN_m', 'ten_t'), COSH=('!E<-33', 'COSH_m', 'cosh_t'),
+             ETOXM1=('E<14', 'EM1_m', 'em1_far'), SINH=('E<14', 'SINH_m', 'sinh_far'), TANH=('E<13', 'TANH_m', 'tanh_far'))
+for i in range(1, 64):
+    f = entry.get(i, 'x')
+    if f in FIRST: br(FIRST[f][0], FIRST[f][1]); go(FIRST[f][2])
+    else: go(f); go(f)
 
-def odd(s, d, terms, minus=False, tail=None):
-    """d = s + s z (1/3 + z (1/5 + ...)), z = s^2; with `minus` the signs alternate.  `terms`: the last divisor"""
-    op('MUL', 'TZ', s, s); op('MUL', 'TP', 'O%d' % terms, 'TZ')
-    for n in range(terms - 2, 1, -2):
-        op('SUB' if minus and n % 4 == 3 else 'ADD', 'TP', 'O%d' % n, 'TP'); op('MUL', 'TP', 'TZ', 'TP')
-    op('MUL', 'TP', s, 'TP'); op('ADD', d, 'TP', s)
+def odd(s, d, name):
+    """d = arctan(s) (AT) or artanh(s) (LT, LU): s -/+ s z P(u), z = s^2"""
+    op('MUL', 'TZ', s, s)
+    if name == 'AT': op('SUB', 'TW', 'CAT', 'TZ')        # (z - 7/32768: its size is what counts)
+    else: op('ADD', 'TW', 'C' + name, 'TZ')
+    horner('TP', 'TW', name); op('MUL', 'TP', 'TZ', 'TP'); op('MUL', 'TP', s, 'TP'); op('SUB' if name == 'AT' else 'ADD', d, 'TP', s)
 
 # ------------------------------------------------ e^x, 2^x, 10^x, e^x - 1 and the hyperbolic ones: x = N ln2/128 + r, N = 128 k + j, j from -64 to 63
 # N is the nearest whole number to x 128/ln2 (FINT leaves it in the integer latch); the tables are chosen by its last 7 bits and FSCALE
@@ -238,16 +250,16 @@ def em1(name, d=None):
         if d: op('ADD', d, 'TU', 'TV'); go(name + '_e')
         else: last('ADD', 'TU', 'TV')
     return rest
-L('ETOX'); br('!E<15', 'exp_far'); br('E<-9', 'exp_s'); exp_red('e')
+L('ETOX_m'); br('!E<15', 'exp_far'); exp_red('e')
 L('exp_tl'); exp_t(); op('SCALE', 'TX', 'ONE', 'T2', F_K | F_LAST | F_INX)
 L('exp_s'); br('E<-63', 'exp_tiny')                      # below 2^-9: N is 0
 exp_q('TX'); op('MUL', 'T1', 'C63_64', 'TP'); last('ADD', 'C63_64', 'T1')
 L('exp_tiny'); br('ZB', 'one'); last('ADD', 'ONE', 'TX')    # (r would vanish in r + 3/256, and its sign with it)
-L('TWOTOX'); br('!E<15', 'exp_far'); br('E<-60', 'two_t'); exp_red('2'); br('!E<-63', 'exp_tl')
+L('TWO_m'); br('!E<15', 'exp_far'); exp_red('2'); br('!E<-63', 'exp_tl')
 # (r is 0 for every multiple of 1/128, and 2^x is exact for a whole x: then the table's number itself, T + T r)
 op('MUL', 'T1', 'EXPT', 'TR', F_IDX | F_K); op('ADD', 'T2', 'EXPT', 'T1', F_IDX | F_K); op('SCALE', 'TX', 'ONE', 'T2', F_K | F_LAST | F_INX)
 L('two_t'); br('ZB', 'one'); op('MUL', 'TR', 'LN2', 'TX'); last('ADD', 'ONE', 'TR')
-L('TENTOX'); br('!E<13', 'exp_far'); br('E<-60', 'ten_t'); exp_red('10'); go('exp_tl')
+L('TEN_m'); br('!E<13', 'exp_far'); exp_red('10'); go('exp_tl')
 L('ten_t'); br('ZB', 'one'); op('MUL', 'TR', 'LN10', 'TX'); last('ADD', 'ONE', 'TR')
 L('exp_far'); br('XB', 'exp_x'); br('SX', 'exp_fn'); L('over'); last('SCALE', 'BIG', 'ONE'); L('exp_fn'); last('SCALE', 'MBIG', 'ONE')
 L('exp_x'); br('NB', 'nan'); br('!SX', 'x'); L('zero'); exact('MOVE', 'ZERO')
@@ -256,20 +268,20 @@ L('mone'); exact('MOVE', 'MONE')
 L('nan'); br('!C5', 'x'); br('!NB', 'x'); to('MOVE', 'TX', inx=0)
 L('x'); exact('MOVE', 'TX')                              # the argument itself: NaN, infinity, zero
 
-L('COSH'); br('!E<14', 'cosh_far'); br('E<-33', 'cosh_t'); exp_red('e'); exp_t()
+L('COSH_m'); br('!E<14', 'cosh_far'); exp_red('e'); exp_t()
 scale('TE', 'T2'); op('DIV', 'T1', 'TE', 'ONE'); op('ADD', 'TE', 'T1', 'TE'); last('MUL', 'HALF', 'TE')
 L('cosh_t'); br('ZB', 'one'); op('MUL', 'TZ', 'TX', 'TX'); last('ADD', 'ONE', 'TZ')         # (below 2^-33: 1 and a little)
 L('cosh_far'); br('XB', 'cosh_x'); go('over')
 L('cosh_x'); br('NB', 'nan'); exact('ABS', 'TX')
-L('ETOXM1'); br('!E<14', 'em1_far'); br('ZB', 'x'); exp_red('e'); em1('em1')()
+L('EM1_m'); br('ZB', 'x'); exp_red('e'); em1('em1')()
 L('em1_far'); br('XB', 'em1_x'); br('SX', 'near_m1'); go('over')
 L('em1_x'); br('NB', 'nan'); br('SX', 'mone'); go('x')
-L('SINH'); br('!E<14', 'sinh_far'); br('ZB', 'x'); op('ABS', 'TX', 'TX'); exp_red('e'); rest = em1('sinh', 'TM')
+L('SINH_m'); br('ZB', 'x'); op('ABS', 'TX', 'TX'); exp_red('e'); rest = em1('sinh', 'TM')
 L('sinh_e'); op('ADD', 'T1', 'ONE', 'TM'); op('DIV', 'T1', 'T1', 'TM'); op('ADD', 'T1', 'T1', 'TM')
 br('SX', 'sinh_n'); last('MUL', 'HALF', 'T1'); L('sinh_n'); last('MUL', 'MHALF', 'T1')
 rest()
 L('sinh_far'); br('XB', 'x'); br('!SX', 'over'); last('SCALE', 'BIG', 'MONE')
-L('TANH'); br('!E<13', 'tanh_far'); br('ZB', 'x'); op('ABS', 'TX', 'TX'); op('ADD', 'TX', 'TX', 'TX'); exp_red('e'); rest = em1('tanh', 'TM')
+L('TANH_m'); br('ZB', 'x'); op('ABS', 'TX', 'TX'); op('ADD', 'TX', 'TX', 'TX'); exp_red('e'); rest = em1('tanh', 'TM')
 L('tanh_e'); op('ADD', 'T1', 'TWO', 'TM')
 br('!SX', 'tanh_p'); op('NEG', 'TM', 'TM'); L('tanh_p'); last('DIV', 'T1', 'TM')
 rest()
@@ -285,7 +297,7 @@ op('MUL', 'TM', 'HALF', 'TM'); op('ADD', 'TE', 'ONE', 'TE')
 L('log_1')
 op('MUL', 'TJ', 'C128', 'TM'); op('INT', 'TJ', 'TJ'); op('MUL', 'TC', 'R128', 'TJ')
 op('SUB', 'T1', 'TC', 'TM'); op('ADD', 'T2', 'TC', 'TM'); op('DIV', 'TS', 'T2', 'T1')
-odd('TS', 'TV', 7)
+odd('TS', 'TV', 'LT')
 op('ADD', 'TL', 'LNT', 'TV', F_IDX)
 br('!C4', 'log_h'); br('C1', 'log2_e')
 L('log_h')
@@ -303,7 +315,7 @@ op('ABS', 'TA', 'TX'); op('CMP', 'TA', 'R64', 'TA'); br('LT', 'lnp1_s')
 op('CMP', 'TA', 'MONE', 'TX'); br('EQ', 'log_0'); br('LT', 'bad')
 op('ADD', 'TX', 'ONE', 'TX'); go('log')
 L('lnp1_s'); op('ADD', 'T2', 'TWO', 'TX'); op('DIV', 'TX', 'T2', 'TX')
-L('odd_s'); odd('TX', 'TH', 9); br('C3', 'odd_1'); last('ADD', 'TH', 'TH'); L('odd_1'); last('MOVE', 'TH')
+L('odd_s'); odd('TX', 'TH', 'LU'); br('C3', 'odd_1'); last('ADD', 'TH', 'TH'); L('odd_1'); last('MOVE', 'TH')
 L('ATANH'); br('XB', 'nan_bad'); br('ZB', 'x')
 op('ABS', 'TA', 'TX'); op('CMP', 'TB', 'ONE', 'TA'); br('EQ', 'atanh_1'); br('!LT', 'bad')
 op('CMP', 'TB', 'R128', 'TA'); br('LT', 'odd_s')
@@ -320,7 +332,7 @@ for w_ in ('', '_s'):
     if w_: L('atan_s')
     op('MUL', 'TJ', 'C64', 'TA'); op('INT', 'TJ', 'TJ'); op('MUL', 'TC', 'R64', 'TJ')
     op('SUB', 'T1', 'TC', 'TA'); op('MUL', 'T2', 'TC', 'TA'); op('ADD', 'T2', 'ONE', 'T2'); op('DIV', 'TS', 'T2', 'T1')
-    odd('TS', 'TV', 9, minus=True)
+    odd('TS', 'TV', 'AT')
     op('ADD', 'TL', 'ATT', 'TV', F_IDX)
     if not w_: op('SUB', 'TL', 'TL', 'PIO2'); go('atan_e')
 L('atan_e')
@@ -349,18 +361,18 @@ def cosine_p(r=None):
 def red2():
     op('MUL', 'TK', 'TOPI', 'TX'); op('INT', 'TK', 'TK'); op('MUL', 'T1', 'PD1', 'TK'); op('SUB', 'TR', 'T1', 'TX'); op('MUL', 'T1', 'PD2', 'TK'); op('SUB', 'TR', 'T1', 'TR')
     br('E<-40', 'trig_r3')
-L('SIN'); br('!E<-1', 'SIN_g'); br('ZB', 'x'); sine_p('TX'); last('SUB', 'TP', 'TX')
+L('SIN_s'); br('ZB', 'x'); sine_p('TX'); last('SUB', 'TP', 'TX')
 L('SIN_g'); br('!E<10', 'trig_b'); red2(); br('Q0', 'CS_c')
 sine_p('TR'); br('Q1', 'SIN_n'); last('SUB', 'TP', 'TR'); L('SIN_n'); last('SUB', 'TR', 'TP')
 L('CS_c'); cosine_p('TR'); br('Q1', 'CS_n'); last('SUB', 'TP', 'ONE'); L('CS_n'); last('SUB', 'ONE', 'TP')
-L('COS'); br('!E<-1', 'COS_g'); br('ZB', 'one'); cosine_p('TX'); last('SUB', 'TP', 'ONE')
+L('COS_s'); br('ZB', 'one'); cosine_p('TX'); last('SUB', 'TP', 'ONE')
 L('COS_g'); br('!E<10', 'trig_b'); red2(); br('!Q0', 'CS_c')
 sine_p('TR'); br('Q1', 'COS_p'); last('SUB', 'TR', 'TP'); L('COS_p'); last('SUB', 'TP', 'TR')
-L('TAN'); br('!E<-1', 'TAN_g'); br('ZB', 'x'); sine_p('TX'); op('SUB', 'TS', 'TP', 'TX'); go('TAN_e')
+L('TAN_s'); br('ZB', 'x'); sine_p('TX'); op('SUB', 'TS', 'TP', 'TX'); go('TAN_e')
 L('TAN_g'); br('!E<10', 'trig_b'); red2(); sine_p('TR'); br('Q0', 'TAN_o'); op('SUB', 'TS', 'TP', 'TR')
 L('TAN_e'); cosine_p(); op('SUB', 'TV', 'TP', 'ONE'); last('DIV', 'TV', 'TS')
 L('TAN_o'); op('SUB', 'TS', 'TR', 'TP'); cosine_p(); op('SUB', 'TV', 'TP', 'ONE'); last('DIV', 'TS', 'TV')
-L('SINCOS'); br('!E<-1', 'SC_g'); br('ZB', 'sc_0'); sine_p('TX', 'T1'); cosine_p(); to('SUB', 'TP', 'ONE'); last('SUB', 'T1', 'TX')
+L('SC_s'); br('ZB', 'sc_0'); sine_p('TX', 'T1'); cosine_p(); to('SUB', 'TP', 'ONE'); last('SUB', 'T1', 'TX')
 L('SC_g'); br('!E<10', 'trig_b'); red2(); sine_p('TR', 'T1'); cosine_p(); br('Q0', 'SC_o'); br('Q1', 'SC_2')
 to('SUB', 'TP', 'ONE'); last('SUB', 'T1', 'TR')
 L('SC_2'); to('SUB', 'ONE', 'TP'); last('SUB', 'TR', 'T1')
@@ -525,7 +537,7 @@ def run(code, x, count=None):
     import itertools
     r = {k: v for k, v in RF.items()}; r[SYM['TX']] = x
     run.r = r                                            # (for whoever wants to look at the temporaries afterwards)
-    sx, src, cc, i_m, out, pc, clocks, hs, wr = x[0], x, (0, 0), 0, [], code, 30, 0, x
+    sx, src, cc, i_m, out, pc, clocks, hs, wr = x[0], x, (0, 0), 0, [], 2 * code, 30, 0, x
     run.path = []                                        # (the words looked at: tools/fpu/paths.py compares them with the unit's)
     for _ in range(400):
         run.path.append(pc); o, b, a, d, fl = prog[pc]; pc += 1
@@ -540,7 +552,7 @@ def run(code, x, count=None):
         if fl & F_IDX: at |= i_m & (127 if fl & F_K else 255)
         src, A = r.get(at, (0, 0, 0)), r.get(SYM[a], (0, 0, 0))
         if fl >> 5 & 15:                                 # a polynomial's step in fixed point: the sum so far times u's mantissa, and the coefficient
-            rt = fl >> 5 & 15; clocks += {R_HMUL: 9, R_HRN: 11, R_HRNL: 16}[rt]
+            rt = fl >> 5 & 15; clocks += {R_HMUL: 9, R_HRN: 9, R_HRNL: 16}[rt]
             if rt == R_HMUL: hs = src[1]; continue
             assert A[1] >> 71 == 1
             hs = (hs * A[1] >> 72) + (src[1] >> 1); assert hs >> 72 == 0

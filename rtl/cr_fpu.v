@@ -210,7 +210,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     always @(posedge clk) begin
         mq <= mrom[mpc]; mw <= mq;
         if (uw[U_CC]) mcc <= q_ccn[3:2];
-        if (cmd_v) mpc <= {4'd0, cop}; else if (mg) mpc <= mrd ? {4'd0, cw[5:0]} : (mbr & mtk) ? {mw[15], mw[29:21]} : mpc + 10'd1;
+        if (cmd_v) mpc <= {3'd0, cop, 1'b0}; else if (mg) mpc <= mrd ? {3'd0, cw[5:0], 1'b0} : (mbr & mtk) ? {mw[15], mw[29:21]} : mpc + 10'd1;
         md1 <= mg & mbr & ~mrd & ~kx; md2 <= md1 & ~kx; mg <= ~rst & ~kx & (mev | md2); mst <= mgo & ~kx;
         kq <= {kq[2:0], kill & busy & o_st & pkd & ~xph & ~rst};
         if (go) spk <= 1'b0; else if (uw[U_IEXP] & ~uw[U_IABS]) spk <= 1'b1;
@@ -344,14 +344,15 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             xa <= (&rfq[86:72]) & xen; za <= (rfq[70:8] == 63'd0); ja <= rfq[71]; qa <= rfq[70];
             sla <= ((&rfq[86:72]) & ~rfq[88] & xen) | (~rfq[71] & (rfq[70:8] != 63'd0));
         end else if (cut24) ma[47:0] <= 48'd0;          // (FSGLMUL: 24 bits of each, once they are normalised)
-        else if (uw[U_WBA]) begin ma <= n; ea <= rz ? 17'h10000 : en; ja <= n[71]; za <= rz; sla <= xa | (~n[71] & ~rz); end
+        else if (uw[U_WBA]) begin ma <= uw[U_WBB] ? r : n;         // (both: the sum of a polynomial's step, straight from the adder)
+            ea <= rz ? 17'h10000 : en; ja <= n[71]; za <= rz; sla <= xa | (~n[71] & ~rz); end
         if (uw[U_LDB]) begin
-            sb <= f_rf ? rfq[89] : bs; eb <= bie; mb <= bim;
+            sb <= f_rf ? rfq[89] & (jc != J_MEV) : bs; eb <= bie; mb <= bim;       // (a polynomial's u: only its size counts)
             xb <= xbi; zb <= zbi; jb <= bim[71]; qb <= bim[70];
             slb <= xbi | (~bim[71] & ~zbi);
             nnb <= ~rfq[71] & ~&rfq[86:72] & (rfq[86:72] != 15'd0);      // (a register, going out) not normalised, or a zero with an exponent
         end else if (cut24) mb[47:0] <= 48'd0;
-        else if (uw[U_WBB]) begin mb <= n; eb <= rz ? 17'h10000 : en; jb <= n[71]; zb <= rz; slb <= xb | (~n[71] & ~rz); end
+        else if (uw[U_WBB] & ~uw[U_WBA]) begin mb <= n; eb <= rz ? 17'h10000 : en; jb <= n[71]; zb <= rz; slb <= xb | (~n[71] & ~rz); end
     end
     wire nana = xa & ~za, infa = xa & za, zroa = ~xa & za & ~ja;
     wire nanb = xb & ~zb, infb = xb & zb, zrob = ~xb & zb & ~jb;

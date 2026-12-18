@@ -362,7 +362,7 @@ L('hmul'); w(LDA=1); w('MEV', 'idle', LDB=1); mrow()                 # the highe
 def hstep():
     w(LDA=1, MGO=1, MDIG=3); move('A', 'HOLD'); w(SH2=1); w()
     w(ADD=1, XSEL=VAL['XS_ACC'], YEN=1, ER=VAL['ER_A'])
-L('hrn'); hstep(); move('R', 'HOLD'); w(SH2=1); w('MEV', 'idle', LDB=1, WBA=1); mrow()
+L('hrn'); hstep(); w('MEV', 'idle', LDB=1, WBA=1, WBB=1); mrow()                    # (WBA and WBB: A from the adder's sum)
 L('hrnl'); hstep(); normalise(); w(RND2=1); w('ALWAYS', 'idle', WR=1); w()       # the last one: the sum is a temporary like any other
 MROUTINES = (None, 'hmul', 'hrn', 'hrnl')
 

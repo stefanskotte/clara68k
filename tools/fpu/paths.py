@@ -17,13 +17,13 @@ for line in open(sys.argv[1]):
     if len(f) < 3 or len(f[-1]) != 20: continue
     cmd, se, m = int(f[-2], 16), int(f[-1][:4], 16), int(f[-1][4:], 16)
     if not (cmd >> 13 == 0 or cmd & 0xfc00 == 0x4800) or cmd & 0x7f not in P.entry or not m >> 63 or se & 0x7fff in (0, 0x7fff): continue
-    got = [int(x.split(':')[1]) for x in f[:-2] if not x.endswith(':end')][1:]         # (the first one is the table's word)
+    got = [int(x.split(':')[1]) for x in f[:-2] if not x.endswith(':end')]
     try: P.run(cmd & 0x7f, (se >> 15, m << 8, (se & 0x7fff) - 16383 - 71))
     except AssertionError: continue                      # (what the model of the programs does not follow: above 2^63 and the like)
     n += 1
-    if got != P.run.path[1:]:
+    if got != P.run.path:
         if cmd & 0x7f == 0x1c and (se & 0x7fff) < 16383 - 30: known += 1; continue
         bad += 1
-        if bad <= 10: print('%04x %s: the unit %s, the model %s' % (cmd, f[-1], got, P.run.path[1:]))
+        if bad <= 10: print('%04x %s: the unit %s, the model %s' % (cmd, f[-1], got, P.run.path))
 print('paths: %d cases, %d different (and %d of FACOS near 0, where the model is the other one)' % (n, bad, known))
 sys.exit(bad > 0)
