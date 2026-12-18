@@ -70,7 +70,7 @@ t "integer out: no INEX2 with OPERR" 'inx0 & ~nanb & ~i_ov' 'inx0 & ~nanb'
 t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
 t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"
 # (session A10, part 4: FMOVECR and the redundant codes)
-t "FMOVECR: the page"      "{2'b01, cmd[6:0]}" "{2'b00, cmd[6:0]}"
+t "FMOVECR: the page"      "{3'b001, cmd[6:0]}" "{3'b000, cmd[6:0]}"
 t "FMOVECR: no operand"    '((ccls == 3'"'"'d2) & ~ccr)' '(ccls == 3'"'"'d2)'
 t "FMOVECR: its entry"     '& {6{~(ncl[1] & (cmd_n[11:10] == 2'"'"'d3))}}' ''
 t "\$05 is FSQRT"          "o_sqrt <= (cop[5:1] == 5'h02)" "o_sqrt <= (cop == 6'h04)"

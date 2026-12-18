@@ -9,6 +9,7 @@ import os, random, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools', 'fpu'))
 import fpu_model as M
 N, R = int(sys.argv[1]), random.Random(int(sys.argv[2]))
+R2 = random.Random(int(sys.argv[2]) + 4711)             # (its own stream, so that the other cases stay as they were)
 F64 = (1 << 64) - 1
 def ext(m, e):                                          # m x 2^e as an extended pattern, cut
     n = m.bit_length() - 64; m = m >> n if n > 0 else m << -n; e += n + 63 + 16383
@@ -49,4 +50,9 @@ for _ in range(N):
     if R.random() < .04: raw = raw & ~(0x7fff << 80) | 0x7fff << 80 | R.choice((0, d, 1 << 63, 1 << 62)) & F64
     op = 0 if wide or R.random() < .5 else R.choice((0x22, 0x28, 0x23, 0x20, 0x18, 0x1a, 0x38, 0x3a, 0x01, 0x04, 0x1e))
     r = M.op(op, a, raw.to_bytes(12, 'big'), fpcr, 'P')
+    if not wide and R2.random() < .08:                   # a function of a packed number: the conversion, then the function's program from its first word
+        op = R2.choice((0x0e, 0x1d, 0x10, 0x11, 0x14, 0x0a, 0x08, 0x02)); r = M.transc(op, raw.to_bytes(12, 'big'), fpcr, 'P')[0]
+        big = op in (0x0e, 0x1d) and 0x4042 <= M.to_extended(raw.to_bytes(12, 'big'), 0, 'P')[0] >> 64 & 0x7fff < 0x7fff          # (F-23, as in gen_trans.py)
+        print('%04x %04x %08x %020x %020x 3 %08x %08x %08x %020x %08x' % (0x4c00 | op, fpcr, psr, a, b, raw >> 64, raw >> 32 & 0xffffffff, raw & 0xffffffff, a if r.val is None else r.val, M.fpsr_after(psr, r) | big << 31))
+        continue
     print('%04x %04x %08x %020x %020x 3 %08x %08x %08x %020x %08x' % (0x4c00 | op, fpcr, psr, a, b, raw >> 64, raw >> 32 & 0xffffffff, raw & 0xffffffff, a if r.val is None else r.val, M.fpsr_after(psr, r)))

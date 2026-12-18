@@ -35,7 +35,8 @@ FIELDS = [                     # name, bits
     # RADR with WR: the address written; with IPC: B comes from the register file from now on.  CTL: what the class says.
 ]
 CODES = dict(
-    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP', 'XUN', 'XSL', 'XB', 'XNN', 'MACRO'],
+    J=['NONE', 'ALWAYS', 'SLOW', 'SLOWB', 'TINY', 'SPECIAL', 'SPECB', 'PRECX', 'DVW', 'MODA', 'RUP', 'XUN', 'XSL', 'XB', 'XNN', 'MACRO',
+       'MEV'],                  # (MEV jumps nowhere: the next macro word is asked for)
     SIN=['B', 'SMALL', 'R', 'N', 'A', 'SP'],    # what is shifted (SMALL: the operand with the smaller magnitude; SP: the NaN that stays)
     CNT=['DIFF', 'LZ', 'TINY', 'TOP', 'ZERO', 'ODD'],   # by how much: exponent difference, leading zeros, below the range, 0 or 1 by R's top bit
     EN=['HOLD', 'B', 'NORM', 'MIN', 'A', 'SCL', 'SP'],     # (SP: that of a NaN)
@@ -197,7 +198,7 @@ L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 #   TABLE + 128 + 2 x operation code     an integer operand
 #   OTHER + 2 x index                    the other classes (the list at the end)
 # The first word also jumps to the rest; the second one is its delay slot.
-TABLE, OTHER = 768, 736
+TABLE, OTHER, MTAB = 768, 736, 704                 # (MTAB + 2 x number: the routines that a macro word asks for by number)
 table = {}
 CODE = dict(tran=tuple(fpmacro.entry), mono=(0x00, 0x18, 0x1A, 0x1B), int=(0x01, 0x03), sqrt=(0x04, 0x05), gexp=(0x1E,), gman=(0x1F,), div=(0x20, 0x24), mod=(0x21, 0x25),
             add=(0x22, *range(0x28, 0x30)), mul=(0x23,), scale=(0x26,), smul=(0x27,), cmp=(0x38, 0x39, 0x3C, 0x3D), tst=(0x3A, 0x3B, 0x3E, 0x3F))     # (the redundant codes: F-4)
@@ -352,15 +353,30 @@ L('x_sun'); w(RADR=1, RAC=XTMP, IPC=1); w(); w(LDB=1); xop()
 L('x_sx'); w(ADD=1, XSEL=VAL['XS_B'], ER=VAL['ER_B']); normalise(); xop(n=True)                # a denormalised number stored in the format X
 L('tiny_x'); w('ALWAYS', 'tiny2', WR=1, SUBF=1, RADR=1, RAC=XTMP); w()
 
+# Polynomials in fixed point (the speed round; tools/ucode/fpmacro.py says what the numbers mean).  A is S, the sum so far, B is u, and
+# each macro word brings one coefficient: S = S u + c.  The product's four rows start in the three words after MEV and in the next word's
+# first one, which also takes the coefficient into A, because S is in the multiplier's own registers by then; the coefficient goes through
+# the shifter into N, the sum through it back into A.  u is read again in every step, which clears the accumulator.  11 clocks a step.
+def mrow(): [w(MGO=1, MDIG=d) for d in (0, 1, 2)]
+L('hmul'); w(LDA=1); w('MEV', 'idle', LDB=1); mrow()                 # the highest coefficient, as it is; then u
+def hstep():
+    w(LDA=1, MGO=1, MDIG=3); move('A', 'HOLD'); w(SH2=1); w()
+    w(ADD=1, XSEL=VAL['XS_ACC'], YEN=1, ER=VAL['ER_A'])
+L('hrn'); hstep(); w('MEV', 'idle', LDB=1, WBA=1, WBB=1); mrow()                    # (WBA and WBB: A from the adder's sum)
+L('hrnl'); hstep(); normalise(); w(RND2=1); w('ALWAYS', 'idle', WR=1); w()       # the last one: the sum is a temporary like any other
+MROUTINES = (None, 'hmul', 'hrn', 'hrnl')
+
 # the other classes: the first two words of each program stand in the table, the rest where it is
-def cut(index, name):
+def cut(index, name, base=OTHER):
     n = labels[name]; labels[name + '_2'] = n + 2
     a, b = prog[n], prog[n + 1]
-    if a[0] is None: enter(OTHER + 2 * index, a, b, name + '_2')
-    else: table[OTHER + 2 * index], table[OTHER + 2 * index + 1] = a, b      # (a program of one word: it goes to `idle` itself)
+    if a[0] is None: enter(base + 2 * index, a, b, name + '_2')
+    else: table[base + 2 * index], table[base + 2 * index + 1] = a, b      # (a program of one word: it goes to `idle` itself)
 for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', 'pin', 'put', None, 'outs', 'outi', 'outx', 'outp', 'ctl', 'ctl', 'mmin', 'mmout')):
     if n: cut(i, n)
-assert len(prog) <= OTHER
+for i, n in enumerate(MROUTINES):
+    if n: cut(i, n, MTAB)
+assert len(prog) <= MTAB
 def encode(p):
     jc, to, f = p
     v = 0
@@ -380,7 +396,7 @@ def main():
         const.update({CONST + k: number(v) for k, v in CONSTANTS.items()})
         assert not set(const) & set(fpmacro.RF) and not set(fpmacro.RF) & set(range(CONST, CONST + 128)), 'two numbers at one address'
         const.update({k: fpmacro.word(v) for k, v in fpmacro.RF.items()})
-        f.write(''.join('%027x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(512)))
+        f.write(''.join('%023x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(1024)))
     with open(os.path.join(d, 'fpu_fields.vh'), 'w') as f:
         f.write('// written by tools/ucode/fpucode.py: do not edit\n')
         for n, (o, width) in OFF.items(): f.write('localparam U_%s = %d;\n' % (n, o))

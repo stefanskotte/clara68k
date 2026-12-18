@@ -124,7 +124,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire        npk = ncl[1] & (cmd_n[11:10] == 2'd3) & ~(~ncl[0] & cmd_n[12]);      // packed decimal, in or out
     wire [5:0]  nop = cmd_n[5:0] & {6{~(ncl[1] & (cmd_n[11:10] == 2'd3))}};   // (0 for FMOVECR, and for a packed operand: first it is converted)
     always @(posedge clk) begin
-        ent_c <= mg ? ((o_st & mw[0] & ~mw[1]) ? {5'b10111, 4'd6, 1'b0} : {3'b110, mrd ? cw[5:0] : mw[35:30], 1'b0})
+        ent_c <= mg ? ((o_st & mw[0] & ~mw[1]) ? {5'b10111, 4'd6, 1'b0} : (~mbr & (mw[8:5] != 4'd0)) ? {5'b10110, mw[8:5], 1'b0}        // (a routine it names: MTAB)
+                                                                        : {3'b110, mrd ? cw[5:0] : mw[35:30], 1'b0})
                : (~ncl[2] & ~ncl[0]) ? (npk ? {5'b10111, 4'd5, 1'b0} : {2'b11, ncl[1] & nint, nop, 1'b0}) : {5'b10111, nix, 1'b0};
         cop <= mg ? (mrd ? cw[5:0] : mw[35:30]) : nop & {6{~ncl[2] & ~ncl[0]}};                                // (0 for every command that is not an operation)
     end
@@ -163,8 +164,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg  [4:0]  m_a, m_d;
     reg         sx;                    // sign of the argument
     reg         xen;                   // an exponent of $7FFF means infinity or NaN: not so in a macro program, unless its argument is one
-    reg  [8:0]  rdf;                   // what the register file reads if nobody else asks: B, then A
-    wire        mev = (jc == J_MACRO) | (mnl & (uw[U_WR] | uw[U_SPEC] | uw[U_CC]));
+    reg  [9:0]  rdf;                   // what the register file reads if nobody else asks: B, then A
+    // (J_MEV: a routine asks for the next macro word while it still runs; that word's routine begins four clocks later, and the
+    // three words in between still act)
+    wire        mev = (jc == J_MACRO) | (mnl & ((jc == J_MEV) | uw[U_WR] | uw[U_SPEC] | uw[U_CC]));
     wire        mbr = mw[3];
     wire        kx = kq != 4'd0;
     // Packed decimal: the operand is converted first, and rounded with FPCR's mode into a temporary (`mrn`); then the word `mrd` starts
@@ -175,6 +178,14 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg         pix;                   // the conversion was inexact
     wire        mgo = mg & (~mbr | mrd);
     reg         mtk;
+    // (EL: the number written last, the argument at first, is below 2^n in size, n in the word; K0: e^x has k = 0)
+    reg  [16:0] wex;
+    reg         mzq;
+    wire [6:0]  eln = {mw[13], mw[10:5]};
+    wire [16:0] wexn;                  // (the write of the instruction before is under way when its successor's word is looked at)
+    wire [17:0] wdf = {wexn[16], wexn} - 18'd16383 - {{11{eln[6]}}, eln};
+    reg         mk;                    // FSCALE by the k of e^x: the integer latch without its last 7 bits, to the nearest
+    wire        k0;
     reg  [1:0]  mcc;                   // less, equal: the last compare's, until the next one
     always @* begin
         case (mw[20:17])
@@ -192,14 +203,14 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             4'd11:   mtk = cw[3];
             4'd12:   mtk = cw[4];
             4'd13:   mtk = cw[5];
-            default: mtk = mw[11] ? o_st : ow0[30];
+            default: mtk = mw[12] ? wdf[17] : mw[13] ? k0 : mw[11] ? o_st : ow0[30];
         endcase
         if (mw[16]) mtk = ~mtk;
     end
     always @(posedge clk) begin
         mq <= mrom[mpc]; mw <= mq;
         if (uw[U_CC]) mcc <= q_ccn[3:2];
-        if (cmd_v) mpc <= {4'd0, cop}; else if (mg) mpc <= mrd ? {4'd0, cw[5:0]} : (mbr & mtk) ? {mw[15], mw[29:21]} : mpc + 10'd1;
+        if (cmd_v) mpc <= {3'd0, cop, 1'b0}; else if (mg) mpc <= mrd ? {3'd0, cw[5:0], 1'b0} : (mbr & mtk) ? {mw[15], mw[29:21]} : mpc + 10'd1;
         md1 <= mg & mbr & ~mrd & ~kx; md2 <= md1 & ~kx; mg <= ~rst & ~kx & (mev | md2); mst <= mgo & ~kx;
         kq <= {kq[2:0], kill & busy & o_st & pkd & ~xph & ~rst};
         if (go) spk <= 1'b0; else if (uw[U_IEXP] & ~uw[U_IABS]) spk <= 1'b1;
@@ -208,15 +219,15 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         if (rst | cmd_v | kx | (mg & mrd)) begin mfn <= 1'b0; mnl <= 1'b0; end
         else if (jc == J_MACRO) begin mfn <= 1'b1; mnl <= 1'b1; end
         else if (mgo) mnl <= ~mw[0] | mw[1];
-        if (rst | cmd_v | kx) begin mx <= 1'b0; mrn <= 1'b0; minx <= 1'b0; mto <= 1'b0; end
-        else if (mgo) begin mx <= ~mw[0] & ~mw[1] & ~mbr; mrn <= mw[0] & mw[1]; minx <= mw[4] & ~mbr; mto <= mw[1] & ~mw[0]; end
+        if (rst | cmd_v | kx) begin mx <= 1'b0; mrn <= 1'b0; minx <= 1'b0; mto <= 1'b0; mk <= 1'b0; end
+        else if (mgo) begin mx <= ~mw[0] & ~mw[1] & ~mbr; mrn <= mw[0] & mw[1]; minx <= mw[4] & ~mbr; mto <= mw[1] & ~mw[0]; mk <= mw[10] & ~mbr; end
         mrq <= mrd;
         if (cmd_v) pix <= 1'b0; else if (uw[U_WR] & mrn) pix <= (inex & ~rz) | inx0;
         if (mgo) begin m_a <= mw[20:16]; m_d <= mw[15:11]; end
-        // (a table's entry is chosen by the integer that the last FINT left, as a number of 7 bits with its sign or of 8 without)
-        if (cmd_v) rdf <= {6'd0, cmd[9:7]};
-        else if (mg) rdf <= {mw[29], mw[28:21] | ({8{mw[2]}} & {i_m[7:6] & {2{~i_m[8]}}, i_m[5:0]})};
-        else if (mst) rdf <= mrq ? {6'd0, cw[9:7]} : {4'b0001, m_a};
+        // (a table's entry is chosen by the integer that the last FINT left: its last 8 bits, or 7 for the tables of e^x)
+        if (cmd_v) rdf <= {7'd0, cmd[9:7]};
+        else if (mg) rdf <= {mw[9] & ~mbr, mw[29], mw[28:21] | ({8{mw[2]}} & {i_m[7] & ~mw[10], i_m[6:0]})};
+        else if (mst) rdf <= mrq ? {7'd0, cw[9:7]} : {5'b00001, m_a};
     end
 
     // ---- control registers -----------------------------------------------------------------------------------------
@@ -247,6 +258,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire [31:0] ix = uw[U_IEXP] ? {{15{dba[16]}}, dba} : uw[U_ICAP] ? rq[31:0] : (fmt == 3'd6) ? {{24{ow2[7]}}, ow2[7:0]} : (fmt == 3'd4) ? {{16{ow2[15]}}, ow2[15:0]} : pkd ? ixp : ow2;
     reg         i_s;
     reg  [31:0] i_m;
+    assign      k0 = (i_m[31:6] == 26'd0) | (&i_m[31:6]);
     reg         hz1, hz2, hz3, iz;     // an integer to be stored: bits 63-32, 31-16, 15-8, 31-0 are zero
     wire        ineg = uw[U_ICAP] ? sb : ix[31];
     // ... and, one clock later, the largest one there is if it does not fit
@@ -262,22 +274,30 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
 
     // ---- register file: FP0 to FP7, later constants and temporaries ----------------------------------------------------
     // Read: address, memory, output register.  The source is addressed with the command, the destination after it.
-    (* ram_style = "block" *) reg [107:0] rf [0:511];
+    // (The speed round: 1,024 words of 90 bits, five block RAMs, where 512 of 108, 18 of them unused, took three.  The upper half holds the
+    // polynomials' coefficients and tables; only a macro word can name it.)
+    (* ram_style = "block" *) reg [89:0] rf [0:1023];
     initial $readmemh(RFINIT, rf);
-    reg  [107:0] rfo, rfq;
+    reg  [89:0]  rfo, rfq;
     reg          we;
-    reg  [8:0]   wadr;
+    reg  [9:0]   wadr;
     reg  [89:0]  wdr;                  // the result, if it neither overflowed nor vanished
     reg          wz, wo;               // it is a zero; it is wk, infinity or the largest number (decided beside wdr, put in behind it)
     reg  [5:0]   wk;
     wire [88:0]  wkx = {2'b00, 1'b1, {4{wk[5]}}, {3{wk[4]}}, 6'h3F, wk[3], {24{wk[2]}}, {29{wk[1]}}, {11{wk[0]}}, 8'd0};
     wire [89:0]  wd = {wdr[89], wz ? 89'd0 : wo ? wkx : wdr[88:0]};
-    wire [8:0]   radr = uw[U_RADR] ? uw[U_RAC +: 9]
-                      : (cmd_v & ccr) ? {2'b01, cmd[6:0]} : {6'd0, cmd_v ? ((ccls[1:0] == 2'd3) ? cmd[9:7] : cmd[12:10]) : 3'd0} | (rdf & {9{~cmd_v}});
+    assign       wexn = ~we ? wex : mzq ? 17'h10000 : wd[88:72];           // (an argument that is zero may have any exponent)
+    wire [9:0]   radr = uw[U_RADR] ? {1'b0, uw[U_RAC +: 9]}
+                      : (cmd_v & ccr) ? {3'b001, cmd[6:0]} : {7'd0, cmd_v ? ((ccls[1:0] == 2'd3) ? cmd[9:7] : cmd[12:10]) : 3'd0} | (rdf & {10{~cmd_v}});
     always @(posedge clk) begin
         rfo <= rf[radr];
         rfq <= rfo;
-        if (we) rf[wadr] <= {18'd0, wd};
+        if (we) rf[wadr] <= wd;
+        mzq <= (jc == J_MACRO) & zrob;
+        wex <= wexn;
+`ifdef FPU_TRACE
+        if (we) $display("RFW %0d %h", wadr, wd);
+`endif
     end
 
     // ---- operand registers A (destination) and B (source) ------------------------------------------------------------------
@@ -324,14 +344,15 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             xa <= (&rfq[86:72]) & xen; za <= (rfq[70:8] == 63'd0); ja <= rfq[71]; qa <= rfq[70];
             sla <= ((&rfq[86:72]) & ~rfq[88] & xen) | (~rfq[71] & (rfq[70:8] != 63'd0));
         end else if (cut24) ma[47:0] <= 48'd0;          // (FSGLMUL: 24 bits of each, once they are normalised)
-        else if (uw[U_WBA]) begin ma <= n; ea <= rz ? 17'h10000 : en; ja <= n[71]; za <= rz; sla <= xa | (~n[71] & ~rz); end
+        else if (uw[U_WBA]) begin ma <= uw[U_WBB] ? r : n;         // (both: the sum of a polynomial's step, straight from the adder)
+            ea <= rz ? 17'h10000 : en; ja <= n[71]; za <= rz; sla <= xa | (~n[71] & ~rz); end
         if (uw[U_LDB]) begin
-            sb <= f_rf ? rfq[89] : bs; eb <= bie; mb <= bim;
+            sb <= f_rf ? rfq[89] & (jc != J_MEV) : bs; eb <= bie; mb <= bim;       // (a polynomial's u: only its size counts)
             xb <= xbi; zb <= zbi; jb <= bim[71]; qb <= bim[70];
             slb <= xbi | (~bim[71] & ~zbi);
             nnb <= ~rfq[71] & ~&rfq[86:72] & (rfq[86:72] != 15'd0);      // (a register, going out) not normalised, or a zero with an exponent
         end else if (cut24) mb[47:0] <= 48'd0;
-        else if (uw[U_WBB]) begin mb <= n; eb <= rz ? 17'h10000 : en; jb <= n[71]; zb <= rz; slb <= xb | (~n[71] & ~rz); end
+        else if (uw[U_WBB] & ~uw[U_WBA]) begin mb <= n; eb <= rz ? 17'h10000 : en; jb <= n[71]; zb <= rz; slb <= xb | (~n[71] & ~rz); end
     end
     wire nana = xa & ~za, infa = xa & za, zroa = ~xa & za & ~ja;
     wire nanb = xb & ~zb, infb = xb & zb, zrob = ~xb & zb & ~jb;
@@ -486,7 +507,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     reg  [16:0] scl;
     wire        sc_far = ~zrob & ~eb[16] & eb[14] & ((eb[13:4] != 10'd0) | (eb[3] & eb[2] & (eb[1] | eb[0])));
     always @(posedge clk)
-        scl <= (sc_far & ~mfn) ? {sb, ~sb, 1'b1, ~sb, 13'd0} : ea + ({1'b0, n[23:8]} ^ {17{sb}}) + {16'd0, sb};         // (a macro program goes to 2^16)
+        scl <= (sc_far & ~mfn) ? {sb, ~sb, 1'b1, ~sb, 13'd0} : ea + (mk ? i_m[23:7] : ({1'b0, n[23:8]} ^ {17{sb}})) + {16'd0, mk ? i_m[6] : sb};         // (a macro program goes to 2^16)
 
     // ---- multiplier: four 18 x 18 blocks in a row, 72 x 18 bits a clock ------------------------------------------------------------------
     wire [1:0]  dg = uw[U_MDIG +: 2];
@@ -618,7 +639,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     wire        hold = (q_exc & fpcr[15:8]) != 8'd0;
     always @(posedge clk) begin
         x_we <= 1'b0; x_end <= 1'b0; x_ccw <= ~o_st; x_qw <= 1'b0;
-        wadr <= uw[U_RADR] ? uw[U_RAC +: 9] : (mx | mrn) ? {4'b0001, m_d} : {6'd0, mto ? cw[2:0] : cw[9:7]};
+        wadr <= uw[U_RADR] ? {1'b0, uw[U_RAC +: 9]} : (mx | mrn) ? {5'b00001, m_d} : {7'd0, mto ? cw[2:0] : cw[9:7]};
         if (uw[U_SPEC] | uw[U_WR]) begin
             // (exponents: $7FFF for infinity, else the largest one of the precision, $7FFE, $43FE or $407E; all ones: the NaN of an invalid operation)
             wz <= uw[U_SPEC] ? q_z & ~q_nan & ~q_oe : rz & (~uw[U_SUBF] | uw[U_IPC]);

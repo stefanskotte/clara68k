@@ -1,5 +1,141 @@
 # Log (newest first)
 
+## 18 December 2026: the FPU's speed round (branch `a10-fpu-speed`; not merged, not pushed)
+
+**Goal.** The owner, 18 December 2026: make the FPU faster where it is slowest, without losing accuracy or room. The transcendental functions first ("at least 2x on FSIN and FETOX at the same cells, or say
+what it costs"), packed decimal out if it comes cheaply; WinUAE's FILLG set as a black box; a longer accuracy run; the docs. Nothing that the probe on the real 68882 is to settle may change (frames, FMOVECR's
+offsets, the redundant codes, NaN details): none of it was touched. The work is on the branch `a10-fpu-speed`, made from main at a38b738, in a worktree of its own; main and the other branches were not touched.
+
+**Result in short.** FSIN takes 268 clocks on average where it took 549 (**2.05 times as fast**), FETOX 240 where it took 543 (**2.26 times**); every one of the 19 functions is faster, the logarithms by a third,
+the arc functions by 8 to 15 %. The design with the FPU has **15,416 cells (15,620 before), 47 block RAMs (45) and 8 multipliers (8)**: the price is **2 block RAMs**. 12x closes on 16 of 16 seeds, but
+**the worst seed has 0.59 ns of margin where it had 0.88** (open point 2). Accuracy and INEX2 are as before. The table of all functions, with a 68882 at 33.33 and 50 MHz beside it, is `docs/FPU_ARCH.md` 10.5.
+
+**Read.** `CLAUDE.md`, `docs/PLAN.md`, this log, `docs/FPU_ARCH.md` (sections 1, 7 and 10), `docs/ADAPTER_ARCH.md` 9.18 (the builds before the round), `tests/WINUAE.md`, the FPU's sources, test benches and tools of this repository.
+The MC68881/MC68882 User's Manual, pages 8-12 and 8-13 (the tables of execution times): the text layer, and the page image of 8-13 to check the numbers, which are quoted as numbers in `FPU_ARCH.md` 10.5 (no text or
+figure copied). No web page was opened. **No FPU source of anyone else was read.** The forbidden directory was not opened, listed or searched.
+
+**Oracles.** mpmath (in `build/mpv`) for the reference model's transcendental functions and for the accuracy runs. WinUAE's cputest as a black box: its generator was run to make the five FPU sets, and its `.ini` file
+and the port's `PORT_NOTES.md` were read to run it; **no WinUAE source was read**, and none of its code or data is in this repository. **Musashi's source was not read.**
+
+### What was done, step by step
+
+Each step is a commit of its own with its numbers; the mechanisms are described in `FPU_ARCH.md` 10.5.
+
+| Commit | Step | FSIN | FETOX | Cells (8 seeds) | Block RAMs | Worst of 8 seeds (ns) |
+|---|---|---|---|---|---|---|
+| a38b738 | before | 549 | 543 | 15,620 | 45 | 10.87 (16 seeds) |
+| 16e50c7 | 1: the polynomials of sine, cosine and e^x in fixed point on the multiplier's rows, 11 clocks a step; the register file with 1,024 numbers | 384 | 411 | 15,675 | 47 | 10.17 |
+| 94005c5 | 2: e^x with a table of 128 and a polynomial of degree 6; pi/2 in two parts below 2^10, no reduction below 1/2; a macro branch on an exponent | 276 to 300 | 253 | 15,664 | 47 | 10.24 |
+| 6da277e | 3: 9 clocks a step; the odd series of the arc tangent and the logarithms in fixed point; two words a function in the entry table | 268 | 240 | 15,416 | 47 | 10.97 |
+| ec9d9ee | WinUAE's FILLG set; the other four sets again | | | | | |
+| 67db67e | 4: the logarithms without their division; FASIN and FACOS with one division; macro words and tables only | 268 | 240 | 15,416 | 47 | 11.16 (16 seeds) |
+
+(FSIN and FETOX in the first three rows after "before" are the commonest path between 1/2 and 128 as the commits give them; 268 and 240 are means over 300 arguments from 1/2 to 8.)
+
+**How the clocks were found.** A profile of the macro words in the unit's bench (`FPU_PROF`, `tools/fpu/profile.py`): 60 % of FSIN went into the polynomial's ten steps, each an FMUL and an FADD with their
+normalising, and 25 % into taking off the multiple of pi/2 in three parts.
+
+### Two faults of this round, found by its own longer runs
+
+1. **Sine, cosine and tangent from 2^64 to 2^67 were less exact than before** (it came with the fixed-point polynomials of step 1, though that was not checked commit by commit; found only by the long run of the model against mpmath: worst 1.7 units of extended precision before the last
+   rounding for FSIN and FTAN, 1.2 for FCOS, 5.5 for FSINCOS, where it had been 0.03 to 0.05). Above 2^31 the argument is reduced in two steps, and the second step's whole number of quarter turns was taken before
+   a part of the first step's product had been taken off. That part is up to 0.19 near 2^67, so the rest came out up to that much larger than pi/4. The polynomials of before were Taylor's and did not mind; those
+   in fixed point are made for pi/4 and a little more. **Put right in step 4**: the whole number is taken of what is left less that part (one more FSUB above 2^31, 15 clocks). The model's worst error there is
+   0.03 to 0.05 units again (FSIN 0.031, FCOS 0.025, FTAN 0.052, FSINCOS 0.034 over 50,000 arguments each; 0.034, 0.030, 0.053 and 0.037 at the borders). The unit's bench had not noticed it in 38,000 or in 380,000 cases, because it allows a result one unit, and such arguments and such errors are both rare. So that the next one
+   is seen: `fpmacro.py test` now ends with an error if any function's worst error is above 0.6 units, and the border arguments reach 2^66 for the trigonometric functions.
+2. **The sign of a polynomial's variable** (step 3, found and put right before its commit): the arc tangent's variable is negative, and the adder took the differing signs for a subtraction. 2,722 of 38,000
+   cases were wrong in the first run of step 3. The sign is dropped where the variable is loaded; a broken model for it is in `broken_trans.sh`.
+
+### Checks, on the tree as committed
+
+| Check | Result |
+|---|---|
+| `tb/fpu/trans.sh 2000 1`, the functions against the reference model | 38,000 cases, 0 wrong; 515 of 39,319 results not the nearest, by one unit (516 before the round) |
+| `tb/fpu/trans.sh 20000 5` | 380,000 cases, 0 wrong; 5,121 of 393,764 not the nearest (1.3 %) |
+| `EDGES=1 tb/fpu/trans.sh 20000 5`: arguments at the programs' own borders (new) | 380,000 cases, 0 wrong; 4,960 of 393,637 not the nearest (1.3 %) |
+| `tools/fpu/paths.py` (new): does the unit go through a program by the same macro words as the model of the programs | 26,680, 266,207 and 266,105 cases: 0 different; 2 at a tie of the quarter turns, see below |
+| `tb/fpu/run.sh 1000000 1`, the general instructions | 1,000,000 cases, 0 wrong |
+| `tb/fpu/pack.sh 20000 1` | 20,000 cases, 0 wrong; 66 of 11,084 packed results and 13 of 5,226 results of functions of packed numbers not the nearest, by one unit; 8,973 stores given up, all ended as they should |
+| `tb/fpu/core.sh`, the core with the unit | 365,484 values compared, FMOD or FREM abandoned for an interrupt 7,986 times: all as the model says |
+| `tb/fpu/decode.sh` | 105 of 105 runs right (851,968 pairs of EA and command word, 512 first words) |
+| Broken models: `broken_trans.sh`, `broken.sh`, `broken_pack.sh`, `broken_core.sh` | all noticed: 26, 64, 19 and 83 |
+| `make -C tb adapter` | 235 of 235 runs pass (the FPU's ROM at 12x and 14x among them) |
+| `make -C tb a7` | 15 of 15 runs pass |
+| The core's regression without the FPU: `make -C tb ref`, `opmap`, `directed`, `smoke` | 33,936 records, 0 failed, 0 of 414 instruction groups fail; 131,072 operation words, 0 differences; `exc2` equal to the manual-derived log with and without wait states; smoke as before (485 clocks) |
+| The core's regression with the FPU: `make -C tb fpu-int` | 33,934 records, 0 failed; 131,072 operation words, 0 differences |
+| The eight WinUAE integer sets | not run: no file of the core (`rtl/cr68020.v`, its microcode) was changed |
+
+The unit's checks and the adapter's regression ran on a copy of the tree (the sources compared equal to the commit's, the three ROM files too), because every script of `tb/fpu` writes the ROM files again and
+the builds and other checks must not read them meanwhile. The first run of the whole list was on the tree before fault 1 was put right; it is the one that showed the two ties and the single-precision case below.
+The numbers in the table are from the second run, after it.
+
+- **The model of the programs against mpmath, 50,000 ordinary and 20,000 border arguments a function** (2,000 to 50,000 before): the table is in `FPU_ARCH.md` 10.5. Worst: FATANH 0.498 units (at 0.0117, as before the
+  round), FACOS 0.13, FASIN 0.07, all others 0.06 or less. Against the model as it was, on the same arguments: FLOGN's worst is 0.030 where it was 0.018 and FCOSH's 0.062 where it was 0.020 (at 2^-33, below which it is 1 + x^2 now);
+  FSINH, FTANH and FETOXM1 have 0.02 to 0.03 where they had 0.08 to 0.09; the others are as they were.
+- **Two path differences in the border run are ties, not faults.** FCOS and FSINCOS of -44.768: twice the argument over pi is 28.5 to within 2^-67, the product has that in its last place, and the model of the
+  programs cuts a temporary's last bit a little differently from the unit. So one takes 28 quarter turns and the other 29, and the rest is pi/4 one way or the other; both results are right. `paths.py` counts such
+  cases apart (it checks the tie with exact fractions).
+- **One case of the border run was "wrong" on the first pass and is not a fault of the round**: FETOXM1 of an unnormalised 2^-149 in single precision, rounding upwards, gives 2^-149 where 2^-148 is right. That is
+  one unit of a single number that small, which the rule allows, but the bench measured a unit as for a normalised single. The unit as it was before the round gives the same result. The bench now takes both results
+  as whole numbers of the unit of their place (`close()` in `tb/fpu/tb_fpu.cpp`).
+- **Broken models.** `broken_trans.sh` has 26 (15 before the round; one of those was removed: no program scales beyond 2^14 now), one of them a broken exponent test that only `paths.py` sees. Two models of `broken.sh` and
+  `broken_pack.sh` had not built since step 1 widened the register file's address, so for two commits they said nothing; their text was corrected in step 2. A broken entry of a function of a packed number was not
+  noticed by any test, because no unit test ran a function with a packed source: `gen_pack.py` makes such cases now (8 % of its cases), and the broken model is noticed.
+- **What no test of the round would notice by itself:** a fault like the first one above, in a rare range and smaller than one unit after rounding more often than not. The long run of the model is the check for
+  that, and it is not part of any script: `build/mpv/bin/python tools/ucode/fpmacro.py test 50000` and the same with `EDGES=1` and 20,000, about 45 minutes on this Mac.
+
+### WinUAE's FPU sets
+
+`tests/WINUAE.md` has the tables. **FILLG** (new): 153,324 rounds, 152,174 agree. The 1,150 others are two kinds already judged: FMOVECR's offsets `$40` to `$7F` (1,024 rounds: the data traps, the core loads +0;
+provisional, the probe asks; **not changed**) and FMOVE.P to Dn (126 rounds: the data sets INEX2 or OPERR before the trap; a trace of how the emulator does it). The bench learnt the set's convention of two rounds
+(FPSR's condition codes and FPCR's mode and precision all 0, then all 1) from the data. **FBASIC, FINT, FPACK**: 70,288, 79,520 and 3,328 rounds differ, the same as before the round. **FCPX**: 86,749 (86,900
+before): 230 new and 381 gone, compared round by round at step 3, all transcendental results one unit of their precision from the data; run again on the finished round: 86,749, the same count for each of the 161
+instructions.
+
+### Size and time
+
+`b64_top` with the FPU, 16 seeds (`FPU=1 syn/adapter/run.sh 1 ... 16`, and with `MUL=14`):
+
+| | Cells | Flip-flops | Block RAMs | Multipliers | Mean (ns) | Worst (ns) | Margin |
+|---|---|---|---|---|---|---|---|
+| 12x before the round | 15,620 | 6,850 | 45 | 8 | 9.92 | 10.87 | 0.88 |
+| **12x now** | **15,416** | 6,878 | **47** | 8 | 10.02 | **11.16** | **0.59**, 16 of 16 pass |
+| 14x before, for information | 15,777 | 6,893 | 45 | 8 | 9.58 | 10.25 | -0.18, 1 of 16 misses |
+| 14x now, for information | 15,573 | 6,921 | 47 | 8 | 9.81 | 10.20 | -0.13, 3 of 16 miss |
+
+12x, seeds 1 to 16: 9.58 9.73 9.58 10.89 9.75 10.97 9.41 9.39 11.16 9.61 9.90 10.06 10.43 9.37 10.71 9.70. 14x: 10.18 9.57 9.80 9.36 9.79 10.20 9.54 9.96 9.76 9.81 10.04 9.50 9.90 9.88 10.10 9.51.
+The 16 seeds were built before the last change of step 4 (one macro word more, so other contents of one ROM); seeds 6 and 9 built again on the committed tree give the same cells and the same 10.97 and 11.16 ns.
+Whole design: 15,416 of the owner's 17,500 cells (O-31).
+
+### Open points for the owner
+
+1. **Two more block RAMs.** The register file went from 512 numbers of 108 bits (3 block RAMs) to 1,024 of 90 (5): the tables of e^x with 128 entries and the coefficients need the room. The design uses 47 of 56.
+   The budget in `CLAUDE.md` speaks of cells; the owner's earlier count for the FPU was 13 block RAMs, and it has 15 now. **Recommendation: accept.** Step 1 already put the coefficients into the new half; a variant of the round that stays within 512 numbers was not tried, so what it would reach is not known. The tables of
+   128 for e^x (384 numbers) and the reciprocals for the logarithms (97) could not be had in the old file.
+2. **The margin at 12x on the worst of 16 seeds is 0.59 ns, 0.29 less than before the round**; the owner asked that timing must not get worse. All 16 seeds pass. What speaks for chance of the placement and
+   not structure: the worst path is in the adapter (the core's data address to the autoconfig registers, 9.45 of 11.16 ns wire, logic this round did not touch); the paths the round did change (the macro program
+   counter) are the worst of two seeds, at 9.73 and 10.06 ns; steps 1 and 2, whose netlists differ little from it, had a worst of 10.17 and 10.24 ns on 8 seeds; and the same netlist, asked for 10.07 ns in the 14x build,
+   comes to 10.20 ns at worst, a little better than before the round (10.25). Earlier steps of part 4 moved between 0.66 and 1.22 ns in the same way (`ADAPTER_ARCH.md` 9.18). **Recommendation: accept 0.59 ns.**
+   If the owner wants the old margin back as a rule, the next thing to try is asking place and route for a little more than 85.13 MHz in the 12x build (the 14x numbers say it can give it); that was not tried,
+   because it is a change of the build's rules and not of this FPU.
+3. **Packed decimal out was not shortened.** 70 % of a store's 2,569 clocks are the loops that turn digits between base 16 and base 10. Taking the loops apart saves 18 % and needs about 64 macro words of
+   the 76 that are free; a real shortening (three to four times) needs a routine of its own in the data path, reckoned at 100 to 150 cells. Neither is "cheap". **Recommendation: leave it**, unless the probe's
+   times show that software waits for it.
+4. **FTENTOX of a whole number with rounding towards zero or an infinity** is one unit off in some cases where the exact power of ten is representable (seen in WinUAE's data, before the round and now: about
+   1,530 rounds of FTENTOX.L either way). It is within the rule (one unit), so nothing was changed. For the owner to know, not a recommendation.
+
+### Not done, and why
+
+- The arc tangent's division by a series: no gain (the series needs as many clocks). FASIN through a table of its own: no room in the register file. A second table for the logarithms (18 clocks more): skipped.
+  Running the next macro word's start over the end of the one before: about 200 cells.
+- The cells fell by 248 with step 3, whose changes are small. Why was not looked into.
+- Nothing was run on hardware. The probe has not run; nothing it is to settle was changed.
+
+### Files
+
+`rtl/cr_fpu.v`, `tools/ucode/fpucode.py`, `tools/ucode/fpmacro.py` and the three ROM files in `rtl/gen`; `tools/fpu/profile.py` and `tools/fpu/paths.py` (new); `tb/fpu/tb_fpu.cpp`, `trans.sh`, `pack.sh`, `gen_pack.py`,
+`broken.sh`, `broken_pack.sh`, `broken_trans.sh`; `tb/tb_wuae.cpp` (the two-round sets); `tests/WINUAE.md`; `docs/FPU_ARCH.md` (10.2, 10.2.1, 10.4 and the new 10.5), `docs/PLAN.md` (row A10 and the size paragraph), this log.
+
 ## 18 December 2026: the 68882 probe asks everything that is open, in one run (software for the owner's machine; no RTL)
 
 **Goal.** The owner, 18 December 2026: "rebuild the floppy to check all the things you need in one go if possible". The machine is an A1200 with a Blizzard 1230 MkIV (a 68030 and a
