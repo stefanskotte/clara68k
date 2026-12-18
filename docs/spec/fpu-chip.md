@@ -8,8 +8,13 @@ otherwise, this file and section 4 win**: they rest on the chip.
 
 Sources: the two result files only, kept unchanged in `tests/fpu/chip/run1/fpuprobe.txt` and
 `tests/fpu/chip/run2/fpuprobe.txt`. A case is named as in those files (`D069`). No manual was opened for this
-part and no FPU source of anyone was read. The owner has not yet said which mask and speed are printed on
-the chip, nor the clock it runs from.
+part and no FPU source of anyone was read.
+
+**The board and its clock** (the owner, 18 December 2026, O-33: "the blizzard is clocked synchronously 50mhz for
+68030 cpu and 68882 fpu"): the 68882 and the 68030 run at 50 MHz from the same clock. The chip's mask and its
+marking were not given: **unknown**. Section 5 has the times in 68882 clocks. The owner's two other answers of
+that day are in section 3.6 (O-35: FMOVECR follows the chip) and section 8 (O-34: five places where this FPU
+does not follow the chip).
 
 ## 1. The two runs
 
@@ -52,7 +57,8 @@ and in A21 and A23; a move **to** FPCR or FPSR takes it (E080, E082, E083), and 
 Frame `$0` or `$9` is a matter of time on the chip: `$0` if the culprit had ended when the next command came,
 `$9` if it was still running (overflow, underflow and inexact are found late, and a move straight behind the culprit
 arrives early). The two runs prove it (E051, E057). **This FPU has no overlap, so it gives frame `$0` at the
-instruction that reports, always**; a handler written for a 68882 must accept both anyway.
+instruction that reports, always**; a handler written for a 68882 must accept both anyway (a deliberate
+difference, section 8).
 
 FMOVE to memory or to Dn reports its own exception after the store with frame `$9`, as specified (E030 to
 E041, E068): PC behind the instruction, its address at +8. **Changed:** +`$0C` holds `$000F` and the operation word
@@ -85,7 +91,8 @@ the sine. OVFL, UNFL and INEX write the result as specified (E009 to E020, E058 
   taken (A51; an exception was enabled, as F-10 asks).
 - A pending exception and a command word that does not exist: the exception first, then line F (A52). With an
   existing command and an illegal mode the chip took line F first and reported the exception at the next
-  instruction (A53): its overlap again. This FPU reports the pending exception first in both.
+  instruction (A53): its overlap again. This FPU reports the pending exception first in both (a deliberate
+difference, section 8).
 - **A traced FMOVE to memory that traps (F-34): changed.** The FP exception is taken first and its handler runs
   untraced. The trace exception comes once, after the handler's RTE, with the PC behind the FMOVE and frame
   `$2` (A60, A61). The specification had the trace at once, before the handler's first instruction.
@@ -101,7 +108,7 @@ the sine. OVFL, UNFL and INEX write the result as specified (E009 to E020, E058 
 - **The chip writes busy frames** (`$1FD4`, 216 bytes) when FSAVE arrives inside FMOVE.P or FMOD (A14, A15), and
   after FRESTORE the instruction ends with the right result. Behind FADD, FDIV, FSQRT, FSIN, FETOX, FATAN the
   68030 was too slow to catch it: idle (A10 to A13, A16 to A18). This FPU never writes a busy frame (design,
-  as before): its FSAVE waits for the instruction's end.
+  as before; a deliberate difference, section 8): its FSAVE waits for the instruction's end.
 - The idle frame as the chip fills it (every frame under groups A and E):
 
 | Offset | The chip | Specification now |
@@ -169,7 +176,7 @@ As specified (D192 to D210, D212, D214). **The logarithms of 1 give -0 when FPCR
 - Packed decimal outwards: **every digit the chip gave is the correctly rounded one** (H062 to H070, H072, H073
   and the rest of H001 to H081), but for the smallest denormalised number, where the chip stores
   `49334000 00000000 00000000` with OPERR and INEX2 (H071), which is not a conversion of that number. This FPU
-  keeps the right digits there.
+  keeps the right digits there (a deliberate difference, section 8).
 - Packed decimal inwards: the chip is the nearest number in 31 of 35 cases and one unit off in 4 (H087, H088,
   H090, H105).
 - **k-factor above 17 is an operand error for a number only** (H013 to H016, E042). A zero, an infinity or a NaN
@@ -181,6 +188,11 @@ As specified (D192 to D210, D212, D214). **The logarithms of 1 give -0 when FPCR
   to one unit there (0.7 with k = 0); design: the correctly rounded digit.
 
 ### 3.6 FMOVECR (F-24): changed
+
+**The owner, 18 December 2026 (O-35, "use your recommendations"): F-24 follows the chip.** FMOVECR returns the
+chip's three imperfect constants and its patterns at the unnamed offsets, and offsets `$40` to `$7F` take line F.
+The reason: software that was tested on real chips has seen these values and no others. The exact constants
+would be better numbers, but they would be this FPU's own.
 
 - **Offsets `$40` to `$7F`: line F** (section 2.3).
 - **No range check.** In single or double precision a constant is rounded to 24 or 53 bits and keeps its exponent,
@@ -286,35 +298,59 @@ of each:
   chip is further than 2,048 units from the exact value in 15 (T125 to T128, T141 to T144, T286 to T288, T301 to
   T304), by up to a few parts in 10,000 at 2^58: its reduction by pi loses bits as the argument grows. Above
   10^20 its results have nothing in common with the exact ones (G225 to G236). This FPU reduces exactly up to
-  2^67 and so differs from the chip there. These 28 vectors are kept for information and are not compared.
+  2^67 and so differs from the chip there (a deliberate difference, section 8). These 28 vectors are kept for
+  information and are not compared.
 - FSINCOS with both results to one register leaves the sine (G237, G238).
 
 ## 5. The chip's speed (group Z)
 
-1,000 of each instruction in a loop, in E-clock ticks of 1/709,379 s, the least of 5 runs; the empty loop (112
-ticks) is taken off. The times include the 68030's share of each instruction.
+1,000 of each instruction in a loop (the instruction and a DBRA), timed with ReadEClock in ticks of the E clock,
+709,379 a second on a PAL machine; the least of 5 passes in each run. The loop alone (Z00) takes 113 ticks in run 1
+and 112 in run 2.
 
-| Instruction | Ticks, run 1 and run 2 | Time each | Clocks of this core (11.75 ns) in the same time | This core, as built |
+**The 68882 runs at 50 MHz, from the same clock as the 68030** (the owner, O-33), so one tick over 1,000
+instructions is 50,000,000 / 709,379 / 1,000 = 0.0705 clocks an instruction, and the figures below are good to
+about a tenth of a clock. The lesser of the two runs is used. "With the loop" is what was measured; "alone" has
+the 112 ticks of the empty loop taken off. Both include the 68030's share of the instruction (it fetches it and
+hands it and its operand to the coprocessor); the probe cannot separate that from the 68882's own work.
+
+| Instruction | Ticks, run 1 and run 2 | 68882 clocks (50 MHz), with the loop | 68882 clocks, alone | Time, alone |
 |---|---|---|---|---|
-| FMOVE.X FP1,FP0 | 382, 381 | 0.38 us | 32 | 10 |
-| FADD.X FP1,FP0 | 608, 607 | 0.70 us | 59 | 16 |
-| FMUL.X FP1,FP0 | 874, 875 | 1.07 us | 91 | 19 |
-| FDIV.X FP1,FP0 | 1,332, 1,333 | 1.72 us | 146 | 81 |
-| FSQRT.X FP1,FP0 | 1,344, 1,344 | 1.74 us | 148 | not measured |
-| FSIN.X FP1,FP0 | 5,337, 5,336 | 7.36 us | 627 | about 550 |
-| FETOX.X FP1,FP0 | 5,309, 5,309 | 7.33 us | 624 | 543 |
-| FMOVE.P FP1,(A2){#17} | 19,533, 19,534 | 27.4 us | 2,331 | up to about 3,450 (the longest case; this operand was not measured) |
-| FMOVE.D (A2),FP0 | 654, 653 | 0.76 us | 65 | 21 |
+| the loop alone (DBRA) | 113, 112 | 8 | | 0.16 us |
+| FMOVE.X FP1,FP0 | 382, 381 | 27 | 19 | 0.38 us |
+| FADD.X FP1,FP0 | 608, 607 | 43 | 35 | 0.70 us |
+| FMUL.X FP1,FP0 | 874, 875 | 62 | 54 | 1.07 us |
+| FDIV.X FP1,FP0 | 1,332, 1,333 | 94 | 86 | 1.72 us |
+| FSQRT.X FP1,FP0 | 1,344, 1,344 | 95 | 87 | 1.74 us |
+| FSIN.X FP1,FP0 | 5,337, 5,336 | 376 | 368 | 7.36 us |
+| FETOX.X FP1,FP0 | 5,309, 5,309 | 374 | 366 | 7.33 us |
+| FMOVE.P FP1,(A2){#17} | 19,533, 19,534 | 1,377 | 1,369 | 27.4 us |
+| FMOVE.D (A2),FP0 | 654, 653 | 46 | 38 | 0.76 us |
 
-- The last column is from `FPU_ARCH.md` 10.4 and 10.2 (20 of the same instruction in a row, reads in 2 clocks) and
-  is the state of `main`, before the branch `a10-fpu-speed`.
-- **In 68882 clocks:** the probe's note says ticks times the FPU's clock over 709,379 over 1,000. The FPU's clock
-  on this board is not known to this session. The empty loop takes 0.159 us an instruction, 8 clocks of 50 MHz, so
-  the processor runs at about 50 MHz. If the 68882 has the same clock: FMOVE 19, FADD 35, FMUL 54, FDIV 86,
-  FSQRT 87, FSIN 368, FETOX 366, the packed store 1,369, FMOVE.D 38 clocks. At 33.33 MHz two thirds of that.
-  **The owner is asked** for what is printed on the chip and for its oscillator (`docs/LOG.md`, O-33).
+**Against this FPU.** One clock of the chip is 20 ns, one of this core at 12x is 11.75 ns, so a 68882 clock is
+1.70 of ours. The chip's column is "alone" from the table above:
+
+| Instruction | The chip: 68882 clocks | The same time in this core's clocks | This core, as built: its clocks | That in 68882 clocks (20 ns) |
+|---|---|---|---|---|
+| FMOVE.X FP1,FP0 | 19 | 32 | 10 | 6 |
+| FADD.X FP1,FP0 | 35 | 59 | 16 | 9 |
+| FMUL.X FP1,FP0 | 54 | 91 | 19 | 11 |
+| FDIV.X FP1,FP0 | 86 | 146 | 81 | 48 |
+| FSQRT.X FP1,FP0 | 87 | 148 | not measured | |
+| FSIN.X FP1,FP0 | 368 | 627 | about 550 | about 323 |
+| FETOX.X FP1,FP0 | 366 | 624 | 543 | 319 |
+| FMOVE.P FP1,(A2){#17} | 1,369 | 2,331 | up to about 3,450 (the longest case; this operand was not measured) | up to about 2,027 |
+| FMOVE.D (A2),FP0 | 38 | 65 | 21 | 12 |
+
+- This core's column is from `FPU_ARCH.md` 10.4 and 10.2 (20 of the same instruction in a row, reads in 2 clocks) and
+  is the state of `main`, before the branch `a10-fpu-speed`. It was not measured with the probe's loop, so it
+  compares with "alone", and only roughly: the two were not measured the same way.
+- The figure to beat is the time, not the count of clocks: this core's clock is 1.70 times faster, so it may take
+  1.70 times the chip's clocks for the same speed (the third column).
+- The processor: the empty loop takes 0.158 us an instruction, 8 clocks of 50 MHz.
 - Some "most" values are a quarter of a millisecond higher (FDIV 1,565, FSIN 5,563): an interrupt of the system
   fell into the loop. The least is the figure.
+- Not known: the chip's mask and marking, so whether 50 MHz is within what is printed on it.
 
 ## 6. Still open
 
@@ -328,7 +364,7 @@ ticks) is taken off. The times include the 68030's share of each instruction.
 | k-factor of 0 or below with a number that rounds up to the first place | not asked; design: the correctly rounded digit |
 | Two infinities with different integer bits as operands | not asked; design: the source's |
 | The second register's place in the odd FMOVEM (D335) | only the first 12 bytes were recorded |
-| Which mask the chip is, and its clock | the owner |
+| Which mask the chip is, and what is printed on it | not given by the owner (O-33); the clock is known: 50 MHz, the same as the 68030's |
 
 ## 7. What the test benches take from this
 
@@ -340,3 +376,21 @@ ticks) is taken off. The times include the 68030's share of each instruction.
   reports a pending exception, the handler's frame, the trace, FSAVE, FPIAR after line F, the odd FMOVEM.
 - `tb/fpu/chip.sh` runs both. **On the RTL of 18 December 2026 (before any change): 158 of 1,233 unit vectors and
   21 of 73 values on the core fail.** The log of that day lists the changes they call for.
+
+## 8. Where this FPU does not follow the chip (the owner, 18 December 2026)
+
+The owner on O-34, in their own words: "use your recommendations". So these five stay as built. Each is a
+deliberate difference from the chip, not an open point and not a fault to be put right. None can be seen by
+software written to the manuals.
+
+| # | The chip | This FPU | Why | Decision, cases |
+|---|---|---|---|---|
+| 1 | reports a pending exception with frame `$0` or frame `$9`, by its own timing | **frame `$0` always**, at the instruction that reports | the chip is not repeatable here: the same case gave `$9` in one run and `$0` in the other. `$9` means the culprit was still running, and this FPU has no overlap, so it never is. A handler for a 68882 has to take both frames | F-28; E051, E057, section 2.1 |
+| 2 | writes a busy frame (`$1FD4`, 216 bytes) when FSAVE arrives inside FMOVE.P or FMOD | **no busy frames: FSAVE waits** for the instruction's end and writes an idle frame; FRESTORE refuses a busy frame with the format error | without overlap there is no half-done instruction to save. Software cannot count on a busy frame: behind six other instructions the chip gave idle too. The 216 bytes are the chip's internal state, which no document describes | F-30; A14, A15, A10 to A13, A16 to A18, section 2.4 |
+| 3 | sine, cosine and tangent lose accuracy above 2^11 and are outside the documented error in 15 of 16 samples | **exact reduction** of the argument up to 2^67 | the chip breaks its own documented limit there; this FPU keeps it. The owner's rule is the documented error, not the chip's bits | F-23; T125 to T128, T141 to T144, T286 to T288, T301 to T304, G225 to G236, section 4 |
+| 4 | stores `49334000 00000000 00000000` with OPERR and INEX2 for the smallest denormalised number in packed decimal | **the correctly rounded digits**, as for every other number | what the chip stores is not a conversion of that number, and it is the one case of H001 to H081 where its digits are not the right ones | F-20; H071, section 3.5 |
+| 5 | with an exception pending and a command that exists with an illegal addressing mode: line F first, the exception at the next instruction | **the pending exception first, then line F**, as in every other case | the chip's order there comes from its overlap; with a command word that does not exist it reports the exception first itself (A52). One rule for both | F-28; A53, A52, section 2.3 |
+
+The chip's test vectors do not ask for the chip's behaviour in any of the five: the 28 vectors of H071 and of
+the large arguments are kept for information and not compared (`tests/fpu/chip/README.md`, kind I); the program
+for the core expects frame `$0` (`tb/fpu/chip_core.py`); busy frames and A53 are not in it.
