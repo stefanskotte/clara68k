@@ -1084,7 +1084,11 @@ def build(fpu=False):
                          vclass='ALT', cond='EAREG', next=(mem, xm), **x)
             elif line == 0xB:                                       # EOR Dn,<ea>; CMPM
                 RI = lambda reg: dict(sz=sz, bus='READ', **INCR(reg))
-                cm = chain('cmpm%s_' % sz, RI('RY_A'), TDIN, RI('RX_A'),
+                # (the read of (Ay)+ is the built-in first word: cr68020.v, use_cmpm.  The word that keeps its
+                # data starts the read at (Ax); the step of Ax follows while that read is on its way)
+                cm = chain('cmpm%s_' % sz,
+                           dict(ra='RX_A', mar='A', bus='READ', wa='T0', we=1, bsel='DIN', fn='PASSB', sz=sz),
+                           dict(ra='RX_A', bsel='IMM', src='SIZE', fn='SUM', wa='RX_A', we=1, sz=sz),
                            dict(asel='DIN', rb='T0', bsel='RFB', sz=sz, last=1, **alu[0xB]))
                 e = dict(ra='RY_D', rb='RX_D', bsel='RFB', wa='RY_D', we=1, sz=sz, last=1, aan=1,
                          vclass='ALT', cond='EAREG', next=(mem, cm), **a)

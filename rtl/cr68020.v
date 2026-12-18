@@ -731,6 +731,7 @@ module cr68020 (
     wire use_mmld = pd[41];
     wire use_anq  = pd[42];
     wire use_dbf  = pd[53];
+    wire use_cmpm = pd[54];
     wire d_priv  = pd[30] & ~sr_s & d_valid;      // an illegal word is illegal first
     wire d_alt   = pd[31];
     // w1_exc_r and w1_alt_r are cleared whenever a word that is not a first
@@ -957,7 +958,7 @@ module cr68020 (
     //   other: the mode field is not 110101,
     //   [12] [13] displacement $00, $FF, [14] privileged, [15] STOP, or ORI, ANDI or EORI to CCR
     //   [16] DBcc (an Scc row with the mode An): its first word is built in (pfact [32])
-    function [16:0] wfact(input [15:0] w);
+    function [17:0] wfact(input [15:0] w);
         reg [3:0] m;
         reg       scc, tcc;
         begin
@@ -983,6 +984,8 @@ module cr68020 (
             wfact[14] = pre_privx(w);
             wfact[15] = (w == 16'h4E72) | (({w[15:12], w[10], w[8:0]} == 14'h03C) & (w[9] | ~w[11]));
             wfact[16] = (w[15:12] == 4'h5) & (w[7:3] == 5'b11001);
+            // CMPM: the row is EOR to memory's; its first word is the built-in read of (Ay)+
+            wfact[17] = (w[15:12] == 4'hB) & w[8] & (w[7:6] != 2'd3) & (w[5:3] == 3'b001);
         end
     endfunction
     //   pfact: [5:0] number of the first word, [10:6] EA kind and size, [14:11] mode class,
@@ -994,13 +997,13 @@ module cr68020 (
     //   [31:30] wfact [15:14],
     //   [32] DBcc: the first word is the built-in "redirect to the target unless the condition holds", with the
     //   displacement word as its operand (the Scc rows have no size 2, so [17:15] is 5, a word, already)
-    function [32:0] pfact(input [16:0] f, input [17:0] rc);
+    function [33:0] pfact(input [17:0] f, input [17:0] rc);
         reg [4:0] pre;
         reg [3:0] m;
-        reg       md, ad, index, memm, ear, bi, bx, immr, auto, adsub, immf, sub, alt, earm, immt, mmld, anq, ovr, dbf;
+        reg       md, ad, index, memm, ear, bi, bx, immr, auto, adsub, immf, sub, alt, earm, immt, mmld, anq, ovr, dbf, cmpm;
         reg [2:0] op;
         begin
-            m = f[3:0]; index = f[7]; memm = f[8]; anq = f[10]; dbf = f[16];
+            m = f[3:0]; index = f[7]; memm = f[8]; anq = f[10]; dbf = f[16]; cmpm = f[17];
             pre = rc[4:0]; ear = rc[5]; bi = rc[6]; bx = rc[7];
             // rows whose effective address follows other extension words leave
             // it to the routine: no built-in step for them
@@ -1013,17 +1016,17 @@ module cr68020 (
             auto = md & ~ad & ~index;
             adsub = md & ad & ~index;
             immf = bi & bx & f[9];
-            sub = md & ~(ad & ~index);
-            alt = ((rc[8] & (m == 4'd1)) | (rc[9] & (m == 4'd0)) | (rc[10] & f[9]) | (rc[11] & f[11])) & ~anq & ~dbf;
-            ovr = (bi & (memm | (bx & f[9]))) | dbf;
+            sub = (md & ~(ad & ~index)) | cmpm;
+            alt = ((rc[8] & (m == 4'd1)) | (rc[9] & (m == 4'd0)) | (rc[10] & f[9]) | (rc[11] & f[11])) & ~anq & ~dbf & ~cmpm;
+            ovr = (bi & (memm | (bx & f[9]))) | dbf | cmpm;
             // an immediate has the operation's size; a branch's displacement follows as a word if the
             // opcode's is $00, as a long word if it is $FF
-            op = md ? f[6:4] : (bi & ear & ad) ? 3'd0 : (bi ? (pre[1:0] == 2'd2) : f[13]) ? 3'd3 : 3'd5;
-            pfact = { dbf, f[15:14], ovr | (~bi & bx & (f[12] | f[13])), alt, md & index, earm, anq, mmld, immt, immf, adsub, auto, sub,
+            op = cmpm ? 3'd2 : md ? f[6:4] : (bi & ear & ad) ? 3'd0 : (bi ? (pre[1:0] == 2'd2) : f[13]) ? 3'd3 : 3'd5;
+            pfact = { cmpm, dbf, f[15:14], ovr | (~bi & bx & (f[12] | f[13])), alt, md & index, earm, anq, mmld, immt, immf, adsub, auto, sub,
                       ovr, op, m, pre, rc[17:12] };
         end
     endfunction
-    function [53:0] pdec(input [32:0] f, input [36:0] t);
+    function [54:0] pdec(input [33:0] f, input [36:0] t);
         reg [3:0] osrc, obm, fsrc, fra, frb, fwa;
         reg [2:0] op;
         reg [1:0] cno, cn;
@@ -1050,8 +1053,8 @@ module cr68020 (
             // (a first word that loads MAR or starts an access waits for a free data port)
             nbus = sub | (~(immt | mmld) & t[29]);
             // [49:46]: the B mux select of the first word, so that it does not wait for the entry ROM
-            // [52:50]: the dispatch code of the row's first word, [53]: the built-in first word of DBcc
-            pdec = { f[32], t[25:23],
+            // [52:50]: the dispatch code of the row's first word, [53]: the built-in first word of DBcc, [54]: of CMPM
+            pdec = { f[33], f[32], t[25:23],
                      ovo ? obm : t[21:18],     // (a branch with its displacement in the opcode: CQ)
                      f[31], cn,
                      f[25], mmld, immt, f[26],
@@ -1078,11 +1081,11 @@ module cr68020 (
     initial $readmemh("rtl/gen/prom.hex", prom);
 `endif
     reg  [17:0] pa0, pa1;
-    reg  [34:0] pr0, pr1, pr2, pr3;       // {wfact, class}
+    reg  [35:0] pr0, pr1, pr2, pr3;       // {wfact, class}
     reg  [1:0]  pfa, pfb;     // a pair was filled one clock ago, two clocks ago: its classes are not there yet
     wire [15:0] pra0 = pfa[1] ? q2 : q0;
     wire [15:0] pra1 = pfa[1] ? q3 : q1;
-    reg  [16:0] wf0, wf1;
+    reg  [17:0] wf0, wf1;
     always @(posedge clk) begin
         pa0 <= prom[pra0[15:6]]; pa1 <= prom[pra1[15:6]]; wf0 <= wfact(pra0); wf1 <= wfact(pra1);
         if (pfb[0]) begin pr0 <= {wf0, pa0}; pr1 <= {wf1, pa1}; end
@@ -1093,18 +1096,18 @@ module cr68020 (
     // at its enable, this choice belongs beside the decode, and one register cannot be near both.
     reg  [2:1]  spn;          // ~spc[2:1]
     wire [1:0]  slot = ~spn;
-    wire [34:0] rcs = (slot == 2'd0) ? pr0 : (slot == 2'd1) ? pr1 : (slot == 2'd2) ? pr2 : pr3;
+    wire [35:0] rcs = (slot == 2'd0) ? pr0 : (slot == 2'd1) ? pr1 : (slot == 2'd2) ? pr2 : pr3;
     wire        rok = slot[1] ? ~(pfa[1] | pfb[1]) : ~(pfa[0] | pfb[0]);
     reg         pdw;          // the early decode of the word in IRD has not been taken yet
-    reg  [53:0] pd;
+    reg  [54:0] pd;
     reg  [4:0]  pvc;          // validity class of the opcode in IRD (the mask is applied at dispatch)
     wire [36:0] ptn = pre_tup(rcs[17:12]);
-    wire [53:0] pd_n = pdec(pfact(rcs[34:18], rcs[17:0]), ptn);
+    wire [54:0] pd_n = pdec(pfact(rcs[35:18], rcs[17:0]), ptn);
     wire [4:0]  pvc_n = ptn[36:32];
     // (A7) pd_n[12], the built-in indexed step, is the one decode bit that the dispatch decision of
     // this same clock waits for (dok_n).  It is worked out beside each slot and chosen last, so the
     // late slot choice does not go through the whole decode first.
-    function slidx(input [34:0] c);            // the same as pfact's `md & index`
+    function slidx(input [35:0] c);            // the same as pfact's `md & index`
         slidx = c[6] & ~c[5] & c[25];
     endfunction
     wire [3:0]  sx = {slidx(pr3), slidx(pr2), slidx(pr1), slidx(pr0)};
@@ -1113,17 +1116,18 @@ module cr68020 (
     always @(posedge clk) if (!rst && slot !== spc[2:1]) $display("CHECK spn");
     always @(posedge clk) if (!rst && pdw && rok && ird_v && idx_n !== pd_n[12]) $display("CHECK idx_n %h", ird);
     // (the decode as it was first written, from the word and the class's plain meaning)
-    function [53:0] pdec_ref(input [15:0] w, input [17:0] rcn);
+    function [54:0] pdec_ref(input [15:0] w, input [17:0] rcn);
         reg [17:0] rc;
         reg [4:0] pre;
         reg [3:0] m, asrc, osrc, fsrc, fra, frb, fwa;
         reg [36:0] t;
         reg [3:0] obm;
         reg       has, ad, simple, index, auto, adsub, immf, sub, alt, bw, bl, s0o, s1o, nw0, nw1, nbus;
-        reg       memm, earm, immt, mmld, anq, tcc, ear, ovr, dbf;
+        reg       memm, earm, immt, mmld, anq, tcc, ear, ovr, dbf, cmpm;
         reg [1:0] cn, cno;
         begin
             dbf = (w[15:12] == 4'h5) & (w[7:6] == 2'd3) & (w[5:3] == 3'd1);
+            cmpm = (w[15:12] == 4'hB) & w[8] & (w[7:6] != 2'd3) & (w[5:3] == 3'd1);
             rc = rcn;
             rc[7:6] = (rcn[6] & rcn[5]) ? ((rcn[4:2] == EAK_AD) ? PFX_MMLD : PFX_IMMT) : PFX_NONE;
             rc[11] = rcn[11] & ~((w[15:12] == 4'h5) & (w[7:6] == 2'd3));
@@ -1149,23 +1153,23 @@ module cr68020 (
             auto = has & ~ad & simple;
             adsub = ad & simple;
             immf = (pre[4:2] == EAK_RD) & (m == 4'd11) & ~ear;
-            sub = auto | (has & index);
+            sub = auto | (has & index) | cmpm;
             ovr = sub | adsub | immf | immt | mmld | dbf; // a built-in word or operand takes the row's place
-            asrc = (m == 4'd2) ? IMM_ZERO : (m == 4'd3 || m == 4'd4) ? IMM_SIZE : (m == 4'd8) ? IMM_Q32
+            asrc = (m == 4'd2) ? IMM_ZERO : (m == 4'd3 || m == 4'd4 || cmpm) ? IMM_SIZE : (m == 4'd8) ? IMM_Q32
                  : index ? IMM_Q8S : IMM_Q16S;
             // ADDQ/SUBQ to an address register: the row's first word with the
             // size forced to long and no flags, instead of the alternative flow
             anq = (w[15:12] == 4'h5) & (w[7:6] != 2'd3) & (m == 4'd1);
             // (rc[11]: the one row with a rule for a single mode field, 110101)
             alt = ((rc[8] & (m == 4'd1)) | (rc[9] & (m == 4'd0)) | (rc[10] & (m == 4'd11))
-                | (rc[11] & (w[5:0] != 6'o65)) | tcc) & ~anq & ~dbf;
+                | (rc[11] & (w[5:0] != 6'o65)) | tcc) & ~anq & ~dbf & ~cmpm;
             osrc = (sub | adsub) ? asrc : (immf | immt) ? ((pre[1:0] == 2'd2) ? IMM_Q32 : IMM_Q16S) : dbf ? IMM_Q16S : IMM_ZERO;
             fsrc = ovr ? osrc : t[15:12];
             fwa = sub ? RA_RY_A : immt ? RA_T0 : t[11:8];
             frb = sub ? RA_IRD_R : t[7:4];
             fra = (sub | adsub) ? RA_RY_A : t[3:0];
             // stream words and units the first word needs
-            cno = (sub | adsub) ? ((m == 4'd8) ? 2'd2 : (m == 4'd2 || m == 4'd3 || m == 4'd4) ? 2'd0 : 2'd1)
+            cno = (sub | adsub) ? ((m == 4'd8) ? 2'd2 : (m == 4'd2 || m == 4'd3 || m == 4'd4 || cmpm) ? 2'd0 : 2'd1)
                 : (immf | immt) ? ((pre[1:0] == 2'd2) ? 2'd2 : 2'd1) : 2'd1;
             cn = ovr ? cno : t[17:16];
             bw = (w[7:0] == 8'h00); bl = (w[7:0] == 8'hFF);
@@ -1176,14 +1180,14 @@ module cr68020 (
             nw0 = ovr ? ((cno != 2'd0) | s0o | (has & index)) : (t[26] | (t[28] & (bw | bl)));
             nw1 = ovr ? ((cno == 2'd2) | s1o) : (t[27] | (t[28] & bl));
             // the B select of a built-in word or operand (as bmx gives it for osrc)
-            obm = (sub | adsub) ? ((m == 4'd2) ? BM_CQ : (m == 4'd3 || m == 4'd4) ? BM_SIZE : (m == 4'd8) ? BM_Q32
+            obm = (sub | adsub) ? ((m == 4'd2) ? BM_CQ : (m == 4'd3 || m == 4'd4 || cmpm) ? BM_SIZE : (m == 4'd8) ? BM_Q32
                                    : index ? BM_Q8S : BM_Q16S)
                 : (immf | immt) ? ((pre[1:0] == 2'd2) ? BM_Q32 : BM_Q16S) : dbf ? BM_Q16S : BM_CQ;
             // (a first word that loads MAR or starts an access waits for a free data port)
-            nbus = (auto | (has & index)) ? 1'b1 : (immt | mmld) ? 1'b0 : t[29];
+            nbus = (auto | (has & index) | cmpm) ? 1'b1 : (immt | mmld) ? 1'b0 : t[29];
             // [49:46]: the B mux select of the first word, so that it does not wait for the entry ROM
             // [52:50]: the dispatch code of the row's first word
-            pdec_ref = { dbf, t[25:23],
+            pdec_ref = { cmpm, dbf, t[25:23],
                      ovr ? obm : t[22] ? (bw ? BM_Q16S : bl ? BM_Q32 : BM_CQ) : t[21:18],
                      (w == 16'h4E72) | (({w[15:12], w[10], w[8:0]} == 14'h03C) & (w[9] | ~w[11])),   // STOP; ORI, ANDI, EORI to CCR
                  (cn == 2'd3) ? (bw ? 2'd1 : bl ? 2'd2 : 2'd0) : cn,
@@ -1266,6 +1270,21 @@ module cr68020 (
         end
         // DBcc: the address of the displacement word plus the displacement; the word redirects there unless the
         // condition holds or the counter is zero (rd_now), and it is the last one only if the condition holds
+        // CMPM: the read of (Ay)+, as the built-in step of that mode does it
+        if (use_cmpm) begin
+            aw = 72'd0;
+            aw[F_RA +: 4]   = RA_RY_A;
+            aw[F_ASEL +: 2] = ASEL_RFA;
+            aw[F_BSEL +: 3] = BSEL_IMM;
+            aw[F_SRC +: 4]  = IMM_SIZE;
+            aw[F_FN +: 3]   = FN_SUM;
+            aw[F_SZ +: 2]   = pre_isz;
+            aw[F_WA +: 4]   = RA_RY_A;
+            aw[F_WE]        = 1'b1;
+            aw[F_MAR +: 2]  = MAR_A;
+            aw[F_BUS +: 2]  = BUS_READ;
+            aw[F_RB +: 4]   = RA_IRD_R;
+        end
         if (use_dbf) begin
             aw = 72'd0;
             aw[F_ASEL +: 2] = ASEL_SPC;
@@ -1285,7 +1304,7 @@ module cr68020 (
     reg [71:0] w1a, w1k;
     always @* begin
         w1a = 72'd0; w1k = {72{1'b1}};
-        if (use_auto | pd[12] | use_immt | use_mmld | use_dbf) begin
+        if (use_auto | pd[12] | use_immt | use_mmld | use_dbf | use_cmpm) begin
             w1a = aw; w1k = 72'd0;
             w1k[F_NEXT +: 10] = {10{1'b1}};
             w1k[F_DISP +: 3]  = {3{1'b1}};
@@ -1862,7 +1881,7 @@ module cr68020 (
     always @(posedge clk) begin
         if (hrst) begin
             rv <= 4'd0; ird_v <= 1'b0; freq <= 1'b0; farm <= 1'b0; fskip <= 1'b0; fen <= 1'b0;
-            spc <= 31'd0; spn <= 2'b11; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 54'd0; pc0 <= 1'b0; pdv <= 1'b0;
+            spc <= 31'd0; spn <= 2'b11; fpc <= 30'd0; ipc <= 31'd0; rpc <= 31'd0; ird <= 16'd0; pd <= 55'd0; pc0 <= 1'b0; pdv <= 1'b0;
             dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; ipc0 <= 1'b0; evx <= 1'b0; aej <= 1'b0; pdw <= 1'b1; pfa <= 2'd0; pfb <= 2'd0;
         end else if (redir) begin
             aej <= r0[0] & ~exf;

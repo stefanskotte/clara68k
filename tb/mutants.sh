@@ -32,9 +32,10 @@ P
 m "DBcc: the sense of the condition"                      ref              "wire       db_go  = ~cc_true & (~dbz | ird[0]);" "wire       db_go  = cc_true & (~dbz | ird[0]);"
 m "DBcc: a counter of zero does not branch"               ref              "wire       db_go  = ~cc_true & (~dbz | ird[0]);" "wire       db_go  = ~cc_true;"
 m "DBcc: the counter is the register's low word"          ref              "wire       dbz    = (rfb_q[15:0] == 16'd0);" "wire       dbz    = (rfb_q == 32'd0);"
-m "DBcc: the count follows a first word that does not redirect" ref        "~auto2 & ~rd_now & ~(dbl & ~cc_true);
-                endq" "~auto2 & ~rd_now;
-                endq"
+# (Not here: dropping "& ~(dbl & ~cc_true)" from fin_q and endq.  Tried with the reference records and with WinUAE's
+# traced DBcc data, 1,012,224 rounds: not noticed.  The flow word behind the first one is already on its way (ph) and
+# nothing can be dispatched in that clock, because the first word has just taken the displacement word; a trace taken
+# there still runs the count word first.  The term says what is true, that the instruction does not end there, and stays.)
 m "DBcc: the first word is the last only if the condition holds" ref       "end else if (w_last & ~(dbl & ~cc_q)) begin" "end else if (w_last) begin"
 m "DBcc: an odd target keeps its address error when the counter is zero" "wuae AE DBcc.W" "wire       db_go  = ~cc_true & (~dbz | ird[0]);" "wire       db_go  = ~cc_true & ~dbz;"
 # ---- shifts: the sum as an OR, the result past its register
@@ -43,4 +44,12 @@ m "shift: the middle products are sign extended"         ref  "{{14{mid_o[35]}},
 m "shift: ASL waits for its overflow flag"               ref  "(st == 3'd2) & ~(r_left & r_arith);" "(st == 3'd2);"
 m "shift: the reading word gets the new result"          ref  "assign sh_res = sh_l ? sh_n : sh_rr;" "assign sh_res = sh_rr;"
 m "shift: the overflow is taken in the clock of its sum"  ref "always @(posedge clk) shv_ld <= r_sh & (st == 3'd1);" "always @(posedge clk) shv_ld <= r_sh & (st == 3'd0);"
+# ---- CMPM: the read of (Ay)+ as a built-in first word
+m "CMPM: its first word is the built-in read"            ref  "wfact[17] = (w[15:12] == 4'hB) & w[8] & (w[7:6] != 2'd3) & (w[5:3] == 3'b001);" "wfact[17] = 1'b0;"
+m "CMPM: the read is at the address before the step"     ref  "aw[F_WE]        = 1'b1;
+            aw[F_MAR +: 2]  = MAR_A;" "aw[F_WE]        = 1'b1;
+            aw[F_MAR +: 2]  = MAR_ALU;"
+m "CMPM: the built-in word is not the row's alternative" ref  "& ~anq & ~dbf & ~cmpm;
+            ovr" "& ~anq & ~dbf;
+            ovr"
 [ $miss = 0 ] && echo "mutants: all noticed" || { echo "mutants: SOME NOT NOTICED"; exit 1; }
