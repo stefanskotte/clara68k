@@ -27,6 +27,13 @@ static bool close(X g, X e, unsigned cr) {
     unsigned p = cr >> 6 & 3; n_off++;
     static const bool say = getenv("FPU_OFF"); if (say) printf("off: fpcr %04x got %04x%016llx want %04x%016llx\n", cr, g.se, g.m, e.se, e.m);   // (FPU_OFF=1: every result that is not the nearest)
     if (!(g.m >> 63) || !(e.m >> 63)) return d <= 1 || (g.m >> 63) == (e.m >> 63);               // (denormal: the same exponent and one unit)
+    if (p) {                                             // below single's or double's range a unit is larger: both as whole numbers of it
+        int lo = p == 1 ? 40 : 11, mn = p == 1 ? 0x3f81 : 0x3c01, eg = g.se & 0x7fff, ee = e.se & 0x7fff;
+        if ((eg < mn || ee < mn) && eg <= mn + 1 && ee <= mn + 1) {
+            auto units = [&](X x, int ex) { int sh = lo + mn - ex; return sh >= 64 ? (__int128)0 : sh >= 0 ? (__int128)(x.m >> sh) : (__int128)x.m << -sh; };
+            __int128 u = units(g, eg) - units(e, ee); return u >= -1 && u <= 1;
+        }
+    }
     return d <= ((__int128)1 << (p == 0 ? 0 : p == 1 ? 40 : 11));
 }
 // Packed decimal outwards: two results as whole numbers of 10^(17 - digits); one unit is allowed (FPU_SPEC.md F-20), and counted.

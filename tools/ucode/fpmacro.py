@@ -86,8 +86,10 @@ SYM.update(EXPQ=640, EXPD=768, EXPT=896)
 for j in range(96, 193): RF[256 | j] = cut(_ln(j, 128) // 2)            # ln(j/128) / 2
 for j in range(65): RF[256 | j] = cut(_atan(j, 64))
 SYM['LNT'] = SYM['ATT'] = 256
-_free = iter([*range(449, 464), *range(321, 352), *range(81, 96), *range(8, 16), *range(24, 32), *range(56, 58), *range(474, 480), 23, *range(64, 81), *range(112, 128)])
-_up = iter(range(512, 640))                             # the upper half: only a macro word's B can name it
+for j in range(96, 193): RF[512 | j & 127] = cut(128 * ONE // j)       # 128/j at j's last 7 bits, for the logarithms: (m - c)/c without a division
+SYM['RT'] = 512
+_free = iter([*range(449, 464), *range(321, 352), *range(81, 96), *range(8, 16), *range(24, 32), *range(56, 58), *range(474, 480), 23, *range(64, 81)])
+_up = iter([*range(577, 608), *range(112, 128)])        # the polynomials' coefficients: between the two parts of RT in the upper half (only a macro word's B can name it), and 16 below
 def c(name, v, **k): const(name, next(_free), cut(v, **k))
 # ---------------------------------------------------------------- polynomials in fixed point (the speed round, 18 December 2026)
 # A polynomial P(u) with coefficients that are all positive is worked out on the multiplier row without a floating-point step in between:
@@ -150,16 +152,16 @@ RMAX = Fr(272, 100000)                                   # |r| up to ln(2)/256 a
 def _er(u): return u / 64 - Fr(3, 256)
 poly('EQ', lambda u: _series(_er(u), lambda k: Fr(1, _fact(k))) * Fr(64, 63) - 1, 64 * (Fr(3, 256) - RMAX), 64 * (Fr(3, 256) + RMAX), 6)   # 64/63 e^r - 1
 # arctan(s) = s - s z A, z = s^2 up to 2^-14: A = 1/3 - z/5 + ... in u = 4096 (7/32768 - z), which makes every coefficient positive.
-# artanh(s) = s + s z B, B = 1/3 + z/5 + ...: for the logarithms z is up to 2^-17.2 and u = 32768 (z + 2^-16); for FLOGNP1 and
-# FATANH near 0 it is up to 2^-13.9 and u = 4096 (z + 2^-13).
+# artanh(s) = s + s z B, B = 1/3 + z/5 + ...: for FLOGNP1 and FATANH near 0, z is up to 2^-13.9 and u = 4096 (z + 2^-13).
 poly('AT', lambda u: _series(Fr(7, 32768) - u / 4096, lambda k: Fr((-1) ** k, 2 * k + 3)), Fr(62, 100), Fr(876, 1000), 4)
-poly('LT', lambda u: _series(u / 32768 - Fr(1, 65536), lambda k: Fr(1, 2 * k + 3)), Fr(1, 2), Fr(73, 100), 3)
+# ln(1 + v)/2 = v L, |v| up to 1/192: L = 1/2 - v/4 + v^2/6 - ... in u = 32 (3/128 - v)
+poly('LV', lambda u: _series(Fr(3, 128) - u / 32, lambda k: Fr((-1) ** k, 2 * k + 2)), 32 * (Fr(3, 128) - Fr(1, 190)), 32 * (Fr(3, 128) + Fr(1, 190)), 7)
 poly('LU', lambda u: _series(u / 4096 - Fr(1, 8192), lambda k: Fr(1, 2 * k + 3)), Fr(1, 2), Fr(77, 100), 4)
 poly('EH', lambda u: _series(_er(u), lambda k: Fr(1, _fact(k + 2))), 64 * (Fr(3, 256) - RMAX), 64 * (Fr(3, 256) + RMAX), 5)                # (e^r - 1 - r) / r^2
 for n, v in (('HALF', q(1, 2)), ('MHALF', q(-1, 2)), ('C1_5', q(3, 2)), ('C32', 32 * ONE), ('R32', q(1, 32)), ('C64', 64 * ONE), ('R64', q(1, 64)), ('C128', 128 * ONE), ('R128', q(1, 128)),
              ('BIG', 30000 * ONE), ('MBIG', -30000 * ONE), ('TINY', ONE >> 100), ('MTINY', -(ONE >> 100)),
              ('PI', PI), ('LN2', LN2), ('LN10', LN10), ('LN2H', LN2 // 2),
-             ('C3_256', q(3, 256)), ('CAT', q(7, 32768)), ('CLT', q(1, 65536)), ('CLU', q(1, 8192)), ('C63_64', q(63, 64)), ('L2E128', 128 * ONE * ONE // LN2), ('L210C', 128 * LN10 * ONE // LN2), ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
+             ('C3_256', q(3, 256)), ('CAT', q(7, 32768)), ('CLV', q(3, 128)), ('C181', q(181, 256)), ('CLU', q(1, 8192)), ('C63_64', q(63, 64)), ('L2E128', 128 * ONE * ONE // LN2), ('L210C', 128 * LN10 * ONE // LN2), ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
 # packed decimal: 10^n for n from 0 to 31, 10^(32 n), 10^(512 n); beyond 10^27 the last bit says that they are not exact
 def odd_cut(v):
     n = v.bit_length() - 72
@@ -219,7 +221,7 @@ for i in range(1, 64):
     else: go(f); go(f)
 
 def odd(s, d, name):
-    """d = arctan(s) (AT) or artanh(s) (LT, LU): s -/+ s z P(u), z = s^2"""
+    """d = arctan(s) (AT) or artanh(s) (LU): s -/+ s z P(u), z = s^2"""
     op('MUL', 'TZ', s, s)
     if name == 'AT': op('SUB', 'TW', 'CAT', 'TZ')        # (z - 7/32768: its size is what counts)
     else: op('ADD', 'TW', 'C' + name, 'TZ')
@@ -288,7 +290,7 @@ rest()
 L('tanh_far'); br('XB', 'tanh_x'); br('SX', 'near_m1'); last('ADD', 'MTINY', 'ONE'); L('near_m1'); last('ADD', 'TINY', 'MONE')
 L('tanh_x'); br('NB', 'nan'); br('SX', 'mone'); go('one')
 
-# ------------------------------------------------ logarithms: x = 2^e m, m from 3/4 to 3/2; ln(m)/2 = ln(c)/2 + artanh((m - c)/(m + c)), c = j/128
+# ------------------------------------------------ logarithms: x = 2^e m, m from 3/4 to 3/2; ln(m)/2 = ln(c)/2 + ln(1 + v)/2, c = j/128, v = (m - c) 128/j from a table: no division
 L('LOGN'); L('LOG10'); L('LOG2')
 br('XB', 'log_x'); br('ZB', 'log_0'); br('SX', 'bad')
 L('log')
@@ -296,8 +298,8 @@ op('GEXP', 'TE', 'TX'); op('GMAN', 'TM', 'TX'); op('CMP', 'TA', 'C1_5', 'TM'); b
 op('MUL', 'TM', 'HALF', 'TM'); op('ADD', 'TE', 'ONE', 'TE')
 L('log_1')
 op('MUL', 'TJ', 'C128', 'TM'); op('INT', 'TJ', 'TJ'); op('MUL', 'TC', 'R128', 'TJ')
-op('SUB', 'T1', 'TC', 'TM'); op('ADD', 'T2', 'TC', 'TM'); op('DIV', 'TS', 'T2', 'T1')
-odd('TS', 'TV', 'LT')
+op('SUB', 'T1', 'TC', 'TM'); op('MUL', 'TV', 'RT', 'T1', F_IDX | F_K); op('SUB', 'TW', 'CLV', 'TV')           # v = (m - c) 128/j; v - 3/128: its size is what counts
+horner('TP', 'TW', 'LV'); op('MUL', 'TV', 'TP', 'TV')
 op('ADD', 'TL', 'LNT', 'TV', F_IDX)
 br('!C4', 'log_h'); br('C1', 'log2_e')
 L('log_h')
@@ -329,7 +331,7 @@ L('atan')
 op('CMP', 'TB', 'ONE', 'TA'); br('LT', 'atan_s')
 op('DIV', 'TA', 'TA', 'ONE')
 for w_ in ('', '_s'):
-    if w_: L('atan_s')
+    L('atan_s' if w_ else 'atan_r')                      # (atan_r: TA is 1 over the number already)
     op('MUL', 'TJ', 'C64', 'TA'); op('INT', 'TJ', 'TJ'); op('MUL', 'TC', 'R64', 'TJ')
     op('SUB', 'T1', 'TC', 'TA'); op('MUL', 'T2', 'TC', 'TA'); op('ADD', 'T2', 'ONE', 'T2'); op('DIV', 'TS', 'T2', 'T1')
     odd('TS', 'TV', 'AT')
@@ -342,10 +344,13 @@ L('atan_x'); br('NB', 'nan')
 L('pio2'); br('SX', 'pio2_n'); last('MOVE', 'PIO2'); L('pio2_n'); last('NEG', 'PIO2')
 L('ASIN'); br('XB', 'nan_bad'); br('ZB', 'x')
 op('ABS', 'TA', 'TX'); op('CMP', 'TB', 'ONE', 'TA'); br('EQ', 'pio2'); br('!LT', 'bad')
-op('SUB', 'T1', 'TA', 'ONE'); op('ADD', 'T2', 'TA', 'ONE'); op('MUL', 'T1', 'T2', 'T1'); op('SQRT', 'T1', 'T1'); op('DIV', 'TA', 'T1', 'TA'); go('atan')
+op('SUB', 'T1', 'TA', 'ONE'); op('ADD', 'T2', 'TA', 'ONE'); op('MUL', 'T1', 'T2', 'T1'); op('SQRT', 'T1', 'T1')
+op('CMP', 'TB', 'C181', 'TA'); br('LT', 'asin_d'); op('DIV', 'TA', 'TA', 'T1'); go('atan_r')         # from 181/256 on: the quotient the other way round, at most 1.0003
+L('asin_d'); op('DIV', 'TA', 'T1', 'TA'); go('atan_s')
 L('ACOS'); br('XB', 'nan_bad')
 op('ABS', 'TA', 'TX'); op('CMP', 'TB', 'ONE', 'TA'); br('EQ', 'acos_1'); br('!LT', 'bad')
-op('SUB', 'T1', 'TX', 'ONE'); op('ADD', 'T2', 'TX', 'ONE'); op('DIV', 'T1', 'T2', 'T1'); op('SQRT', 'TA', 'T1'); go('atan')
+op('SUB', 'T1', 'TX', 'ONE'); op('ADD', 'T2', 'TX', 'ONE'); br('SX', 'acos_n'); op('DIV', 'T1', 'T2', 'T1'); op('SQRT', 'TA', 'T1'); go('atan_s')
+L('acos_n'); op('DIV', 'T1', 'T1', 'T2'); op('SQRT', 'TA', 'T1'); go('atan_r')                       # (a negative argument: the root of (1 + x)/(1 - x), which is 1 over the other)
 L('acos_1'); br('!SX', 'zero'); last('MOVE', 'PI')
 
 # ------------------------------------------------ sine, cosine, tangent: x = k pi/2 + r
@@ -415,7 +420,9 @@ L('trig_m')
 op('MUL', 'TK', 'TOPI', 'TX'); op('MUL', 'TK', 'R30', 'TK'); op('INT', 'TK', 'TK'); op('MUL', 'TK', 'E30', 'TK')
 op('MUL', 'T1', 'PC1', 'TK'); op('SUB', 'TR', 'T1', 'TX'); op('MUL', 'T1', 'PC2', 'TK'); op('SUB', 'TX', 'T1', 'TR')
 op('MUL', 'TL', 'PC3', 'TK'); op('MUL', 'TM', 'PC4', 'TK')
-op('MUL', 'TK', 'TOPI', 'TX'); op('INT', 'TK', 'TK')
+# (TL is up to 0.19 for an argument near 2^67: the whole number of quarter turns is taken of what is left less TL, or the rest would
+# be pi/4 and up to that much more, which is beyond what the polynomials are made for.  TX itself stays: TL has bits far below its last.)
+op('SUB', 'TA', 'TL', 'TX'); op('MUL', 'TK', 'TOPI', 'TA'); op('INT', 'TK', 'TK')
 op('MUL', 'T1', 'PB1', 'TK'); op('SUB', 'TR', 'T1', 'TX'); op('SUB', 'TR', 'TL', 'TR')
 op('MUL', 'T1', 'PB2', 'TK'); op('SUB', 'TR', 'T1', 'TR'); op('SUB', 'TR', 'TM', 'TR')
 op('MUL', 'T1', 'PB3', 'TK'); op('SUB', 'TR', 'T1', 'TR'); go('trig')
@@ -574,7 +581,49 @@ def run(code, x, count=None):
         r[SYM[d]] = wr = v
     assert 0, 'no end'
 
+def edges(R, code, n):
+    """arguments at the programs' own borders (the speed round): powers of two, the tables' entries and the middles between them, multiples
+    and half multiples of the steps of the reductions, multiples of pi/2 with a small rest; each of them itself, a few units of the last
+    place to either side, or 2^-k of itself to either side"""
+    import mpmath
+    from mpmath import mpf
+    mpmath.mp.prec = 400
+    name = entry[code]; hi = HI.get(name, 16383); logs = ('LOGN', 'LOG10', 'LOG2')
+    step = dict(ETOX=mpmath.ln(2) / 128, ETOXM1=mpmath.ln(2) / 128, SINH=mpmath.ln(2) / 128, COSH=mpmath.ln(2) / 128, TANH=mpmath.ln(2) / 256,
+                TWOTOX=mpf(1) / 128, TENTOX=mpmath.log10(2) / 128).get(name)
+    cnt = 0
+    while cnt < n:
+        k = R.random(); s = 0 if name in logs else R.getrandbits(1)
+        if k < .3: b = mpf(2) ** R.randint(-66, min(hi, 66))
+        elif step is not None: b = step * (R.randint(1, 1 << R.randint(1, 21)) + R.choice((0, mpf(1) / 2)))
+        elif name in logs or name == 'LOGNP1':
+            b = R.choice((mpf(R.randint(128, 255)) / 128, mpf(2 * R.randint(128, 255) + 1) / 256, mpf(3) / 2)) * mpf(2) ** (R.randint(-40, 40) if k < .8 else R.randint(-2, 2))
+            if name == 'LOGNP1': b = abs(b - 1); s = R.getrandbits(1)
+        elif name == 'ATAN': b = R.choice((mpf(R.randint(1, 64)) / 64, mpf(2 * R.randint(0, 64) + 1) / 128)); b = 1 / b if R.getrandbits(1) else b
+        elif name in ('ASIN', 'ACOS', 'ATANH'): b = R.choice((mpf(R.randint(1, 127)) / 128, mpf(2 * R.randint(0, 127) + 1) / 256, 1 - mpf(2) ** -R.randint(1, 63), mpf(1)))
+        else: b = mpmath.pi / R.choice((2, 2, 4)) * R.randint(1, 1 << R.randint(1, R.choice((10, 10, 31, 62, 66)))) + R.choice((0, 1, -1)) * mpf(2) ** -R.randint(20, 64)
+        c = R.random()
+        if c > .55: b *= 1 + R.choice((1, -1)) * mpf(R.getrandbits(8) | 1) / 2 ** R.randint(9, 70)
+        x = _mk(b * (-1) ** s)
+        if x is None: continue
+        s, m, e = x
+        if .2 < c <= .55:
+            m += R.choice((1, 2, 3, -1, -2, -3))
+            if m >> 64: m >>= 1; e += 1
+            elif not m >> 63: m = m << 1 | 1; e -= 1
+        if (e + 63 > hi) or (name in logs and s) or (name == 'LOGNP1' and s and e + 63 >= 0) or e + 63 < -16382: continue
+        cnt += 1
+        yield (s, m, e)
+def _mk(v):
+    import mpmath
+    if v == 0: return None
+    e = int(mpmath.floor(mpmath.log(abs(v), 2))) - 63; m = int(mpmath.nint(abs(v) / mpmath.mpf(2) ** e))
+    if m >> 64: m >>= 1; e += 1
+    return (int(v < 0), m, e)
+HI = dict(SINH=13, COSH=13, TANH=8, ETOXM1=13, ETOX=13, TWOTOX=13, TENTOX=12, ASIN=-1, ACOS=-1, ATANH=-1, SIN=66, COS=66, TAN=66, SINCOS=66)
 def arguments(R, code, n):
+    if os.environ.get('EDGES'):                         # (EDGES=1: the arguments of edges() instead)
+        yield from edges(R, code, n); return
     """as T-6 asks: all exponents, near the poles and zeros, at the tables' borders, near 1 and near the multiples of pi/2"""
     import mpmath
     def mk(v):
@@ -618,7 +667,10 @@ def test(n, codes):
                 if u > worst: worst, at = u, v
         print('$%02X %-7s %7d arguments: error before the last rounding: worst %.3f, mean %.4f units of extended (worst at %s); clocks %d to %d, mean %d'
               % (code, entry[code], cnt, worst, tot / max(cnt, 1), mpmath.nstr(at, 12), min(ck), max(ck), sum(ck) / len(ck)), flush=True)
+        test.bad |= worst > 0.6                          # (FATANH's 0.5 is the largest; below 1 a result is at most one unit from the rounded one)
+test.bad = False
 if __name__ == '__main__':
     print('%d words, %d numbers in the register file' % (len(prog), len(RF)))
     if sys.argv[1:2] == ['test']:
         test(int(sys.argv[2]) if len(sys.argv) > 2 else 2000, [int(a, 16) for a in sys.argv[3:]] or sorted(CODES.values()))
+        if test.bad: sys.exit('an error above 0.6 units')
