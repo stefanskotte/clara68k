@@ -12,10 +12,10 @@ static Vcr_fpu *t;
 static void clk() { t->clk = 0; t->eval(); t->clk = 1; t->eval(); }
 struct X { unsigned se; u64 m; };
 static X rd(const char *s) { X x; char a[5]; for (int i = 0; i < 4; i++) a[i] = s[i]; a[4] = 0; x.se = strtoul(a, 0, 16); x.m = strtoull(s + 4, 0, 16); return x; }
-static void put(int i, X x) {                            // {18'b0, sign, 17-bit exponent, 72-bit mantissa}
+static void put(int i, X x) {                            // {sign, 17-bit exponent, 72-bit mantissa}
     auto &r = t->rootp->cr_fpu__DOT__rf[i];
     r[0] = (unsigned)(x.m << 8); r[1] = (unsigned)(x.m >> 24);
-    r[2] = (unsigned)(x.m >> 56) | (x.se & 0x7fff) << 8 | (x.se >> 15) << 25; r[3] = 0;
+    r[2] = (unsigned)(x.m >> 56) | (x.se & 0x7fff) << 8 | (x.se >> 15) << 25;
 }
 // Transcendental functions: one unit in the last place of the result's precision is allowed, and counted.
 static bool trans(unsigned cmd) { unsigned o = cmd & 127; return !(cmd & 0xa000) && (cmd >> 10 & 63) != 23 && (o == 2 || (o >= 6 && o <= 0x17) || o == 0x19 || o == 0x1c || o == 0x1d || (o & 0x78) == 0x30); }
@@ -25,6 +25,7 @@ static bool close(X g, X e, unsigned cr) {
     if ((g.se ^ e.se) & 0x8000) return false;
     __int128 a = ((__int128)(g.se & 0x7fff) << 63) + (g.m & ~0ull >> 1), b = ((__int128)(e.se & 0x7fff) << 63) + (e.m & ~0ull >> 1), d = a > b ? a - b : b - a;
     unsigned p = cr >> 6 & 3; n_off++;
+    static const bool say = getenv("FPU_OFF"); if (say) printf("off: fpcr %04x got %04x%016llx want %04x%016llx\n", cr, g.se, g.m, e.se, e.m);   // (FPU_OFF=1: every result that is not the nearest)
     if (!(g.m >> 63) || !(e.m >> 63)) return d <= 1 || (g.m >> 63) == (e.m >> 63);               // (denormal: the same exponent and one unit)
     return d <= ((__int128)1 << (p == 0 ? 0 : p == 1 ? 40 : 11));
 }
@@ -59,6 +60,7 @@ static void killed(unsigned cmd, unsigned op) {
 }
 int main(int c, char **v) {
     FILE *f = fopen(v[1], "r"); int show = 20;
+    FILE *prof = getenv("FPU_PROF") ? fopen(getenv("FPU_PROF"), "w") : 0;                 // (the clock of every macro word: tools/fpu/profile.py reads it)
     t = new Vcr_fpu; t->rst = 1; t->cmd_v = 0; t->op_v = 0; clk(); clk(); clk(); t->rst = 0; clk(); while (t->busy) clk();      // (a reset writes FP0 to FP7)
     char sa[32], sb[32], sr[32]; unsigned cmd, cr, psr, n, w[3], xp; long cnt = 0, bad = 0;
     std::map<int, std::map<int, long>> hist;
@@ -73,7 +75,11 @@ int main(int c, char **v) {
         unsigned dg = 0; bool po = o && (cmd >> 10 & 3) == 3, pi = cmd >> 10 == 19 && !(cmd & 127);
         if (po) { dg = (xp & 7) | (xp >> 30 & 3) << 3; xp &= 0x0ffffff8; if (cmd >> 12 & 1) n = 1; }
         for (unsigned i = 0; i < n; i++) { clk(); t->op_v = 1; t->op_d = po ? (cmd & 127) | 0xabcdef80u : w[i]; t->op_last = i == n - 1; clk(); t->op_v = 0; t->op_last = 0; }
-        int k = 1; while (t->busy && k < 40000) { clk(); k++; }
+        int k = 1; while (t->busy && k < 40000) {
+            clk(); k++;
+            if (prof && t->rootp->cr_fpu__DOT__mg) fprintf(prof, " %d:%d", k, (int)t->rootp->cr_fpu__DOT__mpc);     // (a macro word is looked at)
+        }
+        if (prof) fprintf(prof, " %d:end %04x %s\n", k, cmd, sb);
         hist[o ? 128 + (cmd >> 10 & 7) : n ? 64 + (cmd & 63) : cmd & 63][k]++;
         unsigned got[3] = {0, 0, 0}; if (o) n = 0;
         if (po) { for (unsigned i = 0; i < 3; i++) { got[i] = t->q; t->q_sel = i + 1; clk(); }

@@ -8,7 +8,8 @@ A macro word runs one instruction on temporaries: numbers with 72 bits of mantis
 LAST gives the function's result, with the caller's precision, rounding and exceptions.  The argument stands in TX, normalised.
 A branch looks at what the last instruction left, at the argument, or at the function's own code, so that functions can share their parts.
 
-  36 bits: 35-30 operation | 29-21 address of the source B | 20-16 A (32 + it) | 15-11 destination (32 + it) | flags
+  36 bits: 35-30 operation | 29-21 address of the source B, its bit 9 in bit 9 | 20-16 A (32 + it) | 15-11 destination (32 + it) |
+           8-5 a routine of the microcode other than the operation's own | flags
   a branch: 29-21 where to | 20-17 condition | 16 taken if it is *not* so
 
 usage: fpmacro.py test [N] [function code ...]     the error against mpmath (simulated with the data path's word lengths)
@@ -20,7 +21,7 @@ F_LAST, F_TO, F_IDX, F_BR, F_INX = (1 << i for i in range(5))
 OP = dict(MOVE=0x00, INT=0x01, INTZ=0x03, SQRT=0x04, ABS=0x18, NEG=0x1A, GEXP=0x1E, GMAN=0x1F, DIV=0x20, ADD=0x22, MUL=0x23, SCALE=0x26, SUB=0x28, CMP=0x38)
 # conditions: LT, EQ of the last CMP (EQ first: a tie of negative numbers has both); the sign of the argument; the last source: zero,
 # infinity or NaN, NaN; bits of the integer that the last INT gave; bits of the function's code
-COND = dict(AL=0, LT=1, EQ=2, SX=3, ZB=4, XB=5, NB=6, Q0=7, Q1=8, C0=9, C1=10, C3=11, C4=12, C5=13, SE=14, ST=14 | 32)          # (SE: the sign of a packed operand's exponent; ST: FMOVE to an EA)
+COND = dict(AL=0, LT=1, EQ=2, SX=3, ZB=4, XB=5, NB=6, Q0=7, Q1=8, C0=9, C1=10, C3=11, C4=12, C5=13, SE=14, ST=14 | 32, TY=14 | 64)          # (SE: the sign of a packed operand's exponent; ST: FMOVE to an EA; TY: the number written last is below 2^-63 in size)
 
 # ---------------------------------------------------------------- numbers, with integers only
 P = 400
@@ -74,7 +75,7 @@ def const(name, at, value):
     assert at not in RF and name not in SYM, (name, at)
     SYM[name] = at; RF[at] = value
 # 32 to 63 can be the source A too
-for i, n in enumerate(('TX', 'TA', 'TB', 'TC', 'TE', 'TF', 'TJ', 'TK', 'TL', 'TM', 'TP', 'TR', 'TS', 'TT', 'TU', 'TV', 'TZ', 'T1', 'T2', 'TH', 'TN', 'TD', 'TY')): SYM[n] = 32 + i
+for i, n in enumerate(('TX', 'TA', 'TB', 'TC', 'TE', 'TF', 'TJ', 'TK', 'TL', 'TM', 'TP', 'TR', 'TS', 'TT', 'TU', 'TV', 'TZ', 'T1', 'T2', 'TH', 'TN', 'TD', 'TY', 'TW')): SYM[n] = 32 + i
 for i, (n, v) in enumerate((('ZERO', 0), ('ONE', ONE), ('MONE', -ONE), ('TWO', 2 * ONE), ('PIO2', PI // 2))): const(n, 63 - i, cut(v))
 for j in range(-16, 17):                                 # 2^(j/32)
     if j == 16: continue                                 # (INT gives 16 only for a half, which goes to the even number: see `exp`)
@@ -84,17 +85,74 @@ SYM['EXPT'] = 64
 for j in range(96, 193): RF[256 | j] = cut(_ln(j, 128) // 2)            # ln(j/128) / 2
 for j in range(65): RF[256 | j] = cut(_atan(j, 64))
 SYM['LNT'] = SYM['ATT'] = 256
-_free = iter([*range(449, 464), *range(321, 352), *range(81, 96), *range(8, 16), *range(24, 32), *range(55, 58)])
+_free = iter([*range(449, 464), *range(321, 352), *range(81, 96), *range(8, 16), *range(24, 32), *range(56, 58), *range(474, 480), 23])
+_up = iter(range(512, 1024))                             # the upper half: only a macro word's B can name it
 def c(name, v, **k): const(name, next(_free), cut(v, **k))
-f = 1
-for n in range(2, 22):
-    f *= n
-    c('F%d' % n, q(1, f))                                # 1/n!
 for n in (3, 5, 7, 9): c('O%d' % n, q(1, n))
+# ---------------------------------------------------------------- polynomials in fixed point (the speed round, 18 December 2026)
+# A polynomial P(u) with coefficients that are all positive is worked out on the multiplier row without a floating-point step in between:
+# S = (S u) + c, 11 clocks a step (rtl/cr_fpu.v, the routines HMUL, HRN and HRNL of fpucode.py).  u is the mantissa of a temporary whose
+# exponent is known, a number from 1/2 to 1.  The coefficients stand in the register file as whole numbers of 2^eL, the first one (of the
+# highest power) of 2^(eL + 1), which is also the weight of the sum's last bit.  The function is met at Chebyshev nodes, so the degree is
+# nearly the smallest one there is for the error.
+from fractions import Fraction as Fr
+def _cosn(a, b):
+    """cos(pi a / b), to 2^-24: a node need not be exact"""
+    x = PI * a // b; x2 = x * x >> P; s, t, k = 0, ONE, 0
+    while t: s += t; k += 2; t = -(t * x2 >> P) // (k * (k - 1))
+    return Fr(s >> P - 24, 1 << 24)
+def _series(x, term, n=40):
+    """sum of term(k) x^k, cut at 2^-300"""
+    s, p = Fr(0), Fr(1)
+    for k in range(n): s += p * term(k); p *= x
+    return Fr(int(s * (1 << 300)), 1 << 300)
+def _fact(n):
+    f = 1
+    for i in range(2, n + 1): f *= i
+    return f
+def fit(f, lo, hi, n):
+    """coefficients of u^0 to u^n of the polynomial that meets f at n + 1 Chebyshev nodes of lo to hi"""
+    xs = [(lo + hi) / 2 + (hi - lo) / 2 * _cosn(2 * i + 1, 2 * n + 2) for i in range(n + 1)]
+    d = [f(x) for x in xs]
+    for j in range(1, n + 1):
+        for i in range(n, j - 1, -1): d[i] = (d[i] - d[i - 1]) / (xs[i] - xs[i - j])
+    c = [Fr(0)] * (n + 1)
+    for i in range(n, -1, -1):
+        c = [(c[k - 1] if k else 0) - xs[i] * c[k] for k in range(n + 1)]; c[0] += d[i]
+    return c
+def hsum(m, y):
+    """what the data path makes of the coefficients m (the lowest power first) and the mantissa y"""
+    s = m[-1]
+    for v in reversed(m[:-1]): s = (s * y >> 72) + (v >> 1)
+    return s
+POLY = {}
+def poly(name, f, lo, hi, n):
+    """the constants name0 (of u^0) to name<n>; POLY[name] = (the exact coefficients, eL, lo, hi)"""
+    cf = fit(f, Fr(lo), Fr(hi), n); assert min(cf) > 0, (name, 'a coefficient is not positive')
+    top = (1 << 72) - 1
+    for eL in range(-100, -60):
+        m = [int(a / Fr(2) ** eL) for a in cf[:-1]] + [int(cf[-1] / Fr(2) ** (eL + 1))]
+        if max(m) + 64 <= top and hsum([m[0] + 64] + m[1:], top) <= top: break
+    else: assert 0, name
+    # every step cuts off half a unit on average: the constant term makes up for it (measured on mantissas spread over the range)
+    lost, g = Fr(0), 12345
+    for i in range(64):
+        g = g * 6364136223846793005 + 1442695040888963407 & (1 << 64) - 1
+        y = int((Fr(lo) + (Fr(hi) - Fr(lo)) * Fr(2 * i + 1, 128)) * (1 << 72)) & ~0xffff | g >> 48
+        u = Fr(y, 1 << 72); lost += sum(a * u ** k for k, a in enumerate(cf)) / Fr(2) ** eL - 2 * hsum(m, y)
+    m[0] += int(lost / 64 + Fr(1, 2)); assert 0 <= int(lost / 64) < 64 and m[-1] > 0, name
+    for k, v in enumerate(m): const('%s%d' % (name, k), next(_up), (0, v, eL))
+    POLY[name] = (cf, eL, Fr(lo), Fr(hi))
+ZMAX = Fr(63, 100)                                       # r^2 for |r| up to pi/4 and a little more; u = 1 - z/2
+poly('WS', lambda u: _series(2 - 2 * u, lambda k: Fr((-1) ** k, _fact(2 * k + 3))), 1 - ZMAX / 2, 1, 7)      # (1 - sin(r)/r) / z
+poly('WC', lambda u: _series(2 - 2 * u, lambda k: Fr((-1) ** k, _fact(2 * k + 2))), 1 - ZMAX / 2, 1, 7)      # (1 - cos r) / z
+RMAX = Fr(109, 10000)                                    # |r| up to ln(2)/64 and a little more; u = 16 (r + 3/64)
+poly('EG', lambda u: _series(u / 16 - Fr(3, 64), lambda k: Fr(1, _fact(k))) - Fr(15, 16), 16 * (Fr(3, 64) - RMAX), 16 * (Fr(3, 64) + RMAX), 7)   # e^r - 15/16
+poly('EH', lambda u: _series(u / 16 - Fr(3, 64), lambda k: Fr(1, _fact(k + 2))), 16 * (Fr(3, 64) - RMAX), 16 * (Fr(3, 64) + RMAX), 6)             # (e^r - 1 - r) / r^2
 for n, v in (('HALF', q(1, 2)), ('MHALF', q(-1, 2)), ('C1_5', q(3, 2)), ('C32', 32 * ONE), ('R32', q(1, 32)), ('C64', 64 * ONE), ('R64', q(1, 64)), ('C128', 128 * ONE), ('R128', q(1, 128)),
              ('BIG', 30000 * ONE), ('MBIG', -30000 * ONE), ('E15', ONE << 15), ('E14', ONE << 14), ('E13', ONE << 13), ('TINY', ONE >> 100), ('MTINY', -(ONE >> 100)),
              ('PI', PI), ('L2E', ONE * ONE // LN2), ('L210', LN10 * ONE // LN2), ('LN2', LN2), ('LN10', LN10), ('LN2H', LN2 // 2),
-             ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E31', ONE << 31), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
+             ('C3_64', q(3, 64)), ('LGE2', 2 * ONE * ONE // LN10), ('L2E2', 2 * ONE * ONE // LN2), ('TOPI', 2 * ONE * ONE // PI), ('E31', ONE << 31), ('E67', ONE << 67), ('E30', ONE << 30), ('R30', ONE >> 30)): c(n, v)
 # packed decimal: 10^n for n from 0 to 31, 10^(32 n), 10^(512 n); beyond 10^27 the last bit says that they are not exact
 def odd_cut(v):
     n = v.bit_length() - 72
@@ -120,7 +178,15 @@ parts('PC', PI // 2, -32, -66, -100)                     # for a multiple of 2^3
 # ---------------------------------------------------------------- the programs
 prog, labels = [], {}
 def L(n): assert n not in labels, n; labels[n] = len(prog)
-def op(o, d, b, a='ZERO', flags=0): prog.append((OP[o], b, a, d, flags))
+def op(o, d, b, a='ZERO', flags=0, r=0): prog.append((OP[o], b, a, d, flags | r << 5))
+# A word can ask for another routine of the microcode than its operation's own (bits 8 to 5; the operation still says what the signs do):
+R_HMUL, R_HRN, R_HRNL = 1, 2, 3
+def horner(d, u, name):
+    """d = P(u) for the polynomial `name`, in fixed point: u's mantissa is the variable"""
+    n = len(POLY[name][0]) - 1
+    op('MOVE', d, '%s%d' % (name, n), u, r=R_HMUL)
+    for k in range(n - 1, 0, -1): op('MOVE', d, '%s%d' % (name, k), u, r=R_HRN)
+    op('MOVE', d, name + '0', u, r=R_HRNL)
 def last(o, b, a='ZERO', inx=1): op(o, 'TX', b, a, F_LAST | (F_INX if inx else 0))
 def exact(o, b, a='ZERO'): last(o, b, a, 0)
 def to(o, b, a='ZERO', inx=1): op(o, 'TX', b, a, F_TO | (F_INX if inx else 0))
@@ -157,16 +223,19 @@ go('exp_p')
 L('exp2')
 op('INT', 'TK', 'TX'); op('SUB', 'TF', 'TK', 'TX'); op('MUL', 'TJ', 'C32', 'TF'); op('INT', 'TJ', 'TJ'); op('MUL', 'TJ', 'R32', 'TJ'); op('SUB', 'TR', 'TJ', 'TF')
 op('MUL', 'TR', 'LN2', 'TR')
-L('exp_p')                                               # TP = e^r - 1
-op('MUL', 'TP', 'F8', 'TR')
-for n in range(7, 1, -1): op('ADD', 'TP', 'F%d' % n, 'TP'); op('MUL', 'TP', 'TR', 'TP')
-op('MUL', 'TP', 'TR', 'TP'); op('ADD', 'TP', 'TP', 'TR')
-op('MOVE', 'TT', 'EXPT', flags=F_IDX); op('MUL', 'T1', 'TP', 'TT')
-br('!C4', 'em1')
+L('exp_p')                                               # TP = e^r - 1; the polynomials' u is 16 (r + 3/64).  (Every way here wrote TR last.)
+br('TY', 'exp_t')
+L('exp_u'); op('ADD', 'TW', 'C3_64', 'TR'); br('!C4', 'em1')
+horner('TP', 'TW', 'EG'); op('SUB', 'TP', 'R16', 'TP')
+L('exp_m'); op('MOVE', 'TT', 'EXPT', flags=F_IDX); op('MUL', 'T1', 'TP', 'TT')
 op('ADD', 'T2', 'T1', 'TT'); br('C3', 'cosh_e')
 last('SCALE', 'TK', 'T2')
 L('cosh_e'); op('SCALE', 'TE', 'TK', 'T2'); op('DIV', 'T1', 'TE', 'ONE'); op('ADD', 'TE', 'T1', 'TE'); last('MUL', 'HALF', 'TE')
-L('em1'); op('SCALE', 'TU', 'TK', 'T1'); op('SCALE', 'TV', 'TK', 'TT'); op('SUB', 'TV', 'ONE', 'TV')
+L('exp_t'); br('!C4', 'exp_u'); op('MOVE', 'TP', 'TR'); go('exp_m')      # (r would vanish in u, and its sign with it: 1 + r is as exact)
+L('em1')                                                 # where the result may be as small as r: r + r^2 H, which is as exact as r
+op('MUL', 'TZ', 'TR', 'TR'); horner('TP', 'TW', 'EH'); op('MUL', 'TP', 'TZ', 'TP'); op('ADD', 'TP', 'TP', 'TR')
+op('MOVE', 'TT', 'EXPT', flags=F_IDX); op('MUL', 'T1', 'TP', 'TT')
+op('SCALE', 'TU', 'TK', 'T1'); op('SCALE', 'TV', 'TK', 'TT'); op('SUB', 'TV', 'ONE', 'TV')
 br('C1', 'sinh_e'); br('C0', 'tanh_e')
 last('ADD', 'TU', 'TV')
 L('sinh_e'); op('ADD', 'TM', 'TU', 'TV'); op('ADD', 'T1', 'ONE', 'TM'); op('DIV', 'T1', 'T1', 'TM'); op('ADD', 'T1', 'T1', 'TM')
@@ -264,28 +333,26 @@ L('trig_r')
 op('MUL', 'TK', 'TOPI', 'TX'); op('INT', 'TK', 'TK')
 op('MUL', 'T1', 'PB1', 'TK'); op('SUB', 'TR', 'T1', 'TX')
 for n in '23': op('MUL', 'T1', 'PB' + n, 'TK'); op('SUB', 'TR', 'T1', 'TR')
-L('trig')
-op('MUL', 'TZ', 'TR', 'TR')
+L('trig')                                                # z = r^2; the polynomials' u is 1 - z/2, the mantissa of 2 - z
+op('MUL', 'TZ', 'TR', 'TR'); op('SUB', 'TW', 'TZ', 'TWO')
 br('C5', 'sine'); br('C4', 'for_cos'); br('C0', 'sine'); br('Q0', 'cosine'); go('sine')
 L('for_cos'); br('!Q0', 'cosine')
-L('sine')                                                # TS = sin r
-op('NEG', 'TP', 'TZ'); op('MUL', 'TP', 'F19', 'TP')
-for n in range(17, 2, -2): op('ADD' if n % 4 == 1 else 'SUB', 'TP', 'F%d' % n, 'TP'); op('MUL', 'TP', 'TZ', 'TP')
-op('MUL', 'TP', 'TR', 'TP'); op('ADD', 'TS', 'TP', 'TR')
-br('C5', 'cosine'); br('C4', 'cos_s'); br('C0', 'cosine')
-br('Q1', 'sin_n'); L('sin_p'); last('MOVE', 'TS')
-L('cos_s'); br('Q1', 'sin_p'); L('sin_n'); last('NEG', 'TS')
-L('cosine')                                              # TV = cos r
-op('MUL', 'TP', 'F20', 'TZ')
-for n in range(18, 1, -2): op('SUB' if n % 4 == 2 else 'ADD', 'TP', 'F%d' % n, 'TP'); op('MUL', 'TP', 'TZ', 'TP')
-op('ADD', 'TV', 'TP', 'ONE')
-br('C5', 'sc_e'); br('C4', 'cos_c'); br('C0', 'tan_e')
-L('cos_c'); br('Q1', 'cos_n'); last('MOVE', 'TV'); L('cos_n'); last('NEG', 'TV')
+L('sine')                                                # sin r = r - r z WS(u)
+horner('TP', 'TW', 'WS'); op('MUL', 'TP', 'TZ', 'TP'); op('MUL', 'TP', 'TR', 'TP')
+br('C5', 'sin_t'); br('C4', 'cos_s'); br('C0', 'sin_t')
+br('Q1', 'sin_n'); L('sin_p'); last('SUB', 'TP', 'TR')
+L('cos_s'); br('Q1', 'sin_p'); L('sin_n'); last('SUB', 'TR', 'TP')
+L('sin_t'); op('SUB', 'TS', 'TP', 'TR')                  # (FTAN and FSINCOS need both)
+L('cosine')                                              # cos r = 1 - z WC(u)
+horner('TP', 'TW', 'WC'); op('MUL', 'TP', 'TZ', 'TP')
+br('C5', 'cos_t'); br('C4', 'cos_c'); br('C0', 'cos_t')
+L('cos_c'); br('Q1', 'cos_n'); last('SUB', 'TP', 'ONE'); L('cos_n'); last('SUB', 'ONE', 'TP')
+L('cos_t'); op('SUB', 'TV', 'TP', 'ONE'); br('C5', 'sc_e')
 L('tan_e'); br('Q0', 'tan_o'); last('DIV', 'TV', 'TS')
 L('tan_o'); op('NEG', 'TS', 'TS'); last('DIV', 'TS', 'TV')
 L('sc_e'); br('Q0', 'sc_o'); br('Q1', 'sc_2')
-to('MOVE', 'TV'); go('sin_p')
-L('sc_2'); to('NEG', 'TV'); go('sin_n')
+to('MOVE', 'TV'); last('MOVE', 'TS')
+L('sc_2'); to('NEG', 'TV'); last('NEG', 'TS')
 L('sc_o'); br('Q1', 'sc_3')
 to('NEG', 'TS'); last('MOVE', 'TV')
 L('sc_3'); to('MOVE', 'TS'); last('NEG', 'TV')
@@ -366,9 +433,10 @@ assert len(prog) <= DEPTH, len(prog)
 def encode(w):
     o, b, a, d, fl = w
     if o is None:
-        t = SYM[b] if fl & 32 else labels[b]             # (bit 15: the target's bit 9; bit 11: ST)
+        t = SYM[b] if fl & 32 else labels[b]             # (bit 15: the target's bit 9; bit 11: ST; bit 12: TY)
         return (t & 511) << 21 | (a & 15) << 17 | int(d) << 16 | (t >> 9) << 15 | (a >> 5) << 11 | fl & 31
-    return o << 30 | SYM[b] << 21 | SYM[a] - 32 << 16 | SYM[d] - 32 << 11 | fl
+    assert not fl & F_BR and fl < 512 and 32 <= SYM[a] < 64 and 32 <= SYM[d] < 64
+    return o << 30 | (SYM[b] & 511) << 21 | SYM[a] - 32 << 16 | SYM[d] - 32 << 11 | SYM[b] >> 9 << 9 | fl
 def words(): return [encode(w) for w in prog] + [0] * (DEPTH - len(prog))
 
 # ---------------------------------------------------------------- the simulation: what the data path makes of each word
@@ -418,18 +486,27 @@ def run(code, x, count=None):
     """x = (sign, 72-bit mantissa, exponent): the results before the last rounding, [(which, sign, integer, exponent)]"""
     import itertools
     r = {k: v for k, v in RF.items()}; r[SYM['TX']] = x
-    sx, src, cc, i_m, out, pc, clocks = x[0], x, (0, 0), 0, [], code, 30
+    run.r = r                                            # (for whoever wants to look at the temporaries afterwards)
+    sx, src, cc, i_m, out, pc, clocks, hs, wr = x[0], x, (0, 0), 0, [], code, 30, 0, None
     for _ in range(400):
         o, b, a, d, fl = prog[pc]; pc += 1
         if fl & F_BR:
             clocks += 3
             v = {'AL': 1, 'LT': cc[0], 'EQ': cc[1], 'SX': sx, 'ZB': src[1] == 0, 'XB': 0, 'NB': 0, 'Q0': i_m & 1, 'Q1': i_m >> 1 & 1, 'C0': code & 1, 'C1': code >> 1 & 1,
-                 'C3': code >> 3 & 1, 'C4': code >> 4 & 1, 'C5': code >> 5 & 1}[[k for k, v in COND.items() if v == a][0]]
+                 'C3': code >> 3 & 1, 'C4': code >> 4 & 1, 'C5': code >> 5 & 1,
+                 'TY': wr is not None and (wr[1] == 0 or wr[1].bit_length() + wr[2] <= -63)}[[k for k, v in COND.items() if v == a][0]]
             if bool(v) != bool(d): pc = labels[b]
             continue
         at = SYM[b]
         if fl & F_IDX: at |= i_m & 63 | (0 if i_m < 0 else i_m & 0xc0)
         src, A = r.get(at, (0, 0, 0)), r.get(SYM[a], (0, 0, 0))
+        if fl >> 5:                                      # a polynomial's step in fixed point: the sum so far times u's mantissa, and the coefficient
+            rt = fl >> 5; clocks += {R_HMUL: 9, R_HRN: 11, R_HRNL: 16}[rt]
+            if rt == R_HMUL: hs = src[1]; continue
+            assert A[1] >> 71 == 1
+            hs = (hs * A[1] >> 72) + (src[1] >> 1); assert hs >> 72 == 0
+            if rt == R_HRNL: r[SYM[d]] = wr = norm(0, hs, src[2] + 1)
+            continue
         clocks += {0x20: 90, 0x04: 85, 0x23: 18, 0x01: 20, 0x38: 8, 0x26: 17}.get(o, 15)
         if o == 0x38:
             u, v = [(-1) ** n[0] * (n[1] << max(0, n[2] + 20000)) >> max(0, -n[2] - 20000) for n in (A, src)]
@@ -443,7 +520,7 @@ def run(code, x, count=None):
             continue
         v = norm(*v, bits=KEEP.get(o, 72)) if v[1] else (v[0], 0, 0)
         assert v[1] == 0 or -60000 < v[2] + 71 + BIAS < 65000, (hex(code), o, d, v[2])
-        r[SYM[d]] = v
+        r[SYM[d]] = wr = v
     assert 0, 'no end'
 
 def arguments(R, code, n):

@@ -27,5 +27,9 @@ t "branch: quadrant"               "4'd8:    mtk = i_m[1];" "4'd8:    mtk = i_m[
 t "table index with a sign"        "{i_m[7:6] & {2{~i_m[8]}}, i_m[5:0]}" "i_m[7:0]"
 t "always inexact"                 '(inex | minx) & ~rzx' 'inex & ~rzx'
 t "FSINCOS: the second register"   'mto ? cw[2:0] : cw[9:7]' 'cw[9:7]'
+t "a polynomial's routine"         "(~mbr & (mw[8:5] != 4'd0)) ?" "1'b0 ?"
+t "a polynomial's coefficient"     "rdf <= {mw[9] & ~mbr," "rdf <= {1'b0,"
+t "a polynomial's step: the sum"   "{5'b10110, mw[8:5], 1'b0}" "{5'b10110, mw[8:6], 2'b10}"
+t "tiny r: always"                 "tny <= wd[88:78] < 11'd255" "tny <= 1'b1"
 tb/fpu/trans.sh $N 9
 exit $miss
