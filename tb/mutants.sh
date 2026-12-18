@@ -1,0 +1,39 @@
+#!/bin/bash
+# Must-fail runs for the pipeline work (session A14b, docs/PIPELINE_STUDY.md section 9): the core with one
+# rule broken at a time; a test of the regression must notice.  From the repository root:
+#   tb/mutants.sh [name-pattern]
+# Each line below: a name, the test (ref: the reference records; wuae SET INSTRUCTION: WinUAE's data;
+# adapter ROM-KEYS: the adapter bench, see m_adapter), a text in rtl/cr68020.v (it must be there exactly once)
+# and its replacement.
+export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
+D=build/mutants; mkdir -p $D/rtl; miss=0; PAT=${1:-.}
+DATA=${DATA:-$HOME/Devel/m68k-ref/cputest-data/68020}
+VF="-O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -I$D/rtl -Irtl --top-module cr68020 --public-flat-rw"
+m() {   # name, test, text, replacement
+  echo "$1" | grep -q -- "$PAT" || return
+  python3 - "$3" "$4" rtl/cr68020.v > $D/rtl/cr68020.v <<'P'
+import sys
+s = open(sys.argv[3]).read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])
+sys.stdout.write(s.replace(sys.argv[1], sys.argv[2]))
+P
+  [ -s $D/rtl/cr68020.v ] || { echo "$1: NOT BUILT"; miss=1; return; }
+  set -- "$1" $2
+  case $2 in
+    ref)  verilator --cc --exe --build -j 8 $VF $D/rtl/cr68020.v tb/tb_ref.cpp --Mdir $D/ref -o ../tb_ref >/dev/null 2>&1 || { echo "$1: NOT BUILT"; miss=1; return; }
+          [ -f build/ref/all.t68 ] || make -C tb ref >/dev/null
+          r=$($D/tb_ref build/ref/all.t68 -w 0 | tail -1)
+          case "$r" in *"failed 0 "*|"") echo "$1: NOT NOTICED ($r)"; miss=1;; *) echo "$1: noticed by the reference records ($(echo "$r" | sed 's/.*passed [0-9]*, //; s/ (K.*//'))";; esac;;
+    wuae) verilator --cc --exe --build -j 8 $VF -CFLAGS "-O2 -std=c++17" $D/rtl/cr68020.v tb/tb_wuae.cpp --Mdir $D/wuae -o ../tb_wuae >/dev/null 2>&1 || { echo "$1: NOT BUILT"; miss=1; return; }
+          r=$($D/tb_wuae $DATA/2_$3 $4 -w 0 -f 40 | grep '^SUM')
+          case "$r" in *" fail 0 "*|"") echo "$1: NOT NOTICED ($r)"; miss=1;; *) echo "$1: noticed by WinUAE's $3 $4 ($(echo "$r" | sed 's/.* pass [0-9]* //; s/ undefined.*//'))";; esac;;
+  esac
+}
+# ---- DBcc: the redirect in the first word, the count behind it
+m "DBcc: the sense of the condition"                 ref              "(first ? (cc_true ^ dbf_r) : (~hc & ~pc0))" "(first ? cc_true : (~hc & ~pc0))"
+# (the reference records and the traced data do not notice this one: the count still follows a clock later.  What goes
+# wrong is a fault taken in that clock, before the count: the address error of an odd target, or a late bus error)
+m "DBcc: the first word is not the last when it redirects" "wuae AE DBcc.W" "end else if (w_last & ~(dbl & rdq)) begin" "end else if (w_last) begin"
+m "DBcc: an expired counter comes back behind the instruction" ref    "arpc_r ? {rpc, 1'b0} : {spc, pc0}" "{spc, pc0}"
+m "DBcc: an odd target keeps its address error"      "wuae AE DBcc.W"    "(first ? (cc_true ^ dbf_r) : (~hc & ~pc0))" "(first ? (cc_true ^ dbf_r) : ~hc)"
+m "DBcc: an expired counter is no change of flow for T0" "wuae BASIC DBcc.W" "else if (arpc_r) tp <= sr_t1; " ""
+[ $miss = 0 ] && echo "mutants: all noticed" || { echo "mutants: SOME NOT NOTICED"; exit 1; }

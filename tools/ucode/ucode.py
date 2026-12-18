@@ -723,15 +723,13 @@ def build(fpu=False):
     chain('xaa', T0X('RX_A'), MOVR('RX_A', 'RY_A'), dict(MOVR('RY_A', 'T0'), last=1))
     chain('xda', T0X('RX_D'), MOVR('RX_D', 'RY_A'), dict(MOVR('RY_A', 'T0'), last=1))
 
-    # ---- DBcc (the first word, Scc Dn, was dropped)
-    w('db0', wa='T0', we=1, ra='RY_D', bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W',
-      cond='CC', next=('db1', 'db_skip'))
-    w('db_skip', cons='C1', last=1)
-    w('db1', wa='RY_D', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='W', cond='HC', next=('db_x', 'db_br'))
-    # the counter has expired: no branch, but an odd target is still an address error on the 68020
-    # (REDIR_CC in a flow word redirects when the displacement is odd; S-polish)
-    w('db_x', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR_CC', cons='C1', last=1)
-    w('db_br', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR', last=1)
+    # ---- DBcc.  Its first word is built into the core (cr68020.v, use_dbf): target := the address of the
+    # displacement word + the displacement, and the redirect there unless the condition holds; if it holds, that
+    # word is the last one.  The count follows here, while the target is being fetched.  Its carry (HC) is clear
+    # when the counter was 0: REDIR_CC in the last word then redirects back to the address behind the
+    # instruction (the core gives it as the A operand of that word), unless the target was odd.
+    w('db0', ra='RY_D', wa='RY_D', we=1, bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W', next='db1')
+    w('db1', asel='SPC', bsel='ZERO', fn='SUM', sz='L', sp='REDIR_CC', last=1)
     w('sccm', bsel='IMM', src='CC', fn='PASSB', dsel='RES', bus='WRITE', sz='B', last=1)
 
     # ---- immediate to CCR
@@ -1664,6 +1662,8 @@ def write_set(outdir, fpu):
                 assert not pfx or (ear and (kind == K['AD']) == (pfx == CODES['pfx']['MMLD'])), 'row %03x: PFX and EA kind' % r
                 assert not brd or (kind == K['NONE'] and not ear), 'row %03x: BRD and EA kind' % r
                 assert not scc or (not ear and kind not in (K['NONE'], K['AD'], K['RD']) and not fld(r, 'am')), 'row %03x: Scc' % r
+                # (DBcc's built-in first word takes its operand, a word, from the code the core works out for these rows)
+                assert not scc or (pre & 3) != 2, 'row %03x: Scc and size' % r
                 st_a = int((kind != K['NONE'] and not ear) or pfx != 0)
                 st_b = int((kind == K['RD'] and not ear) or brd)
                 v = (pre | ear << 5 | st_a << 6 | st_b << 7 | fld(r, 'aan') << 8 | fld(r, 'adn') << 9
