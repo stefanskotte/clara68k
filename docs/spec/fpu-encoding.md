@@ -979,6 +979,8 @@ already resolves; they are only listed here.
 
 ## D.1 The manuals are silent
 
+**Since 18 December 2026 a real MC68882 has answered most of these** (the probe, two runs). The entries below are kept as they were written, with their suggestions; what holds now is in `FPU_SPEC.md` section 4, which names the entries in its last column, and in [`fpu-chip.md`](fpu-chip.md), which names the cases. Where the text of this part says otherwise, those two win.
+
 | id | question | suggested decision | status |
 | --- | --- | --- | --- |
 | U-FE-1 | Which operation do the 19 redundant extension codes perform? | No exception (the manual is explicit); the operation as in the last column of A.4. Nothing legitimate uses them, so the cheapest decoder may choose differently. | design |

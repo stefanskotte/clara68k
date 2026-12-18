@@ -1,5 +1,159 @@
 # Log (newest first)
 
+## 18 December 2026: what the owner's real MC68882 answered; the specification follows the chip (no RTL change)
+
+**Goal.** The probe disk `fpuprobe 3` ran on the owner's A1200 (a 68030 and a real MC68882; AttnFlags `$8037`, exec 39) on 18 December 2026, twice, to the end. This session, in the worktree `cr-probe3`
+on the branch `a10-probe3`: take the results in as the entry below describes, keep the files, write what the chip shows into the specification with the cases as evidence, turn the answers into test
+vectors, and list what the RTL has to change. **By the owner's instruction no FPU RTL was changed** (the branch `a10-fpu-speed` changes the FPU and merges first). Nothing was merged or pushed.
+
+**Read.** `CLAUDE.md`, this log, `PLAN.md` row A10, `FPU_SPEC.md` (whole), the lists of undefined points at the end of `docs/spec/fpu-*.md`, `FPU_ARCH.md` 10.4, `tests/WINUAE.md` (differences 5 and 12, to
+compare with), `tests/FPU_TEST_PLAN.md`, the probe's sources and the FPU benches under `tb/fpu/`. The two result files and the disk image in `build/hw1/`. **No Motorola manual and no web page was
+opened. No FPU source of anyone else was read. The forbidden directory was not opened, listed or searched.**
+
+**Oracles.** None was run: neither Musashi nor WinUAE. The exact values that the chip's transcendental and decimal results are measured against come from `tools/fpu/fpu_model.py` with mpmath (general
+mathematical software, outside the repository). The chip itself is the oracle of this entry, through its two files.
+
+### The two runs
+
+- Kept unchanged as `tests/fpu/chip/run1/fpuprobe.txt` (1,671 lines) and `run2/fpuprobe.txt` (1,673 lines). They are the same bytes as the files inside the returned disk image, and the program on
+  that disk is the same 378,736 bytes as a fresh build of `tools/fpu/probe`, so the table in `mkprobes.py` is the one that ran.
+- Both end with `END`. Both summary lines: **ok 724, diff 171, near 386 (worst 472 units), info 138, traps 64**.
+- **Run 1's file has a hole of 170 zero bytes** (line 1,045: G142 cut short, G143 lost, G144 behind it on the same line). The summary counts all three, so they ran; they are taken from run 2. That is
+  why counting verdicts in run 1 gives OK 723 and NEAR 385. `results.py` now reports such a line and leaves it out (it used to read it as a result).
+- **Do the runs differ only in state-frame words? No: in two cases more, E051 and E057.** There the exception was reported with frame `$9` in run 1 and frame `$0` in run 2; registers, FPSR and vector
+  are the same. It is a race inside the chip (below, F-28), not a fault of the run. Everything else that differs is what may: the undefined words of the state frames and the times.
+- **The 64 traps** are one thing: FMOVECR with offsets `$40` to `$7F` takes line F.
+
+### What the chip says, decision by decision
+
+The full account with every case is **`docs/spec/fpu-chip.md`** (new, tag FC); `FPU_SPEC.md` section 4 has the new wording of each decision and its status. In short:
+
+| Decision | The chip | Status now |
+|---|---|---|
+| F-3, F-4, F-5, F-7, F-9, F-10, F-13, F-16, F-26, F-27, F-29 | as specified (F-4: the redundant codes do exactly what was guessed, B001-038) | settled |
+| F-25, the owner's | **FATANH of +1 is plus infinity**: the owner was right and the three manuals misprint (G001-008, E026) | settled |
+| F-8 | registers after a null frame as specified (A06) | settled; **the RESET instruction: open**, not asked |
+| F-6 | FPIAR is loaded before line F when the command exists and only the addressing mode does not (A51) | changed |
+| F-11 | **OR, NE, GLE, SNE differ from the manuals' equations when Z and NAN are both set** (P05, P07, P13, P15); the other 28 predicates agree on all 16 sets | changed |
+| F-12 | a NaN from single or double gets no integer bit (D029-031, D339, D340); an infinity keeps the integer bit it came with (D032-037, H094); FCMP with a NaN never sets N (D261-267) | changed |
+| F-14 | **a held-back result still sets the condition codes** (NAN, or the infinity's for DZ; 22 cases); **FSINCOS writes the cosine register anyway** (E022, E025) | changed |
+| F-15 | **FINT, FINTRZ, FGETMAN ignore FPCR's precision and range** (13 cases); **a result below single precision's range stays unnormalised with exponent `$3F81`** (13 cases) | changed |
+| F-17 | FSGLDIV does not cut its operands (D186); far below the range the rounding is at bit 40 (D325, D327, D329, D331) | changed |
+| F-18 | the logarithms of 1 are -0 when rounding toward minus infinity (D211, D213, D215) | changed |
+| F-19 | an integer store with OPERR sets INEX2 too when the number was no integer (10 cases) | changed |
+| F-20 | every digit of packed decimal outwards is the correctly rounded one, except H071 (the smallest denormal: the chip stores nonsense with OPERR); inwards 31 of 35 nearest, 4 one unit off | settled; H071 not followed |
+| F-21 | k above 17 is no operand error for zero, infinity and NaN (H024, H028, H032, H036, H040, H044, E068, E069); k of 0 or below stores zero digits for a number that rounds to zero there (H051-053, H055, H056) | changed |
+| F-22 | **the chip is within its documented error on all 512 transcendental results: at most 472 of 2,048 units (FTENTOX). Our unit: at most 1 unit, on the same operands. FPSR equal in 512 of 512** | settled |
+| F-23 | above 2^11 the chip's sine, cosine and tangent are outside the documented error in 15 of 16 samples; ours stay exact | design; O-34 |
+| F-24 | **FMOVECR: `$40`-`$7F` line F; no range check in single and double; `$0B` and `$0C` one unit low to nearest, `$0E` counts as exact; the unnamed offsets hold patterns, not +0** | changed |
+| F-28 | **a pending exception is reported by any next FP instruction but FSAVE and FRESTORE: control register moves and FMOVEM too** (F001, A21, A23, E080, E082-084, all of group E). Frame `$0` or `$9` by timing. Frame `$9`'s +`$0C` and +`$10` are filled | changed: the largest |
+| F-30 | an illegal command word ends the null state (A08). The chip writes busy frames inside FMOVE.P and FMOD (A14, A15) | changed for A08 |
+| F-31 | idle frame +`$04`: the last command word written, +`$06`: the culprit's; exceptional operands as specified | changed for two words |
+| F-34 | traced FMOVE that traps: the FP exception first, the trace once after the handler's RTE (A60, A61) | changed |
+| F-32, F-33 | not asked (bus errors); not a question for the chip | as before |
+
+**The 171 DIFF by decision:** F-6 1, F-11 4, F-12 17, F-14 37 (22 the condition codes, 15 only where it was reported), F-15 26, F-17 5, F-18 12 (9 only where reported), F-19 10, F-20 1, F-21 13,
+F-22 15 (where reported; the values are within the error), F-24 16, F-27 1, F-28 8, F-30 1, F-31 3, F-34 1. "Only where reported" means: the probe's own `FMOVE FPSR` behind the case took the
+exception, which is F-28 once and not a fault of each case. Two DIFF are the probe's own mistakes: E020 and E054 (an overflow with only INEX2 enabled takes the inexact vector, as FX says), and one
+INFO shows a third: D335, where the core as built is right and the model's expected value wrong.
+
+**The transcendental sample** (512 results; units of the last place of extended precision from the exact value, the largest per function; chip, then our unit): FACOS 57, 0; FASIN 51, 0; FATAN 62, 1;
+FATANH 89, 0; FCOS 131, 0; FCOSH 98, 0; FETOX 374, 0; FETOXM1 65, 0; FLOG10 98, 0; FLOG2 100, 0; FLOGN 91, 0; FLOGNP1 67, 0; FSIN 165, 0; FSINCOS 73, 1; FSINH 232, 0; FTAN 342, 0; FTANH 51, 0;
+FTENTOX 472, 0; FTWOTOX 17, 0. The owner's rule (within the 68882's documented error, not bit for bit) holds with a wide margin on both sides. The two agree bit for bit in 121 of 512.
+
+**The chip's speed** (group Z; the least of both runs less the empty loop of 112 ticks, over 1,000; the 68030's share of each instruction is in it):
+
+| Instruction | Time | In this core's clocks (11.75 ns) | This core as built (`FPU_ARCH.md` 10.4) |
+|---|---|---|---|
+| FMOVE.X FP1,FP0 | 0.38 us | 32 | 10 |
+| FADD.X | 0.70 us | 59 | 16 |
+| FMUL.X | 1.07 us | 91 | 19 |
+| FDIV.X | 1.72 us | 146 | 81 |
+| FSQRT.X | 1.74 us | 148 | not measured |
+| FSIN.X | 7.36 us | 627 | about 550 |
+| FETOX.X | 7.33 us | 624 | 543 |
+| FMOVE.P FP1,(A2){#17} | 27.4 us | 2,331 | up to about 3,450 (the longest case; this operand was not measured) |
+| FMOVE.D (A2),FP0 | 0.76 us | 65 | 21 |
+
+In 68882 clocks, by the probe's note (ticks x clock / 709,379 / 1,000): **the FPU's clock on this board is not known to me.** The empty loop takes 0.159 us an instruction, which fits a 50 MHz processor.
+If the 68882 runs at 50 MHz too: 19, 35, 54, 86, 87, 368, 366, 1,369 and 38 clocks; at 33.33 MHz two thirds of each (O-33).
+
+### Test vectors and what today's RTL fails
+
+- `tools/fpu/probe/chipvec.py` reads the two files and the probe's table and writes `tests/fpu/chip/unit.vec` (1,261 vectors: 686 bit for bit, 512 transcendental, 35 packed decimal inwards, 28 for
+  information), `pred.txt` (the predicates) and `const.txt` (FMOVECR, 220 lines). `tests/fpu/chip/README.md` says how.
+- `tb/fpu/chip.py` runs each vector on the unit's bench. `tb/fpu/chip_core.py` writes a program of 73 values for the core with the FPU: what only the core can show. `tb/fpu/chip.sh` runs both.
+- **`tb/fpu/chip.sh` on the RTL as it is (main at a38b738): the unit fails 158 of 1,233 vectors; the core 21 of 73 values, the same with 0 and with 3 wait states.** By kind:
+
+| Kind | Unit vectors failing | Values on the core |
+|---|---|---|
+| F-24 FMOVECR | 58 (the register in 56: the unnamed offsets, `$0B`, `$0C`, and the 11 that must not check the range; the FPSR in 24: Z of the unnamed offsets, OVFL of those 11, INEX2 of `$0E` in 3) | 2 (C065, C128: no line F) |
+| F-15 precision and denormal results | 26 | |
+| F-14 condition codes when held back | 22 (2 of them also the cosine register) | 1 (F001's FPSR) |
+| F-12 NaNs, infinities, FCMP | 17 (11 the register, 6 the condition codes) | |
+| F-21 k-factor | 13 | |
+| F-19 INEX2 with OPERR | 10 | |
+| F-17 FSGLDIV, FSGL underflow | 5 | |
+| F-18 logarithm of 1 | 3 | |
+| F-31 frame words | 2 (E075, E076, through FMOVECR) | 5 (E029: vector, +`$04`, the exceptional operand twice, FPSR) |
+| F-20 packed infinity | 1 (H094) | |
+| F-28 who reports | 1 (E029's condition codes) | 4 (F001, E080, E082, E084) |
+| F-11 predicates | | 4 (P05, P07, P13, P15) |
+| F-34 trace | | 3 (A60: order and both PCs) |
+| F-30 null state | | 1 (A08) |
+| F-6 FPIAR | | 1 (A51) |
+| **Transcendental (512) and packed decimal inwards (35)** | **0** | |
+
+  Passing on the core: the other twelve predicate sets, A05, A50, D335.
+- The existing benches were not changed and `tb/fpu/run.sh` passes as before (it was run to build the bench). **`tools/fpu/fpu_model.py`, `mkprobes.py` and `gen_core.py` were deliberately not changed
+  either:** the model is the reference of every existing FPU bench, and changing it without the RTL would turn those benches red on `main` and collide with `a10-fpu-speed`. So for now the model
+  and the chip's vectors disagree where the table above says so. Changing the model is step 0 of the list below.
+
+### The changes the RTL needs, in order
+
+To be made after `a10-fpu-speed` has merged. The order is by how much software can notice, and each step ends with `tb/fpu/chip.sh` failing less. **The sizes are estimates from the kind of
+change; I did not design any of them, and no cell was counted.** "Small" means a few terms in existing logic, "medium" a new path or state.
+
+| # | Change | Decision | Cases that show it | Size (estimate) |
+|---|---|---|---|---|
+| 0 | The model first: `fpu_model.py` to the new section 4, then `mkprobes.py` (its expectations; also E020, E054, D335, A05, which were the table's mistakes) and `gen_core.py`'s `want_frame` | all | | no cells |
+| 1 | **A pending exception is reported by FMOVE to and from FPCR, FPSR, FPIAR and by FMOVEM**, before they act, frame `$0`. Only FSAVE and FRESTORE pass | F-28 | F001, A21, A23, E080, E082-084 | small in the core's FP decode (the report condition takes in two more classes); the must-fail tests and `gen_core.py`'s programs change a lot |
+| 2 | **Condition codes of the unwritten result when SNAN, OPERR or DZ holds it back**; FSINCOS writes the cosine register then | F-14 | F001, E001-008, E021-026, E029, E052, E055, E056, E062-064, E067; E022, E025 | small: the write enable of the condition codes no longer follows the register's; one case in FSINCOS's microcode |
+| 3 | **Predicates OR, NE, GLE, SNE** | F-11 | P05, P07, P13, P15 | small: two terms in the predicate table |
+| 4 | **FMOVECR:** line F for offsets `$40`-`$7F`; no range check; `$0B`, `$0C`, `$0E` as the ROM (their guard bits); patterns for `$01`-`$0A`, `$10`-`$2F` | F-24 | C002-013, C015, C017-048, C065-128, C133-146, C192-216, E075, E076 | the decode: small. The constants: ROM contents, 11 new patterns (one block RAM or the existing table; no logic), a "skip the range check" bit |
+| 5 | **FINT, FINTRZ, FGETMAN without the rounding to precision; results below single or double range left unnormalised with the format's lowest exponent** | F-15 | D069-116 (26) | medium: the second touches the result path of every instruction that rounds to single or double, and what a later instruction makes of such a register must be checked (unnormalised operands are already handled on input) |
+| 6 | **NaN from single or double without integer bit; an infinity keeps its integer bit; FCMP with a NaN clears N** | F-12 | D029-037, D339, D340, H094, D261-267, E029 | small |
+| 7 | **INEX2 with OPERR on integer stores of a non-integer** | F-19 | D216, D217, D221, D229, D230, D234, D242, D243, D247, D257 | small |
+| 8 | **Packed stores: k above 17 only for numbers; SNAN alone; zero digits at k of 0 or below** | F-21 | H024, H028, H032, H036, H040, H044, E068, E069, H051-053, H055, H056 | small to medium, in the packed store's microcode |
+| 9 | **FSGLDIV with full operands; FSGL results far below the range rounded at bit 40** | F-17 | D186, D325, D327, D329, D331 | small |
+| 10 | **Logarithms of 1 give -0 when rounding toward minus infinity** | F-18 | D211, D213, D215 | small (microcode: the sign of an exact zero result) |
+| 11 | **State and frames:** an illegal command word ends the null state (A08); FPIAR loaded before line F for an illegal mode (A51); idle frame +`$04` and +`$06` (E029, E075, E076); frame `$9`'s +`$0C` and +`$10`; **the trace after the handler's RTE** for a traced FMOVE that traps (A60, A61) | F-30, F-6, F-31, F-28, F-34 | as named | small each, except the trace: medium, it changes the order of two exceptions in the core's exception sequence and needs the integer regressions |
+
+Not to be changed (kept differences from the chip, O-34): frame `$0` always, no busy frames, exact reduction of large arguments, H071's digits, the pending exception before line F in A53.
+
+### Questions for the owner
+
+- **O-33: the 68882's clock.** What is printed on the chip (mask and speed), and does the board clock it from the processor's oscillator or from its own? Without it the times above cannot be turned
+  into 68882 clocks; in microseconds they stand as they are.
+- **O-34: five places where I propose not to follow the chip.** (1) Frame `$0` always where the chip gives `$0` or `$9` by timing (the chip itself is not repeatable there: E051, E057). (2) No busy
+  frames; FSAVE waits. (3) Sine, cosine and tangent of large arguments stay exact where the chip is far off (F-23). (4) The smallest denormalised number in packed decimal keeps its right digits
+  (H071). (5) A pending exception is reported before line F also in the one case where the chip took line F first (A53). All five are "better than the chip" and none can be seen by software
+  written to the manuals; they stay as built unless the owner says otherwise.
+- **O-35: FMOVECR's ROM.** Copying the chip's three imperfect constants and its unnamed offsets (step 4) makes this FPU bit-equal to a 68882 where the manual promises nothing or is more exact. I
+  have written it into F-24 as "the chip wins", as the entry below laid down. The owner may prefer the exact constants: then step 4 shrinks to the line F and the range check.
+
+### What is not shown
+
+- Nothing here was run on this core's hardware, and no RTL changed: the 158 and 21 failures stand until the list above is worked through.
+- Not asked of the chip, so still open: the RESET instruction (F-8), bus errors (F-32), a foreign busy frame (F-30), FMOVECR's unnamed offsets in other modes, a result below double precision's range
+  (taken from single's rule), a k-factor of 0 or below with a number that rounds up, where the second register lies in D335's odd FMOVEM.
+- One chip, one board, two runs. Where the two runs disagree (E051, E057) I conclude timing; a third run could show more such cases among those that gave the same frame twice.
+- The chip's bits for the transcendental functions are not a target and are not tested: the bench checks our result against the exact value and the FPSR against the chip's.
+- The "sizes" of the changes are estimates.
+
+**Produced.** `docs/spec/fpu-chip.md`; `FPU_SPEC.md` sections 2, 3, 4 and 6; a pointer at the undefined lists of the four part files; `tests/fpu/chip/` (the two files, three vector files, a README);
+`tools/fpu/probe/chipvec.py`, `results.py` (the hole), the probe's README; `tb/fpu/chip.py`, `chip_core.py`, `chip.sh`; `tests/FPU_TEST_PLAN.md` section 6; `PLAN.md` row A10; this entry.
+
 ## 18 December 2026: the 68882 probe asks everything that is open, in one run (software for the owner's machine; no RTL)
 
 **Goal.** The owner, 18 December 2026: "rebuild the floppy to check all the things you need in one go if possible". The machine is an A1200 with a Blizzard 1230 MkIV (a 68030 and a

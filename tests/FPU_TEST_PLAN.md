@@ -125,4 +125,5 @@ mpmath is general mathematical software, installed outside the repository (`tool
 | T-9 to T-13, T-15 | `tb/fpu/core.sh`, `gen_core.py`; must fail: `broken_core.sh` | random programs on the core: plain, bus errors, interrupts, user state, trace; waits 0 and 3 |
 | T-14 | `tb/fpu/decode.sh`, `decode.py` | all command words with 13 kinds of EA |
 | WinUAE's sets | `make -C tb wuae-fpu`, `tests/WINUAE.md` | every difference judged |
+| **The chip** | `tb/fpu/chip.sh`, `chip.py`, `chip_core.py`; vectors in `tests/fpu/chip/` | **what a real MC68882 answered** (18 December 2026): 1,233 vectors on the unit (686 bit for bit, 512 transcendental within the documented error, 35 packed decimal inwards) and 73 values on the core. On the RTL of that day 158 and 21 fail: it was built before the chip had answered. The half of T-17 that prints the open points is done by this; SysInfo and AIBB are not |
 | T-16, T-17 | not built | compiled C; the board |

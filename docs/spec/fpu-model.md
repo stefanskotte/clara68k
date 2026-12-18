@@ -925,6 +925,8 @@ Statuses as in `SPEC.md` section 5.
 
 ### 11.1 Undefined or unclear
 
+**Since 18 December 2026 a real MC68882 has answered most of these** (the probe, two runs). The entries below are kept as they were written, with their suggestions; what holds now is in `FPU_SPEC.md` section 4, which names the entries in its last column, and in [`fpu-chip.md`](fpu-chip.md), which names the cases. Where the text of this part says otherwise, those two win.
+
 | id | question | suggested decision | status |
 | --- | --- | --- | --- |
 | U-FM-1 | Exact pattern in FP0-FP7 after reset: "positive non-signalling NAN" | `$7FFF` / all ones, the pattern of every NAN the FPU creates | provisional |

@@ -6,6 +6,11 @@ program runs about 1,400 small cases, compares each with what the specification 
 file. Since 18 December 2026 (version 3) one run asks everything that is still open; the list is in `docs/LOG.md`
 of that day.
 
+**It ran on 18 December 2026** on the owner's A1200 (68030 and MC68882), twice, to the end. The two files are kept in
+`tests/fpu/chip/`; what they show is in `docs/spec/fpu-chip.md`, and `chipvec.py` here turns them into test vectors
+(`tests/fpu/chip/README.md`). The "expected" values in `mkprobes.py` are still those of the specification **before**
+that run, so that the kept files and this program stay one thing; they are no longer what is specified.
+
 ## What to do: the floppy disk
 
 The disk image is `fpuprobe3.adf` (`make adf` builds it as `build/probe/fpuprobe.adf`). It starts by itself.

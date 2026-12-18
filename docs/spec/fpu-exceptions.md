@@ -741,6 +741,8 @@ implementation.
 
 ### Undefined points
 
+**Since 18 December 2026 a real MC68882 has answered most of these** (the probe, two runs). The entries below are kept as they were written, with their suggestions; what holds now is in `FPU_SPEC.md` section 4, which names the entries in its last column, and in [`fpu-chip.md`](fpu-chip.md), which names the cases. Where the text of this part says otherwise, those two win.
+
 1. **U-FX-1** PEND = 1 with no bit common to EXC and ENABLE at report
    time. Suggest: drop PEND and run the instruction. Provisional.
 2. **U-FX-2** Exceptional operand for SNAN when the signalling NaN is in
