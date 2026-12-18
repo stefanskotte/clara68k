@@ -2468,7 +2468,7 @@ module cr_mulsh (
     input  wire [31:0] a, b,
     output wire        busy,
     output reg  [63:0] p,
-    output reg  [31:0] sh_res,
+    output wire [31:0] sh_res,
     output reg         sh_c, sh_v, sh_cvalid,
     output reg         mul_v
 );
@@ -2484,21 +2484,30 @@ module cr_mulsh (
     wire [32:0] mb = sh_sel ? bs : bm;
 
     reg [2:0] st;
+    // (A14) A shift's result is chosen in its last clock (st = 1) and goes to the word that reads it in that
+    // same clock, past the result register: the unit is not busy for that clock.  The carry is there one clock
+    // after the result, in time for that word's flags.  The overflow of an arithmetic shift to the left is there
+    // one clock later still (it is worked out from the result register), so that shift keeps the unit busy for
+    // its last clock and its word reads the register, as before.
+    reg        r_sh, r_left, r_arith;
+    wire       sh_pen = r_sh & (st == 3'd2) & ~(r_left & r_arith);     // the next clock is such a shift's last
+    reg        sh_l;                              // a shift's last clock
+    always @(posedge clk) sh_l <= ~rst & ~(start_mul | start_sh) & sh_pen;
 `ifdef CR68020_FPU
     (* keep *) reg busy_rs;              // (A10) ... and once more for the stream
     assign busy_s = busy_rs;
-    always @(posedge clk) busy_rs <= ~rst & (start_mul | start_sh | ((st != 3'd0) & (st != 3'd1)));
+    always @(posedge clk) busy_rs <= ~rst & (start_mul | start_sh | ((st != 3'd0) & (st != 3'd1) & ~sh_pen));
 `endif
     (* keep *) reg busy_r;               // (A10) its only reader is the stall logic: it stands there, and `st` here
     assign busy = busy_r;
-    reg        r_sh, r_left, r_rot, r_big, r_zero, r_arith, r_a0, r_c32, r_over, r_gt, r_sgn;
+    reg        r_rot, r_big, r_zero, r_a0, r_c32, r_over, r_gt, r_sgn;
     reg [1:0]  r_size;
     reg [2:0]  r_nzp;
     wire       r_nz = r_nzp[0] | (r_nzp[1] & (r_size != 2'd0)) | (r_nzp[2] & r_size[1]);   // the operand is not zero
     always @(posedge clk) begin
         if (rst) begin st <= 3'd0; busy_r <= 1'b0; end
-        else if (start_mul | start_sh) begin st <= 3'd3; busy_r <= 1'b1; end
-        else if (st != 3'd0) begin st <= st - 3'd1; busy_r <= (st != 3'd1); end
+        else if (start_mul | start_sh) begin st <= start_sh ? 3'd2 : 3'd3; busy_r <= 1'b1; end
+        else if (st != 3'd0) begin st <= st - 3'd1; busy_r <= (st != 3'd1) & ~sh_pen; end
         if (start_mul | start_sh) begin
             r_sgn <= mul_signed; r_sh <= start_sh; r_left <= sh_left; r_rot <= rot; r_big <= big; r_size <= size;
             r_zero <= (sh_cnt == 6'd0); r_arith <= (sh_type == 2'd0); r_a0 <= a[0];
@@ -2521,43 +2530,53 @@ module cr_mulsh (
                             + $signed({30'd0, p_ll});
     reg [65:0] pf;
     always @(posedge clk) pf <= full;
+    // (A14) A shift multiplies by one power of two, so of the four partial products at most two are not zero
+    // and those two have no bit in common: the sum is their OR, one level of logic, and a shift takes its
+    // result from there, one clock before a multiplication's sum is registered.
+    wire [35:0] mid_o = p_lh | p_hl;
+    wire [65:0] fo = {p_hh[33:0], 32'd0} | {{14{mid_o[35]}}, mid_o, 16'd0} | {30'd0, p_ll};
+`ifdef CR_CHECK
+    always @(posedge clk) if (!rst && r_sh && (st == 3'd1) && (fo !== full)) $display("CHECK shift sum");
+`endif
 
     // result selection, one clock after the sum
-    wire [31:0] lo = pf[31:0], hi = pf[63:32];
+    wire [31:0] lo = fo[31:0], hi = fo[63:32];
     wire [31:0] rotv = (r_size == 2'd0) ? {24'd0, lo[7:0] | lo[15:8]}
                      : (r_size == 2'd1) ? {16'd0, lo[15:0] | lo[31:16]} : (lo | hi);
-    wire        c_left = (r_size == 2'd0) ? lo[8] : (r_size == 2'd1) ? lo[16] : pf[32];
+    wire        c_left = (r_size == 2'd0) ? lo[8] : (r_size == 2'd1) ? lo[16] : fo[32];
     wire        msb_rot = (r_size == 2'd0) ? rotv[7] : (r_size == 2'd1) ? rotv[15] : rotv[31];
-    // (A5b) The overflow flags are worked out from the result register, in the clock after the result:
-    // the first word that can use them reads the result in that clock and takes the flags in the next.
-    reg  [1:0]  pt;                                      // the product's two top bits
-    wire [65:0] pr = {pt, p};
+    // (A5b) The overflow flags are worked out in the clock after the result: the first word that can use
+    // them reads the result in that clock and takes the flags in the next.
+    // (A14) A shift's overflow comes from the registered sum, which holds the shift's product in exactly that
+    // clock (the multipliers run on); a multiplication's from the product register.
+    wire [65:0] pr = pf;
+    reg         shv_ld;
+    always @(posedge clk) shv_ld <= r_sh & (st == 3'd1);
     wire        same_hi = (pr[65:31] == 35'd0) | (pr[65:31] == {35{1'b1}});
     wire        same_w = same_hi & ((pr[30:15] == 16'd0 & ~pr[31]) | (pr[30:15] == 16'hFFFF & pr[31]));
     wire        same_b = same_w & ((pr[14:7] == 8'd0 & ~pr[15]) | (pr[14:7] == 8'hFF & pr[15]));
     wire        fits = (r_size == 2'd0) ? same_b : (r_size == 2'd1) ? same_w : same_hi;
     always @(posedge clk) begin
-        sh_v <= ~r_rot & r_left & r_arith & ~r_zero & (r_big ? r_nz : ~fits);
+        // (any other shift clears it at once: its word may take the flags a clock earlier)
+        if (shv_ld | ~(r_left & r_arith)) sh_v <= ~r_rot & r_left & r_arith & ~r_zero & (r_big ? r_nz : ~fits);
         // the product does not fit in 32 bits (signed: is not the sign extension of its low half)
         mul_v <= r_sgn ? ~((p[63:31] == 33'd0) | (p[63:31] == {33{1'b1}})) : (p[63:32] != 32'd0);
     end
+    // (count 0 to the right: the product by 2^32 is not used, the low half is the operand)
+    wire [31:0] sh_n = r_rot ? rotv : r_left ? (r_big ? 32'd0 : lo) : (r_zero ? lo : hi);
+    reg  [31:0] sh_rr;
+    assign sh_res = sh_l ? sh_n : sh_rr;
     // The multipliers run every clock; the results are taken once, in the last
     // clock of an operation, and then hold until the next one.
+    // (the product register is loaded by a shift too, with a sum that is not its own: nothing reads it then)
     always @(posedge clk) if (st == 3'd1) begin
-        {pt, p} <= pf;
+        p <= pf[63:0];
         sh_cvalid <= ~r_zero & ~r_rot;
-        if (r_rot) begin
-            sh_res <= rotv;
-            sh_c <= ~r_zero & (r_left ? rotv[0] : msb_rot);
-        end else if (r_left) begin
-            sh_res <= r_big ? 32'd0 : lo;
-            sh_c <= ~r_zero & (r_big ? (r_c32 & (r_size == 2'd2) & r_a0) : (~r_gt & c_left));
-        end else begin
-            sh_res <= r_zero ? lo : hi;       // count 0: multiply by 2^32 is not used; see below
-            sh_c <= ~r_zero & ~(r_over & ~r_arith) & pf[31];
-        end
+        sh_rr <= sh_n;
+        if (r_rot)       sh_c <= ~r_zero & (r_left ? rotv[0] : msb_rot);
+        else if (r_left) sh_c <= ~r_zero & (r_big ? (r_c32 & (r_size == 2'd2) & r_a0) : (~r_gt & c_left));
+        else             sh_c <= ~r_zero & ~(r_over & ~r_arith) & fo[31];
     end
-    wire _unused = &{1'b0, r_sh, 1'b0};
 endmodule
 
 // 18 x 18 signed multiplier with input and output registers (one DSP block)

@@ -36,4 +36,10 @@ m "DBcc: the first word is not the last when it redirects" "wuae AE DBcc.W" "end
 m "DBcc: an expired counter comes back behind the instruction" ref    "arpc_r ? {rpc, 1'b0} : {spc, pc0}" "{spc, pc0}"
 m "DBcc: an odd target keeps its address error"      "wuae AE DBcc.W"    "(first ? (cc_true ^ dbf_r) : (~hc & ~pc0))" "(first ? (cc_true ^ dbf_r) : ~hc)"
 m "DBcc: an expired counter is no change of flow for T0" "wuae BASIC DBcc.W" "else if (arpc_r) tp <= sr_t1; " ""
+# ---- shifts: the sum as an OR, the result past its register
+m "shift: the low partial product is part of the sum"   ref  "{{14{mid_o[35]}}, mid_o, 16'd0} | {30'd0, p_ll};" "{{14{mid_o[35]}}, mid_o, 16'd0};"
+m "shift: the middle products are sign extended"         ref  "{{14{mid_o[35]}}, mid_o, 16'd0}" "{14'd0, mid_o, 16'd0}"
+m "shift: ASL waits for its overflow flag"               ref  "(st == 3'd2) & ~(r_left & r_arith);" "(st == 3'd2);"
+m "shift: the reading word gets the new result"          ref  "assign sh_res = sh_l ? sh_n : sh_rr;" "assign sh_res = sh_rr;"
+m "shift: the overflow is taken in the clock of its sum"  ref "always @(posedge clk) shv_ld <= r_sh & (st == 3'd1);" "always @(posedge clk) shv_ld <= r_sh & (st == 3'd0);"
 [ $miss = 0 ] && echo "mutants: all noticed" || { echo "mutants: SOME NOT NOTICED"; exit 1; }
