@@ -290,10 +290,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg          we;
     reg  [9:0]   wadr;
     reg  [89:0]  wdr;                  // the result, if it neither overflowed nor vanished
-    reg          wz, wo;               // it is a zero; it is wk, infinity or the largest number (decided beside wdr, put in behind it)
+    reg          wz, wo, wj;             // it is a zero; it is wk, infinity or the largest number (decided beside wdr, put in behind it)
     reg  [5:0]   wk;
     wire [88:0]  wkx = {2'b00, 1'b1, {4{wk[5]}}, {3{wk[4]}}, 6'h3F, wk[3], {24{wk[2]}}, {29{wk[1]}}, {11{wk[0]}}, 8'd0};
-    wire [89:0]  wd = {wdr[89], wz ? 89'd0 : wo ? wkx : wdr[88:0]};
+    wire [89:0]  wd = {wdr[89], wz ? 89'd0 : wo ? {wkx[88:72], wkx[71] | wj, wkx[70:0]} : wdr[88:0]};
     assign       wexn = ~we ? wex : mzq ? 17'h10000 : wd[88:72];           // (an argument that is zero may have any exponent)
     wire [9:0]   radr = uw[U_RADR] ? {1'b0, uw[U_RAC +: 9]}
                       : (cmd_v & ccr) ? {3'b001, cmd[6:0]} : {7'd0, cmd_v ? ((ccls[1:0] == 2'd3) ? cmd[9:7] : cmd[12:10]) : 3'd0} | (rdf & {10{~cmd_v}});
@@ -325,10 +325,11 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         else if (f_s) begin
             // (exponent field 0 weighs as much as 1, without the integer bit)
             be = (ow2[30:23] == 8'hFF) ? 17'h07FFF : {9'd0, ow2[30:24], ow2[23] | (ow2[30:24] == 7'd0)} + 17'd16256;
-            bm = {|ow2[30:23], ow2[22:0], 40'd0};
+            // (F-12: an infinity and a NaN come without the integer bit, as the chip widens them)
+            bm = {(|ow2[30:23]) & ~(&ow2[30:23]), ow2[22:0], 40'd0};
         end else if (f_d) begin
             be = (ow1[30:20] == 11'h7FF) ? 17'h07FFF : {6'd0, ow1[30:21], ow1[20] | (ow1[30:21] == 10'd0)} + 17'd15360;
-            bm = {|ow1[30:20], ow1[19:0], ow2, 11'd0};
+            bm = {(|ow1[30:20]) & ~(&ow1[30:20]), ow1[19:0], ow2, 11'd0};
         end else begin be = {2'b00, ow0[30:16]}; bm = {ow1, ow2}; end
     end
     wire [16:0] bie = f_rf ? rfq[88:72] : be;
@@ -621,13 +622,16 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     wire        c_eq = c_zz | (aeq & (sa == sb));
     wire        c_lt = ~c_eq & ((sa != sb) ? sa : (sa ^ ~age));
     // (A10) All of this through registers: the operands, and the compare, stand for a clock before the word that uses it.
-    reg         q_nan, q_oe, q_a, q_rs, q_z;
+    reg         q_nan, q_oe, q_a, q_rs, q_z, q_j;
+    // (F-12) an infinity that comes from an infinite operand keeps that operand's integer bit: the source's if it is one, else the destination's
+    wire        sp_j = infb ? jb : dy & infa & ja;
     reg  [7:0]  q_exc;
     reg  [3:0]  q_cc, q_ccn;           // condition codes of a special operand, of a compare of numbers
     always @(posedge clk) begin
-        q_nan <= sp_nan; q_oe <= sp_oe; q_a <= sp_a; q_rs <= rs_sp; q_z <= sp_z;
+        q_nan <= sp_nan; q_oe <= sp_oe; q_a <= sp_a; q_rs <= rs_sp; q_z <= sp_z; q_j <= sp_j;
         q_exc <= {1'b0, sp_sn, sp_oe, 2'd0, sp_dz & ~sp_nan, 2'd0};
-        q_cc  <= sp_nan ? {sp_a ? sa : sb, 3'b001} : sp_oe ? 4'b0001
+        // (F-12: FCMP with a NaN gives NAN alone, without N)
+        q_cc  <= sp_nan ? {(sp_a ? sa : sb) & ~o_cmp, 3'b001} : sp_oe ? 4'b0001
                : o_cmp ? {sp_lt | (sp_eq & sa), sp_eq, 2'b00} : o_tst ? {sb, zrob, infb, 1'b0} : {rs_sp, sp_z, ~sp_z, 1'b0};
         q_ccn <= {c_lt | (c_eq & sa), c_eq, 2'b00};
     end
@@ -653,6 +657,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             // (exponents: $7FFF for infinity, else the largest one of the precision, $7FFE, $43FE or $407E; all ones: the NaN of an invalid operation)
             // (F-15: a result that vanished below single or double precision's range keeps that precision's lowest exponent)
             wz <= uw[U_SPEC] ? q_z & ~q_nan & ~q_oe : rz & (~uw[U_SUBF] | uw[U_IPC]) & ~(unfl & ~px_q);
+            wj <= uw[U_SPEC] & q_j;
             wo <= uw[U_SPEC] ? ~q_nan : (over & ~uw[U_SUBF] & ~mx) | (uw[U_IPC] & infb);
             wk <= (uw[U_SPEC] | uw[U_NORUP] | oinf) ? {3'b111, {3{uw[U_SPEC] & q_oe}}} : {b_x | o_sgl, ~b_s | o_sgl, 2'b01, ~p_s | o_sgl, p_x | o_sgl};
             // NORUP: B as it is, for FMOVEM, or the exceptional operand (an infinity's and a zero's other bits are 0)
