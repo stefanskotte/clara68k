@@ -75,7 +75,7 @@ for _ in range(N):
     if op == 0x26 and R.random() < .8: b = integral() if R.random() < .6 else R.getrandbits(1) << 79 | 0x3fff + R.randrange(8, 16) << 64 | 1 << 63 | R.getrandbits(63)
     if R.random() < .03: b &= ~F64              # a zero whose exponent field says something else
     if op == 'cr':                              # FMOVECR: a constant, or an offset that the manual does not name
-        k = R.choice(list(M.CONSTANTS) * 4 + list(range(128))); r = M.movecr(k, fpcr)
+        k = R.choice(list(M.CONSTANTS) * 4 + list(range(64))); r = M.movecr(k, fpcr)           # (from $40 on: line F, the core's business)
         out.append('%04x %04x %08x %020x %020x 0 %s %020x %08x' % (0x5c00 | k, fpcr, psr, a, b, ' '.join(['%08x' % 0] * 3), a if r.val is None else r.val, M.fpsr_after(psr, r)))
         continue
     if op == 'out':                             # FMOVE FP1,<ea>: the words are what must come out; FP0 stays

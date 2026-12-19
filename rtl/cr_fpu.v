@@ -66,6 +66,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire        cld  = (ccls == 3'd1) & cmd[9];                                          // FRESTORE's operand
     wire        ccr  = (ccls == 3'd2) & (&cmd[12:10]);                                    // FMOVECR: a move from a page of constants, at the offset
     wire        cmem = ((ccls == 3'd2) & ~ccr) | (ccls == 3'd6) | cld;
+    // (F-24) The offsets of FMOVECR that the manual does not name, $01 to $0A and $10 to $2F: the chip's ROM holds patterns there
+    // that are loaded as they are.  $0F is the manual's 0.0, and $40 to $7F never come here (line F, the core's).
+    function crpat(input [6:0] o); crpat = (o[5:4] != 2'd3) & ((o[5:4] != 2'd0) | ((o[3:0] != 4'd0) & (o[3:0] < 4'd11))); endfunction
+    reg         o_cr, o_crp;                                                              // FMOVECR; ... of a pattern
     reg         cgo;                                                                      // it starts without an operand
     always @(posedge clk) cgo <= (cmd_n[15:13] == 3'd0) | ((cmd_n[15:13] == 3'd2) & (&cmd_n[12:10])) | ((cmd_n[15:13] == 3'd3) & (cmd_n[12:10] != 3'd7))
                                | (cmd_n[15:13] == 3'd7) | ((cmd_n[15:13] == 3'd1) & ~cmd_n[9]);
@@ -90,6 +94,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             f_rf  <= ~cmem; fmt <= cmd[12:10];
             f_int <= cmint;
             f_s   <= (cmd[12:10] == 3'd1); f_d <= (cmd[12:10] == 3'd5);
+            o_cr  <= ccr; o_crp <= ccr & crpat(cmd[6:0]);
         end else if (uw[U_IEXP]) begin f_rf <= 1'b0; f_int <= 1'b1; end
         else if ((uw[U_RADR] & uw[U_IPC]) | mst) begin f_rf <= 1'b1; f_int <= 1'b0; end     // (B from the register file from now on)
         if (go) begin
@@ -122,11 +127,12 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     // (worked out while the command is on its way into `cmd`, so that the ROM's address starts at a register)
     reg  [9:0]  ent_c;
     wire        npk = ncl[1] & (cmd_n[11:10] == 2'd3) & ~(~ncl[0] & cmd_n[12]);      // packed decimal, in or out
+    wire        ncrp = (ncl == 3'd2) & (&cmd_n[12:10]) & crpat(cmd_n[6:0]);              // FMOVECR of a pattern: FMOVEM's program, which changes nothing
     wire [5:0]  nop = cmd_n[5:0] & {6{~(ncl[1] & (cmd_n[11:10] == 2'd3))}};   // (0 for FMOVECR, and for a packed operand: first it is converted)
     always @(posedge clk) begin
         ent_c <= mg ? ((o_st & mw[0] & ~mw[1]) ? {5'b10111, 4'd6, 1'b0} : (~mbr & (mw[8:5] != 4'd0)) ? {5'b10110, mw[8:5], 1'b0}        // (a routine it names: MTAB)
                                                                         : {3'b110, mrd ? cw[5:0] : mw[35:30], 1'b0})
-               : (~ncl[2] & ~ncl[0]) ? (npk ? {5'b10111, 4'd5, 1'b0} : {2'b11, ncl[1] & nint, nop, 1'b0}) : {5'b10111, nix, 1'b0};
+               : (~ncl[2] & ~ncl[0]) ? (npk ? {5'b10111, 4'd5, 1'b0} : ncrp ? {5'b10111, 4'd7, 1'b0} : {2'b11, ncl[1] & nint, nop, 1'b0}) : {5'b10111, nix, 1'b0};
         cop <= mg ? (mrd ? cw[5:0] : mw[35:30]) : nop & {6{~ncl[2] & ~ncl[0]}};                                // (0 for every command that is not an operation)
     end
     wire [9:0]  ent_x;
@@ -444,8 +450,9 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     reg  [16:0] emin, emax;
     always @(posedge clk) begin
         // (rounding to an integer: the last bit shall weigh 1)
-        emin <= iph ? 17'h0403E : (b_x | o_sgl | xph) ? 17'd0 : b_s ? 17'h03F81 : 17'h03C01;
-        emax <= (b_x | o_sgl) ? 17'h07FFE : b_s ? 17'h0407E : 17'h043FE;
+        // (FMOVECR rounds its constant to the precision and does not look at the range: F-24)
+        emin <= iph ? 17'h0403E : (b_x | o_sgl | xph | o_cr) ? 17'd0 : b_s ? 17'h03F81 : 17'h03C01;
+        emax <= (b_x | o_sgl | o_cr) ? 17'h07FFE : b_s ? 17'h0407E : 17'h043FE;
         tm1 <= emin - 17'd1 - en;
     end
     wire        tiny = ~tm1[16] & ~rz & ~(mx & ~iph);
@@ -657,11 +664,12 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             x_end <= ~mnl; x_exc <= {2'b00, minx | kbig, 5'd0}; x_cc <= q_ccn;             // (or a store in packed decimal)
         end else if (uw[U_WR]) begin
             // (SUBF: the result rounded to 64 bits, without a look at the range, into a temporary)
-            x_end <= ~uw[U_SUBF] & ~mnl; x_we <= uw[U_SUBF] | ~o_st | mfn; x_qw <= o_mod;
-            x_exc <= st_i ? {1'b0, nanb & ~qb, nanb ? qb : i_ov, 3'd0, inx0 & ~nanb & ~i_ov, 1'b0}
+            // (a pattern of FMOVECR: no exception; Z if it is all zero, NAN where the chip sets it, which the ROM word's last bit says)
+            x_end <= (~uw[U_SUBF] | o_crp) & ~mnl; x_we <= uw[U_SUBF] | ~o_st | mfn; x_qw <= o_mod;
+            x_exc <= o_crp ? 8'd0 : st_i ? {1'b0, nanb & ~qb, nanb ? qb : i_ov, 3'd0, inx0 & ~nanb & ~i_ov, 1'b0}
                           : {3'b000, over, unfl, 1'b0, ((inex | minx) & ~rzx) | inx0, 1'b0};
             x_den <= ~rq[64] & ~rq[63];
-            x_cc <= {rsz, rz, over & oinf, 1'b0};
+            x_cc <= o_crp ? {1'b0, zb & ~jb, 1'b0, mb[0]} : {rsz, rz, over & oinf, 1'b0};
         end
     end
     wire        rs_sp = (o_mul | o_div) ? sa ^ sb : (o_mod | o_scl) ? sa : (o_add | o_sub) ? (infa ? sa : sbe) : rs;

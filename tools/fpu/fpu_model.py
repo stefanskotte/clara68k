@@ -29,13 +29,14 @@ RANGE = {                                               # bits of mantissa, lowe
     'D': (53, -1022, 1023),
     'S': (24, -126, 127),
     'G': (24, -16383, 16383),                           # FSGLMUL and FSGLDIV: single mantissa, extended range
+    'H': (53, -16383, 16383),                           # FMOVECR under double precision: no range is checked (F-24; 'G' under single)
 }
 MASK64 = (1 << 64) - 1
 SIGN = 1 << 79
 INFINITY = 0x7FFF << 64
 DEFAULT_NAN = 0x7FFF << 64 | MASK64
 QUIET = 1 << 62
-LARGEST = {'X': 0x7FFE << 64 | MASK64, 'G': 0x7FFE << 64 | MASK64,
+LARGEST = {'X': 0x7FFE << 64 | MASK64, 'G': 0x7FFE << 64 | MASK64, 'H': 0x7FFE << 64 | MASK64,
            'D': 0x43FE << 64 | 0xFFFFFFFFFFFFF800, 'S': 0x407E << 64 | 0xFFFFFF0000000000}
 ZERO, NUM, INF, NAN = 0, 1, 2, 3
 FAR = 1 << 20                                           # an exponent beyond every range
@@ -420,6 +421,11 @@ def _constants():
         i += 1
     table = {0x00: pi, 0x0B: ln2 * one // ln10, 0x0C: e, 0x0D: one * one // ln2, 0x0E: one * one // ln10, 0x30: ln2, 0x31: ln10}
     table = {k: (v >> 60 | 1, 60 - _F) for k, v in table.items()}           # wrong end bits off; sticky: none has an end
+    # F-24: three constants are the chip's ROM's and not the exact value's (spec/fpu-chip.md 3.6).  log10 2 and e are a little
+    # above a number of 64 bits where the exact value is more than half a unit above it; log10 e is a number of 64 bits, no more.
+    table[0x0B] = 0x9A209A84FBCFF798 << 2 | 1, -2 - 65
+    table[0x0C] = 0xADF85458A2BB4A9A << 2 | 1, 1 - 65
+    table[0x0E] = 0xDE5BD8A937287195, -2 - 63
     table[0x32] = 1, 0
     for i in range(13):
         table[0x33 + i] = 10 ** (1 << i), 0
@@ -429,12 +435,29 @@ def _constants():
 CONSTANTS = _constants()
 
 
+# F-24: the offsets the manual does not name.  What the chip's ROM holds there, as it is: the pattern and FPSR's condition
+# codes (C002 to C011, C017 to C048, asked in extended precision, to nearest).  Design, not asked of the chip: the same in
+# every precision and rounding mode, without a rounding, and no bit of the exception byte.  ($0F is the manual's 0.0.)
+PATTERNS = {0x01: (0x4001FE00068200000000, 0), 0x02: (0x4001FFC0050380000000, 0), 0x03: (0x20007FFFFFFF00000000, 1),
+            0x04: (0x0000FFFFFFFFFFFFFFFF, 0), 0x05: (0x3C00FFFFFFFFFFFFF800, 0), 0x06: (0x3F80FFFFFF0000000000, 0),
+            0x07: (0x0001F65D8D9C00000000, 1), 0x08: (0x7FFF001E000000000000, 1), 0x09: (0x43FF000E000000000000, 0),
+            0x0A: (0x407F0006000000000000, 0), 0x0F: (0, 4), **{k: (0x4000 << 64, 4) for k in range(0x10, 0x30)}}
+_CR_PREC = {'X': 'X', 'S': 'G', 'D': 'H'}                                   # the mantissa is rounded, no range is checked
+
+
 def _movecr(offset, fpcr):
-    return Done(Exact(0, *CONSTANTS[offset], precision(fpcr)) if offset in CONSTANTS else 0)    # elsewhere +0 (F-24)
+    if offset & 0x40:
+        raise ValueError('FMOVECR with offset $40 to $7F takes line F (F-24)')
+    if offset in PATTERNS:
+        return Done(PATTERNS[offset][0])
+    return Done(Exact(0, *CONSTANTS[offset], _CR_PREC[precision(fpcr)]))
 
 
 def movecr(offset, fpcr):
-    return finish(_movecr(offset & 127, fpcr), fpcr)
+    offset &= 127
+    if offset in PATTERNS and not offset & 0x40:
+        return R(*PATTERNS[offset], 0, None)
+    return finish(_movecr(offset, fpcr), fpcr)
 
 
 # ------------------------------------------------------------------ FMOVE FPm to memory or Dn (FM 7 and 8)
@@ -625,7 +648,7 @@ def exceptional_operand(code, dst, src, fpcr, fmt='X'):
 
 
 def movecr_exceptional_operand(offset, fpcr):
-    return _shown(_movecr(offset & 127, fpcr), 0, fpcr)
+    return None if offset & 127 in PATTERNS else _shown(_movecr(offset & 127, fpcr), 0, fpcr)
 
 
 def store_exceptional_operand(fmt, val, fpcr, k=None):
