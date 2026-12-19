@@ -189,7 +189,7 @@ def to_extended(src, mode, fmt='X'):
     sign, frac = raw >> exp_bits + frac_bits, raw & (1 << frac_bits) - 1
     field, ones = raw >> frac_bits & (1 << exp_bits) - 1, (1 << exp_bits) - 1
     if field == ones:
-        return sign << 79 | INFINITY | (1 << 63 | frac << 63 - frac_bits if frac else 0), 0
+        return sign << 79 | INFINITY | frac << 63 - frac_bits, 0            # F-12: no integer bit, for a NaN too
     if field:
         frac |= 1 << frac_bits
     if frac == 0:
@@ -231,23 +231,25 @@ def compute(code, dst, src, fpcr):
     if code in MONADIC:
         if ks == NAN:
             return Done(src | QUIET, 0 if src & QUIET else SNAN)
-        return _monadic(code, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr))
+        return _monadic(code, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr), src)
     kd, sd, md, ed = unpack(dst)
     if ks == NAN or kd == NAN:                                              # FM 4.2: comes before everything else
         signalling = ks == NAN and not src & QUIET or kd == NAN and not dst & QUIET
         chosen = dst if kd == NAN else src
         return Done(chosen | QUIET, SNAN if signalling else 0)
-    return _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr))
+    # (the infinity that a result takes its integer bit from: the source if it is one, else the destination)
+    return _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr), src if ks == INF else dst)
 
 
-def _special(kind, sign):
-    return sign << 79 | (INFINITY if kind == INF else 0)
+def _special(kind, sign, of=0):
+    """A zero or an infinity.  `of`: the infinite operand it comes from, whose integer bit it keeps (F-12)."""
+    return sign << 79 | (INFINITY | of & 1 << 63 if kind == INF else 0)
 
 
 INVALID = Done(DEFAULT_NAN, OPERR)
 
 
-def _monadic(code, kind, sign, m, e, mode, prec):
+def _monadic(code, kind, sign, m, e, mode, prec, of=0):
     if code == FABS:
         sign = 0
     elif code == FNEG:
@@ -258,7 +260,7 @@ def _monadic(code, kind, sign, m, e, mode, prec):
     elif code in (FGETEXP, FGETMAN) and kind == INF:
         return INVALID
     if kind != NUM:
-        return Done(_special(kind, sign))
+        return Done(_special(kind, sign, of))
     if code in (FINT, FINTRZ, FGETMAN):
         prec = 'X'                                                          # F-15: FPCR's precision and its range are ignored
 
@@ -289,7 +291,7 @@ def _cut24(m, e):
     return (m >> n - 24, e + n - 24) if n > 24 else (m, e)
 
 
-def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
+def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec, of=0):
     sign = sd ^ ss
     if code in (FADD, FSUB):
         if code == FSUB:
@@ -297,7 +299,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
         if kd == INF or ks == INF:
             if kd == ks and sd != ss:
                 return INVALID
-            return Done(_special(INF, sd if kd == INF else ss))
+            return Done(_special(INF, ss if ks == INF else sd, of))
         zero_sign = 1 if mode == RM else 0
         if kd == ZERO and ks == ZERO:
             return Done(_special(ZERO, sd if sd == ss else zero_sign))
@@ -314,7 +316,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
 
     if code in (FMUL, FSGLMUL):
         if kd == INF or ks == INF:
-            return INVALID if ZERO in (kd, ks) else Done(_special(INF, sign))
+            return INVALID if ZERO in (kd, ks) else Done(_special(INF, sign, of))
         if kd == ZERO or ks == ZERO:
             return Done(_special(ZERO, sign))
         if code == FSGLMUL:
@@ -327,7 +329,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
         if ks == ZERO and kd == NUM:
             return Done(_special(INF, sign), DZ)
         if kd == INF or ks == ZERO:
-            return Done(_special(INF, sign))
+            return Done(_special(INF, sign, of if kd == INF else 0))
         if kd == ZERO or ks == INF:
             return Done(_special(ZERO, sign))
         if code == FSGLDIV:
@@ -353,7 +355,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
         if ks == INF:
             return INVALID
         if kd != NUM:
-            return Done(_special(kd, sd))
+            return Done(_special(kd, sd, of))
         n = split(ms, -es)[0] if ks == NUM and es < 32 else 0 if ks == ZERO else FAR
         n = -n if ss else n
         force = 1 if n >= 1 << 14 else -1 if n <= -(1 << 14) else 0
@@ -383,9 +385,9 @@ def op(code, dst, src, fpcr, fmt='X'):
     src, inex1 = to_extended(src, rounding_mode(fpcr), fmt)
     if code == FCMP or code == FTST:
         nan = unpack(src)[0] == NAN or code == FCMP and unpack(dst)[0] == NAN
-        if nan:                                                             # the NAN that would come out gives N
+        if nan:                                                             # FTST: N from the NaN's sign; FCMP: NAN alone (F-12)
             r = finish(compute(FADD if code == FCMP else FMOVE, dst, src, fpcr), fpcr)
-            return R(None, r.cc, r.exc | inex1, None)
+            return R(None, r.cc if code == FTST else 1, r.exc | inex1, None)
         return R(None, _compare(dst, src) if code == FCMP else codes(src), inex1, None)
     val, exc, quot = compute(code, dst, src, fpcr)
     return finish(Done(val, exc | inex1, quot), fpcr)

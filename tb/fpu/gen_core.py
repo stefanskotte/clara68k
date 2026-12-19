@@ -181,6 +181,8 @@ def certain(op, b, f):
     if op in (0x0e, 0x0f, 0x1d, 0x30) and x >> 64 & 0x7fff >= 0x4042: return False
     true = M._transc(op, x, cr['cr'])
     if any(not isinstance(v.val, M.Exact) for v in true): return True
+    if op == 0x0d: return False             # (FATANH: the unit's number before the last rounding and fpmacro.run()'s differ by up to most of a
+                                            #  unit there, more than the margin below: 19 December 2026, program 19_400_plain, the same on main)
     n = m.bit_length(); got, _ = fpmacro.run(op, (s, m << 72 - n, e_ - 72 + n))
     for v, g in zip(true, sorted(got, key=lambda g: g[0])):                  # (the sine, 'last', comes first in both)
         def half(m, e):                                                        # in halves of the last of 64 bits, with 8 bits more
