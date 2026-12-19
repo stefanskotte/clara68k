@@ -413,7 +413,6 @@ def frames():
         f = (0x1f38 << 16 | R.getrandbits(16)).to_bytes(4, 'big') + lv.to_bytes(2, 'big') + lc.to_bytes(2, 'big') + R.getrandbits(32 * 8).to_bytes(32, 'big') + raw(xo) + R.getrandbits(32).to_bytes(4, 'big') \
             + (R.getrandbits(32) & ~(1 << 27) | (not p) << 27).to_bytes(4, 'big')
         e, x, A, c = long_where(60, f, ('ind', 'inc', 'inc', 'd16', 'absl', 'idx', 'mi', 'pc'))
-        if xo >> 64 & 0x7fff == 0x7fff and not xo & F64 >> 1 or xo & F64 == 0: return                  # (an infinity's and a zero's spare bits)
         instr(0xf340 | e, None, x, '', ar=False, fault=6); an(c and (c[0], c[1], A), 'FRESTORE'); pend, lcmd, xop, lw = p, lc, xo, lv
         if R.random() < .6: peek(' after FRESTORE')
     else:

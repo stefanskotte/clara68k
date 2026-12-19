@@ -297,13 +297,14 @@ L('mmin'); w(LDB=1); move('B', 'B'); w(SH2=1, END=1); asis(); w('ALWAYS', 'idle'
 L('mmout'); w(LDB=1); w('ALWAYS', 'idle', END=1); w()
 
 # FSAVE, FRESTORE, reset
-def xop(n=False, **f):
+def xop(n=False, raw=False, **f):
     """the exceptional operand: B, or what is in N"""
-    if not n: move('B', 'B'); w(SH2=1); f['IPC'] = 1               # (IPC: an infinity's and a zero's other bits become 0)
+    if not n: move('B', 'B'); w(SH2=1); f['IPC'] = int(not raw)    # (IPC: an infinity's and a zero's other bits become 0; raw: FRESTORE, every bit as
+                                                                   #  the frame has it: a wrapped number can have the exponent $7FFF, 19 December 2026)
     asis(); w('ALWAYS', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=XOP, END=1, **f); w()
 L('xsave'); w(RADR=1, RAC=XOP, IPC=1); w(); w('ALWAYS', 'idle', LDB=1, END=1); w()
 L('xload'); w(LDB=1); L('stop'); w('ALWAYS', 'idle', END=1); w()
-L('xcom'); xop(CTL=1)
+L('xcom'); xop(raw=True, CTL=1)
 L('xnull'); w(RADR=1, RAC=XNAN, IPC=1); w(); w(LDB=1)
 move('B', 'B'); w(SH2=1); asis()
 for i in range(7): w(WR=1, SUBF=1, NORUP=1, RADR=1, RAC=i)

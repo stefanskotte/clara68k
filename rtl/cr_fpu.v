@@ -778,7 +778,9 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     wire        qs_x2 = (q_xw & q_sel[1]) | (q_fr & (q_ix == 4'd12));
     wire        qs_s  = q_sw, qs_dh = q_dw & q_sel[0], qs_dl = q_dw & ~q_sel[0];
     wire        qs_f0 = q_fr & (q_ix == 4'd0), qs_f1 = q_fr & (q_ix == 4'd1), qs_fe = q_fr & (q_ix == 4'd14);
-    wire        qs_j1 = mb[71] & ~(infb & o_st), qs_qb = mb[70] | (nanb & o_st);             // (an infinity's integer bit; a NaN gets quiet)
+    // (an infinity's integer bit; a NaN gets quiet: in a store.  A frame's exceptional operand goes out as it is, whatever the last command
+    //  was: one with the exponent $7FFF and the mantissa of 1 is a wrapped number, and lost its integer bit behind a store until 19 December 2026)
+    wire        qs_j1 = mb[71] & ~(infb & o_st & ~q_fr), qs_qb = mb[70] | (nanb & o_st & ~q_fr);
     wire [31:0] q_nx =
           ({32{qs_ia}} & fpiar) | ({32{qs_sr}} & {4'd0, fpsr, 3'd0}) | ({32{qs_cr}} & {16'd0, fpcr, 4'd0})
         | ({32{qs_x0}} & {sb, eb[14:0], 16'd0}) | ({32{qs_x1}} & {qs_j1, qs_qb, mb[69:40]}) | ({32{qs_x2}} & mb[39:8])
