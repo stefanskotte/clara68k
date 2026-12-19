@@ -1,5 +1,147 @@
 # Log (newest first)
 
+## 19 December 2026: step 4 for the board: the first bitstreams of today's `main`, with and without the FPU, and `fpucheck` (builds and simulation; nothing run on hardware; no RTL changed)
+
+**Goal (the owner, 19 December 2026: "Let's test on real hardware when you are ready, I will build the adapter").** The owner is
+assembling the carrier. Steps 1 to 3 of A7 use the files in `~/Devel/cleanroom-68020-bitstreams/a7/` (built from 2247d61): **nothing
+there was changed, built again or deleted.** This session prepares the step after step 3: the merged design (A8's caches, the pipeline
+work and the predictor, the FPU at 12x) as bitstreams, a program for the Amiga that shows the FPU is there and right, and the plan.
+
+**Result in short.**
+
+| | |
+|---|---|
+| Bitstreams | four, in the new directory `~/Devel/cleanroom-68020-bitstreams/a10_1_main/`, one directory each with a `README.txt` in the form of A7's: `a10_1_fpu_fall`, `a10_1_fpu_rise`, `a10_1_nofpu_fall`, `a10_1_nofpu_rise`. From commit 1d7cdaa, 12x, best of eight seeds, limit 11.75 ns |
+| With the FPU | 16 of 16 placements meet the limit; chosen: 9.87 and 10.03 ns. One placement has 0.01 ns to spare (11.74 ns) |
+| Without the FPU | **3 of 16 placements miss the limit** (12.00, 11.77, 12.02 ns); chosen: 10.02 and 10.08 ns |
+| `fpucheck` | a floppy image and the program, in the same directory; sources in `tools/fpu/check/`. 111 cases from the real 68882's answers: 111 of 111 right on the core with the FPU in simulation (0 and 3 wait states) and on the pretend Amiga; run in WinUAE under Kickstart 1.3, 2.04 and 3.1 |
+| A gap in the regression, closed for this step | the FPU together with the rising SDRAM edge (`a10_1_fpu_rise`) was in no run; five runs made for it pass, the must-fail one fails |
+| Plan | rows A7, A8 and A10, and a new "Step 4" in "A7, step by step" |
+
+**The files** (`syn/a10/build.sh NAME`, new: `b64_top` as `syn/adapter/run.sh` synthesises it, that is with the mapper settings of
+`syn/synth.sh`, with `SD_RD_EDGE` 0 or 1 and with or without `CR68020_FPU`; eight seeds placed, the best packed with
+`ecppack --compress`, the pins checked in the router's file and in the unpacked bitstream by `syn/a7/pincheck.py`, which now applies
+step 3's rules to the names `a10_1_*` too: 118 pins each, "pins ok").
+
+| File | Seed | Worst path | Margin | The eight seeds, 1 to 8 (ns) | Cells, flip-flops, block RAMs, multipliers | SHA-256 |
+|---|---|---|---|---|---|---|
+| `a10_1_fpu_fall` | 1 | 9.87 ns | 1.88 ns | 9.87 10.24 10.23 11.74 10.87 10.31 10.52 10.40 | 16,342; 7,065; 47; 8 | `c6494e48fcd83e2c762017409d4a02b37cc349a2df10e36119d7dc5aa760f9d3` |
+| `a10_1_fpu_rise` | 8 | 10.03 ns | 1.72 ns | 10.49 10.03 10.16 10.62 10.08 10.43 10.34 10.03 | 16,335; 7,049; 47; 8 | `01cf3ad6b195ace4b1a51115badf3aa388db32ec3f7f0647fe4014c0ef16fb13` |
+| `a10_1_nofpu_fall` | 6 | 10.02 ns | 1.73 ns | **12.00** 11.42 10.08 11.19 10.45 10.02 10.57 **11.77** | 10,654; 4,954; 32; 4 | `75d9b999559395c8be259e9929e7cbf392f247d8eb084b21050a2995fb8eabed` |
+| `a10_1_nofpu_rise` | 5 | 10.08 ns | 1.67 ns | 11.00 10.64 10.59 10.88 10.08 10.67 **12.02** 11.40 | 10,758; 4,938; 32; 4 | `9a9bd557c0f02ba9841fb5d026dae2cc706cdc6d1dcb0125d6ec5b828344a91c` |
+| `fpucheck/fpucheck.adf` | | | | | | `4fc8675c9ef98c5a7e0723ce50d51d2b33ce49e38784237e9461db96737b04ee` |
+| `fpucheck/fpucheck` | | | | | | `5fa873d54fe7c8f61972633ccd43b1ced346369a71cca4ea7f34dab5d9e90d14` |
+
+The worst paths of the chosen placements: `a10_1_fpu_fall`, inside the FPU, from `o_st` to the mantissa register `i_m` (57 levels with
+the carry chain, 6.6 ns of wire); `a10_1_fpu_rise`, in the core, from `cin` to the instruction address (61 levels, 7.1 ns of wire);
+`a10_1_nofpu_fall`, in the core, from the register file's read to `endq` (19 levels); `a10_1_nofpu_rise`, in the multiplier, `r_zero`
+to the operand `b` (17 levels).
+
+**Timing: what was found.**
+
+1. **The build without the FPU misses 11.75 ns on 3 of 16 placements**: falling edge seed 1 at 12.00 ns and seed 8 at 11.77, rising
+   edge seed 7 at 12.02. It is the same path each time: from the core's `rv` to the registers `ird`, 15 levels, 9.8 to 10.1 ns of it
+   wire. This build had not been placed on several seeds since `pipe-study` and `a10-chipfix` were merged (the log's figures since then
+   are for the build with the FPU). The two files that go to the owner are from placements that meet the limit with 1.73 and 1.67 ns,
+   and a placed file's timing is its own; but the requirement "by structure, not by trying seeds" is not met for this build today.
+2. **With the FPU one placement of 16 has 0.01 ns to spare** (falling edge, seed 4: 11.74 ns, from the instruction port's address
+   `ib_addr` to the instruction cache's `add_q`, 19 levels, 9.4 ns of wire). The log's last eight seeds of this design were 10.10 to
+   11.15 ns.
+3. **The cell count is 16,342 (falling edge) and 16,335 (rising), not the 16,309 of the entry below.** Flip-flops (7,065), block RAMs
+   and multipliers agree with that entry for the falling edge. I did not find where the 33 cells come from: the sources are those of
+   commit 1d7cdaa, the generated files in `rtl/gen` were made again and did not change, and the flow is `syn/adapter/run.sh`'s but for
+   `SD_RD_EDGE` being set by `chparam` and not left at its default. **Not reconciled.** 1,158 cells are left of the owner's 17,500 by
+   this count.
+
+**Which file after which result of step 3** (in every `README.txt` and in the plan). The edge: the one step 2 chose. `PHASE_OFS` and
+`DTACK_LAT` matter: the four files have 3 and 3, as `a7_3_full_*`. Variant builds were not made: if step 3 only works with a variant,
+the owner says which and the four are built again with it (`PAR=... syn/a10/build.sh NAME`; the two pairs took about 45 minutes side
+by side). First the file with the FPU; the one without it is the fallback that tells a fault of the FPU from a fault of the rest.
+
+**The debug channel's `id` does not tell these files apart**: `33C1` and `33E1`, as step 3's full files, with and without the FPU
+(the `id` has the timing constants, the edge, the plain build, the format version and the speed; nothing for the FPU or for the RTL's
+date). The READMEs say so and ask the owner to note the file's name. Giving the `id` a digit for it would change RTL that the regression
+has passed, so it was not done here.
+
+**A gap in the adapter's regression, closed for this step.** `make -C tb adapter` runs the FPU's ROM and the test ROM on the build
+with the FPU at the falling edge, and the rising edge on the build without the FPU, but never both together, and `b64_sdram.v` has lines
+of its own under `CR68020_FPU`. For `a10_1_fpu_rise` a bench was built by hand (`tb_adapter_fpu`'s command with `-GSD_RD_EDGE=1`) and
+run: the FPU's ROM with loop delays of 4 ns and 6 ns (with random waits), the test ROM with 4, 6 and 9 ns (random waits, a bus request
+at random): status 0, the test ROM's console text equal to `rom.exp`, checker errors 0 in all five; with 2 ns the test ROM reports
+code 1, as that run must. **These runs are not in `tb/adapter/run.sh`**: adding them is a small change for a later session.
+
+**`fpucheck`** (`tools/fpu/check/`; its README has the details). What the owner asked for: AttnFlags, a few results against the real
+68882's values, the probe's timing loops.
+
+- `mkcheck.py` chooses 111 cases from `tests/fpu/chip/unit.vec`, none with an exception enabled: 61 results in FP0 and 14 stores
+  (kind X, the chip's bits and FPSR exactly: ten constants of FMOVECR with the chip's three imperfect ones, FADD, FSUB, FMUL, FDIV,
+  FSQRT, FMOD, FREM, FINT, FINTRZ, FGETEXP, FGETMAN, FSCALE, FSGLMUL, FSGLDIV, FABS, FNEG, FCMP, FTST, sources in single, double and
+  packed, stores in all seven formats), and 36 transcendental results (kind T, two a function): FPSR as the chip's, the value as this
+  FPU gives it in simulation (asked of the unit's bench), with the distance to the chip's value printed (0 to 67 units of the last
+  place in these cases; the owner's rule is the documented 2,048, F-22).
+- One FNOP first, with the task's `tc_TrapCode` set for the whole run: on a build without an FPU the line-F exception is caught and
+  reported. FSAVE inside exec's `Supervisor()`: the frame must begin with `$1F38`.
+- The ten timing loops are the probe's, byte for byte (`loops.py` compares the object code: 138 bytes). They need Kickstart 2.0.
+- It needs nothing that Kickstart 1.3 lacks (but the times); the floppy has the old file system and a `startup-sequence` that is the
+  program's name alone, because a Kickstart 1.3 disk without a `c` drawer has no `echo`.
+
+Tested:
+
+| Where | Result |
+|---|---|
+| The 111 cases with the routine that runs them, without an Amiga, on the core with the FPU (`tb/tb_core.cpp -x`, `bare.s`, `cmp.py`) | 111 of 111 right at 0 and at 3 wait states |
+| The whole program on the probe's pretend Amiga (`simcheck.py`: Musashi, the reference model as the FPU) | 111 of 111 and FSAVE right; a machine without an FPU: "NO FPU", line F reported, nothing more run; an FPU that AttnFlags does not report: the cases run and are right. Registers, stacks, SR and `tc_TrapCode` as before in all three |
+| The floppy in WinUAE (black box), 68020, Kickstart 3.1, 2.04 and 1.3, with a 68882 | starts by itself, reaches END, `fpucheck.txt` on the disk. AttnFlags `$8033`, `$0073`, `$0013` (1.3 calls it a 68881, no times). **96 of the 111 cases are reported wrong there** (its FMOVECR constants have 53 bits, its flags differ): WinUAE is not a 68882 to the last bit, as the probe's log found; here it serves as the must-fail run |
+| The same, without an FPU, Kickstart 3.1 and 1.3 | "found a 68020 and NO FPU", "FNOP: ended by vector 11 (line F)": exec's hand-over to `tc_TrapCode` works on a real exec, which the probe had only tried on the pretend Amiga |
+
+**The times to expect on the board** (`tb/fpu/chiptime.sh` on today's `main`, the whole design at 12x from fast RAM; clocks a turn,
+and E-clock ticks for 1,000 turns at 120 clocks a tick): the loop alone 5.0 (42), FMOVE.X 14.0 (117), FADD.X 20.0 (167), FMUL.X 23.0
+(192), FDIV.X 85.0 (709), FSQRT.X 84.0 (700), FSIN.X 270.0 (2,250), FETOX.X 249.0 (2,075), FMOVE.P 2,588 (21,567), FMOVE.D from memory
+27.0 (225). They are in the floppy's README.
+
+**Not done, and why.**
+
+- `make -C tb adapter`, `make -C tb a7`, the core's records and the FPU's benches were **not run again**: no RTL, microcode or bench
+  was changed in this session (`git diff` has `syn/a7/pincheck.py`, the plan and this log; the rest is new files), and the entry below
+  has them on this commit's RTL. What was run: the six adapter runs above, `tb/fpu/chiptime.sh`, `tools/fpu/check`'s tests.
+- No variant bitstreams (`PHASE_OFS`, `DTACK_LAT`): built when step 3 says they are needed.
+- No 14x file: O-21 and O-22 wait for steps 1 to 3.
+- `fpucheck` was not run on the whole adapter in simulation (it needs an Amiga's exec), only its cases on the core.
+
+**A slip, put right.** A first attempt at the hand-built bench ran the wrong Verilator command (the plain `tb_adapter`'s, without an
+output directory), which failed and left a directory `obj_dir` in the repository's root. It was removed; nothing else was touched.
+
+**Read.** `CLAUDE.md`, `docs/PLAN.md` (phase 2, rows A7, A8, A10, "A7, step by step"), this log's newest entry and the probe's entry
+of 18 December 2026 (for how the probe was run), `syn/a7/` and `syn/adapter/run.sh`, `syn/synth.sh`, `tools/fpu/probe/` (sources and
+README), `tests/fpu/chip/README.md` and `unit.vec`, `tb/fpu/chip.sh`, `chip.py`, `chip_core.py`, `chiptime.sh`, `tb/adapter/run.sh`,
+`tb/Makefile`, the READMEs of `~/Devel/cleanroom-68020-bitstreams/a7/` (read only). **No Motorola manual was opened, no web page, no
+search.** No HDL of any other 68k core and no FPU source of anyone else was read. Nothing under `~/Devel/base64_gateware020` was opened,
+listed or searched. Commodore's library offsets and the layout of exec's task and library base used in `main.c` are those the probe's
+`main.c` already has; the load file and the disk are made by the probe's `mkhunk.py` and by xdftool (amitools).
+
+**Oracles.** Musashi as the integer CPU of the pretend Amiga (`tools/fpu/probe/sim.py`, unchanged); its source was not read. The
+owner's 68882 through the recorded vectors in `tests/fpu/chip/`. WinUAE as a black box: the owner's build at
+`~/Devel/winuae-alice/build-cosim/winuae` was run (its options were found with `strings` on the binary and in the earlier run's
+configuration in `build/probe/uae100/`); its source was not read. **Kickstart images:** the emulator was given the owner's files in
+`~/Documents/FS-UAE/Kickstarts/` by path (3.1, 2.04, 1.3); they were run, not read, not copied, and none is in the repository or in
+the bitstream directory.
+
+**Produced.** In the repository: `syn/a10/build.sh`; `syn/a7/pincheck.py` (one line); `tools/fpu/check/` (`mkcheck.py`, `cases.s`,
+`cases.exp`, `check.s`, `main.c`, `bare.s`, `cmp.py`, `simcheck.py`, `loops.py`, `startup-sequence`, `Makefile`, `README.md`);
+`docs/PLAN.md`; this entry. Outside it: `~/Devel/cleanroom-68020-bitstreams/a10_1_main/` (a `README.txt`, four directories with a
+`.bit` and a `README.txt` each, `fpucheck/` with the image, the program and a `README.txt`). Nothing is pushed.
+
+**For the owner.**
+
+1. **Step 4 is ready and waits for step 3.** Its result decides the files: the edge of step 2; if step 3 needed a variant, say which
+   and the four are built again.
+2. **The build without the FPU misses its clock on 3 of 16 placements** (one path, `rv` to `ird`, mostly wire). The files given are
+   sound. A timing round for that path is wanted before this build is relied on beyond a fallback; with P-4 ("one round for both"
+   after the pipeline work) it could be the same round as 14x. **When, is the owner's or the coordinator's decision.**
+3. **The `id` of the debug channel** cannot tell today's files from step 3's, or the FPU's from the other. A digit for it means an RTL
+   change and the adapter's regression again: wanted before more builds go to the board, or is the file's name enough?
+4. The 33 cells between this build and the last entry's count are not explained (above).
+
 ## 19 December 2026: the chip's 11 changes built, and speed that changes nothing (branch `a10-chipfix`, merged; the divider on `a10-div2`, not merged)
 
 **Goal (the owner's task of 19 December 2026, steps 2 and 3).** On a new branch `a10-chipfix` from the merged `main`: the 11 FPU changes the

@@ -87,7 +87,7 @@ if name.startswith(('a7_1', 'a7_2')):
         bad.append('an address, data or strobe pin is driven')
 if name.startswith('a7_2') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x']):
     bad.append('step 2 uses other carrier pins than the switches, BG and the clock')
-if name.startswith('a7_3'):                      # everything the board's table has, but for the 25 MHz oscillator and the SD socket
+if name.startswith(('a7_3', 'a10_1')):           # everything the board's table has, but for the 25 MHz oscillator and the SD socket
     left = sorted(p for p in table if p not in want and not p.startswith('sd_') and p != 'clk_25m')
     if left: bad.append('not in the design: %s' % ' '.join(left))
     sw = [p for p in want if p.startswith('cbt_oe')]
