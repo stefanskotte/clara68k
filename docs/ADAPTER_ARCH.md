@@ -608,7 +608,8 @@ the log with an expected file, as the core's directed tests do.
     adapter RTL.
 
 11. The ROM link (session A7, part 3; specification 8.1, requirement
-    W-1): a ROM of its own, `rom/link.s`, in ten phases. 1 to 5 read the
+    W-1): a ROM of its own, `rom/link.s`, in eleven phases (the eleventh
+    since A14b, below). 1 to 5 read the
     window `$FA0000` - `$FBFFFF` by words, long words and bytes, also at
     odd addresses and the same address again and again; 6 uses `MOVEM`,
     `CMPM` and memory to memory moves; 7 the other ROM area, `$E04000`.
@@ -616,7 +617,11 @@ the log with an expected file, as the core's directed tests do.
     the cache emptied in every round. 8 runs the loops from the ROM
     itself; 9 is straight ROM code without interrupts, where every word
     must be fetched once and in order; 10 has bus errors between and
-    inside the reads. A timer interrupt arrives all the time.
+    inside the reads. A timer interrupt arrives all the time. Phase 11
+    (A14b, for the core's branch predictor) calls a subroutine in fast
+    RAM from the ROM, whose return the core has learnt in fast RAM, and
+    the subroutine comes back somewhere else: no fetch from the ROM may
+    go back to a lower address, as it would if the return were guessed.
     `link_check.h` holds the list of cycles each phase must make, written
     from the program's meaning and not recorded from a run, and compares
     it with every cycle in ROM space. Fault bits 26 (the bus master runs

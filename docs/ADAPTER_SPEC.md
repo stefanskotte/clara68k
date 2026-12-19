@@ -740,7 +740,12 @@ two long words ahead of the instruction being executed. Therefore:
 - The fetch never jumps ahead to a branch's target. It can only run on
   past the end of the code. **The window must not start within 16 bytes
   after the end of code that runs from ROM**, or the fetch could run
-  into it. (Two long words ahead is 8 bytes; 16 leaves room.)
+  into it. (Two long words ahead is 8 bytes; 16 leaves room.) Since
+  A14b the core has a branch predictor, which does fetch at a
+  remembered target ahead of a jump; the adapter names the ROM space
+  to it as a place without guesses (`b64_top.v`, the core's parameters
+  `PRED_X0M` to `PRED_X1V`; `docs/ARCH.md` section 22.7), so in ROM
+  space this sentence still holds, also while MapROM is active.
 
 If caching the ROM is ever looked at again, see O-2.
 
