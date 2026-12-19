@@ -46,6 +46,9 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     input  wire        cnd_bsun,
     input  wire [4:0]  cnd_p,
     input  wire        take,         // the exception of an FMOVE to an EA is taken
+    input  wire        wr_v,         // an instruction's command word (`cmd_n` a clock ago) or predicate (`cnd_p`) was written, whatever becomes of it
+    input  wire        wr_c,         // ... it is a predicate
+    input  wire        wr_ia,        // ... line F is taken for the addressing mode of a command that exists: FPIAR is loaded all the same (F-6)
     input  wire        stop,         // the instruction is abandoned (only while `long_o`)
     input  wire        kill,         // the core takes a bus error: a store in packed decimal is not worked out any further
     output reg         long_o,       // an FMOD or FREM with more than 256 steps to go: it may be abandoned
@@ -691,7 +694,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         if (rst) begin fpcr <= 12'd0; fpsr <= 25'd0; fpiar <= 32'd0; end
         else begin
             // (F-10; with the last operand word, so that an instruction that meets a bus error has changed nothing)
-            if ((start_i & st_ar & (fpcr[14:8] != 7'd0)) | (cnd_v & cnd_bsun & fpcr[15])) fpiar <= {pc, 1'b0};
+            if (((start_i & st_ar) | (wr_v & wr_ia)) & (fpcr[14:8] != 7'd0) | (cnd_v & cnd_bsun & fpcr[15])) fpiar <= {pc, 1'b0};
             if (cnd_v & cnd_bsun) begin fpsr[15] <= 1'b1; fpsr[7] <= 1'b1; end
             if (x_end) begin
                 if (x_ccw) fpsr[27:24] <= x_cc;
@@ -719,7 +722,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     // the exception at its end.  The vector is worked out from EXC and the enables at all times, not kept.
     reg         pend;
     reg         xph;                   // the exceptional operand is being worked out
-    reg  [15:0] lcmd;                  // the last command or predicate, for the state frame
+    reg  [15:0] lcmd;                  // the last command or predicate that used the unit, for the state frame: the culprit's while an exception waits
+    reg  [15:0] lw;                    // the last one written at all: of the instruction that reports, too (F-31)
     wire        st_ar = cmd_v ? (ccls[2] == 1'b0) & (ccls != 3'd1) : (cw[15] == 1'b0) & (cw[15:13] != 3'd1);       // ... of an arithmetic instruction
     wire [7:0]  ef = {fpsr[15:10], fpsr[9] | fpsr[12], fpsr[8]} & fpcr[15:8];        // (an overflow counts as inexact)
     reg         any_q;
@@ -731,7 +735,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         en_q <= fpcr[14:8] != 7'd0;
         any_q <= ef != 8'd0; due <= pend & any_q;
         vl <= ef[7] ? 3'd0 : ef[6] ? 3'd6 : ef[5] ? 3'd4 : ef[4] ? 3'd5 : ef[3] ? 3'd3 : ef[2] ? 3'd2 : 3'd1;
-        if (rst) begin pend <= 1'b0; null_st <= 1'b1; xev <= 1'b0; pgo <= 1'b0; xph <= 1'b0; lcmd <= 16'd0; end
+        if (rst) begin pend <= 1'b0; null_st <= 1'b1; xev <= 1'b0; pgo <= 1'b0; xph <= 1'b0; lcmd <= 16'd0; lw <= 16'd0; end
         else begin
             xev <= (x_end & ~o_st) | x_st;
             if (cmd_v) xph <= 1'b0; else if (xev) xph <= 1'b1;
@@ -740,10 +744,13 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             else if (xev) pend <= (ef[6:0] != 7'd0);
             else if (uw[U_CTL] & ~cw[15]) pend <= (cw[8:7] == 2'd2) & ~ow1[27];
             if (uw[U_CTL] & ~cw[15] & ~&cw[8:7]) null_st <= (cw[8:7] == 2'd1);
-            else if ((start_i & (cmd_v ? ccls != 3'd1 : cw[15:13] != 3'd1)) | (cmd_v & (ccls == 3'd5)) | cnd_v) null_st <= 1'b0;
+            // (F-30: the reset state ends with the first command word or predicate that is written, one that takes line F too)
+            else if ((start_i & (cmd_v ? ccls != 3'd1 : cw[15:13] != 3'd1)) | (cmd_v & (ccls == 3'd5)) | cnd_v | wr_v) null_st <= 1'b0;
             if (cnd_v) lcmd <= {11'd0, cnd_p};
             else if (start_i & st_ar) lcmd <= cmd_v ? cmd : cw;
-            else if (uw[U_CTL] & ~cw[15] & (cw[8:7] == 2'd2)) lcmd <= ow2[31:16];
+            else if (uw[U_CTL] & ~cw[15] & (cw[8:7] == 2'd2)) lcmd <= ow2[15:0];
+            if (wr_v) lw <= wr_c ? {11'd0, cnd_p} : cmd;
+            else if (uw[U_CTL] & ~cw[15] & (cw[8:7] == 2'd2)) lw <= ow2[31:16];
         end
     end
     // SNAN, OPERR, DZ: the source; OVFL, UNFL: the result before its range was looked at, for a store in the store's precision
@@ -751,7 +758,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     // ---- to the core ---------------------------------------------------------------------------------------------------------------------------------------------
     // One line for each thing that can go out, and at most one of them is 1.  FMOVE to an EA in S and D takes it from the
     // result register, in X, and FMOVEM, from B, an integer from I_M.  (A chain of choices took 470 cells, this half of it.)
-    // **The state frames, in long words (provisional, see the top)**: 0 the format word; 1 the command word; 10 to 12 the exceptional
+    // **The state frames, in long words (provisional, see the top)**: 0 the format word; 1 the last word written and the last command word; 10 to 12 the exceptional
     // operand, as FMOVEM would write it; 14 the flags; the others are 0.
     reg         q_fr, q_ct, q_sw, q_dw, q_xw, q_pw, qs_i, qs_nl, qs_nw, qs_nb;         // (which instruction it is: long known)
     always @(posedge clk) begin
@@ -777,7 +784,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         | ({32{qs_dl}} & wd[50:19]) | {(qs_s | qs_dh) & wd[89], 31'd0}
         | ({32{qs_i | qs_p0}} & i_m) | {qs_p0 & sb, 31'd0}
         | {16'd0, {16{qs_nw}} & {mb[71], 1'b1, mb[69:56]}} | {24'd0, {8{qs_nb}} & {mb[71], 1'b1, mb[69:64]}}      // (a NaN as an integer: its first bits)
-        | ({32{qs_f0}} & {null_st ? 16'h0038 : 16'h1F38, 16'hFFFF}) | ({32{qs_f1}} & {lcmd, 16'hFFFF})
+        | ({32{qs_f0}} & {null_st ? 16'h0038 : 16'h1F38, 16'hFFFF}) | ({32{qs_f1}} & {lw, lcmd})
         | ({32{qs_fe}} & (pend ? 32'h770FFFFF : 32'h7F0FFFFF));
     always @(posedge clk) q <= q_nx;
 

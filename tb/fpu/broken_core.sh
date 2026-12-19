@@ -126,5 +126,15 @@ KINDS=irq; export TB_CLOCKS=6000000               # (a program that never ends i
 u "abandoned: how often at most"    "dv_far & o_mod & ~stop & ~&nab;" "dv_far & o_mod & ~stop;"
 KINDS=$K; unset TB_CLOCKS
 P=16 KINDS=faults t "a store's bus error stops it" ".kill(flt_r & ~fp_abq)" ".kill(1'b0)"
+# (19 December 2026, the chip's state frames, FPIAR and trace order: F-30, F-31, F-6, F-28, F-34)
+t "F-31: the word of an instruction that traps is the last one written" "fp_wr_v <= fp_first & ((fp_ty == 3'd0) | fp_cnd) & ~hrst;" "fp_wr_v <= fp_first & ((fp_ty == 3'd0) | fp_cnd) & ~fp_trap & ~hrst;"
+u "F-31: +\$06 is the culprit's word" "({32{qs_f1}} & {lw, lcmd})" "({32{qs_f1}} & {lw, lw})"
+u "F-31: FRESTORE reads both words" "lw <= ow2[31:16];" "lw <= ow2[15:0];"
+u "F-30: a word that takes line F ends the reset state" "| cnd_v | wr_v) null_st <= 1'b0;" "| cnd_v) null_st <= 1'b0;"
+t "F-6: FPIAR before line F for a mode that does not exist" "fp_wr_ia <= (fp_ty == 3'd0) & ~fp_pend" "fp_wr_ia <= 1'b0 & (fp_ty == 3'd0) & ~fp_pend"
+t "F-6: FPIAR stays for a command that does not exist" "& (((fp_cl == 3'd2) & fp_opok) | (fp_cl == 3'd3));" "& ((fp_cl == 3'd2) | (fp_cl == 3'd3));"
+t "F-28: frame \$9 has \$000F beside the operation word" "xstat = {16'h000F, ir};" "xstat = {16'd0, ir};     "
+t "F-34: the trace comes after the handler's RTE" "if (srw_q & u_k[0] & r0[15]) tp <= 1'b1;" "if (1'b0) tp <= 1'b1;"
+t "F-34: no trace before the handler" "if (u_k[5]) begin tp <= 1'b0; t0q <= 1'b0; end end" "if (u_k[5] & (u_k[4:0] != 5'd0)) begin tp <= 1'b0; t0q <= 1'b0; end end"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss
