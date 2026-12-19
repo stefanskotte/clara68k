@@ -1979,6 +1979,8 @@ Status: *fixed* means the sources or IEEE 754 leave one sensible reading;
 
 ## 9.1 Undefined or unclear
 
+**Since 18 December 2026 a real MC68882 has answered most of these** (the probe, two runs). The entries below are kept as they were written, with their suggestions; what holds now is in `FPU_SPEC.md` section 4, which names the entries in its last column, and in [`fpu-chip.md`](fpu-chip.md), which names the cases. Where the text of this part says otherwise, those two win.
+
 | id | what | suggested decision | status |
 | --- | --- | --- | --- |
 | U-FI-1 | FINT and FINTRZ: the pages do not say whether the integer is then rounded to the FPCR precision, though the general rule (FPUM 4-14) covers every instruction that does not opt out. At single or double precision an integer wider than 24 or 53 bits differs. | Round to an integer first (by the FPCR mode for FINT, RZ for FINTRZ), then apply the common post-processing at the FPCR precision (FPCR mode in both cases). INEX2 is set if either step loses bits; OVFL can be set at single and double precision. | provisional |

@@ -18,7 +18,10 @@ CODE = dict(FSINH=2, FLOGNP1=6, FETOXM1=8, FTANH=9, FATAN=0xa, FASIN=0xc, FATANH
 def read(path):
     lines = open(path, encoding='latin-1').read().splitlines()
     cases = {}
-    for l in lines:
+    for n, l in enumerate(lines):
+        if '\0' in l:           # a hole in the file (a disk block that was not written): the line is not a result
+            print('%s: line %d has %d zero bytes, a hole in the file; not read: %s' % (path, n + 1, l.count('\0'), l.split('\0')[0][:40]))
+            continue
         if RAW.match(l) or ' | ' not in l: continue
         f = [p.strip() for p in l.split(' | ')]
         name = f[0].split(' ', 2)
