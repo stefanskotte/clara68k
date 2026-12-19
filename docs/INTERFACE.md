@@ -103,6 +103,38 @@ words.
   `i_ack`) for such a fetch only takes effect if execution arrives at
   one of the two words: the core then stops fetching, and a change of
   flow before that point forgets the error.
+- Since A14b (the branch predictor, `docs/ARCH.md` sections 22.4 to
+  22.8; parameter `PRED`, on by default) the core also fetches at the
+  **remembered target of a jump before the jump executes**: up to three
+  long words at an address the program jumped to before from the same
+  place. The ports and their timing are unchanged. Two things follow:
+  - Such a fetch may touch an address the program does not go to this
+    time. `i_berr` for it takes effect only if the program really goes
+    there (the core then fetches the address again).
+  - Nothing new is asked of the memory system, but one thing it already
+    does now matters more: **a fetch whose address appears after the
+    clock in which a write was asked for on the data port gets the
+    written words**, however long the write takes to be acknowledged
+    (`docs/ADAPTER_SPEC.md`, "what a fetch sees after a write"). The
+    core, for its part, throws away what it fetched for a guess when a
+    write, the RESET instruction or a change of `i_super` comes between
+    that fetch and the jump (every write, in every clock it is on the
+    port: so a guess never survives a write that changes the memory
+    map, and no fetch for a guess is kept that was asked for while such
+    a write was on its way). It then fetches again, no earlier than a
+    core without guesses fetches a jump's target; and it does not take
+    the answer of a fetch that was on its way then (the request stays up
+    and is answered twice: the second answer is the one used).
+  - A memory in which a read alone has an effect (at an address that has
+    been executed) is not supported with the predictor on, **unless its
+    addresses are named** with the parameters `PRED_X0M` / `PRED_X0V`
+    and `PRED_X1M` / `PRED_X1V` (two ranges, each a mask and a value over
+    address bits 31 to 16; none by default). No guess has a target in a
+    named range and none is made on code in it, so its words are fetched
+    as a core without the predictor fetches them. The adapter names the
+    ROM space, `$F80000` - `$FFFFFF` and `$E00000` - `$E7FFFF`, for the
+    device in the Kickstart socket that counts reads
+    (`docs/ADAPTER_SPEC.md` section 8.1).
 
 ## Timing of the data port
 

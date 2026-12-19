@@ -723,15 +723,11 @@ def build(fpu=False):
     chain('xaa', T0X('RX_A'), MOVR('RX_A', 'RY_A'), dict(MOVR('RY_A', 'T0'), last=1))
     chain('xda', T0X('RX_D'), MOVR('RX_D', 'RY_A'), dict(MOVR('RY_A', 'T0'), last=1))
 
-    # ---- DBcc (the first word, Scc Dn, was dropped)
-    w('db0', wa='T0', we=1, ra='RY_D', bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W',
-      cond='CC', next=('db1', 'db_skip'))
-    w('db_skip', cons='C1', last=1)
-    w('db1', wa='RY_D', we=1, rb='T0', bsel='RFB', fn='PASSB', sz='W', cond='HC', next=('db_x', 'db_br'))
-    # the counter has expired: no branch, but an odd target is still an address error on the 68020
-    # (REDIR_CC in a flow word redirects when the displacement is odd; S-polish)
-    w('db_x', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR_CC', cons='C1', last=1)
-    w('db_br', asel='SPC', bsel='IMM', src='Q16S', fn='SUM', sz='L', sp='REDIR', last=1)
+    # ---- DBcc.  Its first word is built into the core (cr68020.v, use_dbf): target := the address of the
+    # displacement word + the displacement, and the redirect there unless the condition holds or the counter's
+    # low word is zero; if the condition holds, that word is the last one.  The count follows here: while the
+    # target is being fetched, or, with a counter of zero, before the instruction behind this one.
+    w('db0', ra='RY_D', wa='RY_D', we=1, bsel='IMM', src='K', k=1, binv=1, cin='ONE', fn='SUM', sz='W', last=1)
     w('sccm', bsel='IMM', src='CC', fn='PASSB', dsel='RES', bus='WRITE', sz='B', last=1)
 
     # ---- immediate to CCR
@@ -1088,7 +1084,11 @@ def build(fpu=False):
                          vclass='ALT', cond='EAREG', next=(mem, xm), **x)
             elif line == 0xB:                                       # EOR Dn,<ea>; CMPM
                 RI = lambda reg: dict(sz=sz, bus='READ', **INCR(reg))
-                cm = chain('cmpm%s_' % sz, RI('RY_A'), TDIN, RI('RX_A'),
+                # (the read of (Ay)+ is the built-in first word: cr68020.v, use_cmpm.  The word that keeps its
+                # data starts the read at (Ax); the step of Ax follows while that read is on its way)
+                cm = chain('cmpm%s_' % sz,
+                           dict(ra='RX_A', mar='A', bus='READ', wa='T0', we=1, bsel='DIN', fn='PASSB', sz=sz),
+                           dict(ra='RX_A', bsel='IMM', src='SIZE', fn='SUM', wa='RX_A', we=1, sz=sz),
                            dict(asel='DIN', rb='T0', bsel='RFB', sz=sz, last=1, **alu[0xB]))
                 e = dict(ra='RY_D', rb='RX_D', bsel='RFB', wa='RY_D', we=1, sz=sz, last=1, aan=1,
                          vclass='ALT', cond='EAREG', next=(mem, cm), **a)
@@ -1121,7 +1121,8 @@ def build(fpu=False):
             # TRAPcc is the row's "modes" 111/010, 011 and 100: the early decode
             # drops the first word for them and builds no effective address
             P[r] = ('WR', 0)
-            e = dict(wa='RY_D', we=1, bsel='IMM', src='CC', fn='PASSB', sz='B', last=1, aan=1,
+            # (port B: DBcc's built-in first word tests the counter there; Scc does not use it)
+            e = dict(wa='RY_D', we=1, rb='RY_D', bsel='IMM', src='CC', fn='PASSB', sz='B', last=1, aan=1,
                      vclass='ALL', cond='EAREG', next=('sccx', 'db0'))
         elif line == 6:                                             # Bcc, BRA, BSR
             if ((op >> 8) & 15) == 1:
@@ -1664,6 +1665,8 @@ def write_set(outdir, fpu):
                 assert not pfx or (ear and (kind == K['AD']) == (pfx == CODES['pfx']['MMLD'])), 'row %03x: PFX and EA kind' % r
                 assert not brd or (kind == K['NONE'] and not ear), 'row %03x: BRD and EA kind' % r
                 assert not scc or (not ear and kind not in (K['NONE'], K['AD'], K['RD']) and not fld(r, 'am')), 'row %03x: Scc' % r
+                # (DBcc's built-in first word takes its operand, a word, from the code the core works out for these rows)
+                assert not scc or (pre & 3) != 2, 'row %03x: Scc and size' % r
                 st_a = int((kind != K['NONE'] and not ear) or pfx != 0)
                 st_b = int((kind == K['RD'] and not ear) or brd)
                 v = (pre | ear << 5 | st_a << 6 | st_b << 7 | fld(r, 'aan') << 8 | fld(r, 'adn') << 9

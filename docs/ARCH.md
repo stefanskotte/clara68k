@@ -1817,3 +1817,361 @@ register `cq_r`, the multiplier's operand registers behind the register
 file, the flags behind the adder, the stall logic into the stream pointer.
 They are all within about 0.4 ns of each other, so the next step is not one
 more cut but a pipeline stage (`docs/ADAPTER_ARCH.md` 9.14).
+
+## 22. State after A14b: three micro-code matters, and the branch predictor
+
+Session A14b (18 December 2026, branch `pipe-study`). The numbers are in
+`docs/PIPELINE_STUDY.md` section 9 and in the log; this section says how the
+things work.
+
+### 22.1 DBcc: the branch first
+
+DBcc's first micro-word is built into the core (`use_dbf`, an early-decode
+bit like the built-in steps of the memory modes). It adds the displacement
+word to its own address and redirects there when the condition is false
+**and** the counter's low word is not zero. The counter is read through the
+register file's port B in that word's operand clock; the ALU does not use
+it. The count (`db0`, one flow word) follows as the second and last word,
+while the target is being fetched.
+
+| Case | Words | Clocks before | Clocks now |
+|---|---|---|---|
+| condition true | the first word, which is then the last | 8 | 2 |
+| counter not zero: branch | first word (redirect), count word during the refill | 17 | about 8.3 (the refill) |
+| counter zero: falls through | first word (no redirect), count word | 11 | 5 |
+
+An odd target redirects whatever the counter says, because the 68020 has
+asked for the target by then and takes its address error (section 17);
+the displacement word is the stream head in that clock, so its bit 0 is
+at hand. FDBcc keeps its own, older order.
+
+### 22.2 Shifts: the sum of a shift is an OR
+
+A shift is a multiplication by one power of two. Of the four 18 x 18
+partial products at most two are then not zero, and those two have no bit
+in common, so their sum is their OR: one level of logic behind the
+multipliers' output registers. A shift takes its result from there, one
+clock before a multiplication's sum is registered (`fo` in `cr_mulsh`;
+`CR_CHECK` compares it with the adder's sum on every shift).
+
+The word that writes the result back reads it in the shifter's last clock,
+past the result register (`sh_res` is the register or, in that one clock,
+its input); the unit is not busy for that clock. An arithmetic shift to the
+left is the exception: its overflow flag is worked out one clock after the
+result, from the registered sum, so its word waits one clock more.
+
+A register shift or rotate takes 5 clocks (7 before), ASL 6. It is still
+two micro-words. The clock that is left between "5" and the study's "4"
+is the operand register in front of the multipliers: to save it, the
+shifter would have to start from the register file in the operand clock,
+which is what the overlap of operand read and execute (P-5) is about.
+
+### 22.3 CMPM: the first read is a built-in word
+
+CMPM sits in the row of EOR to memory, as "mode 001". Its first word was
+dropped there (the row's alternative), and four flow words did the work.
+Now the early decode gives it a built-in first word, the read of (Ay)+,
+exactly the built-in step of that addressing mode (`use_cmpm`). Three flow
+words follow: one keeps the first operand in T0 and starts the read at
+(Ax), one steps Ax while that read is on its way, one compares. 18.5
+clocks before, 14.5 now, with reads that take two clocks.
+
+### 22.4 The branch predictor: what it is
+
+A table at the instruction fetch remembers where the stream went after a
+given instruction the last time. When the fetch comes by that place again,
+it goes on at the remembered target instead of the next address, so the
+words at the target are in the queue when the branch executes. The branch
+executes as it always did and works out its real target; that target is
+compared with the remembered one. Equal: nothing is thrown away. Not
+equal, or no branch at all: the queue is emptied and filled again from the
+right address, as after any redirect today. **The predictor only ever
+changes when words are fetched, never which instructions execute or what
+they do.**
+
+It can be switched off: parameter `PRED` of `cr68020` (1: built, the
+default; 0: not built, and the core is then clock for clock the core of
+section 22.3). `PRED_LOG2` is the table's size (5: 32 entries, the
+default; at least 2). `PRED_WCMP` chooses which stores end a guess
+(0, the default: every one; section 22.7). `PRED_X0M`, `PRED_X0V`,
+`PRED_X1M` and `PRED_X1V` name two ranges of targets that are never
+guessed (none by default; section 22.7). The defaults of the first three
+can be set from the command line with `CR_PRED`, `CR_PRED_LOG2` and
+`CR_PRED_WCMP`.
+
+**What is predicted.** Every instruction that redirects outside exception
+processing: Bcc, BRA, BSR, DBcc, JMP, JSR, RTS, RTD, RTR, and FBcc and
+FDBcc when the FPU is built. Not predicted: RTE, TRAP and every other
+exception, STOP, RESET.
+
+### 22.5 The table and the return stack
+
+**The table** is two halves of distributed RAM, 16 entries each when
+`PRED_LOG2` is 5, both read with bits 5 to 2 of the address of the long
+word being fetched. An entry belongs to **the last word of a branch
+instruction**: the first half holds the branches that end in the first
+word of their long word, the second half those that end in the second. So
+two branches in one long word do not share an entry, and a half of 16 is
+one level of RAM cells.
+
+| Field | Bits | Meaning |
+|---|---|---|
+| tag | 11 | address bits 16 to 6 of that long word |
+| ret | 1 | the instruction is RTS, RTD or RTR |
+| target | 31 | where the stream went (bit 0 is not kept: an odd target is never remembered) |
+| counter | 2 | in a small RAM of its own: 2 or 3 "predict", 0 or 1 "do not" |
+
+The tag is short on purpose. Two branches whose addresses differ only
+above bit 16 share an entry; the price is a wrong guess, which costs
+clocks and nothing else.
+
+**Reading it.** A fetch takes two clocks at least, so the entry is read
+while the fetch is on its way and registered (`ph_hit`, `pe_end`, `ptg`,
+`pn`); when the long word arrives, the hit comes from flip-flops. If both
+halves have a predicting entry, the first word's goes first, unless the
+stream does not have that word (it entered the long word at its second
+word).
+
+**Writing it.** All writes happen in the clock after a redirect, from
+registers (the return address latch gives the place, the stream pointer
+the target):
+
+- a redirect that was not predicted, by anything but exception processing
+  and RTE, to an even address: the entry is written new, counter 2;
+- a prediction that came true: counter 3;
+- a prediction that did not (other target, no redirect, or an instruction
+  that is longer than the entry says): counter down by one. From 3 the
+  entry still predicts once more with its old target, which is what a loop
+  needs: its exit is one wrong guess, and the next entry into the loop is
+  predicted again. The target of an entry changes only when it no longer
+  predicts and the branch redirects again.
+
+**The return stack** holds four return addresses. BSR and JSR push the
+address behind themselves in the clock after they redirect; RTS, RTD and
+RTR pop there. An entry with `ret` set predicts the top of this stack
+instead of its own target field, but only while no other prediction is on
+its way (then the stack is exactly what the program has done so far);
+otherwise it uses its target field, the place the instruction returned to
+last time. A stack that is too shallow or out of step gives wrong guesses,
+nothing worse.
+
+### 22.6 The queue with a change of stream in it
+
+Until now a queue slot was chosen by address bits 2 and 1 of the word in
+it. That only works for a straight stream. The slots are now positions:
+`sl` is the slot of the stream head (it took the place of the stream
+pointer's two low bits), `wsl` the pair of slots the next fetch fills (it
+took the place of the fetch address's bit 2). After a redirect both are
+set from the target's address bits. With `PRED` 0 they are the address
+bits themselves, as before.
+
+When a long word arrives and the table has a predicting entry for it
+(`hit`):
+
+- the fetch address becomes the target (the first word is skipped if the
+  target is the second word of its long word, as after a redirect);
+- the jump is recorded (`jv`): `js`, the slot of the branch's last word,
+  `bs`, the slot of the first target word, `jT`, the predicted target, and
+  the entry's place and counter;
+- a word that is in the queue but not in the predicted stream is never
+  made valid: the second word of the branch's long word, if the branch
+  ends in its first.
+
+The stream then lies in the queue as two pieces: A, up to and including
+slot `js`, and B, the words at the target. **Until the stream head has
+passed the jump, piece B is not visible**: its valid bits are kept aside
+(`bv`, counted from `bs`), so nothing can take a target word as if it were
+the next word of the straight stream. Nothing is fetched into a slot that
+holds a word of piece B.
+
+One detail of the queue matters here. When the head register (IRD) holds
+a word, that word's slot is free and may already hold the word four places
+on. So "the slot `js`" does not say whether the jump's last word is the
+one in IRD or one a whole round later: a flag says it (`jh`, set when IRD
+is loaded from slot `js` while the jump is recorded).
+
+**Passing the jump** (`pass`). In the clock in which the jump's last word
+is taken (the branch's opcode at its dispatch, or its last extension word
+in an operand clock), the slot pointer goes to `bs` and piece B's valid
+bits become the queue's. From here until the branch has redirected, the
+state is "passed" (`jp`): the head register is loaded with the first
+target word and decoded early, but **it does not count as valid for
+anything that executes** (`ird_v` stays 0), and no instruction is
+dispatched.
+
+**The branch redirects** (in "passed": `rkeep`). The stream pointer takes
+the real target and the return address latch the address behind the
+branch, as always; the queue is left alone. The real target is compared
+with the guess in the same clock. The compare does not wait for the
+adder's result, which is the end of a carry chain: "A + B + carry in = K"
+holds exactly when every bit's carry in, as A, B and K ask for it, is the
+carry out the bit below then gives, and that is one XOR and one
+AND-OR per bit and a wide equality (`jeq`). A word that passes its B
+operand (the returns) is the same with A zero. A redirect by any other
+ALU function counts as a wrong guess, and so does a redirect by exception
+processing, and any redirect while the guesses in the queue are void
+(`wst`, section 22.7). (`CR_CHECK` compares `jeq` with the equality on
+the adder's result at every such redirect.)
+
+- equal (`jxo`): the head becomes valid and is dispatched. If the head
+  register was loaded from the head's slot a clock before (`ibh`), the
+  instruction at the target starts after **one** idle clock; otherwise
+  after two. (Six to seven without the predictor.) For DBcc there is no
+  idle clock: the count word runs meanwhile.
+- not equal (`jc`, a clock later): the queue is emptied and filled from
+  the stream pointer (`pflush`). Two clocks more than an unpredicted
+  redirect.
+
+**Everything else that can happen with a jump in the queue is a wrong
+guess**, and is answered by `pflush`, the refill from the stream pointer,
+which is right in every case because nothing has been taken from piece B:
+
+| What happens | Signal | Why it is a wrong guess |
+|---|---|---|
+| passed, and the instruction ends without a redirect | `pfl_t1` | the branch was not taken, or it is no branch (code changed, or two addresses share the entry) |
+| passed, and a word of the instruction asks for another stream word | `pfl_t2` | the instruction is longer than the entry says: its words go on behind the jump |
+| not passed, the head is the jump's last word, and the word behind it is asked for (in an operand clock, or by the dispatch of an indexed mode) | `pfl_t3` | the same; the word would never come, because piece B is not visible |
+| passed, and a redirect to an odd address, or by exception processing | the compare | an odd target never equals a guess; a handler's address equals it only if the handler is at the guessed target, and then the queue holds the handler's words, which is as right |
+
+A redirect by an instruction **before** the jump (and any redirect while
+a jump is recorded but not passed) empties the queue as today and forgets
+the recorded jump.
+
+After `pfl_t2` and `pfl_t3` the first long word fetched is not looked up
+(`nopred`): the instruction is in the middle of its words, and the same
+entry would give the same wrong guess. After `pfl_t1` and a failed
+compare the refill starts behind the instruction or at its target, which
+is another place, and the entry's counter has gone down; progress is
+certain in each case because an entry that guesses wrong twice no longer
+predicts.
+
+**Two at a time.** One jump can be recorded and waiting to be passed while
+the one before it has been passed and waits for its branch. A table hit
+for a long word that arrives while a jump is still recorded (`dhit`) is
+not recorded at once: the lookup registers hold their values, nothing more
+is fetched (`dh`), and it becomes the recorded jump in the clock after the
+one before it has been passed (`dprom`). That is what makes a loop of two
+or three words predict itself round after round.
+
+### 22.7 Why this is safe: stores, the memory map, the caches, exceptions, RTE
+
+The words at a guessed target are fetched **earlier** than a core without
+guesses would fetch them: before the jump, not after it. Anything that
+can change what those addresses hold, and that the program does between
+that fetch and the jump, must therefore end the guess. (The first version
+of this session did not do that, and the adapter's test ROM found it: its
+cache test writes an instruction and calls it at once.) While a jump is
+recorded or passed, each of these makes every guess in the queue void
+(`wnow`, kept in `wst` until the queue is emptied); a void guess never
+comes true, so the branch's redirect is followed by a refill, which
+fetches the words again:
+
+| What | Why |
+|---|---|
+| a write on the data port, in every clock it is there | it may be a store into the target's words (self-modifying code, a loader), or a write to a register that changes the memory map (on the Amiga: the overlay bit, autoconfig, MapROM); the core cannot tell which |
+| the RESET instruction's output | it changes the memory map too (the overlay comes back). `reset ; jmp (a0)` is how the Amiga restarts |
+| a change of the supervisor bit | it is part of every fetch's address (`i_super`). The core fetches again behind a MOVE to SR by a redirect of its own; that redirect is guessed like any other, so its guess must not come true |
+| a redirect by exception processing | never a right guess |
+
+What the memory system has to do is what the adapter does already
+(`docs/ADAPTER_SPEC.md`, "what a fetch sees after a write"): a fetch whose
+address appears after the clock in which a write was asked for gets the
+new contents. So only fetches made before the write can be stale, and
+those belong to a jump that is recorded or passed while the write is on
+the port. One more case follows from the same rule: the fetch that is on
+its way when the queue is emptied for a void guess was asked for before
+the write, and if the refill starts at the same address the request
+would simply go on. Its answer is not taken (`fdrop`); the next fetch is
+asked for behind the write.
+
+With these rules a program sees what it would see without the predictor,
+whatever it stores and wherever: the words in the queue behind a jump are
+never older than a core without guesses would have them. The sequential
+prefetch is as it was (up to two long words ahead, as on a 68020).
+
+**The price, and the faster variant.** A loop with a store in front of its
+branch loses its guess every round, and a void guess costs two clocks
+more than no guess. `PRED_WCMP` = 1 lets a write end a guess only if it
+can touch the words fetched at the target: at a target T those are at
+most the long words T, T + 4 and T + 8, and a write may begin three bytes
+below its last byte, so with 16-byte blocks it is the target's block, the
+one below and the one above (address bits 23 to 4 are compared; RESET and
+the mode end a guess as before). That is exact for stores into code, and
+**not** for a write that changes the memory map just in front of a jump
+that has been there before: the directed test's case 10 fails with it, as
+it must. It is not the default. To have its speed and be exact, the
+adapter would have to tell the core when the map changes (it knows: it
+clears its own instruction cache then), which is an addition to the
+interface; or the core could fetch the target again at once when a store
+has made a guess void, instead of waiting for the branch. Both are open
+(the numbers are in `docs/PIPELINE_STUDY.md` section 9).
+
+The rest:
+
+- **Code that changes under the table** (self-modifying code, code loaded
+  over old code). The table may say anything about a place whose code has
+  changed. Whatever it says, the instruction that is really there
+  executes, from the words the fetch delivered for the straight stream,
+  and decides itself where the stream goes; a remembered target is only
+  ever compared with that.
+- **CACR and cache flushes.** The table is not a cache of code: it holds
+  no instruction words. Clearing or disabling the instruction cache needs
+  no action here, and none is taken.
+- **Exceptions, interrupts, trace.** They redirect through exception
+  processing, which is never predicted, never makes a guess right and
+  never trains the table or the return stack. If one arrives while a jump
+  is recorded, the queue is emptied as at any redirect. An interrupt or a
+  trace is taken between instructions, and the head behind a passed jump
+  is not an instruction until the compare has said so.
+- **RTE** is not predicted and does not train. It leaves the return stack
+  alone, so a handler does not disturb the stack of the program it
+  interrupted (calls inside the handler push and pop in pairs; if they do
+  not, guesses go wrong until the stack is in step again).
+- **Bus errors of the fetch.** A bus error on a long word fetched while a
+  jump is recorded or passed is not the stream's fetch fault. It is kept
+  aside (`bbad`): nothing more is fetched, and the compare is made to
+  fail. The refill then fetches the same address as the stream's own, and
+  if the stream really goes there the bus error comes again and is taken
+  as always.
+- **Reset.** The table is distributed RAM and is not cleared by reset; the
+  jump records, the return stack's pointer and the flags are. A stale
+  entry is a wrong guess at worst. (In simulation the table starts as
+  zeros.)
+- **Places where nothing may be fetched ahead.** Two ranges of addresses
+  can be named by parameters (mask and value over address bits 31 to 16).
+  Three rules keep the predictor out of such a range. A redirect into it
+  does not train the table. A return address in it is marked on the
+  return stack and not used. And a long word fetched from it finds no
+  entry: the tag is 11 bits, so an entry learnt 128 KB away (or a multiple)
+  would fit a long word of the range, the guess would be wrong, and the
+  words behind it would be fetched a second time. So no guess has a
+  target in the range, none is made on code in it, and no word of it is
+  fetched before the program goes to it or twice because of a guess. The adapter names the ROM space, `$F80000` -
+  `$FFFFFF` and `$E00000` - `$E7FFFF`, because a device in the Kickstart
+  socket may count the reads (`docs/ADAPTER_SPEC.md` section 8.1, W-1).
+  The price: code in the ROM space is never guessed, also when MapROM has
+  put it into the SDRAM, since the core does not know the map.
+- **What the bus sees.** Fetches at predicted targets. A target in the
+  table is always an address the program jumped to before, so the fetch
+  reads what was code then: memory. This is the same kind of read as the
+  prefetch behind a taken branch, which the core has always done. A
+  memory system in which a mere read does something (clears a flag,
+  switches a bank) at an address that has been executed is not supported
+  with the predictor on; the Amiga has none.
+
+### 22.8 What it costs when it guesses, in clocks
+
+| Case | Idle clocks after the branch's ALU clock |
+|---|---|
+| no prediction, branch taken | 6 to 7 (as before) |
+| predicted, right | 1, or 2 when the head register did not hold the target's first word yet (0 for DBcc) |
+| predicted, other target, or the guess made void by a store | 8 to 9 |
+| predicted taken, not taken | 7 to 8 (was 0) |
+| not predicted, not taken | 0 |
+
+What is left on the table, for later: a PC-relative branch's target is
+known in its operand clock, so its compare could be made a clock earlier
+and the last idle clock would go; a return could take the stack's top
+when a guess is on its way too, if the stack were kept at the fetch as
+well as in execute; and a bigger table (measured: `docs/PIPELINE_STUDY.md`
+section 9).

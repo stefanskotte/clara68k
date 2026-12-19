@@ -38,12 +38,21 @@ static bool fault_hit(int dev, uint32_t a, int n, bool write = false) {
     return true;
 }
 
+// A window whose contents depend on a register and on the mode (A14b, for the branch predictor's tests):
+// $08034000-$080340FF shows the 256 bytes above it instead of its own while bit 0 of DEV + $14 is set, or while bit
+// 1 is set and the access is a supervisor's (both: its own again).  The RESET instruction clears the register.
+// `win_alt` is set for the access at hand; a fetch gets the register of the clock in which it was asked for.
+static const uint32_t BANK = 0x08000314u, WIN = 0x08034000u;
+static bool win_alt = false;
+static bool alt_of(uint8_t b, bool sup) { return (b ^ ((b >> 1) & (sup ? 1 : 0))) & 1; }
 static uint8_t rd8(uint32_t a) {
+    if (a - WIN < 0x100 && win_alt) a += 0x100;
     if (a < low_end) return low[a];
     if (a - BASE < SIZE) return mem[a - BASE];
     bad_access = true; fprintf(stderr, "read outside memory: %08x\n", a); return 0;
 }
 static void wr8(uint32_t a, uint8_t v) {
+    if (a - WIN < 0x100 && win_alt) a += 0x100;
     if (a - BASE < SIZE) mem[a - BASE] = v;
     else if (a >= 8 && a < low_end) low[a] = v;
     else { bad_access = true; fprintf(stderr, "write outside memory: %08x\n", a); }
@@ -77,6 +86,8 @@ int main(int argc, char **argv) {
 
     Vcr68020 *top = new Vcr68020;
     bool p_ireq = false; uint32_t p_iaddr = 0; bool p_dpend = false;
+    bool i_after_w = false;      // the fetch in progress was asked for after the write that is still pending
+    uint8_t i_bank = 0;          // the window's register as the fetch in progress finds it
     uint64_t cyc = 0, t_start = 0, n_insn = 0, last_insn_cyc = 0;
     uint32_t last_pc = 0, result = 0;
     int halt_clocks = 0; uint64_t rst_end = 0;
@@ -100,7 +111,11 @@ int main(int argc, char **argv) {
         bool iack_now = p_ireq && i_wait == 0;
         if (p_ireq && i_wait) i_wait--;
         bool ifault = iack_now && prog && fault_hit(5, p_iaddr, 4);
+        // (the mode is the one on the port when the fetch is answered: the core may change it under a request)
+        bool i_alt = alt_of(i_bank, top->i_super);
+        win_alt = i_alt;
         top->i_ack = iack_now; top->i_rdata = (iack_now && !ifault) ? rd(p_iaddr, 4) : 0xDEADBEEF; top->i_berr = ifault;
+        win_alt = alt_of(mem[BANK - BASE], top->d_fc & 4);
         bool dack = p_dpend && top->d_req && d_wait == 0;
         if (p_dpend && top->d_req && d_wait) d_wait--;
         int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
@@ -108,6 +123,19 @@ int main(int argc, char **argv) {
         bool dfault = dack && !cpu_space && prog && fault_hit(4, top->d_addr, sz, top->d_we);
         top->d_ack = dack && !dfault; top->d_berr = dfault; top->d_avec = 0;
         top->d_rdata = (dack && !top->d_we && !cpu_space && !dfault) ? rd(top->d_addr, sz) : 0xDEADBEEF;
+        // What a fetch sees of a write, as the adapter gives it (docs/ADAPTER_SPEC.md, "what a fetch sees after a
+        // write"): a fetch whose address appeared after the clock in which the write was asked for gets the new
+        // contents, however long the write takes.  A fetch asked for in that clock or before gets the old ones here.
+        if (iack_now && !ifault && i_after_w && top->d_req && top->d_we && top->d_fc != 7
+            && (top->d_addr + sz <= FR_LO || top->d_addr >= FR_HI)
+            && top->d_addr + sz > p_iaddr && top->d_addr < p_iaddr + 4) {
+            uint8_t sv[4];
+            for (int i = 0; i < sz; i++) sv[i] = rd8(top->d_addr + i);
+            wr(top->d_addr, sz, top->d_wdata);
+            win_alt = i_alt; top->i_rdata = rd(p_iaddr, 4); win_alt = alt_of(mem[BANK - BASE], top->d_fc & 4);
+            for (int i = 0; i < sz; i++) wr8(top->d_addr + i, sv[i]);
+        }
+        if (dack) i_after_w = false;
         if (cpu_space) {
             // interrupt acknowledge: a byte read at $FFFFFFF1 + 2 * level
             uint8_t lvl = mem[DEV - BASE], mode = mem[DEV + 1 - BASE];
@@ -133,6 +161,14 @@ int main(int argc, char **argv) {
         top->clk = 0; top->eval();
         bool ireq_new = top->i_req && !(p_ireq && !iack_now);
         bool dreq_new = top->d_req && (!p_dpend || dack);
+        // (a redirect changes the address of a request that stays up: that is a new fetch too)
+        if (top->i_req && (ireq_new || ((uint32_t)top->i_addr << 2) != p_iaddr)) {
+            i_after_w = p_dpend && !dack && top->d_we;
+            // (the window's register: a write to it that was asked for before this fetch counts already)
+            uint8_t b = mem[BANK - BASE];
+            if (i_after_w && top->d_addr <= BANK && top->d_addr + sz > BANK) b = top->d_wdata >> (8 * (top->d_addr + sz - 1 - BANK));
+            i_bank = b;
+        }
         if (waits) {
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
             if (ireq_new) i_wait = rng % (waits + 1);
@@ -151,7 +187,7 @@ int main(int argc, char **argv) {
             mem[DEV + 10 - BASE] = (top->cache_frz << 1) | top->cache_en;
             for (int i = 0; i < 4; i++) mem[DEV + 12 + i - BASE] = top->cache_caar >> (24 - 8 * i);
         }
-        if (top->reset_out && !reset_prev) resets++;
+        if (top->reset_out && !reset_prev) { resets++; mem[BANK - BASE] = 0; }
         if (top->reset_out) reset_len++;
         reset_prev = top->reset_out;
         p_ireq = top->i_req;

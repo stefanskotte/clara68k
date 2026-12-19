@@ -2,7 +2,7 @@
 """The 68882 probe's timing loops (group Z) on this design, beside the chip's times.
 
 usage: chiptime.py profile.txt symbols.txt [run1.txt run2.txt ...]
-  profile.txt   the "prof" lines of tb_adapter (prof=1) running tb/adapter/rom/fputime.s
+  profile.txt   the "prof" lines of tb_adapter (iprof=1) running tb/adapter/rom/fputime.s
   symbols.txt   `nm` of that ROM
   runN.txt      result files of the probe from the real chip (their Z lines); without them only our clocks are printed
 tb/fpu/chiptime.sh makes the first two and calls this.

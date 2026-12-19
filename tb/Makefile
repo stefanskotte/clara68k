@@ -12,7 +12,9 @@ export PATH := $(ROOT)/.venv/bin:/opt/homebrew/bin:$(PATH)
 SCOPE ?= all
 WAITS ?= 0
 REFS  ?= $(wildcard $(ROOT)/tests/ref/random-*.t68.gz)
-VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020
+# XDEF=+define+NAME: a trial of the pipeline study (docs/PIPELINE_STUDY.md); use a clean build/ for it
+XDEF ?=
+VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020 $(XDEF)
 all: $(B)/tb_core $(B)/tb_ref
 
 gen:
@@ -62,7 +64,7 @@ $(D)/%.bin: $(ROOT)/tests/directed/%.s
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
 	m68k-elf-objcopy -O binary $(D)/$*.elf $@
 
-directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin
+directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
 	$(MAKE) -C $(ROOT)/tools/oracle ../../build/oracle/musashi_prog
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 0 | grep -v '^#' > $(D)/berr.core
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 3 | grep -v '^#' > $(D)/berr.core3
@@ -78,6 +80,12 @@ directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin
 	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 0 | grep -v '^#' > $(D)/exc2.core
 	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 3 | grep -v '^#' > $(D)/exc2.core3
 	diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core && diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core3 && echo "directed exc2: equal to the manual-derived log ($$(wc -l < $(D)/exc2.core) lines), with and without wait states"
+	# the branch predictor (docs/ARCH.md section 22): right and wrong guesses, code that changes, exceptions in guessed paths
+	$(ROOT)/build/oracle/musashi_prog $(D)/pred.bin > $(D)/pred.musashi
+	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 0 | grep -v '^#' > $(D)/pred.core
+	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 3 | grep -v '^#' > $(D)/pred.core3
+	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 12 | grep -v '^#' > $(D)/pred.core12
+	diff $(D)/pred.musashi $(D)/pred.core && diff $(D)/pred.musashi $(D)/pred.core3 && diff $(D)/pred.musashi $(D)/pred.core12 && echo "directed pred: equal to Musashi ($$(wc -l < $(D)/pred.core) lines), without wait states and with 0 to 3 and 0 to 12"
 
 # WinUAE cputest data (tests/WINUAE.md): make wuae SET=BASIC [WAITS=3]; the data is outside the repository
 SET ?= BASIC
@@ -124,7 +132,7 @@ A     := $(ROOT)/build/adapter
 ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
-         --public-flat-rw -CFLAGS "-O2 -std=c++17"
+         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF)
 APWR  ?= 10
 # the debug channel in the bench: 8 clocks a bit, a status line every 400,000 clocks
 AGEN  := -GPWRUP_BIT=$(APWR) -GDBG_BAUD=8 -GDBG_SEC=400000
@@ -142,7 +150,7 @@ $(ROOT)/fw/bootrom.hex: $(ROOT)/fw/bootrom.s $(ROOT)/fw/mkhex.py
 $(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null
@@ -222,6 +230,22 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
+# The pipeline study's loads (docs/PIPELINE_STUDY.md): one small ROM per load of bench/loads, which copies
+# it to fast RAM and calls it twice; tb_adapter with prof=1 says where the clocks of the second pass go.
+PLOADS = bench_c cc copy os fp
+$(ROOT)/build/loads/%.bin: $(wildcard $(ROOT)/bench/loads/*)
+	$(MAKE) -C $(ROOT)/bench/loads
+$(A)/prof_%.bin: adapter/rom/prof.s adapter/rom/rom.ld $(ROOT)/build/loads/%.bin
+	@mkdir -p $(A)/prof_$*
+	cp $(ROOT)/build/loads/$*.bin $(A)/prof_$*/load.bin
+	m68k-elf-as -m68020 -I $(A)/prof_$* adapter/rom/prof.s -o $(A)/prof_$*.o
+	m68k-elf-ld -T adapter/rom/rom.ld $(A)/prof_$*.o -o $(A)/prof_$*.elf
+	m68k-elf-objcopy -O binary $(A)/prof_$*.elf $@
+prof: $(A)/tb_adapter $(A)/tb_adapter_fpu $(foreach l,$(PLOADS),$(A)/prof_$(l).bin)
+	@cd $(ROOT) && for l in bench_c cc copy os; do $(A)/tb_adapter $(A)/prof_$$l.bin prof=1 2>&1 | grep -E '^PROF|bench c from' ; done
+	@cd $(ROOT) && $(A)/tb_adapter_fpu $(A)/prof_fp.bin prof=1 2>&1 | grep -E '^PROF|bench c from'
+.PRECIOUS: $(ROOT)/build/loads/%.bin
+.PHONY: prof
 $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
 	mkdir -p $(A)
 	m68k-elf-as -m68020 adapter/rom/$*.s -o $(A)/$*.o

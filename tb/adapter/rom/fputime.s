@@ -2,7 +2,7 @@
 | (tools/fpu/probe/harness.s, group Z: tb0 to tb9), run from fast RAM in user state, as the probe runs
 | them on the owner's A1200.  The loops stand here with the probe's own macro; tb/fpu/chiptime.sh compares their
 | bytes with the probe's.  Behind them are loops of the same shape for instructions that the probe did not
-| time (x0 on).  The bench counts the clocks (prof=1): each loop is called twice, and before every call
+| time (x0 on).  The bench counts the clocks (iprof=1): each loop is called twice, and before every call
 | and at the end the ROM writes to $09000028, where the bench prints its profile.
 | Registers as tm_run of the probe sets them: FPCR 0, FP1 = num, FP0 = tnum, A2 = tm_mem.
 | Written for this project.

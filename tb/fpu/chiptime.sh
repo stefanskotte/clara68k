@@ -21,7 +21,7 @@ if s['xend'] - s['prog'] > 0x200 or s['main'] - s['prog'] < 0x200: sys.exit('the
 print('the ten loops are the probe\'s, byte for byte (%d bytes)' % len(p))
 EOF
 for m in fpu 14fpu; do
-  $A/tb_adapter_$m $A/fputime.bin prof=1 phase=0 max=60000000 > $A/ft_$m.out 2> $A/ft_$m.err || { tail -3 $A/ft_$m.err; exit 1; }
+  $A/tb_adapter_$m $A/fputime.bin iprof=1 phase=0 max=60000000 > $A/ft_$m.out 2> $A/ft_$m.err || { tail -3 $A/ft_$m.err; exit 1; }
   grep '^prof' $A/ft_$m.err > $A/ft_$m.prof
 done
 # (a profile line: prof, set, address, times run, clocks, ...)

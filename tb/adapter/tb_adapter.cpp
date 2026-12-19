@@ -38,7 +38,8 @@
 //     pll=ns        (only in a build with MUL above 12) the new clock's edge against the edge of the 12x clock
 //                   that makes the PLL's reference: the reference's way to the PLL, the PLL's own error, the
 //                   difference of the two clock trees                              (default 3)
-//     prof=1        the clocks of every instruction between $08010000 and $080101FF (tb/fpu/chiptime.sh): for each
+//     prof=1        where the clocks of the timed pass go, by kind of instruction (prof.h; make -C tb prof)
+//     iprof=1       the clocks of every instruction between $08010000 and $080101FF (tb/fpu/chiptime.sh): for each
 //                   address how often it ran, its clocks, and of those (in a build with the FPU) the clocks before the
 //                   FPU was first busy, while it was busy, and after.  Printed and cleared at each write to $09000028
 //     trace=1       print every instruction's address;  v=1  model messages
@@ -76,6 +77,7 @@
 #include "Vb64_top___024root.h"
 #include "verilated.h"
 #include "amiga_model.h"
+#include "prof.h"
 #include "sdram_model.h"
 #include "dbg_check.h"
 #include "link_check.h"
@@ -134,8 +136,9 @@ int main(int argc, char **argv) {
     };
     long mark[16] = {0}, q_clk = -1, q_clk2 = -1, bc_calls = 0, bc_start = -1, bc_end = -1, bc_insn = 0;
     bool bc_on = false, d_was = false, cold = num("cold", 0) != 0;
+    Prof prof; bool prof_on = num("prof", 0) != 0;      // prof=1: where the clocks of the timed pass go (prof.h)
     long bc_ev[10] = {0};
-    const bool prof = num("prof", 0) != 0;                       // the profile of prof=1
+    const bool iprof = num("iprof", 0) != 0;                     // the profile of iprof=1
     static long pf_n[256], pf_c[256], pf_pre[256], pf_busy[256]; int pf_cur = -1, pf_set = 0; bool pf_seen = false, pf_any = false;
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
@@ -230,7 +233,7 @@ int main(int argc, char **argv) {
                 if (n == 5) { q_clk = k - mark[4]; if (q_clk > 150 && !m.br_rand) m.bench_err(te, "eight Chip RAM writes from fast RAM held the core (more than 150 clocks)"); }
                 if (n == 7) q_clk2 = k - mark[6];
                 if (n == 8 && m.bus_away()) m.n_away++;
-                if (n == 10 && prof) {
+                if (n == 10 && iprof) {
                     if (pf_any) {
                         for (int i = 0; i < 256; i++) if (pf_n[i])
                             fprintf(stderr, "prof %d %08X %ld %ld %ld %ld %ld\n", pf_set, 0x08010000u + 2 * i, pf_n[i], pf_c[i], pf_pre[i], pf_busy[i], pf_c[i] - pf_pre[i] - pf_busy[i]);
@@ -262,9 +265,11 @@ int main(int argc, char **argv) {
                 pf_c[pf_cur]++;
                 if (fb) { pf_busy[pf_cur]++; pf_seen = true; } else if (!pf_seen) pf_pre[pf_cur]++;
             }
+            if (prof_on && bc_on && !r->b64_top__DOT__core__DOT__dbg_insn) prof.clock(r, k);
             if (r->b64_top__DOT__core__DOT__dbg_insn) {
                 uint32_t pc = r->b64_top__DOT__core__DOT__dbg_pc;
-                pf_cur = prof && pc >= 0x08010000u && pc < 0x08010200u ? (int)(pc - 0x08010000u) / 2 : -1;
+                if (prof_on && bc_on && pc != 0x08000200u) prof.clock(r, k, sd.word(0x1000000u + (pc & 0xFFFFFFu) + 2));
+                pf_cur = iprof && pc >= 0x08010000u && pc < 0x08010200u ? (int)(pc - 0x08010000u) / 2 : -1;
                 if (pf_cur >= 0) { pf_n[pf_cur]++; pf_any = true; pf_seen = false; }
                 if (bc_on) { if (pc == 0x08000200u) { bc_on = false; bc_end = k; } else bc_insn++; }
                 if (pc == 0x08010000u && ++bc_calls == 2) { bc_on = true; bc_start = k; bc_insn = 1; }
@@ -359,6 +364,7 @@ int main(int argc, char **argv) {
     if (lnk) lnk->finish();
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
+    if (bc_end > 0 && prof_on) prof.report(stderr, argv[1], bc_end - bc_start);
     if (bc_end > 0) fprintf(stderr, "bench c from fast RAM%s: instructions=%ld clocks=%ld cpi=%.3f\n", cold ? ", caches emptied at its start" : "", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);
     if (bc_end > 0) fprintf(stderr, "  in that pass: instruction cache %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away; "
                             "data cache %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",

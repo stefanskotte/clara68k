@@ -19,7 +19,7 @@ step 3 and a bitstream loaded in the middle of a run.
 | `rom/rom.s`, `rom/rom.ld` | The test ROM, a program of this project's own at `$F80000` |
 | `rom/rom.exp` | The text the test ROM must print |
 | `link_check.h`, `rom/link.s` | The ROM link (specification 8.1): a small ROM that reads a window of the ROM space in every way a program does, with interrupts arriving, and the list the bus cycles must equal |
-| `rom/fputime.s` | A small ROM for the build with the FPU: the timing loops of the 68882 probe, run from fast RAM; the bench counts each instruction's clocks (`prof=1`). Not part of the regression: `tb/fpu/chiptime.sh` runs it (`docs/FPU_ARCH.md` 10.6) |
+| `rom/fputime.s` | A small ROM for the build with the FPU: the timing loops of the 68882 probe, run from fast RAM; the bench counts each instruction's clocks (`iprof=1`). Not part of the regression: `tb/fpu/chiptime.sh` runs it (`docs/FPU_ARCH.md` 10.6) |
 | `rom/dbg.s` | A small ROM that brings the machine into the situations that stop the debug channel's trace |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
 | `tb_cache_rt.cpp`, `cache_rt.v` | The random test of the caches: the two ports without the core (section below) |

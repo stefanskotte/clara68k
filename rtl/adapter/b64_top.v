@@ -151,7 +151,12 @@ module b64_top #(
     wire [2:0]  ipl_core = (ipl_gate && !ipl7 && !tb_fault[2]) ? 3'd0 : ipl;
     // The core is synthesized as a unit of its own (measured in session A2: flattened into the
     // adapter, its logic came out up to two levels deeper).
-    (* keep_hierarchy *) cr68020 core (
+    // (A14b, the branch predictor: no jump into the ROM space, $F80000-$FFFFFF and $E00000-$E7FFFF, is guessed, so
+    // that no word of it is fetched before the program goes there: requirement W-1, docs/ADAPTER_SPEC.md 8.1.  That
+    // holds with MapROM active too, when those addresses are SDRAM: the core does not know the map.)
+    (* keep_hierarchy *) cr68020 #(
+        .PRED_X0M(16'hFFF8), .PRED_X0V(16'h00F8), .PRED_X1M(16'hFFF8), .PRED_X1V(16'h00E0)
+    ) core (
         .clk(clk), .rst(core_rst),
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),

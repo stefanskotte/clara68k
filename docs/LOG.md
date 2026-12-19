@@ -1,5 +1,179 @@
 # Log (newest first)
 
+## 18 and 19 December 2026: session A14b, the owner's answers to P-1 to P-5; the micro-code matters; the branch predictor (branch `pipe-study`, not merged)
+
+**The owner's answers.** On 18 December 2026 the owner answered the open points P-1 to P-5 of the pipelining study (the entry below), in these words:
+"use your recommendations for P-1 to P-5". So:
+
+| | Answered (18 December 2026) |
+|---|---|
+| P-1 | The predictor's table is in distributed RAM, 32 entries, the size a parameter; what real code needs is measured on the board later |
+| P-2 | The predictor is built before the overlap of operand read and execute |
+| P-3 | The micro-code matters come first: the taken DBcc, register shifts in one word, a look at CMPM |
+| P-4 | No timing round for 14x with the FPU now. 12x with the FPU until the pipeline work has changed the structure, then one round for both |
+| P-5 | The overlap is built without forwarding first; place and route decides later whether the forwarding mux fits |
+
+**Goal.** The owner's task after those answers: (1) record them; (2) P-3, the three micro-code matters, one commit each with numbers; (3) P-1
+and P-2, the branch predictor at the fetch: its specification first, then the RTL behind a parameter, with tests and mutants, measured on the five
+loads, in cells, and at 12x with the FPU on 8 seeds. Not in this session: the overlap (P-5), and a 14x timing round (P-4). On the branch
+`pipe-study`; nothing merged, nothing pushed.
+
+**Read.** `CLAUDE.md`; `docs/PLAN.md` (row A14); `docs/PIPELINE_STUDY.md`; this log's newest entries; `docs/ARCH.md` in parts;
+`docs/INTERFACE.md`; `docs/ADAPTER_SPEC.md` (what a fetch sees after a write, D-15, section 8.1 with requirement W-1); `rtl/cr68020.v`;
+`tools/ucode/ucode.py` in parts; `rtl/adapter/b64_top.v` (the core's instance); the benches `tb/tb_core.cpp`, `tb/adapter/tb_adapter.cpp`,
+`tb/adapter/amiga_model.h`, `tb/adapter/link_check.h`, `tb/adapter/rom/link.s`, `tb/adapter/run.sh`, `tb/Makefile`; the project's own Musashi
+harness `tools/oracle/musashi_prog.c`. **No Motorola manual was opened, no web page, no search.** No HDL of any other 68k core and no FPU source
+of anyone else was read. The forbidden directory was not opened, listed or searched. No Kickstart image was read, run or needed.
+
+**Oracles.** Musashi as a black box through the project's harnesses (its source was not read): the reference records (33,936), the operation
+word map, the directed programs (the new `pred.s`: 280 lines) and the results of the four integer loads. WinUAE's cputest data as a black box
+through `tb/tb_wuae.cpp`: the eight sets, twice (after step 2 and on the predictor). No WinUAE code entered the repository.
+
+### Step 2: the micro-code matters (P-3), four commits
+
+| Commit | What | Clocks |
+|---|---|---|
+| d099cee | DBcc branches first: a built-in first word redirects to the target unless the condition holds; the count follows while the target is fetched | taken DBcc 17 -> 8.3; condition true 8 -> 2 |
+| 7f2845c | Register shifts and rotates: the partial products of a multiplication by one power of two have no bit in common, so their sum is their OR, a clock before the registered sum; the word that writes back reads the result past its register | 7 -> 5 (an arithmetic shift left 6: its overflow flag comes a clock later) |
+| 67d248c | DBcc: the counter's zero test in the first word, so an expired count does not go to the target and come back | expired DBcc 15 -> 5 |
+| 3ad1b16 | CMPM: its first read is a built-in first word in place of the row's dropped first word | 18.5 -> 13.4 to 13.7 from fast RAM |
+
+Clocks per instruction from fast RAM on the adapter (`make -C tb prof`), before (the study) and after step 2: bench c 4.737 -> **4.693**, cc 5.498 ->
+**5.395**, copy 11.030 -> **7.353**, os 7.284 -> **6.376**, fp 12.943 -> 12.943 (65,219 clocks). Core alone with reads of two clocks: 4.201 -> 4.158,
+4.915 -> 4.823, 10.376 -> 6.630, 6.460 -> 5.604. Cells with the FPU at 12x: 15,620 -> 15,625; four seeds 9.50 / 9.88 / 9.82 / 10.34 ns.
+
+Checks on 3ad1b16: reference records 33,936, 0 failed, without waits and with waits 0 to 3; operation word map 0 differences; directed programs
+equal; the same on the build with the FPU; the FP programs as the model says; the self-check build silent; adapter 235 of 235; A7 15 of 15.
+**The eight WinUAE sets** on that state: without waits every set "instructions with a failure (0): none"; with waits 0 to 3, rounds run and passed:
+AE 759,920, BASIC 20,643,656, EXTDST 30,136, EXTSRC 17,722, IRQ 293,711, ODDEXC 643,712, ODDIRQ 1,024, ODDSTK 14,560; failed 0 in all
+(22,404,441 rounds). Mutants (`tb/mutants.sh`): thirteen broken versions of the three matters, each noticed; one more (the count word behind a
+first word that does not redirect) is shadowed, and is in the script as a comment with the reason.
+
+**Two things that are not as the task or the study said, in step 2:**
+
+- **Shifts take 5 clocks, not the study's 4 in one word.** They are still two micro-words: the estimate did not count the write-back. The last
+  clock would need the shifter started from the register file in the operand clock, which is the overlap's business (below).
+- **"Clock counts may only fall" does not hold for three runs of the adapter regression.** bench c inside the run fell in each of the 160 runs
+  that time it (by 309 to 341 clocks). The whole run fell in 176 of 207 runs, stayed in 28 and **rose in 3**: `x14_sdram_loop_delay_9ns` +10,052,
+  `x14_dtack_lat_4` +5,614, `rom_link_random_waits` +4,956 clocks, of 3.5 to 20 million. These are runs with random waits or a moved bus phase:
+  a shorter instruction moves every later bus cycle against the Amiga's clock and the random waits, and some cycles then wait longer. No
+  instruction got slower. The check as written cannot be met for such runs; it is recorded here and not hidden.
+
+### Step 3: the branch predictor (P-1, P-2)
+
+**What it is** (`docs/ARCH.md` sections 22.4 to 22.8 are the specification; `docs/INTERFACE.md` says what the memory system sees). The fetch
+looks every long word's address up in a table of **32 entries in distributed RAM** (parameter `PRED_LOG2`, 5): two halves of 16, by which word
+of the long word the jump ends in, each entry a tag of 11 bits, a mark for returns and the target; a two-bit counter beside each. A hit makes
+the fetch go on at the target, and the queue holds the change of stream until the jump's redirect arrives and is compared with it: equal, and
+the redirect costs 1 or 2 idle clocks in place of 6 to 7; different, and everything is fetched again as without a guess. Returns take the top of
+a **return stack of 4**. `PRED` 0 removes all of it: that build is clock for clock the core of step 2 (30,663 / 80,914 / 32,958 / 129,134 clocks
+on the four loads, core alone).
+
+**A fault the adapter regression found, and the rules that came of it.** The first version passed the whole core regression and failed 161 of
+235 adapter runs: the test ROM's cache test writes an instruction and calls it at once, and the words at the call's target had been fetched for
+the guess before the store. A guess is therefore **made void by any write on the data port, by the RESET instruction and by a change of the
+supervisor bit**, in every clock between the fetch for it and the jump; and the answer of a fetch that was on its way when such a guess is given
+up is not taken (the request stays and is answered again). "Any write", not only writes near the target, because a write can change the memory
+map (the adapter's own registers, MapROM), and then the address of the write says nothing. The narrower rule, a compare of the write's address
+with the target's 16-byte block and its neighbours, is kept as a parameter, **`PRED_WCMP` 1, off by default: it is faster and it is not exact**
+(owner's point 1 below).
+
+**A second fault, found by the adapter's ROM link runs** (requirement W-1: a device in the Kickstart socket counts the reads). A guess into ROM
+space fetched words the program did not go to. The core now has **two ranges without guesses**, parameters `PRED_X0M` / `PRED_X0V` and `PRED_X1M`
+/ `PRED_X1V` (mask and value over address bits 31 to 16, none by default); `b64_top.v` names `$F80000` - `$FFFFFF` and `$E00000` - `$E7FFFF`.
+Three rules: a redirect into a range does not train the table; a return address in a range is marked on the return stack and not used; and a
+long word fetched from a range finds no entry. The third came late: the tag is 11 bits, so an entry learnt in fast RAM fitted a long word of the
+ROM 128 KB away, the guess was wrong, and the ROM words behind it were fetched twice. The ROM link program's old phases did not show it; its new
+phase 11 (written to cover the second rule) moved the code and phase 9 then did. **Because of that late change, the place and route, the
+adapter regression and the mutants were all run again on the final RTL; the WinUAE sets were not** (they ran on the RTL before the ranges, and
+with the parameters at their defaults the ranges are constant and the core is the same logic: the core's own regression was run again on the
+final RTL and has the same results and the same clock counts).
+
+**The benches had to learn two things** (both are the adapter's documented behaviour, which the core bench did not model): `tb/tb_core.cpp` now
+lets a fetch see a write that was asked for before it, however long the write waits (before, a fetch could overtake a waiting write: the core
+without the predictor failed the new directed cases at waits of 2 and more too); and it has a small window whose contents depend on a register
+and on the supervisor bit, for the map cases. `tools/oracle/musashi_prog.c` (the project's harness, not Musashi) has the same window.
+
+**Produced.** `rtl/cr68020.v` (the predictor; parameters `PRED`, `PRED_LOG2`, `PRED_WCMP`, `PRED_X0M` to `PRED_X1V`); `rtl/adapter/b64_top.v` (the
+two ranges); `tests/directed/pred.s` (ten cases: wrong target, not taken, an instruction that is no longer a jump, a flush by CACR, an exception
+and an RTE inside a guessed path, a faulting guessed target, loops of two long words, stores into a guessed target by word, byte and long word,
+a change of the memory map, RESET, a change of mode) run against Musashi without waits and with waits 0 to 3 and 0 to 12; phase 11 of
+`tb/adapter/rom/link.s` with its rule in `tb/adapter/link_check.h`; the profiler's `PROFP` line (`tb/adapter/prof.h`); 22 predictor mutants and
+two new kinds of test in `tb/mutants.sh`; `docs/ARCH.md` section 22, `docs/INTERFACE.md`, a sentence each in `docs/ADAPTER_SPEC.md` 8.1 and
+`docs/ADAPTER_ARCH.md`; `docs/PIPELINE_STUDY.md` section 9; row A14; this entry.
+
+**Results, measured on the final RTL.**
+
+| Clocks per instruction, from fast RAM on the adapter | study | step 2 | predictor | against step 2 |
+|---|---|---|---|---|
+| bench c | 4.737 | 4.693 | **4.425** (32,659 clocks) | -5.7% |
+| cc | 5.498 | 5.395 | **5.157** (86,708) | -4.4% |
+| copy | 11.030 | 7.353 | **6.814** (33,851) | -7.3% |
+| os | 7.284 | 6.376 | **5.640** (129,940) | -11.5% |
+| fp (with the FPU) | 12.943 | 12.943 | **12.559** (63,272) | -3.0% |
+
+Core alone with reads of two clocks: bench c 4.158 -> **3.960**, cc 4.823 -> 4.689, copy 6.630 -> 6.124, os 5.604 -> 5.045; fp 12.270.
+
+- **This is less than the study counted** (10% to 16%; bench c 0.67 clocks per instruction, measured 0.27). The profiler says where it went, on
+  bench c: of 1,051 jumps that redirected or were guessed, 451 were guessed right, 366 not guessed (205 no entry, 161 the counter low), **170 made void by a store**, and 64
+  guessed taken that were not. bench c stores near its jumps all the time (pushes before calls, results before loops end). With `PRED_WCMP` 1 the
+  core alone measures 3.823 / 4.522 / 5.555 / 4.903 in place of 3.960 / 4.689 / 6.124 / 5.045: that is what the exact rule costs.
+- **Cells, with the FPU at 12x: 16,052** (step 2: 15,625; +427, the study said about +450). **1,448 are left of the owner's 17,500.**
+- **Timing at 12x with the FPU, 8 seeds, all 8 pass 11.75 ns:** seeds 1 to 8: 10.05, 10.03, 10.09, 9.84, 10.20, 10.14, 9.85, 9.91 ns (the worst
+  10.20 ns, 98.0 MHz). No seed was chosen; nothing was changed for timing.
+- Core regression: reference records 33,936, 0 failed, 57.2 clocks a record without waits and 65.1 with waits 0 to 3; operation word map 0
+  differences; the directed programs equal (pred: 280 lines, at three wait settings; by hand also at waits up to 0 to 15); with the FPU:
+  `fpu-int` 33,934 records 0 failed, the map 0 differences, the FP programs 967,008 values as the model says; the self-check build (`CR_CHECK`)
+  silent with and without the FPU.
+- WinUAE, the eight sets, on the predictor before the ranges (see above): without waits every set no failure; with waits 0 to 3 AE 759,920,
+  BASIC 20,643,656, EXTDST 30,136, EXTSRC 17,722, IRQ 293,711, ODDEXC 643,712, ODDIRQ 1,024, ODDSTK 14,560 rounds, failed 0.
+- Adapter regression and A7: both on the final RTL: adapter **235 of 235**, A7 **15 of 15**; the ten ROM link runs once more with the final test
+  program (phase 11's subroutine was made longer after that run): 10 of 10. Clock counts against step 2: bench c inside the run **fell in each
+  of the 160 runs** that time it, by 1,967 to 1,999 clocks. The whole run fell in 172 of 207 runs, stayed in 26 and **rose in 9**: two ROM link
+  runs, whose program is longer now, and seven runs with random waits, a second bus master or a moved phase (+322 to +23,184 clocks of 1.7 to
+  22 million; the largest `second_master_every_6_clocks`). As in step 2, no instruction got slower: the bus cycles moved against the Amiga's clock.
+- Mutants: 22 broken predictors, each noticed (19 by the directed program, the loads or the core's own checks; the three rules of the ranges by
+  the adapter's run `rom_link`). Three more are in the script as comments, with what was tried and why nothing can see them (one for two
+  terms of the fetch request, which only spare the memory system a withdrawn request; one each for two terms of the compare that other terms
+  shadow).
+
+**One open note on the bench, not on the design.** On an earlier state of the predictor the run `second_master_every_6_clocks` failed in the
+debug channel's check alone: "the count bg is 79019, the model has 79021", where the check allows a difference of 1. A monitor showed the bench's
+model counting a withdrawn bus request twice on one grant, two times in the run; the adapter's own count was the number of grants. On the final
+state the run passes (the timing differs). The model's count can be off by more than its slack when requests come that fast; it was left as it
+is, and should be made exact when the bench is next worked on.
+
+### Decisions that belong to the owner
+
+1. **`PRED_WCMP`: 0 (built, the default) or 1.** 0 is exact and costs about 0.14 clocks per instruction on bench c. 1 voids a guess only for a
+   write near the target; it is wrong for a program that changes the memory map with a write and jumps into the changed place within a few
+   clocks, by a jump it has made before (the directed case 10 fails with it, as it must). Between the two: a signal from the adapter that a map
+   register was written, with the compare for everything else. Recommended: keep 0 until the board runs, then try the signal.
+2. **Code in ROM space is never guessed**, also when MapROM has put Kickstart into the SDRAM, because the core cannot tell. Kickstart from
+   MapROM therefore runs at step 2's speed. If W-1 is only needed while the real ROM is read, the adapter could switch the ranges off while
+   MapROM is active (a signal in place of the constant parameters). Recommended: do that after the first board test.
+3. **The table's size** stays 32 until it is measured on the board (P-1). On an earlier version of the predictor, core alone, bench c measured
+   3.824 / 3.804 / 3.761 / 3.756 for 32 / 64 / 128 / 256 entries.
+4. **The acceptance line "clock counts may only fall"** cannot be met for runs with random waits or a moved phase (step 2 above, and the
+   comparison of the predictor's runs). Proposed wording: bench c inside every run must fall; whole runs are reported.
+
+### What the overlap (P-5) needs next (not started, as asked)
+
+- The measure it works on, from the profiler on the final state, bench c: an operand clock follows an ALU clock at once 0.809 times per
+  instruction; in 0.356 of those the word reads the register the word before writes, in 0.146 it is a conditional word behind new flags. Without
+  forwarding the rest can overlap.
+- The next first word must be known a clock earlier: the row class and early decode at an instruction boundary (0.080 clocks per instruction
+  today) and the flow ROM read (0.32) have to move into the ALU clock of the word before.
+- A compare of the register the word before writes (the implicit ones too: A7, the counter of DBcc, both registers of a post-increment pair)
+  with the registers the next word's operand clock reads, and of "sets flags" with "reads flags"; on a match the word waits one clock as today.
+- The operand clock may then run behind a jump that is not yet decided. It reads registers only; **a data read must not start there** (the
+  window of W-1 must never see a read the program did not make), so a word that asks for memory in its operand clock waits for the redirect's
+  clock, or words behind a jump are not overlapped.
+- The shifter started from the register file in the operand clock gives the shifts their fourth clock (step 2).
+- The predictor's compare in the redirect's clock and the overlap's kill of the operand clock behind a wrong guess meet in the same clock: that
+  path (`jxo` to the queue's take) is the one to watch in place and route; today the worst path is 10.20 ns of 11.75.
+- Then, as the study says: place and route decides about the forwarding mux, and one timing round for 12x and 14x (P-4).
+
 ## 18 December 2026: the FPU's times beside the real 68882's (branch `a10-timing`; simulation only, no RTL; not merged, not pushed)
 
 **Goal.** The owner, 18 December 2026: a timing comparison like for like with the real 68882. The probe `fpuprobe 3` has run on the owner's A1200 with a Blizzard, a 68030 and an MC68882 both from the same 50 MHz clock
@@ -455,6 +629,78 @@ Not to be changed (kept differences from the chip, O-34): frame `$0` always, no 
 
 **Produced.** `docs/spec/fpu-chip.md`; `FPU_SPEC.md` sections 2, 3, 4 and 6; a pointer at the undefined lists of the four part files; `tests/fpu/chip/` (the two files, three vector files, a README);
 `tools/fpu/probe/chipvec.py`, `results.py` (the hole), the probe's README; `tb/fpu/chip.py`, `chip_core.py`, `chip.sh`; `tests/FPU_TEST_PLAN.md` section 6; `PLAN.md` row A10; this entry.
+## 18 December 2026: pipelining study (branch `pipe-study`; a study with measurements, nothing merged, the core unchanged)
+
+**Goal.** The coordinator's task for the time the owner is away: where the clocks go today, on bench c and on a few more loads; what the options
+would gain (the stage that 14x with the FPU needs, overlap of decode and operand read with execute, branch handling, FPU concurrency), each with
+cells, clocks per instruction and the clock it allows; a prototype where one is needed to measure honestly; the study in `docs/PIPELINE_STUDY.md`
+with a ranking and an ordered plan. The owner decides what is built. Work on the branch `pipe-study` (a worktree, made from `main` at a38b738);
+`main` and the other worktree were not touched; nothing was pushed or merged. The A7 bitstreams were not touched.
+
+**Read.** `CLAUDE.md`; `docs/PLAN.md`; `docs/ARCH.md` sections 1 to 6 and 18 to 21; `docs/ADAPTER_ARCH.md` 9.12 to 9.18; `docs/FPU_ARCH.md` sections 1
+to 3 and 7 to 10; the newest entries of this log; `rtl/cr68020.v` whole; `tools/ucode/ucode.py` in parts (the words of DBcc, Bcc/BRA/BSR, JSR, the list
+of conditions); `tb/Makefile`, `tb/tb_core.cpp`, `tb/adapter/tb_adapter.cpp`, `tb/adapter/sdram_model.h` (its `word`), `tb/adapter/rom/rom.s` and
+`fpu.s`; `syn/adapter/run.sh`, `syn/synth.sh`, the heads of the `syn/*.py` tools; `tools/bench/` (the project's own Musashi harness). **No Motorola
+manual was opened, no web page, no search.** No HDL of any other 68k core and no FPU source of anyone else was read. The forbidden directory was not
+opened, listed or searched. No Kickstart image was read, run or needed: the "os" load is written for this study in the style of system code, from
+general knowledge.
+
+**Oracles.** Musashi as a black box, through the project's harness `tools/bench/musashi_bench` (its source was not read): the results of the four
+integer loads, and their instruction traces for the predictor model. WinUAE was not run.
+
+**Produced.**
+
+- `bench/loads/`: four loads beside bench c (`load_cc.c`, `load_copy.s`, `load_os.s`, `load_fp.c`) and a Makefile; linked like bench c.
+- `tb/adapter/prof.h`, `tb/adapter/rom/prof.s`, the key `prof=1` of the adapter bench, `make -C tb prof`: every clock of the timed pass given to a
+  cause; counts of what could overlap and what stands in the way; the FPU's waits; `PROF_TRACE=n` for a clock-by-clock trace.
+- `tools/bench/predict.py`: a small branch predictor run over the oracle's traces.
+- `syn/adapter/run.sh` takes `XDEF=-DNAME`, `tb/Makefile` takes `XDEF=+define+NAME` (both empty by default), for trials.
+- `docs/PIPELINE_STUDY.md`, row A14 of `docs/PLAN.md`, this entry.
+- **No RTL.** One trial was in `rtl/cr68020.v` for one commit (`CR_SPCOPY`, off by default) and is out again: `git diff a38b738 -- rtl/` is empty.
+
+**Results (the study has the tables).**
+
+- Measured, clocks per instruction from fast RAM on the adapter: bench c **4.737** (34,967 clocks, as before), cc 5.498, copy 11.030, os 7.284, fp
+  12.943 (with the FPU). Core alone with a 2-clock memory: 4.202, 4.915, 10.376, 6.460. The results of the four integer loads agree with Musashi
+  (`$61FEF797`, `$EF71B9C8`, `$4BBE49FC`, `$40083972`). The fp load's result has no oracle (Musashi's 68020 takes the line-F trap).
+- Measured on bench c: the micro-words 2.71 clocks per instruction (1.354 words, two clocks each), flow ROM clocks 0.32, waiting for read data 0.57,
+  for the data port 0.11, refill after a change of flow 0.92 (0.134 changes of flow, 6.84 clocks each), early decode at a boundary 0.06, the
+  shifter 0.05. Waiting for the fetch: 0.000. The other integer loads have the same shape: about half micro-words, a fifth refill, a tenth to a
+  seventh read data.
+- Measured: an operand clock follows an ALU clock at once 0.82 times per instruction (bench c); in 0.36 of them the word reads the register the
+  word before writes; 0.151 of the 0.155 conditional instructions follow the instruction that sets their flags.
+- Counted estimates, nothing built: a predictor at the fetch with 32 entries and a 4-deep return stack knows 94% / 77% / 100% / 95% of the taken
+  branches (bench c / cc / copy / os) and saves 0.67 / 0.53 / 1.80 / 1.01 clocks per instruction (10% to 16%), about +450 cells; the overlap saves
+  0.32 to 0.41 without forwarding, 0.82 / 1.05 / 2.81 / 1.13 complete (15% to 25%), about +500 to +900 cells; both together bench c about 3.25.
+- **14x with the FPU, measured.** As it is, 8 seeds: 15,777 cells, mean 9.53, worst 10.25 ns, 1 of 8 misses (the same picture as A10's 16 seeds). The
+  path: M bit, choice of the stack pointer, register-file address, the copy the shift count is read with; 6 levels, 8.38 of 10.25 ns wire. With the
+  trial (S and M once more for that choice): 15,378 cells, mean 9.87, worst 10.45 ns, **3 of 8 miss**, on three other paths. No single path, no single
+  stage; place-and-route noise is as large as what was looked for.
+- **FPU concurrency, measured ceiling.** On the fp load the core waits 22,809 clocks for the FPU; 2,610 of them (0.52 of 12.94 clocks per
+  instruction, 4%) lie beside integer instructions that follow before the next line-F instruction. An FPU instruction takes 18.5 clocks, of which
+  7.3 are waiting for the FPU and 11.2 the core's hand-over.
+- **Found on the way** (measured): a taken DBcc takes 17 clocks (four micro-words one after the other, the redirect in the last, then the refill);
+  a register shift 7 (two words, a flow ROM clock, two waits for the shifter); CMPM 18.5.
+
+**Regression.** The core is byte for byte that of `main` (`git diff a38b738 -- rtl/` empty); the adapter bench's source changed (the profiler, used only with `prof=1`), and both Makefiles got the empty `XDEF`. Run on the final tree: `make -C tb adapter` **235 of 235 runs pass**; `make -C tb a7` **15 of 15**; `make -C tb ref` 33,936 records, 0 failed, 0 of 414 groups fail (58.2 clocks per record); the same with `WAITS=3` 0 failed (66.1); `make -C tb opmap` 131,072 operation words, 0 differences; `make -C tb directed` equal to Musashi (292 lines) and to the manual-derived log (58 lines), with and without wait states. Bench c from fast RAM is 34,967 clocks, 4.737, as before.
+
+**Not done, and why.**
+
+- No option was prototyped in RTL beyond the trial for 14x. The overlap changes the timing of every micro-word, and a prototype that is not
+  correct measures nothing honestly; the predictor needs the queue redesigned. Both are sessions of their own. The study says for every number
+  whether it is measured or counted.
+- No 16-seed runs: no prototype survived that would need final figures. The baseline's 16-seed figures are those of A9 and A10.
+- The eight WinUAE integer sets were not run: no core file differs from `main`.
+
+**Open points for the owner, with a recommendation each.** (**All five answered on 18 December 2026**, in the owner's words: "use your recommendations for P-1 to P-5". The entry above records them.)
+
+| | Question | Recommendation |
+|---|---|---|
+| P-1 | The predictor's table: distributed RAM (32 entries, about +450 cells in all) or one of the 11 free block RAMs (512 entries)? Is a branch table a "cache" in the sense of "no huge caches"? | Distributed RAM, the size a parameter. The loads here are too small to say what Kickstart needs; measure on the board |
+| P-2 | Which first: the predictor or the overlap? | The predictor. It gains as much per load, costs half the cells, leaves the execute part alone, and removes clocks that nothing else removes |
+| P-3 | The micro-code matters (DBcc redirects first, shifts in one word, a look at CMPM) are not pipelining. Do them? | Yes, first: small, checked by the tests that exist, and they are what copy loops and system code spend their clocks in (copy: about 20% from DBcc alone, a counted estimate) |
+| P-4 | 14x with the FPU misses on 1 of 16 seeds. A timing round now? | No. A local fix moved the miss and made it worse. Stay at 12x with the FPU (16 of 16) until the pipeline work has changed the structure, then one round for both |
+| P-5 | Forwarding in the overlap puts a mux in front of the ALU (about 1 ns on the deepest cone; the margin at 12x with the FPU is 0.88 ns). Without it the overlap gains half as much on compiled code | Build the overlap without it first, then let place and route say whether the mux fits |
 
 ## 18 December 2026: the 68882 probe asks everything that is open, in one run (software for the owner's machine; no RTL)
 
