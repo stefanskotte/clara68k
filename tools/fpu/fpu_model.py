@@ -787,6 +787,8 @@ def _transc(code, src, fpcr):
     if entry == _HALFPI:
         m, e = CONSTANTS[0x00]
         return [Done(Exact(sign if code == FATAN else 0, m, e - 1, prec), INEX2)]
+    if kind == INF and entry & ~SIGN == INFINITY:                           # (F-12: an infinity from an infinite operand keeps its integer bit,
+        entry |= src & 1 << 63                                              #  here as in the other operations; the chip was not asked)
     return [Done(entry)]
 
 

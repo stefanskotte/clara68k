@@ -23,6 +23,7 @@ static long n_tr, n_off;
 static bool close(X g, X e, unsigned cr) {
     n_tr++; if (g.m == e.m && g.se == e.se) return true;
     if ((g.se ^ e.se) & 0x8000) return false;
+    if ((g.se & 0x7fff) == 0x7fff || (e.se & 0x7fff) == 0x7fff) return false;         // (an infinity or a NaN is right in every bit, the integer bit too: F-12)
     __int128 a = ((__int128)(g.se & 0x7fff) << 63) + (g.m & ~0ull >> 1), b = ((__int128)(e.se & 0x7fff) << 63) + (e.m & ~0ull >> 1), d = a > b ? a - b : b - a;
     unsigned p = cr >> 6 & 3; n_off++;
     static const bool say = getenv("FPU_OFF"); if (say) printf("off: fpcr %04x got %04x%016llx want %04x%016llx\n", cr, g.se, g.m, e.se, e.m);   // (FPU_OFF=1: every result that is not the nearest)
