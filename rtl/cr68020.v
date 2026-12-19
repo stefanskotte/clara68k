@@ -2625,7 +2625,7 @@ module cr68020 #(
     wire [4:0]  fp_p = ir[7] ? ir[4:0] : fp_ek[4:0];
     reg         fp_tr;
     always @* begin
-        case (fp_p[2:0])                 // (the upper eight are the same with "or NaN", in the other order)
+        case (fp_p[2:0])                 // (the upper eight are the lower eight the other way round, each the opposite of its partner)
             3'd0:    fp_tr = 1'b0;
             3'd1:    fp_tr = fp_cc[2];
             3'd2:    fp_tr = ~(fp_cc[0] | fp_cc[2] | fp_cc[3]);
@@ -2633,7 +2633,7 @@ module cr68020 #(
             3'd4:    fp_tr = fp_cc[3] & ~(fp_cc[0] | fp_cc[2]);
             3'd5:    fp_tr = fp_cc[2] | (fp_cc[3] & ~fp_cc[0]);
             3'd6:    fp_tr = ~(fp_cc[0] | fp_cc[2]);
-            default: fp_tr = ~fp_cc[0];
+            default: fp_tr = fp_cc[2] | ~fp_cc[0];       // (OR, GLE: with Z and NAN both set the chip says true, F-11)
         endcase
         if (fp_p[3])
             case (fp_p[2:0])
@@ -2643,7 +2643,7 @@ module cr68020 #(
                 3'd3:    fp_tr = fp_cc[0] | fp_cc[2] | ~fp_cc[3];
                 3'd4:    fp_tr = fp_cc[0] | (fp_cc[3] & ~fp_cc[2]);
                 3'd5:    fp_tr = fp_cc[0] | fp_cc[2] | fp_cc[3];
-                3'd6:    fp_tr = ~fp_cc[2];
+                3'd6:    fp_tr = fp_cc[0] | ~fp_cc[2];   // (NE, SNE: the same pair of codes, true)
                 default: fp_tr = 1'b1;
             endcase
     end

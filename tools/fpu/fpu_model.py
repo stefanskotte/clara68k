@@ -569,14 +569,14 @@ def predicate(p, cc):
         n and not (nan or z),                           # OLT  LT
         z or n and not nan,                             # OLE  LE
         not (nan or z),                                 # OGL  GL
-        not nan,                                        # OR   GLE
+        z or not nan,                                   # OR   GLE   (F-11, as the chip: true with Z and NAN both set)
         nan,                                            # UN   NGLE
         nan or z,                                       # UEQ  NGL
         nan or not (n or z),                            # UGT  NLE
         nan or z or not n,                              # UGE  NLT
         nan or n and not z,                             # ULT  NGE
         nan or z or n,                                  # ULE  NGT
-        not z,                                          # NE   SNE
+        nan or not z,                                   # NE   SNE   (F-11: the same)
         True,                                           # T    ST
     )[p & 15]
     return result, bool(p & 16) and nan
