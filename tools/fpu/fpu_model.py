@@ -144,6 +144,8 @@ def deliver(x, mode):
         q += 1
         if q >> p:                                                          # carry out of the integer bit
             q, last = q >> 1, last + 1
+    if tiny and x.prec in 'SD':                                             # F-15: it stays unnormalised, with the precision's
+        return sign << 79 | low + BIAS << 64 | q << 64 - p, exc             # lowest exponent ($3F81, $3C01), a zero too
     if q == 0:
         return sign << 79, exc
     if last + q.bit_length() - 1 > high:
@@ -257,6 +259,8 @@ def _monadic(code, kind, sign, m, e, mode, prec):
         return INVALID
     if kind != NUM:
         return Done(_special(kind, sign))
+    if code in (FINT, FINTRZ, FGETMAN):
+        prec = 'X'                                                          # F-15: FPCR's precision and its range are ignored
 
     if code in (FINT, FINTRZ):
         if code == FINTRZ:

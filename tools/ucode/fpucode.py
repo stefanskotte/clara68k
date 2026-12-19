@@ -239,8 +239,9 @@ L('mod_inf'); move('A', 'A'); w(SH2=1); finish()
 def special(): w(SH1=1, SIN=VAL['SIN_SP'], CNT=VAL['CNT_ZERO'], EN=VAL['EN_SP'])          # (a NaN; for the others it does not matter)
 L('special'); special(); w(SH2=1, END=1); asis(); w('ALWAYS', 'idle', SPEC=1); w()
 
-# The result is below the range of its precision: shift it right until its exponent is the smallest one, round there,
-# and normalise again if the precision is single or double (the register holds extended numbers).
+# The result is below the range of its precision: shift it right until its exponent is the smallest one and round there.
+# It stays as it is then, unnormalised, also if the precision is single or double (F-15, as the chip: $3F81 or $3C01
+# with the denormalised mantissa, a zero too).
 L('tiny')
 w('XUN', 'tiny_x', RND1=1, SUBF=1); w(RND2=1, SUBF=1)            # (for the exceptional operand)
 L('tiny2')
@@ -248,13 +249,9 @@ w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN'])
 w(SH2=1)
 w(RND1=1, UNFL=1)
 w(RND2=1)
-w('PRECX', 'tinyx', ADD=1, XSEL=VAL['XS_Q'], ER=VAL['ER_N'])
-w(LZ=1)
-w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM'])
-w(SH2=1)
-w(RND2=1, NORUP=1, END=1)
-w('ALWAYS', 'idle', WR=1); w()
-L('tinyx'); w(WR=1); w('ALWAYS', 'idle', END=1); w()
+w(ADD=1, XSEL=VAL['XS_Q'], ER=VAL['ER_N'])
+w(LZ=1)                                                             # (is it zero?)
+w(WR=1); w('ALWAYS', 'idle', END=1); w()
 
 # FMOVE to an EA in the formats S and D: rounded as a result is, but a number below the range stays as it is.
 L('outs'); w(LDB=1)
