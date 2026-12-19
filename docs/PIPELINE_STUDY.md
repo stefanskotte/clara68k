@@ -463,3 +463,74 @@ loads through the profiler, and the cell count against 17,500.
 - **The memory system is as it is.** A read takes 3 clocks at best and a write holds the next access up
   (0.11 clocks per instruction on bench c); neither is the core's pipeline, and no larger caches were
   considered, as the owner asked.
+
+## 9. What was built afterwards (session A14b, 18 and 19 December 2026)
+
+Sections 1 to 8 are estimates made before anything was built. This section has the measured
+numbers of what was built on the branch `pipe-study`: step 1 of section 7 (the micro-code
+matters) and step 2 (the predictor). Steps 3 to 5 are not started. The details and the checks
+are in `docs/LOG.md` (session A14b); the design is in `docs/ARCH.md` section 22.
+
+### 9.1 Clocks per instruction
+
+From fast RAM on the adapter, the timed pass (`make -C tb prof`):
+
+| Load | study (section 2.3) | micro-code matters | predictor | all together |
+|---|---|---|---|---|
+| bench c | 4.737 | 4.693 | 4.425 | -6.6% |
+| cc | 5.498 | 5.395 | 5.157 | -6.2% |
+| copy | 11.030 | 7.353 | 6.814 | -38.2% |
+| os | 7.284 | 6.376 | 5.640 | -22.6% |
+| fp (with the FPU) | 12.943 | 12.943 | 12.559 | -3.0% |
+
+Core alone, reads of two clocks: bench c 4.20 -> 4.158 -> 3.960; cc 4.915 -> 4.823 -> 4.689; copy
+10.376 -> 6.630 -> 6.124; os 6.460 -> 5.604 -> 5.045.
+
+Cells with the FPU at 12x: 15,620 -> 15,625 -> 16,052 (1,448 left of 17,500). Timing at 12x with
+the FPU, 8 seeds: 9.84 to 10.20 ns, all under 11.75 ns.
+
+### 9.2 The micro-code matters against section 5.5
+
+| Matter | Estimated | Measured |
+|---|---|---|
+| Taken DBcc | 17 clocks -> about 8 | 17 -> 8.3; an expired count 15 -> 5; condition true 8 -> 2 |
+| Register shift | 7 -> 4, one word | 7 -> 5, still two words (an arithmetic shift left 6). The write-back was not counted; the last clock belongs to the overlap |
+| CMPM | "a look" | 18.5 -> 13.4 to 13.7: its first read became a built-in first word |
+
+### 9.3 The predictor against section 5.3
+
+| | Estimated (c1) | Measured |
+|---|---|---|
+| Saved, clocks per instruction, bench c / cc / copy / os | 0.67 / 0.53 / 1.80 / 1.01 | 0.27 / 0.24 / 0.54 / 0.74 |
+| Cells | about +450 | +427 |
+| Right guess, idle clocks | "1 to 2" | 1, or 2 when the head register did not hold the target's first word yet |
+
+Why the gain is about half the estimate:
+
+- **Stores make guesses void.** The estimate did not know that a guess must be given up when a
+  write comes between the fetch for it and the jump (a program may write the instruction it then
+  jumps to, or change the memory map; the adapter's own test of its caches does the first). On
+  bench c 170 guesses are lost this way, against 451 that are right; on copy 353 against 1,086. A
+  narrower rule (only writes near the target, parameter `PRED_WCMP`) measures 3.823 on bench c,
+  core alone, against 3.960, but it is not exact for writes that change the memory map. That choice
+  is the owner's.
+- **A lost guess lowers the entry's counter**, and the entry is then not used until the jump has
+  redirected once more: 161 of bench c's redirects find their entry with the counter low.
+- **The copy load's loop** is two long words that jump to each other: the head register rarely
+  holds the target's first word, so every right guess there costs 2 idle clocks, not 1.
+- **A wrong guess costs more than the estimate's "as today"**: 8 to 9 idle clocks, and a guess
+  "taken" for a branch that falls through costs 7 to 8 where it cost nothing before.
+
+What is left on the table (not built): the compare of a PC-relative target one clock earlier; the
+return stack kept at the fetch too, so that a return can be guessed while another guess is on its
+way; a bigger table (32 / 64 / 128 / 256 entries measured 3.824 / 3.804 / 3.761 / 3.756 on bench
+c, core alone, on an earlier version); and the two decisions of the owner in the log (the rule
+for stores, and guesses in ROM space, which the adapter switches off for requirement W-1).
+
+### 9.4 Where the clocks go now, bench c
+
+Per instruction, from the profiler on the final state: micro-words 2.71 (unchanged: 1.354 words,
+two clocks each); flow ROM clocks 0.32; waiting for read data 0.57; for the data port 0.11; the
+changes of flow 0.59 (was 0.92): fetch of the target 0.27, target into the queue 0.04, row class
+and early decode 0.21, dispatch 0.07; at an instruction boundary 0.12. The micro-words and the
+flow ROM clocks are now two thirds of the total: they are what the overlap (step 3) works on.
