@@ -363,6 +363,9 @@ hands it and its operand to the coprocessor); the probe cannot separate that fro
 | A result below double precision's range under double precision (exponent `$3C01`) | not asked; by the rule of single precision |
 | k-factor of 0 or below with a number that rounds up to the first place | not asked; design: the correctly rounded digit |
 | Two infinities with different integer bits as operands | not asked; design: the source's |
+| An infinity with the integer bit as the argument of a function that gives an infinity (FSINH, FCOSH, FETOX, FETOXM1, FTWOTOX, FTENTOX, the logarithms, FLOGNP1) | not asked; design: the result keeps the argument's integer bit, as FMOVE, FADD and FNEG do on the chip (D032 to D037). Model and RTL agree on it since 19 December 2026 |
+| The condition codes of a result that an enabled SNAN, OPERR or DZ holds back, where the chip was not asked | design: those of the result that would have been written (section 2.2) |
+| The idle frame's second word of long 0 | left `$FFFF` as before |
 | The second register's place in the odd FMOVEM (D335) | only the first 12 bytes were recorded |
 | Which mask the chip is, and what is printed on it | not given by the owner (O-33); the clock is known: 50 MHz, the same as the 68030's |
 
@@ -376,6 +379,9 @@ hands it and its operand to the coprocessor); the probe cannot separate that fro
   reports a pending exception, the handler's frame, the trace, FSAVE, FPIAR after line F, the odd FMOVEM.
 - `tb/fpu/chip.sh` runs both. **On the RTL of 18 December 2026 (before any change): 158 of 1,233 unit vectors and
   21 of 73 values on the core fail.** The log of that day lists the changes they call for.
+  **On the RTL of 19 December 2026 (branch `a10-chipfix`, the 11 changes built): 0 of 1,233 unit vectors and 0 of
+  73 values on the core fail**, with wait states 0 and 3. The five differences of section 8 are not asked by the
+  vectors and stay.
 
 ## 8. Where this FPU does not follow the chip (the owner, 18 December 2026)
 

@@ -1,5 +1,157 @@
 # Log (newest first)
 
+## 19 December 2026: the chip's 11 changes built, and speed that changes nothing (branch `a10-chipfix`, merged; the divider on `a10-div2`, not merged)
+
+**Goal (the owner's task of 19 December 2026, steps 2 and 3).** On a new branch `a10-chipfix` from the merged `main`: the 11 FPU changes the
+probe's results call for, model first, until `tb/fpu/chip.sh` passes, except the five deliberate differences of O-34; then the speed that
+changes no behaviour: (a) the core's last word started before the FPU is free, (b) a faster divider, (c) the packed store if it fits the
+free micro-code words. Merge when every check passes.
+
+**Result in short.**
+
+| | |
+|---|---|
+| The 11 changes | built, one commit each. `tb/fpu/chip.sh`: **0 of 1,233 unit vectors and 0 of 73 values on the core differ** from the chip (158 and 21 before), wait states 0 and 3. The five differences of O-34 stay |
+| Change 12 (found by the long core bench) | the model cleared an infinity's integer bit through a function and the RTL keeps it: the model follows the RTL (the chip was not asked). The unit bench had counted this as "one unit off"; it is exact for infinities and NaNs now |
+| Change 13 (found by the long core bench; faults that were on `main` since A10 part 4) | the idle frame's exceptional operand, when it is a wrapped number with the exponent `$7FFF` and the mantissa of 1: FSAVE behind a store wrote it without its integer bit, and FRESTORE cleared its mantissa. Both put right |
+| (a) the last word a clock early | **built, merged**: one clock (not two) on every FP instruction that waits |
+| (b) the divider, two bits a clock | **built, not merged** (branch `a10-div2`): FDIV 80 to 47 clocks, FSQRT 79 to 46; but one FATANH value differs, 1,031 cells, one seed of 8 at 11.79 ns |
+| (c) the packed store | **not built**: it does not fit the free words usefully |
+| As merged | **16,309 cells** with the FPU at 12x, **1,191 left of the owner's 17,500**; 7,065 flip-flops, 47 block RAMs, 8 multipliers; 8 seeds 10.27, 11.15, 10.10, 10.31, 10.12, 10.63, 10.19, 10.49 ns of 11.75, all pass |
+| Micro-code room | 69 of 1,024 macro words free (the changes took 7), 130 of 1,024 micro-code words free |
+
+**The changes, in the log's order.** Each: the model (`tools/fpu/fpu_model.py`) and the benches' expectations first, then the microcode and
+the RTL, then the must-fail entries. The long checks ran on each commit (the table further down).
+
+| # | Change | Where | Chip vectors still failing after it (unit of 1,233; core of 73) |
+|---|---|---|---|
+| | before | | 158; 21 |
+| 1 | F-28: a pending exception is reported by FMOVE to and from FPCR, FPSR, FPIAR and by FMOVEM, before they act; only FSAVE and FRESTORE pass | the core's FP decode; `gen_core.py` | 158; 15 |
+| 2 | F-14: a result held back by an enabled SNAN, OPERR or DZ still gives its condition codes; FSINCOS writes its cosine register then | the unit's write enables; microcode | 135; 13 |
+| 3 | F-11: the predicates OR, NE, GLE, SNE as the chip has them | the predicate table | 135; 9 |
+| 4 | F-24: FMOVECR: line F from `$40`, no range check, `$0B`, `$0C`, `$0E` as the chip's ROM, the patterns at the unnamed offsets | decode, constants | 75; 7 |
+| 5 | F-15: FINT, FINTRZ, FGETMAN outside FPCR's precision; a result below single or double range keeps that format's lowest exponent | the result path | 49; 7 |
+| 6 | F-12: a NaN from S or D without the integer bit; an infinity keeps its integer bit; FCMP with a NaN gives NAN alone | operand widening, special results | 31; 6 |
+| 7 | F-19: INEX2 beside OPERR on an integer store of a non-integer | the store's flags | 21; 6 |
+| 8 | F-21: packed stores: k above 17 for numbers only, SNAN alone, zero digits at k of 0 or below | the packed store's macro program (20 clocks more on a store: 2,559 to 2,579) | 8; 6 |
+| 9 | F-17: FSGLDIV takes its operands whole; FSGL results far below the range round at bit 40 | operand cut, rounding position | 3; 6 |
+| 10 | F-18: the logarithms of 1 give -0 when rounding toward minus infinity | microcode | 0; 6 |
+| 11 | state and frames: any command word or predicate ends the null state; FPIAR before line F; the idle frame's +`$04` and +`$06`; frame `$9`'s +`$0C` and +`$10`; the trace after the handler's RTE | the unit's state, the core's exception sequence | **0; 0** |
+
+**Choices where the chip was not asked** (also in `spec/fpu-chip.md` section 6): the condition codes of a held-back result are those of the
+result that would have been written; FMOVECR's unnamed offsets give the pattern rounded like a constant; an infinity with the integer bit
+keeps it through every operation that gives an infinity, a function too (change 12); a packed store with k of 0 or below rounds its one
+digit correctly; any command word or predicate written ends the null state; the idle frame's +`$04` for a conditional is its 5-bit
+predicate; long 0's second word stays `$FFFF`; a trace after RTE from frame `$9` stacks the RTE's own address; FPIAR is loaded before line
+F for the classes with bit 6 clear, and for class 3 only with an exception enabled.
+
+**What the long core bench found (40 programs of 400 instructions in five kinds, 985,000 values).**
+
+- One FATANH value on changes 1 to 3 (program 19, plain): the unit's number before the last rounding and `fpmacro.run()`'s differ there by
+  most of a unit. **It is the same on `main`**, so it is not from this branch. Since change 6 the generator does not chain FATANH's
+  inexact results.
+- From change 6 to change 11, three programs: an infinity with the integer bit set through FCOSH or FTENTOX, read back with FMOVEM.
+  That is change 12. The transcendental unit bench had these cases since change 10 and reported them as 47 more results "not the nearest
+  by one unit" (515 to 563): its tolerance ignored the integer bit. **I read that number as harmless at the time; it was not.** The
+  tolerance no longer applies to infinities and NaNs, and `broken_trans.sh` has a must-fail entry for it.
+- After change 12, two programs: the exceptional operand in a frame. That is change 13. One of the two showed only with wait states,
+  the other only after FRESTORE. `gen_core.py` had left made-up frames with an infinity or a zero as the operand out of FRESTORE; it
+  restores every pattern now. With FRESTORE's old microcode put back by hand the bench fails; the FSAVE half has no must-fail entry (the
+  case needs a store that overflows to exactly that exponent: one program in about 200 meets it).
+
+**(a) The core's last word a clock before the FPU is free.** `FPU_ARCH.md` 10.7 has the design. Measured (`tb/fpu/chiptime.sh`, the
+instruction alone): FMOVE.X 10 to 9, FADD and FSUB 16 to 15, FMUL 19 to 18, FDIV 81 to 80, FSQRT 80 to 79, FCMP 11 to 10, a double from
+memory 23 to 22; FTST, FSIN, FETOX, the stores and the conditionals as before. **One clock, not the two estimated:** the unit's ending
+word already comes three words before its register is written, and the next instruction's first read falls on the clock after that
+write; a second clock needs a bypass of the register file. A first version put two new terms into the stall equations: 16,330 cells and
+one seed at 11.80 ns, so it was not kept. An even earlier one read the microcode ROM's output in the same clock (5.6 ns late): the end
+is now told from the micro-code address. The early end is not taken before a conditional unless FPSR is already written.
+
+**(b) The divider at two bits a clock: on `a10-div2`, not merged.** FDIV.X 80 to 47 clocks, FSQRT.X 79 to 46, FDIV.D from memory 93 to
+60. Three things stand against it:
+
+1. The long core bench has one FATANH value (program 19, plain) that the old divider gets right and this one gets wrong in the last bit.
+   Its unit, transcendental, packed and chip benches and its must-fail entries pass, and its other long checks too (adapter 235 of 235,
+   a7 15 of 15, the WinUAE sets with the same counts). So it is **not yet equal in every case**, which the task requires.
+2. **1,031 cells** (the estimate was 350): 17,264 on top of (a), about 160 left of 17,500 with change 13.
+3. **One seed of eight at 11.79 ns** (the others 10.67 to 11.12), the worst path inside the divider (the subtraction, the bit, the choice
+   of the root's next half).
+
+**The owner's decision:** whether a divider is worth a thousand of the 1,191 cells that are left. If so, it needs another round first
+(the difference found; the divide alone at two bits with 3 x divisor in a register and the root left at one bit, or a remainder in
+carry-save form).
+
+**(c) The packed store: not built.** Taking the digit loop apart needs about 66 macro words and 15 constants of the 69 free, leaving 3
+or 4. It helps only a store of all 17 digits (about 18 %, 2,579 to about 2,130 clocks); with fewer digits the loop must still be left
+early, and that test would cost the other stores about 14 clocks. The faster way, a routine in the data path (100 to 150 cells), is
+outside "the free micro-code words". **Later, as experiments:** that routine; the second clock of (a); the core going on while the FPU
+works.
+
+**The long checks, each commit** (unit 200,000 cases; transcendental 38,000 twice; packed 20,000; core 40 x 400; chip vectors; decode;
+the integer core's records with wait states 0 and 0 to 3, the operation word map, the directed programs, the same with the FPU;
+`make -C tb adapter`; `make -C tb a7`; the five WinUAE sets).
+
+| Commit | Unit, transcendental, packed | Core bench | Records, map, directed | Adapter | a7 | WinUAE rounds that differ: FBASIC, FINT, FCPX, FPACK, FILLG |
+|---|---|---|---|---|---|---|
+| 1 | 0 wrong | the FATANH value | 33,936 of 33,936; 0; equal | 235 of 235 | 15 of 15 | 70,288; 79,520; 86,749; 3,328; 1,150 (as before) |
+| 2 | 0 wrong | the FATANH value | the same | 235 of 235 | 15 of 15 | the same |
+| 3 | 0 wrong | the FATANH value | the same | 235 of 235 | 15 of 15 | 70,288; 38,528; 86,749; 3,328; 1,150 |
+| 4 | 0 wrong | all right | the same | 235 of 235 | 15 of 15 | 70,288; 960; 86,749; 3,328; 126 |
+| 5 | 0 wrong | all right | the same | 235 of 235 | 15 of 15 | 58,512; 960; 84,173; 2,328; 126 |
+| 6 | 0 wrong | change 12's matter | the same | 235 of 235 | 15 of 15 | 31,568; 960; 71,821; 2,328; 126 |
+| 7 | 0 wrong | change 12's matter | the same | 235 of 235 | 15 of 15 | 32,016; 960; 71,821; 2,328; 126 |
+| 8 | 0 wrong | change 12's matter | the same | 235 of 235 | 15 of 15 | 32,016; 960; 71,821; 2,328; 126 |
+| 9 | 0 wrong | change 12's matter | the same | 235 of 235 | 15 of 15 | 1,408; 960; 71,821; 1,284; 126 |
+| 10 | 0 wrong | change 12's matter | the same | 235 of 235 | 15 of 15 | the same |
+| 11 | 0 wrong | change 12's matter | the same | 235 of 235 | 15 of 15 | the same |
+| 12 | 0 wrong | all right (983,674 values) | the same | not run by itself: the RTL is change 11's | | |
+| the head (13, (a), the must-fail lists) | 0 wrong | all right (984,550 values) | the same | 235 of 235 | 15 of 15 | 1,408; 960; 71,821; 1,284; 126 |
+| `a10-div2` | 0 wrong | the FATANH value of (b), and change 13's matter | the same | 235 of 235 | 15 of 15 | 1,408; 960; 71,821; 1,284; 126 |
+
+The long checks of changes 1 to 11 ran on the commits as they were before the branch was put onto the merged `main`'s last commit: the
+same files but for `docs/`. The WinUAE differences that are left are judged in `tests/WINUAE.md` ("After the changes the real 68882
+called for"): none is an error of the core; two kinds are new because the chip and the data disagree (INEX2 beside OPERR on a byte or
+word store; the packed store's k-factor rules).
+
+**Must-fail runs.** Each change was broken on purpose and a bench noticed. All four lists were run once more on the head: 210 entries
+noticed in the first pass. Eight entries pointed at text that the changes had moved or removed (they said "not built"): six were put
+right and are noticed, two were dropped because the logic they broke is gone (the 24-bit smallest result of FSGLDIV; "no INEX2 with
+OPERR", which is the opposite of F-19 now). Four were no longer noticed with 6 programs because the new programs meet their cases less
+often: with 16 programs 2, 2 and 10 of 64 runs notice them, with 30 programs 6 of 120; the script asks for that many now. **A gap found
+and closed on the way:** "pending at a conditional" was not noticed on the tree of change 1 either, because the FMOVE to FPCR in front of
+the conditional reports the exception first since then; the generator has a case for it now (18 of 24 runs). One entry of (a) was taken
+out again: letting the early end pass also when the waiting word is not there yet changes nothing that the bench can see, so it is a
+guard and not a rule that can be tested.
+
+**The probe's own host test is out of date.** `make -C tools/fpu/probe test` compares the model with the expectations written before the
+owner ran the probe. The model does what the chip did now, so that test fails by design; `tools/fpu/probe/README.md` says so. The
+chip's answers are checked by `tb/fpu/chip.sh`.
+
+**Not done.** The 14x timing round. The second clock of (a). Change 12's adapter, a7 and WinUAE runs by themselves (a background job met
+its two-hour limit; the head has the same model and covers it).
+
+**Read.** `CLAUDE.md`, `docs/PLAN.md`, this log, `docs/FPU_SPEC.md`, `docs/spec/fpu-chip.md`, `docs/FPU_ARCH.md`, `tests/WINUAE.md`, the
+project's own RTL, microcode generators, model and benches. **No Motorola manual was opened in this session** (the chip's recorded
+answers and the specification already written from them were the reference), no web page, no HDL of any other 68k core, no FPU source of
+anyone else, no Kickstart image, nothing under `~/Devel/base64_gateware020`. (The `find` that walked that directory's names is in the
+entry below; it was in this same session, before this part.)
+
+**Oracles.** Musashi as a black box through the project's harnesses (records, operation word map, directed programs); its source was not
+read. WinUAE cputest: the five FPU sets' data, made in an earlier session, run through `tools/wuae/wuae_run.py`; no WinUAE code was read.
+The owner's 68882 through the recorded vectors in `tests/fpu/chip/`.
+
+**Produced.** Branch `a10-chipfix` (changes 1 to 13, step (a), the must-fail lists, the documents), merged into `main`; branch `a10-div2`
+(the divider, on the tree before change 13), not merged. `FPU_ARCH.md` 10.7; `spec/fpu-chip.md` sections 6 and 7; `FPU_SPEC.md` F-12;
+`tests/WINUAE.md`; `PLAN.md` row A10; `tools/fpu/probe/README.md`. After the merge: @MAIN@
+
+**For the owner.**
+
+1. The divider (above): about a thousand cells for 33 clocks of every division and square root, once it is made equal and closes timing.
+2. The packed store: only a routine in the data path would put it ahead of the chip (100 to 150 cells).
+3. Changes 12 and 13 and the choices listed above were made without the chip's answer. If the probe runs again, three cases would settle
+   them: a function of an infinity with the integer bit; FSAVE and FRESTORE of a frame whose operand is `$7FFF` with the mantissa of 1;
+   the condition codes of a held-back result in the cases not yet asked.
+
 ## 19 December 2026: the owner's answers on merging and on what comes next; `pipe-study` merged into `main`
 
 **The owner's words, 19 December 2026.**
