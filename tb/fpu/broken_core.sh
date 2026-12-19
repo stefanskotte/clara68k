@@ -136,5 +136,11 @@ t "F-6: FPIAR stays for a command that does not exist" "& (((fp_cl == 3'd2) & fp
 t "F-28: frame \$9 has \$000F beside the operation word" "xstat = {16'h000F, ir};" "xstat = {16'd0, ir};     "
 t "F-34: the trace comes after the handler's RTE" "if (srw_q & u_k[0] & r0[15]) tp <= 1'b1;" "if (1'b0) tp <= 1'b1;"
 t "F-34: no trace before the handler" "if (u_k[5]) begin tp <= 1'b0; t0q <= 1'b0; end end" "if (u_k[5] & (u_k[4:0] != 5'd0)) begin tp <= 1'b0; t0q <= 1'b0; end end"
+# the core's last word goes a clock before the FPU is free (step 3 of 19 December 2026)
+u "early end: said also where the result may be below the range" "& ~cw[13] & ~(ue[1] & ~tm1_d[16]);" "& ~cw[13];"
+u "early end: said also where something is enabled" "ue[0] & ~mfn & ~en_q &" "ue[0] & ~mfn &"
+u "early end: said also after a macro program" "ue[0] & ~mfn & ~en_q &" "ue[0] & ~en_q &"
+u "early end: before a conditional too, where FPSR is written later" "assign end_c_nx = end_nx & ~ue[2];" "assign end_c_nx = end_nx;"
+t "early end: whatever the next instruction is" "(fp_end_nx & ird_v & ~fp_cnd_i)" "(fp_end_nx & ird_v)"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss

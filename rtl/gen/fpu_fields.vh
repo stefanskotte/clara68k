@@ -209,3 +209,36 @@ localparam [9:0] A_MMOUT_2 = 10'd435;
 localparam [9:0] A_HMUL_2 = 10'd577;
 localparam [9:0] A_HRN_2 = 10'd582;
 localparam [9:0] A_HRNL_2 = 10'd591;
+function [2:0] uend(input [9:0] a);
+    case (a)
+        10'd4: uend = 3'b111;
+        10'd27: uend = 3'b001;
+        10'd30: uend = 3'b001;
+        10'd58: uend = 3'b111;
+        10'd68: uend = 3'b111;
+        10'd348: uend = 3'b101;
+        10'd361: uend = 3'b101;
+        10'd369: uend = 3'b101;
+        10'd384: uend = 3'b101;
+        10'd419: uend = 3'b101;
+        10'd425: uend = 3'b101;
+        10'd429: uend = 3'b101;
+        10'd434: uend = 3'b101;
+        10'd438: uend = 3'b101;
+        10'd441: uend = 3'b101;
+        10'd446: uend = 3'b001;
+        10'd461: uend = 3'b001;
+        10'd468: uend = 3'b001;
+        10'd489: uend = 3'b001;
+        10'd529: uend = 3'b101;
+        10'd556: uend = 3'b001;
+        10'd564: uend = 3'b001;
+        10'd571: uend = 3'b001;
+        10'd742: uend = 3'b101;
+        10'd745: uend = 3'b101;
+        10'd760: uend = 3'b101;
+        10'd762: uend = 3'b101;
+        10'd767: uend = 3'b101;
+        default: uend = 3'b100;
+    endcase
+endfunction

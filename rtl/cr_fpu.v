@@ -39,6 +39,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     input  wire [31:0] op_d,         // (bytes and words right-justified)
     output reg         busy,         // the core has to wait
     output wire        busy_nx,      // the same for the next clock (A10: the core keeps it in a register of its own)
+    output wire        end_nx,       // it ends with the next clock for certain: `busy_nx` will be low then
+    output wire        end_c_nx,     // ... and the word that ends it is the last one that writes FPSR (a compare)
     input  wire [1:0]  q_sel,        // which word of the result the core wants: 0 to 2 of an extended number
     input  wire [3:0]  q_ix,         // ... which long word of a state frame
     output reg  [31:0] q,
@@ -456,12 +458,13 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     function [71:0] rev(input [71:0] v); integer i; for (i = 0; i < 72; i = i + 1) rev[i] = v[71 - i]; endfunction
     reg  [16:0] tm1;                   // how far below the range N is, less one
     reg  [16:0] emin, emax;
+    wire [16:0] tm1_d = emin - 17'd1 - en;
     always @(posedge clk) begin
         // (rounding to an integer: the last bit shall weigh 1)
         // (FMOVECR rounds its constant to the precision and does not look at the range: F-24)
         emin <= iph ? 17'h0403E : (b_x | o_sgl | xph | o_cr) ? 17'd0 : b_s ? 17'h03F81 : 17'h03C01;
         emax <= (b_x | o_sgl | o_cr) ? 17'h07FFE : b_s ? 17'h0407E : 17'h043FE;
-        tm1 <= emin - 17'd1 - en;
+        tm1 <= tm1_d;
     end
     wire        tiny = ~tm1[16] & ~rz & ~(mx & ~iph);
     wire [2:0]  sin = uw[U_SIN +: 3];
@@ -813,6 +816,22 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     always @(posedge clk) if (rst | start) tl <= 3'd0; else if (tail) tl <= 3'd7; else if (tl != 3'd0) tl <= tl - 3'd1;
     assign busy_nx = rst | start | (busy & ~(ended & ~tail) & (tl != 3'd1));
     always @(posedge clk) busy <= busy_nx;
+    // The word that ends an instruction is known a clock before it acts, by its address (`upc` is the address of the word on its way out
+    // of the ROM, whose own output comes too late in the clock for this).  Whether the result is below the range (J_TINY: then it
+    // does not end there) is known then too: `tm1` is a register of `en`.  Only where nothing is enabled (no tail), no macro program
+    // has run and the instruction writes an FP register or compares: the core lets its last word go by this.
+    wire [2:0]  ue = uend(upc);
+    assign end_nx = busy & ~start & ~rst & ue[0] & ~mfn & ~en_q & ~cw[15] & ~cw[13] & ~(ue[1] & ~tm1_d[16]);
+    // FPSR has an instruction's condition codes two clocks after the word that makes them.  That word is the one that ends the instruction
+    // (a compare), or it comes up to two words later: then a conditional may not follow a clock sooner than it does without this.
+    assign end_c_nx = end_nx & ~ue[2];
+`ifdef CR_CHECK
+    reg         end_q;
+    always @(posedge clk) begin
+        end_q <= end_nx & ~rst;
+        if (end_q & (busy_nx | ~busy)) $display("CHECK the FPU said it ends and does not");
+    end
+`endif
 endmodule
 
 // Divide, square root and remainder, one bit of the result a clock: what is left, less the divisor (or twice the root so far

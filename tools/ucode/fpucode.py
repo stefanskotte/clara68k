@@ -401,6 +401,15 @@ def main():
         for n, (o, width) in OFF.items(): f.write('localparam U_%s = %d;\n' % (n, o))
         for n, v in VAL.items(): f.write('localparam %s = %d;\n' % (n, v))
         for n, a in labels.items(): f.write("localparam [9:0] A_%s = 10'd%d;\n" % (n.upper(), a))
+        # where an instruction ends, by the word's address: a word is known by that a clock before it acts (the ROM's own output comes late)
+        # bit 0: the word has END (and does not go on by J_XNN); 1: it goes on if the result is below the range (J_TINY);
+        # 2: a word that writes FPSR may still follow it (it is not such a word itself)
+        f.write('function [2:0] uend(input [9:0] a);\n    case (a)\n')
+        fld = lambda v, n: v >> OFF[n][0] & (1 << OFF[n][1]) - 1
+        for a_, v in enumerate(words):
+            if fld(v, 'END') and fld(v, 'JC') != VAL['J_XNN']:
+                f.write("        10'd%d: uend = 3'b%d%d1;\n" % (a_, not (fld(v, 'CC') or fld(v, 'SPEC') or fld(v, 'WR')), fld(v, 'JC') == VAL['J_TINY']))
+        f.write("        default: uend = 3'b100;\n    endcase\nendfunction\n")
     with open(os.path.join(d, 'fpu_macro.hex'), 'w') as f: f.write(''.join('%09x\n' % v for v in fpmacro.words()))
     print('fpu microcode: %d words, %d below %d and the entries; %d macro words' % (len(prog) + len(table), len(prog), OTHER, len(fpmacro.prog)))
 main()

@@ -125,6 +125,7 @@ module cr68020 #(
     reg         fp_out_q;             // the FPU is the source
     (* keep *) reg [5:0] need_s;         // copies of `need`, `opi`, `kill_r`, `un_bsy` for the stream (see `sgo_s`)
     (* keep *) reg       opi_s, kill_s, un_bsy_s;
+    reg         fp_ne;        // (FP) the word in uw is the last word of an instruction that only waits for the FPU
     wire        mul_bsy_s;
     reg         un_bsy;       // (A10) the divider or the floating-point unit is busy: one register
     wire [31:0] fp_q;
@@ -834,6 +835,10 @@ module cr68020 #(
                      | (wd[F_SP +: 5] == SP_DIVGO) | (wd[F_SP +: 5] == SP_ROX);
         end
     endfunction
+`ifdef CR68020_FPU
+    // (the word FP_W of the FP flows: it reads the FPU's output, writes nothing and ends the instruction)
+    wire        fpw_x = fp_line & (xq[F_BSEL +: 3] == BSEL_XBUS) & (xq[F_SRC +: 4] == XBUS_DQ) & xq[F_LAST] & ~xq[F_WE] & (xq[F_BUS +: 2] == BUS_NONE);
+`endif
     reg  [1:0]  cons_r;           // stream words the word in uw takes (branch displacement resolved)
     reg         fin_q;            // the word in its ALU clock ends the instruction without a redirect
     reg         rdq;              // the word in its ALU clock redirects
@@ -1677,6 +1682,7 @@ module cr68020 #(
             uw <= 72'd0; ph <= 2'd2; av <= 1'b0; ex <= 1'b0; idle <= 1'b0; first <= 1'b0; auto2 <= 1'b0;
             exi <= 1'b0; endq <= 1'b0; opi <= 1'b0; xsew_r <= 1'b0;
             `SC(opi_s <= 1'b0;)
+            `SC(fp_ne <= 1'b0;)
             ua_r <= UA_RESET[9:0]; earr <= 1'b0; ir <= 16'd0;
             w1_exc_r <= 1'b0; w1_alt_r <= 1'b0; w1_priv_r <= 1'b0; mc <= 4'd0;
             kill_r <= 1'b0; cons_r <= 2'd0; fin_q <= 1'b0; rdq <= 1'b0; frc <= 1'b0; dbf_r <= 1'b0;
@@ -1725,6 +1731,7 @@ module cr68020 #(
                 bm   <= pd[49:46]; bm_rf <= (pd[49:46] <= BM_S8);
                 need <= pd[38:33];
                 `SC(need_s <= pd[38:33];)
+                `SC(fp_ne <= 1'b0;)
                 ccimm_r <= pd[29]; amisc_r <= 1'b0;
                 dabs <= 1'b0;
                 eargo <= use_ear | use_earm;
@@ -1749,6 +1756,7 @@ module cr68020 #(
                 bm_rf <= (xq[F_BSEL +: 3] == BSEL_RFB) | (xq[F_BSEL +: 3] == BSEL_RFB_S16) | (xq[F_BSEL +: 3] == BSEL_RFB_S8);
                 need <= fneed(xq);
                 `SC(need_s <= fneed(xq);)
+                `SC(fp_ne <= fpw_x;)
                 ccimm_r <= (xq[F_BSEL +: 3] == BSEL_IMM) & (xq[F_SRC +: 4] == IMM_CC);
                 amisc_r <= (xq[F_BSEL +: 3] == BSEL_XBUS) & (xq[F_SRC +: 4] == XBUS_MISC) & (xq[F_ASEL +: 2] == ASEL_SPC);
                 dabs <= (xq[F_DISP +: 3] == DISP_XB); eargo <= 1'b0;
@@ -1787,6 +1795,7 @@ module cr68020 #(
                     `SC(kill_s <= 1'b0;)
                     need <= 6'b001000;      // MAR changes: the data port must be free
                     `SC(need_s <= 6'b001000;)
+                    `SC(fp_ne <= 1'b0;)
                 end else if (auto2) begin
                     av <= 1'b0;             // step 2 done before the flow word is ready
                 end else if (w_last & ~(dbl & ~cc_q)) begin
@@ -1809,6 +1818,7 @@ module cr68020 #(
                     end else begin
                         uw <= uw_n; first <= 1'b0; av <= 1'b1; idle <= 1'b1; need <= 6'd0;
                         `SC(need_s <= 6'd0;)
+                        `SC(fp_ne <= 1'b0;)
                         cons_r <= 2'd0; kill_r <= 1'b1; w1_exc_r <= 1'b0; w1_alt_r <= 1'b0;
                         `SC(kill_s <= 1'b1;)
                         fin_q <= 1'b1; rdq <= 1'b0; exi <= 1'b1; endq <= 1'b1;
@@ -2597,7 +2607,7 @@ module cr68020 #(
     reg         fp_wr_v, fp_wr_c, fp_wr_ia;      // a command word or predicate is written, whatever becomes of the instruction (F-30, F-31, F-6)
     reg  [1:0]  fp_cnt;                  // words after the next one to be moved
     reg  [31:0] fp_op_d;
-    wire        fp_ubusy_nx, fp_enb;
+    wire        fp_ubusy_nx, fp_enb, fp_end_nx, fp_end_c_nx;
     wire [3:0]  fp_cc;                   // N Z I NAN
     // the command word, checked in the ALU clock of the instruction's first word
     wire [2:0]  fp_cl = fp_ek[15:13], fp_fm = fp_ek[12:10];
@@ -2696,11 +2706,17 @@ module cr68020 #(
         if (sgo & fp_line & (u_sp == SP_FCDATA)) fp_ix <= 4'd0;
         else if (sgo & fp_give) fp_ix <= (fp_ix == 4'd0) ? 4'd14 : fp_ix - 4'd1;
         fp_abr <= fp_long & irq_p & fp_line & ~pbusy & ~df_p & ~hrst; fp_abq <= fp_dead & ~flt_r;
-        un_bsy <= dv_busy_nx | fp_bsy_nx; un_bsy_s <= dv_busy_nx | fp_bsy_nx;
+        un_bsy <= dv_busy_nx | fp_bsy_e; un_bsy_s <= dv_busy_nx | fp_bsy_e;
         fp_op_v <= (run & fp_give & ~fp_out_q) | fp_kgiv; fp_op_l <= fp_last_q | fp_kgiv;
         fp_op_d <= (u_asel == ASEL_MAR) ? din : r0;
     end
     assign fp_bsy_nx = fp_ubusy_nx | fp_go1 | fp_send | fp_kgiv | (run & fp_give & ~fp_out_q);
+    // The last word of an instruction that only waits for the FPU (FP_W) goes a clock before the FPU is free, when the FPU says for
+    // certain that it ends.  The next instruction then begins a clock sooner, and that may not be a conditional unless FPSR is ready
+    // for it (`fp_end_c_nx`): so only with FP_W already waiting, when the word at the head of the queue is the next operation word.
+    wire        fp_cnd_i = (ird[15:9] == 7'h79) & ~ird[8] & (ird[7:6] != 2'd0);
+    wire        fp_early = fp_ne & (fp_end_c_nx | (fp_end_nx & ird_v & ~fp_cnd_i));
+    wire        fp_bsy_e = (fp_ubusy_nx & ~fp_early) | fp_go1 | fp_send | fp_kgiv | (run & fp_give & ~fp_out_q);
     assign fp_isz = fp_byt ? 2'd0 : fp_wrd ? 2'd1 : 2'd2;
     reg    fp_dq;                        // (decided with the instruction's first word: the mode does not change after it)
     always @(posedge clk) if (fp_first) fp_dq <= fp_imm ? fp_byt | fp_wrd : (fp_ty == 3'd0) ? fp_cl[0] : ~fp_ty[0];
@@ -2711,7 +2727,7 @@ module cr68020 #(
     cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex"), .MCODE("rtl/gen/fpu_macro.hex")) u_fpu (
         .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd_n(fp_ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
         .cnd_v(fp_cnd_v), .cnd_bsun(fp_bs_v), .cnd_p(fp_pq), .take(fp_xt_v), .wr_v(fp_wr_v), .wr_c(fp_wr_c), .wr_ia(fp_wr_ia), .stop(flt_r & fp_abq), .kill(flt_r & ~fp_abq), .long_o(fp_long),
-        .busy(fp_busy), .busy_nx(fp_ubusy_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q_ix(fp_ix), .q(fp_q),
+        .busy(fp_busy), .busy_nx(fp_ubusy_nx), .end_nx(fp_end_nx), .end_c_nx(fp_end_c_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q_ix(fp_ix), .q(fp_q),
         .cc(fp_cc), .en_bsun(fp_enb), .en_any(fp_ena), .any(fp_any), .due(fp_due), .vl(fp_vl), .null_st(fp_null));
 `ifdef CR_CHECK
     always @(posedge clk) if (!rst && fp_busy && (fp_first || fp_cmd_v)) $display("CHECK fpu busy %h", ir);

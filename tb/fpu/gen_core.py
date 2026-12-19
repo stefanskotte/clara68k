@@ -243,10 +243,10 @@ def show(n, note):
         post(l, 0x6800 | n << 7, *args[:4], (0x000ff21e, at))
     instr(0xf21e, 0x6800 | n << 7, [], '', done=done)
 
-def conditional():
+def conditional(kind=None):
     """FBcc, FNOP, FScc, FDBcc, FTRAPcc with any of the 64 predicates"""
     global lcmd
-    p = R.getrandbits(6) if R.random() < .8 else 0; kind = R.choice(('bw', 'bl', 's', 's', 'db', 'tw', 'tl', 'tn')); L = label(); truth = [False]
+    p = R.getrandbits(6) if R.random() < .8 else 0; kind = kind or R.choice(('bw', 'bl', 's', 's', 'db', 'tw', 'tl', 'tn')); L = label(); truth = [False]
     def cond(l):
         global lcmd
         true, bsun = M.predicate(p & 31, cr['sr'] >> 24 & 15); lcmd = p & 31                  # (the pending exception was dealt with before)
@@ -277,6 +277,11 @@ def conditional():
         if truth[0]: want(0x201c, 'FTRAPcc format word'); want('@e%s+0' % l, 'FTRAPcc PC'); want('@%s+0' % l, 'FTRAPcc instruction address')
         emit('        move.l  traps,(%a6)+'); want(truth[0], 'FTRAPcc $%02X' % p)
     if R.random() < .4: status('after a conditional')
+
+def tight():
+    """a conditional branch straight behind the instruction that makes its condition codes"""
+    n, d = R.randrange(8), R.randrange(8)
+    arith(R.choice((0, 0x22, 0x28, 0x23, 0x1a, 0x18, 0x20, 0x04, 0x38, 0x3a)), fp[n], 'X', n, 0, [], '', False, d); conditional(R.choice(('bw', 'bl')))
 
 def immediate(w, v):
     """a control register from an immediate long word"""
@@ -458,8 +463,15 @@ def immediate_x(e, m):
     arith(0, b, 'X', 0x12, 0x3c, [b[i] << 8 | b[i + 1] for i in range(0, 12, 2)], '', False, d); return d
 def rare():
     """what chance alone seldom gives: an exception that is forgotten, several at once, an overflow that is exact, a store out of range"""
-    k = R.randrange(4)
-    if k == 0:
+    k = R.randrange(6)
+    if k == 4:                                                          # the exception meets a conditional (since F-28 a move to FPCR reports it too)
+        due_now(); conditional()
+    elif k == 5:
+        # a conditional straight behind the instruction that makes its condition codes: nothing between them (the core's last word
+        # goes a clock before the FPU is free, and the conditional's first word waits for FPSR)
+        if R.random() < .7: immediate('cr', R.choice((0, 0, 0x40, 0x80, 0x30)))
+        for _ in range(3): tight()
+    elif k == 0:
         due_now(); immediate('cr', 0); instr(0xf280, None, [0], '', done=lambda l: globals().update(lcmd=0)); immediate('cr', 0x7f00); conditional()
     elif k == 1:
         due_now(); immediate('sr', R.getrandbits(7) << 8 | R.getrandbits(4) << 24); arith(0, fp[1], 'X', 1, 0, [], '', False, 2)
@@ -554,7 +566,7 @@ for n in range(N):
         if IRQ and n % 20 == 0: remainder()
         elif k < .04: odd()
         elif k < .12: rare()
-        elif k < .3: conditional()
+        elif k < .3: tight() if R.random() < .4 else conditional()
         elif k < .4: conditions()
         elif k < .65: movem()
         elif k < .78: control_list()
