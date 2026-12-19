@@ -142,7 +142,7 @@ The owner's 68882 through the recorded vectors in `tests/fpu/chip/`.
 
 **Produced.** Branch `a10-chipfix` (changes 1 to 13, step (a), the must-fail lists, the documents), merged into `main`; branch `a10-div2`
 (the divider, on the tree before change 13), not merged. `FPU_ARCH.md` 10.7; `spec/fpu-chip.md` sections 6 and 7; `FPU_SPEC.md` F-12;
-`tests/WINUAE.md`; `PLAN.md` row A10; `tools/fpu/probe/README.md`. After the merge: @MAIN@
+`tests/WINUAE.md`; `PLAN.md` row A10; `tools/fpu/probe/README.md`. After the merge (commit `df0ac19`), on `main`: `make -C tb adapter` 235 of 235 runs pass, `make -C tb a7` 15 of 15 runs pass. `a10-div2` stands on the branch's commits as they were before their messages were written (the same files). Nothing is pushed.
 
 **For the owner.**
 
