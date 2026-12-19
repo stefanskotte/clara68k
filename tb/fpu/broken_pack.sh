@@ -33,5 +33,23 @@ t "given up: the program ends"     "stop | kq[0];" "stop;"
 t "given up: the macro program"    "kx = kq != 4'd0;" "kx = 1'b0;"
 t "given up: its last instruction" "if (rst | cmd_v | kx | (mg & mrd)) begin mfn" "if (rst | cmd_v | (mg & mrd)) begin mfn"
 # (that the divider stops too is not needed: the next command clears it)
+t "F-21: k above 17, no operand error for a zero" "minx | (kbig & ~zx)" "minx | kbig"
+t "F-21: k above 17, no operand error for an infinity or a NaN" "fpsr[15:8] <= {1'b0, nanb & ~qb, kbig & ~xb," "fpsr[15:8] <= {1'b0, nanb & ~qb, kbig,"
+m() {   # name, text in tools/ucode/fpmacro.py (fixed), its replacement: a macro program broken, the unit as it is
+  [ -z "$ONLY" ] || echo "$1" | grep -qE "$ONLY" || return 0
+  cp -p tools/ucode/fpmacro.py $D/fpmacro.keep
+  python3 - "$2" "$3" <<'Q' || { echo "$1: NOT BUILT"; miss=1; return; }
+import sys
+s = open('tools/ucode/fpmacro.py').read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])
+open('tools/ucode/fpmacro.py', 'w').write(s.replace(sys.argv[1], sys.argv[2]))
+Q
+  touch -r $D/fpmacro.keep tools/ucode/fpmacro.py                    # (the vectors are the model's: not made again)
+  r=$(tb/fpu/pack.sh $N 9 | grep '^cr_fpu:'); cp -p $D/fpmacro.keep tools/ucode/fpmacro.py; python3 tools/ucode/fpucode.py > /dev/null
+  say "$1" "$r"
+}
+m "F-21: k at or below 0, the exponent is k" "op('MOVE', 'TN', 'ONE'); op('MOVE', 'TE', 'TA'); op('MOVE', 'TY', 'ONE')" "op('MOVE', 'TN', 'ONE'); op('MOVE', 'TY', 'ONE')"
+m "F-21: k at or below 0, no digit" "br('!LT', 'out_h'); op('ABS', 'TV', 'TV'); br('ZB', 'out_e')" "br('AL', 'out_h'); op('ABS', 'TV', 'TV'); br('ZB', 'out_e')"
+# (Not in the list: the mark TY left set by an earlier store.  It shows only where a later store of one digit rounds to no digit a hair
+#  below a power of ten that is not exact; 20,000 cases have none, the run with the mark not cleared had 0 wrong, 19 December 2026.)
 tb/fpu/pack.sh $N 9 | head -4
 exit $miss

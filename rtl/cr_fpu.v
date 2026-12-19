@@ -170,7 +170,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg         mx;                    // the instruction's result is a temporary
     reg         minx, mto;             // inexact whatever the last step says (F-22); the result goes to FPc (FSINCOS)
     reg  [4:0]  m_a, m_d;
-    reg         sx;                    // sign of the argument
+    reg         sx, zx;                // sign of the argument; it is a zero
     reg         xen;                   // an exponent of $7FFF means infinity or NaN: not so in a macro program, unless its argument is one
     reg  [9:0]  rdf;                   // what the register file reads if nobody else asks: B, then A
     // (J_MEV: a routine asks for the next macro word while it still runs; that word's routine begins four clocks later, and the
@@ -223,6 +223,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         kq <= {kq[2:0], kill & busy & o_st & pkd & ~xph & ~rst};
         if (go) spk <= 1'b0; else if (uw[U_IEXP] & ~uw[U_IABS]) spk <= 1'b1;
         if (((jc == J_MACRO) & ~spk) | (uw[U_IEXP] & ~uw[U_IABS])) sx <= sb;
+        if (((jc == J_MACRO) & ~spk) | (uw[U_IEXP] & ~uw[U_IABS])) zx <= zrob;
         if (rst | cmd_v | (mg & mrd)) xen <= 1'b1; else if (jc == J_MACRO) xen <= xb;
         if (rst | cmd_v | kx | (mg & mrd)) begin mfn <= 1'b0; mnl <= 1'b0; end
         else if (jc == J_MACRO) begin mfn <= 1'b1; mnl <= 1'b1; end
@@ -669,7 +670,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             x_end <= ~mnl; x_exc <= q_exc; x_cc <= q_cc; x_we <= (~hold | mto) & ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~o_st;
             x_qw <= o_mod & ~q_nan & ~q_oe; x_den <= 1'b0;
         end else if (uw[U_CC]) begin
-            x_end <= ~mnl; x_exc <= {2'b00, minx | kbig, 5'd0}; x_cc <= q_ccn;             // (or a store in packed decimal)
+            x_end <= ~mnl; x_exc <= {2'b00, minx | (kbig & ~zx), 5'd0};         // (F-21: not for a zero)
+            x_cc <= q_ccn;             // (or a store in packed decimal)
         end else if (uw[U_WR]) begin
             // (SUBF: the result rounded to 64 bits, without a look at the range, into a temporary)
             // (a pattern of FMOVECR: no exception; Z if it is all zero, NAN where the chip sets it, which the ROM word's last bit says)
@@ -698,8 +700,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
                 fpsr[7:3] <= fpsr[7:3] | {|x_ex[7:5], x_ex[4], x_ex[3] & x_ex[1], x_ex[2], x_ex[4] | x_ex[1] | x_ex[0]};
             end
             if (o_out) begin
-                fpsr[15:8] <= {1'b0, nanb & ~qb, kbig, 1'b0, ~jb & ~zb & ~xb & (eb == 17'd0), 3'b000};
-                fpsr[7] <= fpsr[7] | (nanb & ~qb) | kbig;
+                fpsr[15:8] <= {1'b0, nanb & ~qb, kbig & ~xb, 1'b0, ~jb & ~zb & ~xb & (eb == 17'd0), 3'b000};
+                fpsr[7] <= fpsr[7] | (nanb & ~qb) | (kbig & ~xb);          // (F-21: k above 17 is an operand error for a number only)
             end
             // a list of control registers comes in the order FPCR, FPSR, FPIAR; an empty list is FPIAR (F-5)
             if (uw[U_CTL] & cw[15]) begin

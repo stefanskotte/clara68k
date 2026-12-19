@@ -453,13 +453,14 @@ br('LT', 'pin_n'); rounded('MUL', 'TY', 'TT', 'TS'); redo('TY')
 L('pin_n'); rounded('DIV', 'TY', 'TT', 'TS'); redo('TY')
 L('pin_x'); redo('TX')
 
-L('POUT'); op('ABS', 'TV', 'TX'); br('ZB', 'out_0')
+L('POUT'); op('ABS', 'TV', 'TX'); br('ZB', 'out_0'); op('MOVE', 'TY', 'ZERO')
 op('GEXP', 'TE', 'TX'); op('GMAN', 'T1', 'TV'); op('SUB', 'T1', 'ONE', 'T1'); op('ADD', 'T1', 'T1', 'TE')  # at most log2 x, and 0.09 less at most
 op('MUL', 'T1', 'LG1', 'T1'); op('SUB', 'T1', 'HALF', 'T1'); op('INT', 'TE', 'T1')                        # so this is the decimal exponent or one less
 L('out_n')                                               # how many digits: k, or so many that the last one weighs 10^k
 op('CMP', 'T1', 'TA', 'ZERO'); br('LT', 'out_k')
 op('ADD', 'T1', 'ONE', 'TE'); op('SUB', 'TN', 'TA', 'T1'); op('CMP', 'T1', 'ONE', 'TN'); br('!LT', 'out_17')
-op('MOVE', 'TN', 'ONE'); go('out_i')
+# F-21: the place k names is above the first digit.  One digit at 10^k then, 0 or 1, as the rounding gives it; TY says so further down
+op('MOVE', 'TN', 'ONE'); op('MOVE', 'TE', 'TA'); op('MOVE', 'TY', 'ONE'); go('out_i')
 L('out_k'); op('MOVE', 'TN', 'TA')
 L('out_17'); op('CMP', 'T1', 'C17', 'TN'); br('LT', 'out_i'); op('MOVE', 'TN', 'C17')
 L('out_i'); op('INT', 'TN', 'TN'); op('MOVE', 'TD', 'P0', flags=F_IDX)
@@ -468,7 +469,8 @@ L('out_s'); br('LT', 'out_d'); op('MUL', 'TS', 'TT', 'TV'); go('out_c')
 L('out_d'); op('DIV', 'TS', 'TT', 'TV')
 L('out_c'); op('CMP', 'T1', 'TD', 'TS'); br('LT', 'out_r'); op('ADD', 'TE', 'ONE', 'TE'); go('out_n')
 L('out_r'); br('!SX', 'out_p'); op('NEG', 'TS', 'TS'); L('out_p')
-rounded('INT', 'TV', 'TS'); op('ABS', 'TV', 'TV')
+rounded('INT', 'TV', 'TS'); op('CMP', 'T1', 'TY', 'ZERO'); br('!LT', 'out_h'); op('ABS', 'TV', 'TV'); br('ZB', 'out_e')  # (F-21: no digit)
+L('out_h'); op('ABS', 'TV', 'TV')
 op('SUB', 'T1', 'TN', 'C17A'); op('INT', 'T1', 'T1'); op('MUL', 'TV', 'P0', 'TV', F_IDX)                  # 17 digits
 op('CMP', 'T1', 'TEN16', 'TV'); br('LT', 'out_u')                        # (a hair below a power of ten that is not exact: taken for it)
 op('CMP', 'T1', 'TEN17', 'TV'); br('LT', 'out_e'); op('ADD', 'TE', 'ONE', 'TE')

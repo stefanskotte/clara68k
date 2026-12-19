@@ -480,7 +480,7 @@ def store(fmt, val, fpcr, k=None):
     if fmt == 'P':
         if k is None or not -64 <= k <= 63:
             raise ValueError('P needs a k-factor from -64 to 63')
-        exc = OPERR if k > 17 else 0                                        # for every operand (F-21)
+        exc = OPERR if k > 17 and kind == NUM else 0                        # for a number only (F-21)
     if kind == NAN:
         if not val & QUIET:
             exc |= SNAN
@@ -547,7 +547,12 @@ def _to_packed(sign, m, e, k, mode, exc):
     while reaches(t + 1):
         t += 1
     digits = k if k > 0 else t + 1 - k
-    digits = min(17, max(1, digits))                                        # F-21, U-FM-23, U-FM-24
+    if digits <= 0:                                                         # F-21: the place k names is above the first digit.
+        up = goes_up(mode, sign, 0, num * 10 ** -k, den)                    # Rounded there the number is 0 or one unit: digits 0,
+                                                                            # or 1 (design: not asked of the chip), exponent k
+        text = sign << 95 | (k < 0) << 94 | int(str(-k % 1000), 16) << 80 | up << 64
+        return text.to_bytes(12, 'big'), exc | INEX2
+    digits = min(17, digits)                                                # F-21, U-FM-23
     unit = t + 1 - digits
     if unit >= 0:
         den *= 10 ** unit
