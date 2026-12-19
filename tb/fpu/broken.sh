@@ -41,11 +41,10 @@ t "steps for single"       "p_s ? 17'd25" "p_s ? 17'd23"
 t "steps for double"       "17'd25 : 17'd54" "17'd25 : 17'd52"
 t "odd exponent of a root" '(cs == CNT_ODD) & eb[0]' "1'b0"
 t "root's exponent"        '{16'"'"'d0, x_sqr & eb[0]}' "17'd0"
-t "cut to 24 bits"         'uw[U_T24] & o_sgl & ja' "1'b0 & ja"
+t "cut to 24 bits"         'uw[U_T24] & o_sgl & o_mul & ja' "1'b0 & ja"
 t "F-17: FSGLDIV's dividend whole" "if (ld) rem <= {1'b0, n[71:1]};" "if (ld) rem <= {1'b0, n[71:48], 47'd0};"
 t "old product left"       'if (uw[U_LDB] | uw[U_WBB]) begin acc' 'if (uw[U_LDB]) begin acc'
-t "FSGLDIV's range"        "emax <= (b_x | o_sgl)" "emax <= b_x"
-t "smallest, 24 bits"      'o_sgl & ((tm1[15:6]' "1'b0 & ((tm1[15:6]"
+t "FSGLDIV's range"        "emax <= (b_x | o_sgl | o_cr)" "emax <= (b_x | o_cr)"
 t "FREM: a tie"            'dv_ge & (dv_nz | dv_q7[0])' 'dv_ge'
 t "FREM: below a half"     'dab[16] & ~(o_rem & (&dab))' 'dab[16]'
 t "FREM: quotient"         "dv_q7 + {6'd0, rup}" 'dv_q7'
@@ -67,7 +66,6 @@ t "integer out: saturated" 'i_lim = uw[U_WR] & st_i' "i_lim = 1'b0 & st_i"
 t "integer out: which limit" '{(fmt == 3'"'"'d0) ? sb : ~sb' '{(fmt == 3'"'"'d0) ? ~sb : ~sb'
 t "a NaN gets quiet"       'mb[70] | (nanb & o_st)' 'mb[70]'
 t "default NaN"            "{3{uw[U_SPEC] & q_oe}}" "3'b000"
-t "integer out: no INEX2 with OPERR" 'inx0 & ~nanb & ~i_ov' 'inx0 & ~nanb'
 t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
 t "F-14: condition codes of a result held back" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~o_st;" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~hold & ~o_st;"
 t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"

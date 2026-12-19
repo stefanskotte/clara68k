@@ -21,7 +21,7 @@ t "k-factor's sign"                "{{26{kf[6]}}, kf[5:0]}" "{25'd0, kf}"
 t "the first digit"                "{12'd0, ow0[3:0], 4'd0, ow0[27:16]}" "{20'd0, ow0[27:16]}"
 t "exponent's sign"                "mw[11] ? o_st : ow0[30]" "o_st"
 t "rounded with FPCR's mode"       'fpcr[5:4] & {2{~mx}}' 'fpcr[5:4] & {2{~mfn}}'
-t "rounded to 64 bits"             'mx | mrn | (fpcr[7:6]' 'mx | (fpcr[7:6]'
+t "rounded to 64 bits"             'mx | mrn | o_xp | (fpcr[7:6]' 'mx | o_xp | (fpcr[7:6]'
 t "a temporary's last bit"         '{n[7:1], n[0] | nst}' 'n[7:0]'
 t "a divisor that is not exact"    "(rem != 72'd0) | d[0]" "(rem != 72'd0)"
 t "compare kept over other words"  "if (uw[U_CC]) mcc <=" "if (uw[U_CC] | uw[U_WR]) mcc <="
