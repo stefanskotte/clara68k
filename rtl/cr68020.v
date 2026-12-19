@@ -572,7 +572,7 @@ module cr68020 #(
 `endif
 `endif
 `ifdef CR68020_FPU
-            default:     xstat = {16'd0, ir};         // (only frame $9 uses this code)
+            default:     xstat = {16'h000F, ir};      // (only frame $9 uses this code: $000F and the operation word, as the chip, F-28)
 `else
             default:     xstat = {16'd0, mm_mask};
 `endif
@@ -1839,6 +1839,10 @@ module cr68020 #(
                 if (veck_q) begin stopped <= 1'b0; exf <= 1'b1; if (u_k[5]) begin tp <= 1'b0; t0q <= 1'b0; end end
                 if (vectrap_q) exf <= 1'b1;
                 if (seti_q) begin stopped <= 1'b0; tp <= 1'b0; t0q <= 1'b0; end
+`ifdef CR68020_FPU
+                // (F-34: RTE from frame $9 ends a traced FMOVE that took its own exception: the trace exception follows now)
+                if (srw_q & u_k[0] & r0[15]) tp <= 1'b1;
+`endif
                 if (u_sp == SP_STOP) stopped <= 1'b1;
             end
             // A fault is taken where nothing else can happen: a word that waits for
@@ -2590,6 +2594,7 @@ module cr68020 #(
 `ifdef CR68020_FPU
     // The floating-point unit and what stands between it and the microcode (docs/FPU_ARCH.md 10.3).
     reg         fp_last_q, fp_cmd_v, fp_op_v, fp_op_l, fp_cnd_v, fp_bs_v, fp_xt_v;
+    reg         fp_wr_v, fp_wr_c, fp_wr_ia;      // a command word or predicate is written, whatever becomes of the instruction (F-30, F-31, F-6)
     reg  [1:0]  fp_cnt;                  // words after the next one to be moved
     reg  [31:0] fp_op_d;
     wire        fp_ubusy_nx, fp_enb;
@@ -2674,6 +2679,9 @@ module cr68020 #(
         fp_cmd_v <= (fp_go1 | fp_send) & ~hrst;
         fp_cnd_v <= fp_first & fp_cnd & ~fp_pend & fp_ok & ~hrst; fp_bs_v <= fp_bsun;
         fp_xt_v <= run & fp_line & veck_q & (u_k[4:0] == 5'd0) & ~hrst;             // an FMOVE to memory or Dn takes its exception
+        fp_wr_v <= fp_first & ((fp_ty == 3'd0) | fp_cnd) & ~hrst; fp_wr_c <= fp_cnd;
+        // (line F for the mode of a command that exists, FMOVE from or to an EA: FPIAR is loaded, F-6; a pending exception goes first)
+        fp_wr_ia <= (fp_ty == 3'd0) & ~fp_pend & ~fp_ok0 & (((fp_cl == 3'd2) & fp_opok) | (fp_cl == 3'd3));
         if (fp_first) fp_tq <= fp_tr;                          // (the EA routine puts its own words in `ew` afterwards)
         fp_n0 <= (din[31:24] == 8'd0); fp_i0 <= (din[31:16] == 16'h1F38);
         if (fp_first) begin
@@ -2702,7 +2710,7 @@ module cr68020 #(
     wire   fp_busy;
     cr_fpu #(.UCODE("rtl/gen/fpu_ucode.hex"), .RFINIT("rtl/gen/fpu_rf.hex"), .MCODE("rtl/gen/fpu_macro.hex")) u_fpu (
         .clk(clk), .rst(hrst), .cmd_v(fp_cmd_v), .cmd_n(fp_ew), .pc(ipc[31:1]), .op_v(fp_op_v), .op_last(fp_op_l), .op_d(fp_op_d),
-        .cnd_v(fp_cnd_v), .cnd_bsun(fp_bs_v), .cnd_p(fp_pq), .take(fp_xt_v), .stop(flt_r & fp_abq), .kill(flt_r & ~fp_abq), .long_o(fp_long),
+        .cnd_v(fp_cnd_v), .cnd_bsun(fp_bs_v), .cnd_p(fp_pq), .take(fp_xt_v), .wr_v(fp_wr_v), .wr_c(fp_wr_c), .wr_ia(fp_wr_ia), .stop(flt_r & fp_abq), .kill(flt_r & ~fp_abq), .long_o(fp_long),
         .busy(fp_busy), .busy_nx(fp_ubusy_nx), .q_sel({fp_cnt == 2'd0, fp_cnt == 2'd1}), .q_ix(fp_ix), .q(fp_q),
         .cc(fp_cc), .en_bsun(fp_enb), .en_any(fp_ena), .any(fp_any), .due(fp_due), .vl(fp_vl), .null_st(fp_null));
 `ifdef CR_CHECK
