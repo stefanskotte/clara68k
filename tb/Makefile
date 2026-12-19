@@ -64,7 +64,7 @@ $(D)/%.bin: $(ROOT)/tests/directed/%.s
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
 	m68k-elf-objcopy -O binary $(D)/$*.elf $@
 
-directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin
+directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
 	$(MAKE) -C $(ROOT)/tools/oracle ../../build/oracle/musashi_prog
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 0 | grep -v '^#' > $(D)/berr.core
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 3 | grep -v '^#' > $(D)/berr.core3
@@ -80,6 +80,12 @@ directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin
 	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 0 | grep -v '^#' > $(D)/exc2.core
 	cd $(ROOT) && $(B)/tb_core $(D)/exc2.bin -x 3 | grep -v '^#' > $(D)/exc2.core3
 	diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core && diff $(ROOT)/tests/directed/exc2.exp $(D)/exc2.core3 && echo "directed exc2: equal to the manual-derived log ($$(wc -l < $(D)/exc2.core) lines), with and without wait states"
+	# the branch predictor (docs/ARCH.md section 22): right and wrong guesses, code that changes, exceptions in guessed paths
+	$(ROOT)/build/oracle/musashi_prog $(D)/pred.bin > $(D)/pred.musashi
+	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 0 | grep -v '^#' > $(D)/pred.core
+	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 3 | grep -v '^#' > $(D)/pred.core3
+	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 12 | grep -v '^#' > $(D)/pred.core12
+	diff $(D)/pred.musashi $(D)/pred.core && diff $(D)/pred.musashi $(D)/pred.core3 && diff $(D)/pred.musashi $(D)/pred.core12 && echo "directed pred: equal to Musashi ($$(wc -l < $(D)/pred.core) lines), without wait states and with 0 to 3 and 0 to 12"
 
 # WinUAE cputest data (tests/WINUAE.md): make wuae SET=BASIC [WAITS=3]; the data is outside the repository
 SET ?= BASIC

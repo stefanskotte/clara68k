@@ -25,6 +25,8 @@ struct Prof {
     long n_redir_first = 0, n_redir_bcc = 0, n_bcc_nt = 0, n_stream_words = 0, n_w1_ea = 0, n_ear = 0, n_free = 0;
     long ov_pair = 0, ov_raw = 0, ov_flag = 0, ov_stall = 0, ov_flow = 0, ov_flow_c = 0, ov_flow_w = 0, ov_first = 0; int p_cat = OTHER; bool p_cond = false, p_we2 = false, p_fl2 = false; int p_wa2 = 0;
     bool after_redir = false, in_ear = false, ea_w1 = false, p_first = false;
+    // the branch predictor (docs/ARCH.md section 22): right guesses, and wrong ones by their kind
+    long pr_ok = 0, pr_tgt = 0, pr_nt = 0, pr_long = 0, pr_head = 0, pr_un = 0, pr_un_ret = 0, pr_ok_wait = 0, pr_un_tag = 0, pr_un_ctr = 0, pr_un_other = 0, pr_void = 0;
     // the last word of the instruction before, as it was in its ALU clock
     bool l_we = false, l_fl = false, l_bus = false, l_first = false, l_idle = false, l_alu = false; int l_wa = 0, l_cons = 0;
     std::map<std::string, std::pair<long, long>> byop;      // class of instruction -> (count, clocks)
@@ -58,6 +60,16 @@ struct Prof {
     }
     template <class R> void clock(R *r, long k, uint16_t ext = 0) {
         bool opi = PC(opi), exi = PC(exi), idle = PC(idle), av = PC(av), first = PC(first), auto2 = PC(auto2), kill = PC(kill_r);
+        if (PC(jxo)) { pr_ok++; if (!PC(dok_n)) pr_ok_wait++; }
+        if (PC(pfl_n)) { if (PC(pfl_t1)) pr_nt++; else if (PC(pfl_t2)) pr_long++; else if (PC(pfl_t3)) pr_head++; else if (PC(wst)) pr_void++; else pr_tgt++; }
+        if (PC(trw) && !PC(pc0)) {
+            pr_un++; if (PC(tr_ret)) pr_un_ret++;
+            unsigned v = PC(lwa), e = v & 1, ix = (v >> 1) & 15, tg = v >> 5;
+            uint64_t en = e ? PC(ptab1)[ix] : PC(ptab0)[ix]; unsigned ct = e ? PC(pctr1)[ix] : PC(pctr0)[ix];
+            if ((unsigned)(en >> 32) != tg) pr_un_tag++; else if (ct < 2) pr_un_ctr++; else pr_un_other++;
+            if (getenv("PROF_PRED")) fprintf(stderr, "PP unguessed pc=%08x ir=%04x last=%05x %s\n", (unsigned)PC(ipc) << 1, (unsigned)PC(ir), v << 1,
+                                             (unsigned)(en >> 32) != tg ? "tag" : ct < 2 ? "counter" : "other");
+        }
         int need = PC(need), ph = PC(ph);
         bool stall = PC(stall);
         uint64_t uwl = ((uint64_t)PC(uw)[1] << 32) | PC(uw)[0];
@@ -196,6 +208,9 @@ struct Prof {
                    "(the word before chose by a condition %.3f); a stalled one follows a flow ROM clock %.3f\n",
                 (double)ov_pair / n_insn, (double)ov_first / n_insn, (double)ov_raw / n_insn, (double)ov_flag / n_insn, (double)ov_stall / n_insn,
                 (double)ov_flow / n_insn, (double)ov_flow_c / n_insn, (double)ov_flow_w / n_insn);
+        fprintf(f, "PROFP  predictor: redirects guessed right %ld (%ld of them with the target not ready to dispatch), not guessed %ld (returns %ld; no entry %ld, counter low %ld, entry not used %ld); "
+                   "wrong guesses: other target %ld, made void by a store, RESET or the mode %ld, not taken %ld, instruction longer %ld, word behind the jump wanted %ld\n",
+                pr_ok, pr_ok_wait, pr_un, pr_un_ret, pr_un_tag, pr_un_ctr, pr_un_other, pr_tgt, pr_void, pr_nt, pr_long, pr_head);
         if (fp_n) fprintf(f, "PROFF  line-F instructions %ld (%.3f of all), %ld of them leave their result in the FPU; clocks waited for the FPU %ld, %ld in those; "
                              "of these %ld (%.3f per instruction of the load) lie beside integer instructions that follow before the next line-F instruction\n",
                           fp_n, (double)fp_n / n_insn, fp_reg_n, fp_wait_all, fp_wait_reg, fp_gain, (double)fp_gain / n_insn);

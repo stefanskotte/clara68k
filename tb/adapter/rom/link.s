@@ -75,7 +75,16 @@ start:  move.w  #0x2700,%sr
         bsr     p4
         bsr     p6
         move.w  #0x2700,%sr                     | (a prefetch dropped by an interrupt would come twice)
-        bra.w   p9
+        | ---- phase 11: a subroutine in fast RAM, whose return the core has learnt there, is called from the
+        | ROM and comes back somewhere else.  A core that guessed the return would fetch the words behind the
+        | JSR a second time: in this phase no fetch from the ROM may go back.
+        pea     p9(%pc)
+        moveq   #4,%d6
+        move.w  #11,PHASE
+        jsr     FAST+(rsub-link)
+        .rept   40                              | never run
+        nop
+        .endr
         .balign 16
         | ---- phase 9: straight code in the ROM: every word is fetched once
 p9:     lea     W+0x5000,%a0
@@ -141,6 +150,17 @@ link:   | let a fetch from the ROM that was already on its way come to its end
         addq.l  #2,%a0
         dbra    %d4,1b
         move.w  #0,PHASE
+        | (for phase 11: the return of rsub is learnt here, in fast RAM)
+        moveq   #0,%d6
+        moveq   #11,%d4
+1:      bsr     rsub
+        dbra    %d4,1b
+        rts
+        | returns to the address D6 bytes up the stack
+rsub:   adda.l  %d6,%sp
+        .rept   12                              | (the RTS is fetched after the caller's push: a store ends a guess)
+        nop
+        .endr
         rts
 
 bad:    move.w  #0,PHASE

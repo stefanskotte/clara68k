@@ -2,7 +2,7 @@
 // "the ROM link"): every read of the ROM space that reaches the socket counts,
 // and its address carries data.  Written for this project.
 //
-// The small ROM rom/link.s reads a window of the ROM space in ten phases and
+// The small ROM rom/link.s reads a window of the ROM space in eleven phases and
 // writes the phase's number to the bench's register $F0003C before each (0: the
 // end).  From then on every bus cycle in the ROM space ($F80000-$FFFFFF and
 // $E00000-$E7FFFF) is compared with the list this file holds for the phase.
@@ -13,6 +13,8 @@
 //                 phases 8 and 9: never in the windows; the two words of a
 //                 fetch follow each other, the lower address first
 //                 phase 9 (straight code, no interrupts): every word once, in order
+//                 phase 11 (a call from the ROM into fast RAM that returns somewhere
+//                 else, no interrupts): no fetch at a lower address than the one before
 // The model answers a read of a window with the number of such reads before it,
 // as a device would that counts them; the program checks that too.
 #pragma once
@@ -75,12 +77,13 @@ struct LinkCheck {
         if (q.we) { snprintf(b, sizeof b, "ROM link, phase %d: a write to $%06X", phase, q.a); m.bench_err(0, b); return; }
         if ((q.fc & 3) == 2) {
             n_fetch++;
-            if (phase != 8 && phase != 9) { snprintf(b, sizeof b, "ROM link, phase %d: a fetch from $%06X while the program runs in fast RAM", phase, q.a); m.bench_err(0, b); }
+            if (phase != 8 && phase != 9 && phase != 11) { snprintf(b, sizeof b, "ROM link, phase %d: a fetch from $%06X while the program runs in fast RAM", phase, q.a); m.bench_err(0, b); }
             if (window(q.a)) { snprintf(b, sizeof b, "ROM link, phase %d: a fetch from $%06X, in the window", phase, q.a); m.bench_err(0, b); }
             if (at && at < ex.size() && ex[at - 1].more) { snprintf(b, sizeof b, "ROM link, phase %d: a fetch from $%06X between the cycles of one data read", phase, q.a); m.bench_err(0, b); }
             if (!q.uds || !q.lds || (f_half ? q.a != f_half : (q.a & 2))) { snprintf(b, sizeof b, "ROM link, phase %d: a fetch from $%06X is not the next half of one", phase, q.a); m.bench_err(0, b); }
             f_half = f_half ? 0 : q.a + 2;
             if (phase == 9 && f_next && q.a != f_next) { snprintf(b, sizeof b, "ROM link, phase 9: a fetch from $%06X, expected $%06X", q.a, f_next); m.bench_err(0, b); }
+            if (phase == 11 && f_next && q.a < f_next) { snprintf(b, sizeof b, "ROM link, phase 11: a fetch from $%06X goes back, behind $%06X", q.a, f_next); m.bench_err(0, b); }
             f_next = q.a + 2;
             return;
         }
@@ -98,7 +101,7 @@ struct LinkCheck {
     }
     bool finish() {                                          // true: good
         if (phase) m.bench_err(0, "ROM link: the program did not end its last phase");
-        if (n_phases != 13) m.bench_err(0, ("ROM link: " + std::to_string(n_phases) + " phase marks, 13 expected").c_str());
+        if (n_phases != 14) m.bench_err(0, ("ROM link: " + std::to_string(n_phases) + " phase marks, 14 expected").c_str());
         if (n_int < 300) m.bench_err(0, ("ROM link: only " + std::to_string(n_int) + " interrupts came while the window was read").c_str());
         fprintf(stderr, "ROM link: %ld data cycles in the ROM space as expected in number and order, %ld fetch cycles from the ROM, %ld interrupts meanwhile\n", n_data, n_fetch, n_int);
         return m.errors == 0;

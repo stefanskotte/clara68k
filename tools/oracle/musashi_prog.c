@@ -71,9 +71,18 @@ static int fault_hit(unsigned a, int write)
     if (*c != 255) (*c)--;
     return 1;
 }
+/* A window whose contents depend on a register and on the mode (A14b), as in tb/tb_core.cpp: $08034000-$080340FF
+ * shows the 256 bytes above it instead of its own while bit 0 of $08000314 is set, or while bit 1 is set and the
+ * processor is in supervisor mode (both: its own again).  The RESET instruction clears the register. */
+#define BANK   (DEV + 0x14)
+#define WIN    0x08034000u
 static uint8_t *at(unsigned a)
 {
     if (a < 8) return &low[a];
+    if (a - WIN < 0x100) {
+        unsigned b = mem[BANK - BASE], sup = (m68k_get_reg(NULL, M68K_REG_SR) >> 13) & 1;
+        if ((b ^ ((b >> 1) & sup)) & 1) a += 0x100;
+    }
     if (a - BASE >= MSIZE) {
         fprintf(stderr, "access outside memory: %08x (pc %08x, instruction at %08x)\n", a,
                 m68k_get_reg(NULL, M68K_REG_PC), m68k_get_reg(NULL, M68K_REG_PPC));
@@ -109,7 +118,7 @@ static int int_ack(int level)
     unsigned mode = mem[DEV + 1 - BASE];
     return mode == 0 ? M68K_INT_ACK_AUTOVECTOR : mode == 1 ? mem[DEV + 2 - BASE] : M68K_INT_ACK_SPURIOUS;
 }
-static void reset_hook(void) { resets++; }
+static void reset_hook(void) { resets++; mem[BANK - BASE] = 0; }
 static void instr_hook(unsigned int pc)
 {
     if (pc == STOP) { done = 1; m68k_end_timeslice(); }
