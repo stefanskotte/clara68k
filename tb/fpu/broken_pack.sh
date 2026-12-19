@@ -4,6 +4,7 @@
 N=${1:-20000}; D=build/fpu/broken; mkdir -p $D; miss=0
 say() { case "$2" in *" 0 wrong"*|"") echo "$1: NOT NOTICED ($2)"; miss=1;; *) echo "$1: noticed, $2";; esac; }
 t() {   # name, text in rtl/cr_fpu.v (fixed), its replacement
+  [ -z "$ONLY" ] || echo "$1" | grep -qE "$ONLY" || return 0          # (ONLY=regular expression: only the runs whose name matches)
   python3 - "$2" "$3" > $D/cr_fpu.v <<'P'
 import sys
 s = open('rtl/cr_fpu.v').read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])

@@ -2,6 +2,7 @@
 # Must-fail runs: the unit with one rule broken at a time; the vectors must notice.  usage: tb/fpu/broken.sh [cases]
 N=${1:-100000}; D=build/fpu/broken; mkdir -p $D; miss=0
 t() {   # name, text in rtl/cr_fpu.v (fixed), its replacement
+  [ -z "$ONLY" ] || echo "$1" | grep -qE "$ONLY" || return 0          # (ONLY=regular expression: only the runs whose name matches)
   python3 - "$2" "$3" > $D/cr_fpu.v <<'P'
 import sys
 s = open('rtl/cr_fpu.v').read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])
@@ -68,6 +69,7 @@ t "a NaN gets quiet"       'mb[70] | (nanb & o_st)' 'mb[70]'
 t "default NaN"            "{3{uw[U_SPEC] & q_oe}}" "3'b000"
 t "integer out: no INEX2 with OPERR" 'inx0 & ~nanb & ~i_ov' 'inx0 & ~nanb'
 t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
+t "F-14: condition codes of a result held back" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~o_st;" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~hold & ~o_st;"
 t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"
 # (session A10, part 4: FMOVECR and the redundant codes)
 t "FMOVECR: the page"      "{3'b001, cmd[6:0]}" "{3'b000, cmd[6:0]}"

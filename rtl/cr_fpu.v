@@ -650,7 +650,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             wdr[88:0] <= {rq[64] ? en + 17'd1 : en, rq[64] | rq[63], rq[62] | uw[U_SPEC], rq[61:0], rql};
         end
         if (uw[U_SPEC]) begin
-            x_end <= ~mnl; x_exc <= q_exc; x_cc <= q_cc; x_we <= ~hold & ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~hold & ~o_st;
+            // (F-14: a result held back by an enabled SNAN, OPERR or DZ still gives its condition codes, and FSINCOS its cosine register)
+            x_end <= ~mnl; x_exc <= q_exc; x_cc <= q_cc; x_we <= (~hold | mto) & ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~o_st;
             x_qw <= o_mod & ~q_nan & ~q_oe; x_den <= 1'b0;
         end else if (uw[U_CC]) begin
             x_end <= ~mnl; x_exc <= {2'b00, minx | kbig, 5'd0}; x_cc <= q_ccn;             // (or a store in packed decimal)
