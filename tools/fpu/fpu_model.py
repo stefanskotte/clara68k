@@ -160,8 +160,8 @@ def finish(done, fpcr):
         val, more = deliver(val, rounding_mode(fpcr))
         exc |= more
     if exc & enables(fpcr) & HOLD:
-        return R(None, None, exc, None)
-    return R(val, codes(val), exc, quot)
+        return R(None, codes(val), exc, None)                               # F-14: the register and the quotient byte stay,
+    return R(val, codes(val), exc, quot)                                    # the condition codes are the unwritten result's
 
 
 # ------------------------------------------------------------------ source operands to extended (FM 2, 3.4, 4.3, 8.3)
@@ -761,8 +761,13 @@ def transc(code, src, fpcr, fmt='X'):
     """Correctly rounded results.  For FSINCOS ($30 to $37) the list is [sine, cosine]: both carry the instruction's whole
     exception byte, and the condition codes are the sine's; the cosine's cc is None."""
     src, inex1 = to_extended(src, rounding_mode(fpcr), fmt)
-    out = [finish(Done(d.val, d.exc | inex1), fpcr) for d in _transc(code, src, fpcr)]
+    done = _transc(code, src, fpcr)
+    out = [finish(Done(d.val, d.exc | inex1), fpcr) for d in done]
     if len(out) == 2:
         exc = out[0].exc | out[1].exc
-        out = [out[0]._replace(exc=exc), out[1]._replace(exc=exc, cc=None)]
+        cosine = out[1].val
+        if cosine is None:                                                  # F-14: the cosine register is written all the same,
+            cosine = done[1].val                                            # with the NaN that the result would have been
+            assert not isinstance(cosine, Exact)
+        out = [out[0]._replace(exc=exc), out[1]._replace(exc=exc, cc=None, val=cosine)]
     return out

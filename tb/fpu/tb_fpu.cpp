@@ -77,6 +77,7 @@ int main(int c, char **v) {
         if (cmd >> 13 == 3 && (cmd >> 10 & 3) == 3) kcmd = cmd;
         auto *r = t->rootp; X a = rd(sa), b = rd(sb), e = rd(sr);
         put(0, a); put(1, b); r->cr_fpu__DOT__fpcr = cr >> 4; r->cr_fpu__DOT__fpsr = psr >> 3;
+        if (trans(cmd) && (cmd & 0x78) == 0x30 && !(cmd >> 14) && (cmd & 7) > 1) put(cmd & 7, a);        // (FSINCOS: the cosine's register holds something else before)
         t->cmd_n = cmd; clk(); t->cmd_v = 1; clk(); t->cmd_v = 0;
         bool o = cmd >> 13 == 3, qbad = false; unsigned nq = n; if (o) { n = 0; t->q_sel = 3 - nq; }       // (a store: the words are the result)
         unsigned dg = 0; bool po = o && (cmd >> 10 & 3) == 3, pi = cmd >> 10 == 19 && !(cmd & 127);
