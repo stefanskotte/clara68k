@@ -727,7 +727,7 @@ def _functions():
             FLOG10: lambda x: mp.ln(x) / mp.ln(10), FLOG2: lambda x: mp.ln(x) / mp.ln(2)}
 
 
-def _in_range(code, sign, m, e, prec):
+def _in_range(code, sign, m, e, prec, mode=RN):
     """The function of a finite non-zero x: a Done, never with INEX2 (the caller adds it)."""
     while m & 1 == 0:
         m, e = m >> 1, e + 1
@@ -740,7 +740,7 @@ def _in_range(code, sign, m, e, prec):
     if code == FATANH and is_one:
         return Done(_special(INF, sign), DZ)                                # F-25: the mathematical sign
     if code in (FACOS, FLOGN, FLOG10, FLOG2) and is_one and not sign:
-        return Done(0)
+        return Done(SIGN if code != FACOS and mode == RM else 0)            # F-18: the logarithms give -0 toward minus infinity
     if code in _TINY and top < -200:
         at, plus, minus = _TINY[code]
         side = minus if sign else plus
@@ -775,7 +775,7 @@ def _transc(code, src, fpcr):
     if kind == NAN:
         return [Done(src | QUIET, 0 if src & QUIET else SNAN)]
     if kind == NUM:
-        done = _in_range(code, sign, m, e, prec)
+        done = _in_range(code, sign, m, e, prec, rounding_mode(fpcr))
         if isinstance(done.val, Exact):                                     # F-22: INEX2 for all of these
             done = Done(done.val, done.exc | INEX2)
         return [done]

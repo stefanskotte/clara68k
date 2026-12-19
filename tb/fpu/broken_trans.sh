@@ -27,6 +27,7 @@ t "branch: which function"         "4'd9:    mtk = cw[0];" "4'd9:    mtk = cw[1]
 t "branch: quadrant"               "4'd8:    mtk = i_m[1];" "4'd8:    mtk = i_m[0];"
 t "e^x: a table index of 7 bits"   "{i_m[7] & ~mw[10], i_m[6:0]}" "i_m[7:0]"
 t "always inexact"                 '(inex | minx) & ~rzx' 'inex & ~rzx'
+t "F-18: a logarithm of 1 toward minus infinity" "| (o_lg & mfn & ~mnl))) ?" ")) ?"
 N=2000 t "F-14: FSINCOS's cosine when the sine is held back" "x_we <= (~hold | mto)" "x_we <= ~hold"
 t "FSINCOS: the second register"   'mto ? cw[2:0] : cw[9:7]' 'cw[9:7]'
 t "a polynomial's routine"         "(~mbr & (mw[8:5] != 4'd0)) ?" "1'b0 ?"

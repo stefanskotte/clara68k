@@ -69,7 +69,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     // (F-24) The offsets of FMOVECR that the manual does not name, $01 to $0A and $10 to $2F: the chip's ROM holds patterns there
     // that are loaded as they are.  $0F is the manual's 0.0, and $40 to $7F never come here (line F, the core's).
     function crpat(input [6:0] o); crpat = (o[5:4] != 2'd3) & ((o[5:4] != 2'd0) | ((o[3:0] != 4'd0) & (o[3:0] < 4'd11))); endfunction
-    reg         o_cr, o_crp;                                                              // FMOVECR; ... of a pattern
+    reg         o_cr, o_crp, o_lg;                                                            // FMOVECR; ... of a pattern
     reg         cgo;                                                                      // it starts without an operand
     always @(posedge clk) cgo <= (cmd_n[15:13] == 3'd0) | ((cmd_n[15:13] == 3'd2) & (&cmd_n[12:10])) | ((cmd_n[15:13] == 3'd3) & (cmd_n[12:10] != 3'd7))
                                | (cmd_n[15:13] == 3'd7) | ((cmd_n[15:13] == 3'd1) & ~cmd_n[9]);
@@ -96,6 +96,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             f_int <= cmint;
             f_s   <= (cmd[12:10] == 3'd1); f_d <= (cmd[12:10] == 3'd5);
             o_cr  <= ccr; o_crp <= ccr & crpat(cmd[6:0]);
+            o_lg  <= ~cmd[15] & ~cmd[13] & ~ccr & (cmd[6:2] == 5'b00101) & (cmd[1:0] != 2'd3);
         end else if (uw[U_IEXP]) begin f_rf <= 1'b0; f_int <= 1'b1; end
         else if ((uw[U_RADR] & uw[U_IPC]) | mst) begin f_rf <= 1'b1; f_int <= 1'b0; end     // (B from the register file from now on)
         if (go) begin
@@ -637,7 +638,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
 
     // ---- result, registers and status ------------------------------------------------------------------------------------------------------------------------
     wire        over = ~rz & (rq[64] ? ov1 : ov0);
-    wire        rsz = (rz & ~unfl & (o_add | o_sub) & (sa ^ sbe)) ? (rmode == 2'd2) : rs;
+    // (F-18: FLOGN, FLOG10 and FLOG2 of 1 give the zero of a difference too: -0 toward minus infinity)
+    wire        rsz = (rz & ~unfl & (((o_add | o_sub) & (sa ^ sbe)) | (o_lg & mfn & ~mnl))) ? (rmode == 2'd2) : rs;
     wire        oinf = (rmode == 2'd0) | (rmode[1] & (rs ^ rmode[0]));                 // overflow gives infinity, else the largest number
     reg  [7:0]  x_exc;                 // exceptions of this instruction, its condition codes
     reg  [3:0]  x_cc;
