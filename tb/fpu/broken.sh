@@ -83,6 +83,7 @@ t "F-12: a single NaN without the integer bit" "bm = {(|ow2[30:23]) & ~(&ow2[30:
 t "F-12: a double NaN without the integer bit" "bm = {(|ow1[30:20]) & ~(&ow1[30:20])," "bm = {(|ow1[30:20]),"
 t "F-12: an infinity keeps its integer bit" "wj <= uw[U_SPEC] & q_j;" "wj <= 1'b0;"
 t "F-12: the source's integer bit comes first" "wire        sp_j = infb ? jb : dy & infa & ja;" "wire        sp_j = (dy & infa) ? ja : infb & jb;"
+t "F-19: INEX2 beside OPERR on an integer store" "3'd0, inx0 & ~nanb, 1'b0}" "3'd0, inx0 & ~nanb & ~i_ov, 1'b0}"
 t "F-12: FCMP with a NaN, no N" "{(sp_a ? sa : sb) & ~o_cmp, 3'b001}" "{(sp_a ? sa : sb), 3'b001}"
 t "FMOVECR: the page"      "{3'b001, cmd[6:0]}" "{3'b000, cmd[6:0]}"
 t "FMOVECR: no operand"    '((ccls == 3'"'"'d2) & ~ccr)' '(ccls == 3'"'"'d2)'

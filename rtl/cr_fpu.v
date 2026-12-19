@@ -674,7 +674,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             // (SUBF: the result rounded to 64 bits, without a look at the range, into a temporary)
             // (a pattern of FMOVECR: no exception; Z if it is all zero, NAN where the chip sets it, which the ROM word's last bit says)
             x_end <= (~uw[U_SUBF] | o_crp) & ~mnl; x_we <= uw[U_SUBF] | ~o_st | mfn; x_qw <= o_mod;
-            x_exc <= o_crp ? 8'd0 : st_i ? {1'b0, nanb & ~qb, nanb ? qb : i_ov, 3'd0, inx0 & ~nanb & ~i_ov, 1'b0}
+            x_exc <= o_crp ? 8'd0 : st_i ? {1'b0, nanb & ~qb, nanb ? qb : i_ov, 3'd0, inx0 & ~nanb, 1'b0}
                           : {3'b000, over, unfl, 1'b0, ((inex | minx) & ~rzx) | inx0, 1'b0};
             x_den <= ~rq[64] & ~rq[63];
             x_cc <= o_crp ? {1'b0, zb & ~jb, 1'b0, mb[0]} : {rsz, rz, over & oinf, 1'b0};
