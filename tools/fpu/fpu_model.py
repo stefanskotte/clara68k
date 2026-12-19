@@ -500,13 +500,14 @@ def store(fmt, val, fpcr, k=None):
             return _integer(limit, size), OPERR
         if kind == ZERO:
             return bytes(size), 0
-        if e + m.bit_length() > 40:                                         # far too large; spares a long shift
-            return _integer(limit, size), OPERR
         q, rem, den = split(m, -e)
+        inexact = INEX2 if rem else 0                                       # F-19: also beside OPERR, if it was no integer
+        if e + m.bit_length() > 40:                                         # far too large
+            return _integer(limit, size), OPERR | inexact
         q += goes_up(mode, sign, q & 1, rem, den)                           # the range test comes after rounding
         if q > top + sign:
-            return _integer(limit, size), OPERR
-        return _integer(-q if sign else q, size), INEX2 if rem else 0
+            return _integer(limit, size), OPERR | inexact
+        return _integer(-q if sign else q, size), inexact
 
     if fmt == 'P':
         if kind == NUM:
