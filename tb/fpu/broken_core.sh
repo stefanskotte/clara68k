@@ -4,7 +4,10 @@ export KINDS=${KINDS:-plain faults}
 D=build/fpucore/broken; mkdir -p $D; miss=0
 u() { F=cr_fpu.v; t "$@"; F=cr68020.v; }      # the same with rtl/cr_fpu.v
 F=cr68020.v
+# ONLY=regular expression: only the runs whose name matches
+only() { [ -z "$ONLY" ] || echo "$1" | grep -qE "$ONLY"; }
 t() {   # name, text in rtl/cr68020.v (fixed), its replacement
+  only "$1" || return 0
   cp rtl/cr68020.v rtl/cr_fpu.v $D/
   python3 - "$2" "$3" rtl/$F > $D/$F <<'P'
 import sys
@@ -16,6 +19,7 @@ P
   case "$r" in *"SOME WRONG"*) echo "$1: noticed ($(echo "$r" | grep -c waits) of $((${P:-6} * 4)) runs)";; *) echo "$1: NOT NOTICED"; miss=1;; esac
 }
 d() {   # the same for the decode test (T-14)
+  only "$1" || return 0
   python3 - "$2" "$3" rtl/$F > $D/$F <<'P'
 import sys
 s = open(sys.argv[3]).read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])
@@ -31,7 +35,7 @@ t "no trace after the trap"     "if (fp_bad) begin tp <= 1'b0; t0q <= 1'b0; exf"
 t "step of 12"                  "fp_x3 ? 4'd12 :" "fp_x3 ? 4'd8 :"
 t "byte at A7"                  "(ir[2:0] == 3'd7) ? 4'd2 : 4'd1" "4'd1"
 t "size of the access"          "assign fp_isz = fp_byt ? 2'd0 : fp_wrd" "assign fp_isz = fp_wrd"
-t "wait for the FPU"            "un_bsy <= dv_busy_nx | fp_bsy_nx" "un_bsy <= dv_busy_nx"
+t "wait for the FPU"            "un_bsy <= dv_busy_nx | fp_bsy_e;" "un_bsy <= dv_busy_nx;"
 t "wait for the read data" "                     | (fp_line & (wd[F_SP +: 5] == SP_DIVHI) & (wd[F_ASEL +: 2] == ASEL_MAR));" ";"
 t "last word"                   "fp_last_q <= (fp_cnt == 2'd0)" "fp_last_q <= 1'b1"
 t "words still to come"         "(u_asel == ASEL_MAR)) ? fp_cnt[1]" "(u_asel == ASEL_MAR)) ? (fp_cnt != 2'd0)"
@@ -47,17 +51,23 @@ d "an operation left out"         "fp_opok = ~fp_ek[6];" "fp_opok = ~fp_ek[6] & 
 d "codes with bit 6 set"          "fp_opok = ~fp_ek[6];" "fp_opok = 1'b1;"
 # part 4, step 2: FMOVECR
 t "FMOVECR has no operand"        "fp_reg  = (fp_cl == 3'd0) | fp_mcr;" "fp_reg  = (fp_cl == 3'd0);"
-d "FMOVECR: any EA field"         "fp_ok0 = fp_mcr | fp_opok" "fp_ok0 = fp_mcr & (mc != 4'd1) | fp_opok"
-d "FMOVECR: any offset"           "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);" "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm) & ~fp_ek[6];"
+d "FMOVECR: any EA field"         "fp_ok0 = fp_opok & (fp_mcr | fp_mem" "fp_ok0 = fp_opok & (fp_mcr & (mc != 4'd1) | fp_mem"
+d "F-24: FMOVECR from offset \$40 on is line F" "fp_ok0 = fp_opok & (fp_mcr | fp_mem" "fp_ok0 = (fp_opok | fp_mcr) & (fp_mcr | fp_mem"
+t "F-24: FMOVECR from offset \$40 on, on the programs" "fp_ok0 = fp_opok & (fp_mcr | fp_mem" "fp_ok0 = (fp_opok | fp_mcr) & (fp_mcr | fp_mem"
 # part 3, step 4: exceptions, conditionals, FMOVEM, the state frames
 t "vector of the trap"            "fp_vec <= fp_pend ? {5'b00110, fp_vl} :" "fp_vec <= fp_pend ? 8'd49 :"
-t "pending before line F"         "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15])" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15] & fp_ok)"
+t "pending before line F"         "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & fp_ok)"
 t "pending at a conditional"      "fp_due & (fp_cnd ? fp_ok :" "fp_due & (fp_cnd ? 1'b0 :"
-t "no report by FMOVEM"           "(fp_ty == 3'd0) & ~fp_ek[15])" "(fp_ty == 3'd0))"
+t "F-28: FMOVEM and the control registers report" "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15])"
+t "F-28: FMOVEM reports"          "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~&fp_ek[15:14])"
+t "F-28: the control registers report" "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~(fp_ek[15:14] == 2'd2))"
+t "F-28: FSAVE passes"            "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) | (fp_ty == 3'd4))"
 t "BSUN trap"                     "| (fp_bsun & fp_enb);" ";"
 t "BSUN only with bit 4"          "fp_cnd & fp_p[4] & fp_cc[0]" "fp_cnd & fp_cc[0]"
 t "BSUN recorded"                 "fp_bs_v <= fp_bsun" "fp_bs_v <= 1'b0"
 t "condition held"                "if (fp_first) fp_tq <= fp_tr;" "fp_tq <= fp_tr;"
+t "F-11: OR with Z and NAN"       "default: fp_tr = fp_cc[2] | ~fp_cc[0];" "default: fp_tr = ~fp_cc[0];"
+t "F-11: NE with Z and NAN"       "3'd6:    fp_tr = fp_cc[0] | ~fp_cc[2];" "3'd6:    fp_tr = ~fp_cc[2];"
 t "predicate OLE"                 "fp_cc[2] | (fp_cc[3] & ~fp_cc[0])" "fp_cc[2] | fp_cc[3]"
 t "predicate ULT"                 "fp_cc[0] | (fp_cc[3] & ~fp_cc[2])" "fp_cc[0] | fp_cc[3]"
 t "FBcc: predicate in the first word" "fp_p = ir[7] ? ir[4:0] : fp_ek[4:0]" "fp_p = fp_ek[4:0]"
@@ -73,18 +83,19 @@ t "modes of FRESTORE"             "fp_mem & (mc != 4'd4) : 1'b1" "fp_mem : 1'b1"
 t "modes of FMOVEM out"           "fp_memw & (mc != 4'd3);" "fp_memw;"
 t "lists to Dn"                   "fp_ok0 = fp_memw | (~fp_cmu & fp_dn)" "fp_ok0 = fp_memw | fp_dn"
 # ... and what the unit itself keeps of them
-u "pending cleared by the report"  "if ((start_i & st_ar) | cnd_v) pend <= 1'b0;" "if (1'b0) pend <= 1'b0;"
+# (P=16, P=30: since the programs of 19 December 2026 these cases are rarer; 2, 2, 10 of 64 runs and 6 of 120 notice them)
+P=16 u "pending cleared by the report"  "if ((start_i & st_ar) | cnd_v) pend <= 1'b0;" "if (1'b0) pend <= 1'b0;"
 u "inexact by overflow"            "fpsr[9] | fpsr[12]" "fpsr[9]"
-u "SNAN before OPERR"              "ef[6] ? 3'd6 : ef[5] ? 3'd4" "ef[5] ? 3'd4 : ef[6] ? 3'd6"
+P=16 u "SNAN before OPERR"              "ef[6] ? 3'd6 : ef[5] ? 3'd4" "ef[5] ? 3'd4 : ef[6] ? 3'd6"
 u "OVFL's vector"                  "ef[4] ? 3'd5 : ef[3] ? 3'd3" "ef[4] ? 3'd3 : ef[3] ? 3'd3"
-u "FPIAR only with enables"        "(start_i & st_ar & (fpcr[14:8] != 7'd0))" "(start_i & st_ar)"
+u "FPIAR only with enables"        "| (wr_v & wr_ia)) & (fpcr[14:8] != 7'd0) |" "| (wr_v & wr_ia)) |"
 u "IOP by BSUN"                    "begin fpsr[15] <= 1'b1; fpsr[7] <= 1'b1; end" "fpsr[15] <= 1'b1;"
 u "operand: the source"            "(ef[2] & ~ef[4] & ~ef[3])" "1'b0"
 u "operand: overflow of a store"   "(o_st ? A_X_SOV : A_X_OV)" "A_X_OV"
 u "operand: underflow of a store"  "~o_st ? A_X_UN :" "1'b1 ? A_X_UN :"
 P=12 u "operand: quotient of 64 bits"   "p_x | fpcr[12] | fpcr[11]" "p_x"
-P=10 KINDS=user u "operand: an infinity's integer bit" "| (uw[U_IPC] & infb);" ";"
-u "operand: exponent in range"     "(unfl ? er[16] : ~er[16] & er[15])" "1'b0"
+P=30 KINDS="user faults" u "operand: an infinity's integer bit" "| (uw[U_IPC] & infb);" ";"
+P=16 u "operand: exponent in range"     "(unfl ? er[16] : ~er[16] & er[15])" "1'b0"
 u "FRESTORE sets PEND"             "pend <= (cw[8:7] == 2'd2) & ~ow1[27]" "pend <= 1'b0"
 u "FSAVE shows PEND"               "pend ? 32'h770FFFFF" "1'b0 ? 32'h770FFFFF"
 u "null frame after a reset"       "null_st <= (cw[8:7] == 2'd1)" "null_st <= 1'b0"
@@ -116,5 +127,21 @@ KINDS=irq; export TB_CLOCKS=6000000               # (a program that never ends i
 u "abandoned: how often at most"    "dv_far & o_mod & ~stop & ~&nab;" "dv_far & o_mod & ~stop;"
 KINDS=$K; unset TB_CLOCKS
 P=16 KINDS=faults t "a store's bus error stops it" ".kill(flt_r & ~fp_abq)" ".kill(1'b0)"
+# (19 December 2026, the chip's state frames, FPIAR and trace order: F-30, F-31, F-6, F-28, F-34)
+t "F-31: the word of an instruction that traps is the last one written" "fp_wr_v <= fp_first & ((fp_ty == 3'd0) | fp_cnd) & ~hrst;" "fp_wr_v <= fp_first & ((fp_ty == 3'd0) | fp_cnd) & ~fp_trap & ~hrst;"
+u "F-31: +\$06 is the culprit's word" "({32{qs_f1}} & {lw, lcmd})" "({32{qs_f1}} & {lw, lw})"
+u "F-31: FRESTORE reads both words" "lw <= ow2[31:16];" "lw <= ow2[15:0];"
+u "F-30: a word that takes line F ends the reset state" "| cnd_v | wr_v) null_st <= 1'b0;" "| cnd_v) null_st <= 1'b0;"
+t "F-6: FPIAR before line F for a mode that does not exist" "fp_wr_ia <= (fp_ty == 3'd0) & ~fp_pend" "fp_wr_ia <= 1'b0 & (fp_ty == 3'd0) & ~fp_pend"
+t "F-6: FPIAR stays for a command that does not exist" "& (((fp_cl == 3'd2) & fp_opok) | (fp_cl == 3'd3));" "& ((fp_cl == 3'd2) | (fp_cl == 3'd3));"
+t "F-28: frame \$9 has \$000F beside the operation word" "xstat = {16'h000F, ir};" "xstat = {16'd0, ir};     "
+t "F-34: the trace comes after the handler's RTE" "if (srw_q & u_k[0] & r0[15]) tp <= 1'b1;" "if (1'b0) tp <= 1'b1;"
+t "F-34: no trace before the handler" "if (u_k[5]) begin tp <= 1'b0; t0q <= 1'b0; end end" "if (u_k[5] & (u_k[4:0] != 5'd0)) begin tp <= 1'b0; t0q <= 1'b0; end end"
+# the core's last word goes a clock before the FPU is free (step 3 of 19 December 2026)
+u "early end: said also where the result may be below the range" "& ~cw[13] & ~(ue[1] & ~tm1_d[16]);" "& ~cw[13];"
+u "early end: said also where something is enabled" "ue[0] & ~mfn & ~en_q &" "ue[0] & ~mfn &"
+u "early end: said also after a macro program" "ue[0] & ~mfn & ~en_q &" "ue[0] & ~en_q &"
+u "early end: before a conditional too, where FPSR is written later" "assign end_c_nx = end_nx & ~ue[2];" "assign end_c_nx = end_nx;"
+t "early end: whatever the next instruction is" "(fp_end_nx & ird_v & ~fp_cnd_i)" "(fp_end_nx & ird_v)"
 tb/fpu/core.sh ${P:-6} 300
 exit $miss

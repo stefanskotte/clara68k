@@ -2,6 +2,7 @@
 # Must-fail runs: the unit with one rule broken at a time; the vectors must notice.  usage: tb/fpu/broken.sh [cases]
 N=${1:-100000}; D=build/fpu/broken; mkdir -p $D; miss=0
 t() {   # name, text in rtl/cr_fpu.v (fixed), its replacement
+  [ -z "$ONLY" ] || echo "$1" | grep -qE "$ONLY" || return 0          # (ONLY=regular expression: only the runs whose name matches)
   python3 - "$2" "$3" > $D/cr_fpu.v <<'P'
 import sys
 s = open('rtl/cr_fpu.v').read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])
@@ -40,11 +41,10 @@ t "steps for single"       "p_s ? 17'd25" "p_s ? 17'd23"
 t "steps for double"       "17'd25 : 17'd54" "17'd25 : 17'd52"
 t "odd exponent of a root" '(cs == CNT_ODD) & eb[0]' "1'b0"
 t "root's exponent"        '{16'"'"'d0, x_sqr & eb[0]}' "17'd0"
-t "cut to 24 bits"         'uw[U_T24] & o_sgl & ja' "1'b0 & ja"
-t "dividend cut too"       'n[47:1] & {47{~sgl}}' 'n[47:1]'
+t "cut to 24 bits"         'uw[U_T24] & o_sgl & o_mul & ja' "1'b0 & ja"
+t "F-17: FSGLDIV's dividend whole" "if (ld) rem <= {1'b0, n[71:1]};" "if (ld) rem <= {1'b0, n[71:48], 47'd0};"
 t "old product left"       'if (uw[U_LDB] | uw[U_WBB]) begin acc' 'if (uw[U_LDB]) begin acc'
-t "FSGLDIV's range"        "emax <= (b_x | o_sgl)" "emax <= b_x"
-t "smallest, 24 bits"      'o_sgl & ((tm1[15:6]' "1'b0 & ((tm1[15:6]"
+t "FSGLDIV's range"        "emax <= (b_x | o_sgl | o_cr)" "emax <= (b_x | o_cr)"
 t "FREM: a tie"            'dv_ge & (dv_nz | dv_q7[0])' 'dv_ge'
 t "FREM: below a half"     'dab[16] & ~(o_rem & (&dab))' 'dab[16]'
 t "FREM: quotient"         "dv_q7 + {6'd0, rup}" 'dv_q7'
@@ -66,10 +66,25 @@ t "integer out: saturated" 'i_lim = uw[U_WR] & st_i' "i_lim = 1'b0 & st_i"
 t "integer out: which limit" '{(fmt == 3'"'"'d0) ? sb : ~sb' '{(fmt == 3'"'"'d0) ? ~sb : ~sb'
 t "a NaN gets quiet"       'mb[70] | (nanb & o_st)' 'mb[70]'
 t "default NaN"            "{3{uw[U_SPEC] & q_oe}}" "3'b000"
-t "integer out: no INEX2 with OPERR" 'inx0 & ~nanb & ~i_ov' 'inx0 & ~nanb'
 t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
+t "F-14: condition codes of a result held back" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~o_st;" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~hold & ~o_st;"
 t "condition codes stay"   'x_ccw <= ~o_st; x_qw' "x_ccw <= 1'b1; x_qw"
 # (session A10, part 4: FMOVECR and the redundant codes)
+t "F-24: FMOVECR, no overflow in single or double" "emax <= (b_x | o_sgl | o_cr) ?" "emax <= (b_x | o_sgl) ?"
+t "F-24: FMOVECR, a pattern as it is" "ncrp ? {5'b10111, 4'd7, 1'b0} :" "1'b0 ? {5'b10111, 4'd7, 1'b0} :"
+t "F-24: FMOVECR, a pattern's NAN" "{1'b0, zb & ~jb, 1'b0, mb[0]}" "{1'b0, zb & ~jb, 1'b0, 1'b0}"
+t "F-24: FMOVECR, a pattern's Z"   "{1'b0, zb & ~jb, 1'b0, mb[0]}" "{1'b0, 1'b0, 1'b0, mb[0]}"
+t "F-15: FINT ignores FPCR's precision" "o_xp <= (cop == 6'h01) | (cop == 6'h03) | (cop == 6'h1F);" "o_xp <= (cop == 6'h03) | (cop == 6'h1F);"
+t "F-15: FGETMAN ignores FPCR's precision" "o_xp <= (cop == 6'h01) | (cop == 6'h03) | (cop == 6'h1F);" "o_xp <= (cop == 6'h01) | (cop == 6'h03);"
+t "F-15: a result that vanished keeps the lowest exponent" "& ~(unfl & ~px_q);" ";"
+t "F-12: a single NaN without the integer bit" "bm = {(|ow2[30:23]) & ~(&ow2[30:23])," "bm = {(|ow2[30:23]),"
+t "F-12: a double NaN without the integer bit" "bm = {(|ow1[30:20]) & ~(&ow1[30:20])," "bm = {(|ow1[30:20]),"
+t "F-12: an infinity keeps its integer bit" "wj <= uw[U_SPEC] & q_j;" "wj <= 1'b0;"
+t "F-12: the source's integer bit comes first" "wire        sp_j = infb ? jb : dy & infa & ja;" "wire        sp_j = (dy & infa) ? ja : infb & jb;"
+t "F-19: INEX2 beside OPERR on an integer store" "3'd0, inx0 & ~nanb, 1'b0}" "3'd0, inx0 & ~nanb & ~i_ov, 1'b0}"
+t "F-17: FSGLDIV takes its operands whole" "uw[U_T24] & o_sgl & o_mul & ja" "uw[U_T24] & o_sgl & ja"
+t "F-17: FSGLMUL and FSGLDIV far below the range round at bit 40" "+ {24'd0, u2 & p_s, 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & p_x};" "+ {24'd0, u2 & p_s & ~(o_sgl & unfl), 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & (p_x | (o_sgl & unfl))};"
+t "F-12: FCMP with a NaN, no N" "{(sp_a ? sa : sb) & ~o_cmp, 3'b001}" "{(sp_a ? sa : sb), 3'b001}"
 t "FMOVECR: the page"      "{3'b001, cmd[6:0]}" "{3'b000, cmd[6:0]}"
 t "FMOVECR: no operand"    '((ccls == 3'"'"'d2) & ~ccr)' '(ccls == 3'"'"'d2)'
 t "FMOVECR: its entry"     '& {6{~(ncl[1] & (cmd_n[11:10] == 2'"'"'d3))}}' ''

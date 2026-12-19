@@ -11,6 +11,12 @@ of that day.
 (`tests/fpu/chip/README.md`). The "expected" values in `mkprobes.py` are still those of the specification **before**
 that run, so that the kept files and this program stay one thing; they are no longer what is specified.
 
+Since 19 December 2026 the reference model (`tools/fpu/fpu_model.py`) and the FPU do what the chip did. `make test` here
+runs the program against that model as a pretend 68882, so it now reports as differences what the chip's run reported
+(and `sim.py`, the pretend machine around the model, still has the old rules for who reports a pending exception and for
+the state frames): it is **out of date** until the program is made again for another run on a chip. What checks the FPU
+against the chip is `tb/fpu/chip.sh`, with the vectors made from the kept files.
+
 ## What to do: the floppy disk
 
 The disk image is `fpuprobe3.adf` (`make adf` builds it as `build/probe/fpuprobe.adf`). It starts by itself.

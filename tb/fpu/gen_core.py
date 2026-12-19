@@ -28,6 +28,7 @@ fp = [0] * 8
 cr = dict(cr=0, sr=0, iar=0)            # (iar: value less the address of the label in iarl, or a plain number)
 iarl = None
 pend, null, lcmd, xop = False, False, 0, 0                  # exception pending, reset state, last command word, exceptional operand
+lw = 0                                  # the last command word or predicate that was written to the FPU, whatever became of it (F-31)
 emit = code.append
 def label():
     lab[0] += 1; return 'l%d' % lab[0]
@@ -45,9 +46,14 @@ def iar(): return cr['iar'] if iarl is None else '@%s+%d' % (iarl, cr['iar'])
 def want_frame(note):
     want((0x38 if null else 0x1f38) << 16 | 0xffff, 'state frame' + note)
     if null: return
-    want(lcmd << 16 | 0xffff, 'command word' + note)
+    want(lw << 16 | lcmd, 'command words' + note)                   # (+$04: the last one written, the reporting one's; +$06: the culprit's)
     for i, x in enumerate((xop >> 64 << 16, xop >> 32, xop)): want(x, 'exceptional operand %d%s' % (i, note))
     want(0x770fffff if pend else 0x7f0fffff, 'flags' + note)
+def peek(note):
+    """FSAVE to the stack and FRESTORE of the same frame: the state stays as it is; the frame's first long words go to the log"""
+    emit('        .short  0xf327\n        move.l  (%sp),(%a6)+'); want((0x38 if null else 0x1f38) << 16 | 0xffff, 'state frame' + note)
+    if not null: emit('        move.l  4(%sp),(%a6)+'); want(lw << 16 | lcmd, 'command words' + note)
+    emit('        .short  0xf35f')
 def trapped(v, l, nine=None):
     """what the handler of vectors 48 to 54 logs; afterwards nothing is pending, and a BSUN handler has cleared NAN"""
     global pend
@@ -63,6 +69,9 @@ def pre(l):
     global pend, null
     if due(): trapped(vector(happened()), l)
     pend = null = False
+def report(l):
+    """a move of a control register or FMOVEM begins: a pending exception is reported (F-28); it forgets nothing"""
+    if due(): trapped(vector(happened()), l)
 def post(l, cmd, exc, cc, quot, x, store=None):
     """an arithmetic instruction has ended"""
     global iarl, pend, lcmd, xop
@@ -143,11 +152,14 @@ def where(n, b, out=False, dn=True):
     return 0x30 | a, [x << 12 | 0x0800 | 20], '', None, L                               # (d8,An,Xn.L)
 
 def instr(op, cmd, e, tail, after=False, done=None, ar=True, fault=4):
-    """done: what `post` gets, or a function that logs what the instruction itself causes; ar: it reports pending exceptions"""
+    """done: what `post` gets, or a function that logs what the instruction itself causes; ar: it reports pending exceptions
+    (True: an arithmetic instruction or a conditional; 'r': a move of control registers or FMOVEM; False: FSAVE, FRESTORE)"""
     if after: emit('        lea     logtrap,%a5')
-    if FAULTS: emit('        move.b  #%d,0x08000304' % (0xC1 + R.randrange(fault)))      # a bus error on the first to fourth access
+    if FAULTS and fault: emit('        move.b  #%d,0x08000304' % (0xC1 + R.randrange(fault)))      # a bus error on the first to fourth access
+    wrote(op, cmd)
     l = label(); emit(l + ':'); words(op, cmd) if cmd is not None else words(op)
-    if ar: pre(l)
+    if ar == 'r': report(l)
+    elif ar: pre(l)
     while e:                                                        # None: the next one is a long word
         if e[0] is None: emit('        .long   ' + e[1]); e = e[2:]
         else: words(e[0]); e = e[1:]
@@ -159,14 +171,21 @@ def instr(op, cmd, e, tail, after=False, done=None, ar=True, fault=4):
     if tail: emit(tail)
     return l
 
+def wrote(op, cmd):
+    """the instruction's command word or predicate goes to the FPU: it is the last one written, and the reset state is over (F-30, F-31)"""
+    global lw, null
+    t = op >> 6 & 7
+    if t == 0 and cmd is not None: lw, null = cmd & 0xffff, False
+    elif t == 1: lw, null = cmd & 31, False
+    elif t in (2, 3): lw, null = op & 31, False
 def chk(c):
     if c: want(c[0], c[1])
 def status(note):
     """FPSR and FPIAR, through one control register move each"""
     k = R.random()
-    words(0xf200, 0xa800); emit('        move.l  %d0,(%a6)+'); want(cr['sr'], 'FPSR ' + note)
+    instr(0xf200, 0xa800, [], '', ar='r', fault=0); emit('        move.l  %d0,(%a6)+'); want(cr['sr'], 'FPSR ' + note)
     if k < .3:
-        words(0xf200, 0xa400)
+        instr(0xf200, 0xa400, [], '', ar='r', fault=0)
         emit('        move.l  %d0,(%a6)+'); want(iar(), 'FPIAR ' + note)
 def certain(op, b, f):
     """Is the FPU's result the nearest one for this argument?  Its last step rounds a number that is off by a little: not next to a point where
@@ -176,6 +195,8 @@ def certain(op, b, f):
     if op in (0x0e, 0x0f, 0x1d, 0x30) and x >> 64 & 0x7fff >= 0x4042: return False
     true = M._transc(op, x, cr['cr'])
     if any(not isinstance(v.val, M.Exact) for v in true): return True
+    if op == 0x0d: return False             # (FATANH: the unit's number before the last rounding and fpmacro.run()'s differ by up to most of a
+                                            #  unit there, more than the margin below: 19 December 2026, program 19_400_plain, the same on main)
     n = m.bit_length(); got, _ = fpmacro.run(op, (s, m << 72 - n, e_ - 72 + n))
     for v, g in zip(true, sorted(got, key=lambda g: g[0])):                  # (the sine, 'last', comes first in both)
         def half(m, e):                                                        # in halves of the last of 64 bits, with 8 bits more
@@ -199,25 +220,33 @@ def arith(op, b, f, src, e, x, t, after, d):
     if r.val is not None: fp[d] = r.val
     return l
 def movecr(d):
-    k = R.choice(list(M.CONSTANTS) * 2 + list(range(128))); r = M.movecr(k, cr['cr'])
+    k = R.choice(list(M.CONSTANTS) * 2 + list(range(64))); r = M.movecr(k, cr['cr'])         # (from $40 on it is line F: among the traps below)
     instr(0xf200 | (R.choice((0x18, 0x23, 0x2a, 0x31, 0x39, 0x3c)) if R.random() < .2 else 0), 0x5c00 | d << 7 | k, [], '', done=(r.exc, r.cc, None, M.movecr_exceptional_operand(k, cr['cr'])))
     if r.val is not None: fp[d] = r.val
 def stored(f, n, e, where_, k=None):
     b, exc = M.store(f, fp[n], cr['cr'], k)
-    return b, (exc, None, None, M.store_exceptional_operand(f, fp[n], cr['cr'], k), (0xf200 | e, 0 if e < 8 else '@%s+0' % where_))
+    return b, (exc, None, None, M.store_exceptional_operand(f, fp[n], cr['cr'], k), (0x000ff200 | e, 0 if e < 8 else '@%s+0' % where_))
+def traced_store(n):
+    """FMOVE.L FPn,(A6)+: the long word goes to the log; no bus error is armed"""
+    b, args = stored('L', n, 0x1e, None)
+    def done(l):
+        at = 0x08020000 + 4 * len(exp)
+        want(int.from_bytes(b, 'big'), 'FP%d as a long word, traced' % n)
+        post(l, 0x6000 | n << 7, *args[:4], (0x000ff21e, at))
+    instr(0xf21e, 0x6000 | n << 7, [], '', done=done, fault=0)
 def show(n, note):
     """a register through FMOVE.X: first to (A6)+, the log"""
     b, args = stored('X', n, 0x1e, None)
     def done(l):
         at = 0x08020000 + 4 * len(exp)                              # (the operand's address, if it traps: behind it in the log)
         for i in range(3): want(int.from_bytes(b[4 * i:4 * i + 4], 'big'), 'FP%d word %d %s' % (n, i, note))
-        post(l, 0x6800 | n << 7, *args[:4], (0xf21e, at))
+        post(l, 0x6800 | n << 7, *args[:4], (0x000ff21e, at))
     instr(0xf21e, 0x6800 | n << 7, [], '', done=done)
 
-def conditional():
+def conditional(kind=None):
     """FBcc, FNOP, FScc, FDBcc, FTRAPcc with any of the 64 predicates"""
     global lcmd
-    p = R.getrandbits(6) if R.random() < .8 else 0; kind = R.choice(('bw', 'bl', 's', 's', 'db', 'tw', 'tl', 'tn')); L = label(); truth = [False]
+    p = R.getrandbits(6) if R.random() < .8 else 0; kind = kind or R.choice(('bw', 'bl', 's', 's', 'db', 'tw', 'tl', 'tn')); L = label(); truth = [False]
     def cond(l):
         global lcmd
         true, bsun = M.predicate(p & 31, cr['sr'] >> 24 & 15); lcmd = p & 31                  # (the pending exception was dealt with before)
@@ -249,10 +278,15 @@ def conditional():
         emit('        move.l  traps,(%a6)+'); want(truth[0], 'FTRAPcc $%02X' % p)
     if R.random() < .4: status('after a conditional')
 
+def tight():
+    """a conditional branch straight behind the instruction that makes its condition codes"""
+    n, d = R.randrange(8), R.randrange(8)
+    arith(R.choice((0, 0x22, 0x28, 0x23, 0x1a, 0x18, 0x20, 0x04, 0x38, 0x3a)), fp[n], 'X', n, 0, [], '', False, d); conditional(R.choice(('bw', 'bl')))
+
 def immediate(w, v):
     """a control register from an immediate long word"""
     global null, iarl
-    instr(0xf23c, 0x8000 | dict(cr=0x1000, sr=0x0800)[w], [v >> 16, v & 0xffff], '', ar=False); null = False
+    instr(0xf23c, 0x8000 | dict(cr=0x1000, sr=0x0800)[w], [v >> 16, v & 0xffff], '', ar='r'); null = False
     cr[w] = v & dict(cr=0xfff0, sr=0x0ffffff8)[w]
 def due_now():
     """an exception that waits for the next instruction"""
@@ -266,8 +300,8 @@ def conditions():
 def odd():
     """FBcc and FDBcc to an odd address: an address error inside the instruction, as Bcc and DBcc take it (D-28), frame $B.  (The address field at +$10 holds
     the last data address, as after a Bcc: not looked at.)"""
-    global pend, null, lcmd
-    immediate('cr', 0); immediate('sr', R.getrandbits(4) << 24); p = R.getrandbits(5); kind = R.choice(('bw', 'bl', 'db', 'db')); l, x = label(), R.randrange(1, 4)
+    global pend, null, lcmd, lw
+    immediate('cr', 0); immediate('sr', R.getrandbits(4) << 24); p = R.getrandbits(5); lw = p; kind = R.choice(('bw', 'bl', 'db', 'db')); l, x = label(), R.randrange(1, 4)
     n = R.choice((0, 1, 5)); true, bsun = M.predicate(p, cr['sr'] >> 24 & 15); taken = true if kind != 'db' else not true
     if bsun: cr['sr'] |= 0x8080
     pend, null, lcmd = False, False, p
@@ -318,7 +352,7 @@ def movem():
     if x and x[0] is not None and dyn and x[0] >> 12 == D and e != 0x3b: return                        # (the list's register is the index)
     cmd = (0xe000 if out else 0xc000) | (0 if down else 0x1000) | (0x800 | D << 4 if dyn else L)
     if FAULTS: emit('        clr.l   rdf')
-    instr(0xf200 | e, cmd, x, '', ar=False, fault=16)
+    instr(0xf200 | e, cmd, x, '', ar='r', fault=16)
     if FAULTS and (out or not n) and e != 0x30 | e & 7:                   # no read there before the write, and none for an empty list (the index modes may read a pointer)
         emit('        move.l  rdf,(%a6)+'); want(0, 'FMOVEM out or empty: bus errors on a read')
     if n: null = False
@@ -331,7 +365,7 @@ def movem():
         for q, v in zip(order, vals): fp[q] = v
         if R.random() < .3: all_raw('after FMOVEM')
 def all_raw(note):
-    words(0xf216, 0xf0ff); emit('        lea     96(%a6),%a6')
+    instr(0xf216, 0xf0ff, [], '', ar='r', fault=0); emit('        lea     96(%a6),%a6')
     for i in range(8):
         for j in range(3): want(int.from_bytes(raw(fp[i])[4 * j:4 * j + 4], 'big'), 'FP%d word %d %s' % (i, j, note))
 
@@ -341,27 +375,27 @@ def control_list():
     l3 = R.choice((3, 5, 6, 7, 7, 0)); names = [q for q, b in (('cr', 4), ('sr', 2), ('iar', 1)) if l3 & b] or ['iar']; n = 4 * len(names)
     if l3 == 0 and R.random() < .5:                                      # FPIAR and An
         a = R.randrange(4); v = R.getrandbits(32); bit = R.choice((0, 0x400))
-        emit('        move.l  #0x%08x,%%a%d' % (v, a)); instr(0xf208 | a, 0x8000 | bit, [], '', ar=False); iarl, cr['iar'] = None, v
-        a = R.randrange(4); instr(0xf208 | a, 0xa000 | bit, [], '', ar=False); emit('        move.l  %%a%d,(%%a6)+' % a); want(v, 'FPIAR through An'); null = False
+        emit('        move.l  #0x%08x,%%a%d' % (v, a)); instr(0xf208 | a, 0x8000 | bit, [], '', ar='r'); iarl, cr['iar'] = None, v
+        a = R.randrange(4); instr(0xf208 | a, 0xa000 | bit, [], '', ar='r'); emit('        move.l  %%a%d,(%%a6)+' % a); want(v, 'FPIAR through An'); null = False
         return
     new = dict(cr=R.choice((0, 0, 0, 0x2000, 0x1000, 0x7f00)) | R.getrandbits(8) & 0xf0, sr=R.getrandbits(32) & 0x0ffffff8, iar=R.getrandbits(32))
     b = b''.join(new[q].to_bytes(4, 'big') for q in names)
-    if R.random() < .3: instr(0xf23c, 0x8000 | l3 << 10, [b[i] << 8 | b[i + 1] for i in range(0, n, 2)], '', ar=False)
+    if R.random() < .3: instr(0xf23c, 0x8000 | l3 << 10, [b[i] << 8 | b[i + 1] for i in range(0, n, 2)], '', ar='r')
     else:
         e, x, A, c = long_where(n, b, ('ind', 'inc', 'dec', 'd16', 'absl', 'idx', 'mi', 'pc'))
-        instr(0xf200 | e, 0x8000 | l3 << 10, x, '', ar=False); an(c and (c[0], c[1], A), 'FMOVEM of control registers')
+        instr(0xf200 | e, 0x8000 | l3 << 10, x, '', ar='r'); an(c and (c[0], c[1], A), 'FMOVEM of control registers')
     for q in names:
         cr[q] = new[q]
         if q == 'iar': iarl = None
     null = False
     l3 = R.choice((3, 5, 6, 7)); names = [q for q, b in (('cr', 4), ('sr', 2), ('iar', 1)) if l3 & b]; n = 4 * len(names)
     e, x, A, c = long_where(n, None, ('ind', 'inc', 'dec', 'd16', 'absl', 'idx', 'mi'))
-    instr(0xf200 | e, 0xa000 | l3 << 10, x, '', ar=False); an(c and (c[0], c[1], A), 'FMOVEM of control registers out')
+    instr(0xf200 | e, 0xa000 | l3 << 10, x, '', ar='r'); an(c and (c[0], c[1], A), 'FMOVEM of control registers out')
     for i, q in enumerate(names): emit('        move.l  %s+%d,(%%a6)+' % (A, 4 * i)); want(iar() if q == 'iar' else cr[q], 'FMOVEM out ' + q)
 
 def frames():
     """FSAVE, then FRESTORE of a frame: that one, one that is made up, one that is no state frame"""
-    global pend, lcmd, xop, null
+    global pend, lcmd, xop, null, lw
     e, x, A, c = long_where(60, None, ('ind', 'dec', 'dec', 'd16', 'absl', 'idx', 'mi')); n = 4 if null else 60; at = A
     if e >> 3 == 4 and null: at = A + '+56'
     instr(0xf300 | e, None, x, '', ar=False, fault=16); an(c and (c[0], c[1] + (56 if null and e >> 3 == 4 else 0), A), 'FSAVE')
@@ -375,23 +409,25 @@ def frames():
     if k < .35:                                                           # nothing in between: as it was
         emit('        lea     %s,%%a%d' % (at, 2)); instr(0xf35a, None, [], '', ar=False, fault=6); an((2, 60, at), 'FRESTORE'); pend = was
     elif k < .85:                                                         # made up
-        p = R.random() < .5; lc, xo = R.getrandbits(16), ext()
-        f = (0x1f38 << 16 | R.getrandbits(16)).to_bytes(4, 'big') + lc.to_bytes(2, 'big') + R.getrandbits(34 * 8).to_bytes(34, 'big') + raw(xo) + R.getrandbits(32).to_bytes(4, 'big') \
+        p = R.random() < .5; lc, xo, lv = R.getrandbits(16), ext(), R.getrandbits(16)
+        f = (0x1f38 << 16 | R.getrandbits(16)).to_bytes(4, 'big') + lv.to_bytes(2, 'big') + lc.to_bytes(2, 'big') + R.getrandbits(32 * 8).to_bytes(32, 'big') + raw(xo) + R.getrandbits(32).to_bytes(4, 'big') \
             + (R.getrandbits(32) & ~(1 << 27) | (not p) << 27).to_bytes(4, 'big')
         e, x, A, c = long_where(60, f, ('ind', 'inc', 'inc', 'd16', 'absl', 'idx', 'mi', 'pc'))
-        if xo >> 64 & 0x7fff == 0x7fff and not xo & F64 >> 1 or xo & F64 == 0: return                  # (an infinity's and a zero's spare bits)
-        instr(0xf340 | e, None, x, '', ar=False, fault=6); an(c and (c[0], c[1], A), 'FRESTORE'); pend, lcmd, xop = p, lc, xo
+        instr(0xf340 | e, None, x, '', ar=False, fault=6); an(c and (c[0], c[1], A), 'FRESTORE'); pend, lcmd, xop, lw = p, lc, xo, lv
+        if R.random() < .6: peek(' after FRESTORE')
     else:
         v = R.choice((0x1f18, 0x1fd4, 0x1fb4, 0x1f39, 0x1e38, 0x0138, 0x3f38, 0xff38)); a = R.randrange(4); l = label()
         data.append('        .balign 4\n%s: .long 0x%08x' % (l, v << 16))
         emit('        lea     %s,%%a%d\n        lea     %sn,%%a5\n%si:' % (l, a, l, l)); words(0xf358 | a); emit('%sn:' % l)
         want(14 * 4, 'format error'); want('@%si+0' % l, 'format error, PC'); emit('        sub.l   #%s,%%a%d\n        move.l  %%a%d,(%%a6)+' % (l, a, a)); want(0, 'An after a format error')
-def null_frame():
-    """FRESTORE of a null frame: the state after a reset"""
+def to_null():
     global pend, null, iarl
     e, x, A, c = long_where(4, bytes([0, R.getrandbits(8), R.getrandbits(8), 1]), ('ind', 'inc', 'inc', 'd16', 'absl', 'idx', 'mi', 'pc'))
     instr(0xf340 | e, None, x, '', ar=False); an(c and (c[0], c[1], A), 'FRESTORE, null')
     fp[:] = [0x7fff << 64 | F64] * 8; cr.update(cr=0, sr=0, iar=0); iarl = None; pend, null = False, True
+def null_frame():
+    """FRESTORE of a null frame: the state after a reset"""
+    to_null()
     k = R.random()
     if k < .5: frames()
     else: all_raw('after a null frame'); null = False; status('after a null frame')
@@ -426,8 +462,15 @@ def immediate_x(e, m):
     arith(0, b, 'X', 0x12, 0x3c, [b[i] << 8 | b[i + 1] for i in range(0, 12, 2)], '', False, d); return d
 def rare():
     """what chance alone seldom gives: an exception that is forgotten, several at once, an overflow that is exact, a store out of range"""
-    k = R.randrange(4)
-    if k == 0:
+    k = R.randrange(6)
+    if k == 4:                                                          # the exception meets a conditional (since F-28 a move to FPCR reports it too)
+        due_now(); conditional()
+    elif k == 5:
+        # a conditional straight behind the instruction that makes its condition codes: nothing between them (the core's last word
+        # goes a clock before the FPU is free, and the conditional's first word waits for FPSR)
+        if R.random() < .7: immediate('cr', R.choice((0, 0, 0x40, 0x80, 0x30)))
+        for _ in range(3): tight()
+    elif k == 0:
         due_now(); immediate('cr', 0); instr(0xf280, None, [0], '', done=lambda l: globals().update(lcmd=0)); immediate('cr', 0x7f00); conditional()
     elif k == 1:
         due_now(); immediate('sr', R.getrandbits(7) << 8 | R.getrandbits(4) << 24); arith(0, fp[1], 'X', 1, 0, [], '', False, 2)
@@ -477,27 +520,32 @@ for n in range(N):
         if w == 'cr': v = R.choice((0, 0, 0x40, 0x80)) | R.choice((0, 0x10, 0x20, 0x30)) | (R.choice((0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x1800, 0x7f00, 0x8000, 0xff00)) if R.random() < .5 else 0) | R.getrandbits(16) << 16
         e, x, t, c, _ = where(4, v.to_bytes(4, 'big'))
         bit = dict(cr=0x1000, sr=0x0800, iar=0x0400)[w]
-        instr(0xf200 | e, 0x8000 | bit, x, t, ar=False); chk(c); null = False
+        instr(0xf200 | e, 0x8000 | bit, x, t, ar='r'); chk(c); null = False
         cr[w] = v & dict(cr=0xfff0, sr=0x0ffffff8, iar=0xffffffff)[w]
         if w == 'iar': iarl = None
         e, x, t, c, p = where(4, b'', out=True)                                     # and out again
-        instr(0xf200 | e, 0xa000 | bit, x, t, ar=False); chk(c)
+        instr(0xf200 | e, 0xa000 | bit, x, t, ar='r'); chk(c)
         emit('        move.l  %s,(%%a6)+' % ('%' + p if e < 8 else p)); want(iar() if w == 'iar' else cr[w], w + ' out to EA $%02X' % e)
     elif k < .97 and KIND != 'user':                                               # not built (yet), or never: line F
         if R.random() < .4: due_now()
+        elif R.random() < .3: to_null()                                             # (does the word that takes line F end the reset state?  F-30)
         a = R.randrange(4); l = label()
         ind, inc, dec = 0x10 | a, 0x18 | a, 0x20 | a
         op, cmd = R.choice(((0x140 | dec, None), (0x100 | inc, None), (inc, 0xf0ff), (dec, 0xd0ff), (ind, 0x2032), (0, 0x0042), (d, 0x6800), (d, 0x7480))) if R.random() < .4 else R.choice((
             *((ea, c) for c in (0x4c40 | d << 7, 0x404e, 0x4050, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
-            (0, 0x0042), (0, 0x0442), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x4c00, 0x6c11, 0x7c10, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
+            (0, 0x0042), (0, 0x0442), (0, 0x5c40 | d << 7), (0x1a, 0x5c7f | d << 7), (d, 0x5c40 | R.getrandbits(6)), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x4c00, 0x6c11, 0x7c10, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
             *((8 | a, c) for c in (0x4400, 0x4022, 0x6400, 0x9000, 0x8800, 0xb000, 0xa800, 0x9c00, 0xac00, 0xd080, 0xf080)),          # An
             (dec, 0xd0ff), (inc, 0xf0ff), (0x3a, 0x6400), (0x3b, 0xb000), (0x3a, 0xf0ff), (0x3c, 0xd0ff), (0x3c, 0x6400), (0x3c, 0xa400), (0x3d, 0x4400),
             (0x7d, 5), (0x7f, 0), *((0x100 | ea, None) for ea in (d, 8 | a, inc, 0x3a, 0x3b, 0x3c)),                                                # FScc, FSAVE
             *((0x140 | ea, None) for ea in (d, 8 | a, dec, 0x3c)), (0x180 | R.getrandbits(6), None), (0x1c0 | R.getrandbits(6), None)))    # FRESTORE, types 6 and 7
         emit('        lea     %sn,%%a5\n        lea     logtrap,%%a%d\n%s:' % (l, a, l)); words(0xf200 | op, *([] if cmd is None else [cmd])); emit('%sn:' % l)
-        if op < 0x40 and cmd < 0x8000 and due(): trapped(vector(happened()), l)
+        wrote(op, cmd)
+        if op < 0x40 and due(): trapped(vector(happened()), l)             # (every instruction of the general type reports: F-28)
+        # (F-6: a command that exists, FMOVE from or to an EA, with a mode that does not: FPIAR is its address when line F is taken)
+        if op < 0x40 and enabled() & 0x7f and (cmd >> 13 == 3 or cmd >> 13 == 2 and not cmd & 0x40): globals().update(iarl=l); cr['iar'] = 0
         emit('        sub.l   #logtrap,%%a%d\n        move.l  %%a%d,(%%a6)+\n        sub.l   #%s,%%d7\n        move.l  %%d7,(%%a6)+\n        move.l  %%d6,(%%a6)+' % (a, a, l))
         want(0, 'An after the trap of $%04X $%04X' % (0xf200 | op, cmd or 0)); want(0, 'stacked PC'); want(0x2c, 'format word')
+        peek(' after line F')
         status('after a trap')
     elif k < .98 and not pend and not enabled() and KIND not in ('user', 'trace'):                                                                  # traced: an instruction that runs, and one that traps
         for cmd, cnt in ((s << 10 | d << 7, 2), (0x2000, 1)):
@@ -506,12 +554,18 @@ for n in range(N):
             if cnt == 2:
                 pass
         show(d, 'after a traced FMOVE')
+        # A traced FMOVE to memory with every exception enabled: if it takes its own, the FP handler runs first and untraced, and the
+        # trace exception comes once, after the handler's RTE (F-34).  Two trace exceptions either way: this one and the move to SR's.
+        immediate('cr', 0x7f00 | cr['cr'] & 0xf0)
+        emit('        move.w  #0x%X,%%sr' % (SR | 0x8000)); traced_store(s)
+        emit('        move.w  #0x%X,%%sr\n        move.l  traces,(%%a6)+\n        clr.l   traces' % SR); want(2, 'trace exceptions around a store')
+        immediate('cr', 0)
     elif k == 2:
         k = R.random()
         if IRQ and n % 20 == 0: remainder()
         elif k < .04: odd()
         elif k < .12: rare()
-        elif k < .3: conditional()
+        elif k < .3: tight() if R.random() < .4 else conditional()
         elif k < .4: conditions()
         elif k < .65: movem()
         elif k < .78: control_list()
@@ -625,9 +679,9 @@ fpx:    move.l  %%d0,-(%%sp)
         move.l  12(%%sp),(%%a6)+
         move.l  16(%%sp),(%%a6)+
         move.l  20(%%sp),(%%a6)+
-1:      .short  0xf21e,0xa800                   | FPSR
+1:      .short  0xf327                          | fsave -(sp): first, because every other FP instruction would report again (F-28)
+        .short  0xf21e,0xa800                   | FPSR
         .short  0xf21e,0xa400                   | FPIAR
-        .short  0xf327                          | fsave -(sp)
         move.l  (%%sp),(%%a6)+
         move.l  4(%%sp),(%%a6)+
         move.l  40(%%sp),(%%a6)+

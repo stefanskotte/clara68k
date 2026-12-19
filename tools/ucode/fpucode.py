@@ -178,8 +178,9 @@ def to_integer():
 ONE, XOP, XNAN, XTMP, XDOWN, XUP, XI63 = range(16, 23)         # (XI63: the exponent of an integer of 64 bits)
 import fpmacro
 TX, TA = fpmacro.SYM['TX'], fpmacro.SYM['TA']                                             # the argument of a transcendental function; the constants and tables of those are there
-# FMOVECR's constants stand in a page of 128 words, at their offsets; where the manual names none the word is 0, which is +0
-# (F-24, **provisional**: the owner's 68882 will be asked; what it answers goes into `fmovecr_constants`, and nowhere else)
+# FMOVECR's constants stand in a page of 128 words, at their offsets (F-24, as the owner's 68882 has them: fpu_model.py).  Where the
+# manual names none the chip's ROM holds a pattern, which is loaded as it is by FMOVEM's program (rtl/cr_fpu.v, `ncrp`): its word here
+# is the pattern, with the last bit set where the chip sets NAN in the condition codes.  Offsets $40 to $7F take line F in the core.
 CONST = 128
 def number(v):
     """v = mantissa x 2^exponent as a word of the register file: 72 bits, the last one 1 if something is cut off"""
@@ -188,8 +189,8 @@ def number(v):
     return (e + n + 71 + 16383) << 72 | m
 def fmovecr_constants():
     import fpu_model
-    return dict(fpu_model.CONSTANTS)
-CONSTANTS = fmovecr_constants()
+    return dict(fpu_model.CONSTANTS), {k: (v >> 64) << 72 | (v & (1 << 64) - 1) << 8 | (cc & 1) for k, (v, cc) in fpu_model.PATTERNS.items() if v}
+CONSTANTS, PATTERNS = fmovecr_constants()
 
 L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 
@@ -238,8 +239,9 @@ L('mod_inf'); move('A', 'A'); w(SH2=1); finish()
 def special(): w(SH1=1, SIN=VAL['SIN_SP'], CNT=VAL['CNT_ZERO'], EN=VAL['EN_SP'])          # (a NaN; for the others it does not matter)
 L('special'); special(); w(SH2=1, END=1); asis(); w('ALWAYS', 'idle', SPEC=1); w()
 
-# The result is below the range of its precision: shift it right until its exponent is the smallest one, round there,
-# and normalise again if the precision is single or double (the register holds extended numbers).
+# The result is below the range of its precision: shift it right until its exponent is the smallest one and round there.
+# It stays as it is then, unnormalised, also if the precision is single or double (F-15, as the chip: $3F81 or $3C01
+# with the denormalised mantissa, a zero too).
 L('tiny')
 w('XUN', 'tiny_x', RND1=1, SUBF=1); w(RND2=1, SUBF=1)            # (for the exceptional operand)
 L('tiny2')
@@ -247,13 +249,9 @@ w(SH1=1, SIN=VAL['SIN_N'], CNT=VAL['CNT_TINY'], EN=VAL['EN_MIN'])
 w(SH2=1)
 w(RND1=1, UNFL=1)
 w(RND2=1)
-w('PRECX', 'tinyx', ADD=1, XSEL=VAL['XS_Q'], ER=VAL['ER_N'])
-w(LZ=1)
-w(SH1=1, SIN=VAL['SIN_R'], CNT=VAL['CNT_LZ'], EN=VAL['EN_NORM'])
-w(SH2=1)
-w(RND2=1, NORUP=1, END=1)
-w('ALWAYS', 'idle', WR=1); w()
-L('tinyx'); w(WR=1); w('ALWAYS', 'idle', END=1); w()
+w(ADD=1, XSEL=VAL['XS_Q'], ER=VAL['ER_N'])
+w(LZ=1)                                                             # (is it zero?)
+w(WR=1); w('ALWAYS', 'idle', END=1); w()
 
 # FMOVE to an EA in the formats S and D: rounded as a result is, but a number below the range stays as it is.
 L('outs'); w(LDB=1)
@@ -299,13 +297,14 @@ L('mmin'); w(LDB=1); move('B', 'B'); w(SH2=1, END=1); asis(); w('ALWAYS', 'idle'
 L('mmout'); w(LDB=1); w('ALWAYS', 'idle', END=1); w()
 
 # FSAVE, FRESTORE, reset
-def xop(n=False, **f):
+def xop(n=False, raw=False, **f):
     """the exceptional operand: B, or what is in N"""
-    if not n: move('B', 'B'); w(SH2=1); f['IPC'] = 1               # (IPC: an infinity's and a zero's other bits become 0)
+    if not n: move('B', 'B'); w(SH2=1); f['IPC'] = int(not raw)    # (IPC: an infinity's and a zero's other bits become 0; raw: FRESTORE, every bit as
+                                                                   #  the frame has it: a wrapped number can have the exponent $7FFF, 19 December 2026)
     asis(); w('ALWAYS', 'idle', WR=1, SUBF=1, NORUP=1, RADR=1, RAC=XOP, END=1, **f); w()
 L('xsave'); w(RADR=1, RAC=XOP, IPC=1); w(); w('ALWAYS', 'idle', LDB=1, END=1); w()
 L('xload'); w(LDB=1); L('stop'); w('ALWAYS', 'idle', END=1); w()
-L('xcom'); xop(CTL=1)
+L('xcom'); xop(raw=True, CTL=1)
 L('xnull'); w(RADR=1, RAC=XNAN, IPC=1); w(); w(LDB=1)
 move('B', 'B'); w(SH2=1); asis()
 for i in range(7): w(WR=1, SUBF=1, NORUP=1, RADR=1, RAC=i)
@@ -372,7 +371,7 @@ def cut(index, name, base=OTHER):
     a, b = prog[n], prog[n + 1]
     if a[0] is None: enter(base + 2 * index, a, b, name + '_2')
     else: table[base + 2 * index], table[base + 2 * index + 1] = a, b      # (a program of one word: it goes to `idle` itself)
-for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', 'pin', 'put', None, 'outs', 'outi', 'outx', 'outp', 'ctl', 'ctl', 'mmin', 'mmout')):
+for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', 'pin', 'put', 'mmin', 'outs', 'outi', 'outx', 'outp', 'ctl', 'ctl', 'mmin', 'mmout')):
     if n: cut(i, n)
 for i, n in enumerate(MROUTINES):
     if n: cut(i, n, MTAB)
@@ -394,6 +393,7 @@ def main():
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
         const = {ONE: 16383 << 72 | 1 << 71, XI63: 16383 + 63 << 72, XNAN: nan, XDOWN: 0x1A000 + 0x3FFF << 72, XUP: 0x6000 + 0x3FFF << 72}
         const.update({CONST + k: number(v) for k, v in CONSTANTS.items()})
+        const.update({CONST + k: v for k, v in PATTERNS.items()})
         assert not set(const) & set(fpmacro.RF) and not set(fpmacro.RF) & set(range(CONST, CONST + 128)), 'two numbers at one address'
         const.update({k: fpmacro.word(v) for k, v in fpmacro.RF.items()})
         f.write(''.join('%023x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(1024)))
@@ -402,6 +402,15 @@ def main():
         for n, (o, width) in OFF.items(): f.write('localparam U_%s = %d;\n' % (n, o))
         for n, v in VAL.items(): f.write('localparam %s = %d;\n' % (n, v))
         for n, a in labels.items(): f.write("localparam [9:0] A_%s = 10'd%d;\n" % (n.upper(), a))
+        # where an instruction ends, by the word's address: a word is known by that a clock before it acts (the ROM's own output comes late)
+        # bit 0: the word has END (and does not go on by J_XNN); 1: it goes on if the result is below the range (J_TINY);
+        # 2: a word that writes FPSR may still follow it (it is not such a word itself)
+        f.write('function [2:0] uend(input [9:0] a);\n    case (a)\n')
+        fld = lambda v, n: v >> OFF[n][0] & (1 << OFF[n][1]) - 1
+        for a_, v in enumerate(words):
+            if fld(v, 'END') and fld(v, 'JC') != VAL['J_XNN']:
+                f.write("        10'd%d: uend = 3'b%d%d1;\n" % (a_, not (fld(v, 'CC') or fld(v, 'SPEC') or fld(v, 'WR')), fld(v, 'JC') == VAL['J_TINY']))
+        f.write("        default: uend = 3'b100;\n    endcase\nendfunction\n")
     with open(os.path.join(d, 'fpu_macro.hex'), 'w') as f: f.write(''.join('%09x\n' % v for v in fpmacro.words()))
     print('fpu microcode: %d words, %d below %d and the entries; %d macro words' % (len(prog) + len(table), len(prog), OTHER, len(fpmacro.prog)))
 main()

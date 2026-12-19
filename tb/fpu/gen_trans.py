@@ -15,7 +15,8 @@ for code in codes:
     R = random.Random(seed * 256 + code); args = P.arguments(R, code, 1 << 60)
     for i in range(N // len(codes)):
         k = R.random()
-        if k < .04: b = R.getrandbits(1) << 79 | R.choice((0, 0, 0x7fff << 64, 0x7fff << 64 | 1 << 63, 0x3fff << 64 | 1 << 63, 0x7fff << 64 | R.getrandbits(64), 0x1234 << 64))
+        if k < .02 and code in (0x14, 0x15, 0x16): b = 0x3fff << 64 | 1 << 63                # a logarithm of 1: its zero's sign (F-18)
+        elif k < .04: b = R.getrandbits(1) << 79 | R.choice((0, 0, 0x7fff << 64, 0x7fff << 64 | 1 << 63, 0x3fff << 64 | 1 << 63, 0x7fff << 64 | R.getrandbits(64), 0x1234 << 64))
         elif k < .08: b = R.getrandbits(1) << 79 | R.randrange(0x7fff) << 64 | R.getrandbits(64) >> R.choice((0, 0, 1, 9, 60))      # anything: out of the domain too
         elif k < .12: b = R.getrandbits(1) << 79 | 0x3fff + R.randint(10, 18) << 64 | 1 << 63 | R.getrandbits(63)                    # near the ends of the range
         elif k < .16 and code in EDGE:                                  # at the edges of the range: the largest results, the denormalised ones, the zeros

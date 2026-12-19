@@ -911,3 +911,97 @@ need the core's whole regression and the WinUAE sets again.
 
 **Recommendation:** 2 first (small, every FP instruction), then 1 (the largest for mixed code, and the 68882's own way), then 4 if software that divides matters; the DBRA with the next change to the core's microcode. 7 only if the
 owner wants the packed store ahead of the chip at 12x.
+
+### 10.7 The chip's results built in; speed that changes nothing (19 December 2026)
+
+**The 11 changes** that the probe's results called for (the log of 18 December lists them) are in the model, the microcode and the RTL.
+`tb/fpu/chip.sh`: 0 of 1,233 unit vectors and 0 of 73 values on the core differ from the chip, with wait states 0 and 3 (158 and 21 before).
+The five deliberate differences (`spec/fpu-chip.md` section 8) stay. Where the chip was not asked and a choice had to be made, it is in
+`spec/fpu-chip.md` section 6. A twelfth change came from the long core bench: a function of an infinity that carries the integer bit keeps
+that bit in the RTL, and the model cleared it; the model follows the RTL now, and `tb/fpu/tb_fpu.cpp`, which had taken the difference for
+"one unit off", is exact for infinities and NaNs.
+
+The changes cost no cells: 16,154 with the FPU at 12x after them (16,202 before). The macro programs have 955 of 1,024 words in use
+(948 before) and the microcode 894 of 1,024.
+
+**Two faults that were there before, found by the long core bench and put right (change 13).** Both are about the exceptional operand of
+the idle frame when it is a wrapped number whose exponent field happens to be `$7FFF` with the mantissa of 1, which looks like an infinity:
+(1) FSAVE behind a store command wrote it without its integer bit (the store's rule for an infinity was applied to the frame);
+(2) FRESTORE cleared the mantissa of such an operand, so FSAVE and FRESTORE of the same frame did not give the frame back. FRESTORE now
+puts the operand back bit for bit, and the core bench restores made-up frames with every pattern (it left infinities and zeros out before).
+
+**(a) The core's last word starts a clock before the FPU is free: built.** The FPU says one clock ahead that its instruction ends
+(`end_nx`), from a table of the micro-code addresses that end an instruction (`uend()` in `rtl/gen/fpu_fields.vh`, written by
+`tools/ucode/fpucode.py`), not from the ROM's output, which arrives too late in the clock. It says so only where the end is certain: not in
+a macro program, not with an exception enabled, not where the result may be below the range. The core takes it only for the word that does
+nothing but wait for the FPU (`fp_ne`), and folds it into the one register that says "the unit is busy" (`un_bsy`), so nothing new is on
+the stall path. The next instruction then begins a clock sooner. That may not be a conditional unless FPSR is ready for it: so the early
+end is taken when the ending word is the last one that writes FPSR (`end_c_nx`), or when the next operation word is in the queue and is not
+an FPU conditional.
+
+It is one clock, not the two of 10.6's estimate. The unit's ending word already comes three words before its register is written, and the
+next instruction's first read of the register file falls on the clock after that write. A second clock needs the register file's write
+passed around to its read, and the end known two clocks ahead: later, with the other experiments.
+
+| Clocks of the instruction alone | Before | With (a) | With (a) and the divider of (b) |
+|---|---|---|---|
+| FMOVE.X FP1,FP0 | 10 | 9 | 9 |
+| FADD.X, FSUB.X | 16 | 15 | 15 |
+| FMUL.X | 19 | 18 | 18 |
+| FDIV.X | 81 | 80 | 47 |
+| FSQRT.X | 80 | 79 | 46 |
+| FCMP.X | 11 | 10 | 10 |
+| FTST.X | 9 | 9 | 9 |
+| FSIN.X, FETOX.X | 265, 244 | 265, 244 | 265, 244 |
+| FMOVE.P FP1,12(A2){#17} | 2,579 (2,559 before the 11 changes: F-21's test of the k-factor) | 2,579 | 2,579 |
+| FMOVE.D (A2),FP0; FADD.D (A2),FP0 | 23, 29 | 22, 28 | 22, 28 |
+| FDIV.D (A2),FP0 | 94 | 93 | 60 |
+| FMOVE.L D0,FP0 | 16 | 15 | 15 |
+| stores, FBcc, FMOVE of a control register | | unchanged | unchanged |
+
+A turn of the probe's loops against the chip, with (a) (`tb/fpu/chiptime.sh`; the chip in clocks of 50 MHz, ours at 12x):
+
+| A turn of the loop | The chip | Ours, clocks | The chip's time over ours |
+|---|---|---|---|
+| FMOVE.X FP1,FP0 | 26.9 | 14.02 | 3.27 |
+| FADD.X FP1,FP0 | 42.8 | 20.02 | 3.64 |
+| FMUL.X FP1,FP0 | 61.6 | 23.02 | 4.56 |
+| FDIV.X FP1,FP0 | 93.9 | 85.02 (52.02 with (b)) | 1.88 (3.07) |
+| FSQRT.X FP1,FP0 | 94.7 | 84.02 (51.02 with (b)) | 1.92 (3.16) |
+| FSIN.X FP1,FP0 | 376.1 | 270.02 | 2.37 |
+| FETOX.X FP1,FP0 | 374.2 | 249.02 | 2.56 |
+| FMOVE.P FP1,12(A2){#17} | 1,376.8 | 2,588.02 | 0.91 |
+| FMOVE.D (A2),FP0 | 46.0 | 27.02 | 2.90 |
+
+With (a): 16,233 cells (79 more), 7,065 flip-flops, 47 block RAMs, 8 multipliers; eight seeds at 12x: 9.96, 10.56, 10.69, 10.43, 10.00,
+10.29, 10.26 and 10.25 ns of 11.75. (A first version, with two new terms in the stall equations, had one seed at 11.80 ns and was not
+kept.) **As merged, with change 13: 16,309 cells, 1,191 left of the owner's 17,500; eight seeds 10.27, 11.15, 10.10, 10.31, 10.12, 10.63,
+10.19 and 10.49 ns, all inside 11.75.** The timing loops are the same with change 13.
+
+**(b) The divider at two bits a clock: built and checked, not merged (branch `a10-div2`).** `cr_fdiv` makes two bits of the quotient or
+of the root a clock: three subtractions side by side (the first bit; the second after a 0; the second after a 1, through one row of
+carry-save adders), and the bits choose what is left. A model of it gives the old recurrence's quotient and remainder in 300,000 cases;
+the unit bench (200,000 cases), the transcendental, packed and chip benches and the short core bench pass. FDIV, FSGLDIV, FSQRT, and the
+divisions inside FATAN, FASIN, FACOS and FTAN gain 33 clocks each.
+
+It is not merged, for three reasons:
+
+- **It is not yet shown to be equal in every case.** The long core bench (40 programs of 400 instructions) has one value that the old
+  divider gets right and this one does not: an FATANH whose last bit differs (program 19, plain). The transcendental unit bench allows one
+  unit and so does not see it. Some division inside a macro program uses the divider in a way the model of it did not cover. This has to
+  be found first.
+
+- **1,031 cells** and 143 flip-flops (section 4 had guessed 350): 17,264 cells on top of (a), which left **236 of 17,500** (about 160 with change 13).
+- **One seed of eight does not close: 11.79 ns** (the others 10.67 to 11.12). Its worst path is inside the divider: the subtraction, the
+  bit, and from there the choice of the root's next half (`yr`). Timing has to close by structure, so this needs another round first:
+  the divide alone at two bits with 3 x divisor kept in a register and the root left at one bit a clock, or a remainder kept in
+  carry-save form.
+
+**(c) The packed store: not built.** Taking the digit loop apart needs about 66 macro words and 15 constants of the 69 that are free, and
+would leave 3 or 4 (the 11 changes themselves took 7). It helps only a store of all 17 digits (about 18 %, 2,579 to about 2,130 clocks):
+with fewer digits the loop must still be left early, and the test for that would cost the other stores about 14 clocks. The faster way is
+a routine in the data path (100 to 150 cells), which is outside "the free micro-code words". **Free now: 69 macro words, 130 micro-code
+words.**
+
+**Later, as experiments (they change behaviour or need more than was asked):** the core going on while the FPU works; the second clock of
+(a), with a bypass of the register file; the packed store's own routine.

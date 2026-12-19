@@ -399,3 +399,29 @@ That run was on the branch's third step. FCPX was run once more on the finished 
 reduction above 2^31 put right): 86,749 rounds differ again, with the same count for every one of the 161 instructions and the same 17,496 for FPSR. The rounds were not
 compared one by one this time. FLOGN.X takes 250 clocks a round there, where it took 294.
 
+
+### After the changes the real 68882 called for (19 December 2026, branch `a10-chipfix`)
+
+The same five sets, the same data, on the core with the 13 changes of 19 December 2026 (`docs/LOG.md`) and the early end of an FP
+instruction. Nothing was changed to please the data: the changes follow the owner's chip (`docs/spec/fpu-chip.md`), and where the chip and
+the data disagree the chip is followed.
+
+| Set | Rounds | Differ before | Differ now | What is left |
+|---|---|---|---|---|
+| FBASIC | 1,353,200 | 70,288 | 1,408 | FMOVE.B and FMOVE.W to memory, 448: kind 13 below. FMOVE.S, .D, .X to memory, 960: kind 8, the reader's limit |
+| FINT | 1,877,120 | 79,520 | 960 | FMOVECR at offsets the manual does not name: kind 6, now the chip's patterns (`fpu-chip.md` 3.6) where the data has other values and INEX2 |
+| FCPX | 852,836 | 86,749 | 71,821 | 127 of 161 directories, the transcendental functions (kinds 9 and 10), FMOD 80 and FREM 3,380 (kind 10: the data sets UNFL with a zero), FSCALE 32 |
+| FPACK | 81,756 | 3,328 | 1,284 | FMOVE.P to memory: FPSR in 992 rounds, memory in 292: kind 14 below, and kind 8 |
+| FILLG | 153,324 | 1,150 | 126 | FMOVE.P to Dn: kind 11. FMOVECR from `$40` on traps now, as the chip and the data do |
+
+Kinds 1 to 5, 7 and 12 of the table above are gone: the chip decided each of them the data's way, or nearly (NaNs from S and D without
+the integer bit; FINT, FINTRZ and FGETMAN outside FPCR's precision; FCMP with a NaN; FSGLDIV with whole operands; the predicates; the
+logarithm of 1; FSGLMUL far below the range). Two kinds are new, both because the chip differs from the data:
+
+| # | Difference | Ours, as the chip | The data | Chip's cases |
+|---|---|---|---|---|
+| 13 | FMOVE to a byte or word of a number that is not an integer and does not fit | OPERR and INEX2 (F-19) | OPERR alone | D216, D217, D221, D229, D230, D234 |
+| 14 | FMOVE.P with a k-factor of 0 or below, or above 17 | the chip's digits and flags (F-21): no INEX2 where the data has it in the rounds looked at | INEX2, other digits | H024 to H056, E068, E069 |
+
+How each directory's rounds differ was read from the runner's lists for FMOVE.B, FMOVE.X, FMOVECR.X, FMOVE.P and FMOD.X; the
+transcendental directories were not compared round by round again. The counts are the same on every commit from change 9 to the head (FBASIC rises by 448 at change 7, where kind 13 comes in).

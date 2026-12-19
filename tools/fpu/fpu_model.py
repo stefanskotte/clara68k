@@ -29,13 +29,14 @@ RANGE = {                                               # bits of mantissa, lowe
     'D': (53, -1022, 1023),
     'S': (24, -126, 127),
     'G': (24, -16383, 16383),                           # FSGLMUL and FSGLDIV: single mantissa, extended range
+    'H': (53, -16383, 16383),                           # FMOVECR under double precision: no range is checked (F-24; 'G' under single)
 }
 MASK64 = (1 << 64) - 1
 SIGN = 1 << 79
 INFINITY = 0x7FFF << 64
 DEFAULT_NAN = 0x7FFF << 64 | MASK64
 QUIET = 1 << 62
-LARGEST = {'X': 0x7FFE << 64 | MASK64, 'G': 0x7FFE << 64 | MASK64,
+LARGEST = {'X': 0x7FFE << 64 | MASK64, 'G': 0x7FFE << 64 | MASK64, 'H': 0x7FFE << 64 | MASK64,
            'D': 0x43FE << 64 | 0xFFFFFFFFFFFFF800, 'S': 0x407E << 64 | 0xFFFFFF0000000000}
 ZERO, NUM, INF, NAN = 0, 1, 2, 3
 FAR = 1 << 20                                           # an exponent beyond every range
@@ -138,11 +139,11 @@ def deliver(x, mode):
     if rem:
         exc |= INEX2
     if goes_up(mode, sign, q & 1, rem, den):
-        if x.prec == 'G' and top < -BIAS - 63:
-            return sign << 79 | 1, exc                                      # U-FM-15: the smallest extended number
-        q += 1
+        q += 1                                                              # (FSGLMUL, FSGLDIV far below the range: bit 40, F-17)
         if q >> p:                                                          # carry out of the integer bit
             q, last = q >> 1, last + 1
+    if tiny and x.prec in 'SD':                                             # F-15: it stays unnormalised, with the precision's
+        return sign << 79 | low + BIAS << 64 | q << 64 - p, exc             # lowest exponent ($3F81, $3C01), a zero too
     if q == 0:
         return sign << 79, exc
     if last + q.bit_length() - 1 > high:
@@ -160,8 +161,8 @@ def finish(done, fpcr):
         val, more = deliver(val, rounding_mode(fpcr))
         exc |= more
     if exc & enables(fpcr) & HOLD:
-        return R(None, None, exc, None)
-    return R(val, codes(val), exc, quot)
+        return R(None, codes(val), exc, None)                               # F-14: the register and the quotient byte stay,
+    return R(val, codes(val), exc, quot)                                    # the condition codes are the unwritten result's
 
 
 # ------------------------------------------------------------------ source operands to extended (FM 2, 3.4, 4.3, 8.3)
@@ -186,7 +187,7 @@ def to_extended(src, mode, fmt='X'):
     sign, frac = raw >> exp_bits + frac_bits, raw & (1 << frac_bits) - 1
     field, ones = raw >> frac_bits & (1 << exp_bits) - 1, (1 << exp_bits) - 1
     if field == ones:
-        return sign << 79 | INFINITY | (1 << 63 | frac << 63 - frac_bits if frac else 0), 0
+        return sign << 79 | INFINITY | frac << 63 - frac_bits, 0            # F-12: no integer bit, for a NaN too
     if field:
         frac |= 1 << frac_bits
     if frac == 0:
@@ -228,23 +229,25 @@ def compute(code, dst, src, fpcr):
     if code in MONADIC:
         if ks == NAN:
             return Done(src | QUIET, 0 if src & QUIET else SNAN)
-        return _monadic(code, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr))
+        return _monadic(code, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr), src)
     kd, sd, md, ed = unpack(dst)
     if ks == NAN or kd == NAN:                                              # FM 4.2: comes before everything else
         signalling = ks == NAN and not src & QUIET or kd == NAN and not dst & QUIET
         chosen = dst if kd == NAN else src
         return Done(chosen | QUIET, SNAN if signalling else 0)
-    return _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr))
+    # (the infinity that a result takes its integer bit from: the source if it is one, else the destination)
+    return _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, rounding_mode(fpcr), precision(fpcr), src if ks == INF else dst)
 
 
-def _special(kind, sign):
-    return sign << 79 | (INFINITY if kind == INF else 0)
+def _special(kind, sign, of=0):
+    """A zero or an infinity.  `of`: the infinite operand it comes from, whose integer bit it keeps (F-12)."""
+    return sign << 79 | (INFINITY | of & 1 << 63 if kind == INF else 0)
 
 
 INVALID = Done(DEFAULT_NAN, OPERR)
 
 
-def _monadic(code, kind, sign, m, e, mode, prec):
+def _monadic(code, kind, sign, m, e, mode, prec, of=0):
     if code == FABS:
         sign = 0
     elif code == FNEG:
@@ -255,7 +258,9 @@ def _monadic(code, kind, sign, m, e, mode, prec):
     elif code in (FGETEXP, FGETMAN) and kind == INF:
         return INVALID
     if kind != NUM:
-        return Done(_special(kind, sign))
+        return Done(_special(kind, sign, of))
+    if code in (FINT, FINTRZ, FGETMAN):
+        prec = 'X'                                                          # F-15: FPCR's precision and its range are ignored
 
     if code in (FINT, FINTRZ):
         if code == FINTRZ:
@@ -284,7 +289,7 @@ def _cut24(m, e):
     return (m >> n - 24, e + n - 24) if n > 24 else (m, e)
 
 
-def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
+def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec, of=0):
     sign = sd ^ ss
     if code in (FADD, FSUB):
         if code == FSUB:
@@ -292,7 +297,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
         if kd == INF or ks == INF:
             if kd == ks and sd != ss:
                 return INVALID
-            return Done(_special(INF, sd if kd == INF else ss))
+            return Done(_special(INF, ss if ks == INF else sd, of))
         zero_sign = 1 if mode == RM else 0
         if kd == ZERO and ks == ZERO:
             return Done(_special(ZERO, sd if sd == ss else zero_sign))
@@ -309,7 +314,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
 
     if code in (FMUL, FSGLMUL):
         if kd == INF or ks == INF:
-            return INVALID if ZERO in (kd, ks) else Done(_special(INF, sign))
+            return INVALID if ZERO in (kd, ks) else Done(_special(INF, sign, of))
         if kd == ZERO or ks == ZERO:
             return Done(_special(ZERO, sign))
         if code == FSGLMUL:
@@ -322,11 +327,11 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
         if ks == ZERO and kd == NUM:
             return Done(_special(INF, sign), DZ)
         if kd == INF or ks == ZERO:
-            return Done(_special(INF, sign))
+            return Done(_special(INF, sign, of if kd == INF else 0))
         if kd == ZERO or ks == INF:
             return Done(_special(ZERO, sign))
         if code == FSGLDIV:
-            (md, ed), (ms, es), prec = _cut24(md, ed), _cut24(ms, es), 'G'
+            prec = 'G'                                                      # F-17: the operands are not cut
         m, e = _quotient(md, ms)
         return Done(Exact(sign, m, e + ed - es, prec))
 
@@ -348,7 +353,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec):
         if ks == INF:
             return INVALID
         if kd != NUM:
-            return Done(_special(kd, sd))
+            return Done(_special(kd, sd, of))
         n = split(ms, -es)[0] if ks == NUM and es < 32 else 0 if ks == ZERO else FAR
         n = -n if ss else n
         force = 1 if n >= 1 << 14 else -1 if n <= -(1 << 14) else 0
@@ -378,9 +383,9 @@ def op(code, dst, src, fpcr, fmt='X'):
     src, inex1 = to_extended(src, rounding_mode(fpcr), fmt)
     if code == FCMP or code == FTST:
         nan = unpack(src)[0] == NAN or code == FCMP and unpack(dst)[0] == NAN
-        if nan:                                                             # the NAN that would come out gives N
+        if nan:                                                             # FTST: N from the NaN's sign; FCMP: NAN alone (F-12)
             r = finish(compute(FADD if code == FCMP else FMOVE, dst, src, fpcr), fpcr)
-            return R(None, r.cc, r.exc | inex1, None)
+            return R(None, r.cc if code == FTST else 1, r.exc | inex1, None)
         return R(None, _compare(dst, src) if code == FCMP else codes(src), inex1, None)
     val, exc, quot = compute(code, dst, src, fpcr)
     return finish(Done(val, exc | inex1, quot), fpcr)
@@ -420,6 +425,11 @@ def _constants():
         i += 1
     table = {0x00: pi, 0x0B: ln2 * one // ln10, 0x0C: e, 0x0D: one * one // ln2, 0x0E: one * one // ln10, 0x30: ln2, 0x31: ln10}
     table = {k: (v >> 60 | 1, 60 - _F) for k, v in table.items()}           # wrong end bits off; sticky: none has an end
+    # F-24: three constants are the chip's ROM's and not the exact value's (spec/fpu-chip.md 3.6).  log10 2 and e are a little
+    # above a number of 64 bits where the exact value is more than half a unit above it; log10 e is a number of 64 bits, no more.
+    table[0x0B] = 0x9A209A84FBCFF798 << 2 | 1, -2 - 65
+    table[0x0C] = 0xADF85458A2BB4A9A << 2 | 1, 1 - 65
+    table[0x0E] = 0xDE5BD8A937287195, -2 - 63
     table[0x32] = 1, 0
     for i in range(13):
         table[0x33 + i] = 10 ** (1 << i), 0
@@ -429,12 +439,29 @@ def _constants():
 CONSTANTS = _constants()
 
 
+# F-24: the offsets the manual does not name.  What the chip's ROM holds there, as it is: the pattern and FPSR's condition
+# codes (C002 to C011, C017 to C048, asked in extended precision, to nearest).  Design, not asked of the chip: the same in
+# every precision and rounding mode, without a rounding, and no bit of the exception byte.  ($0F is the manual's 0.0.)
+PATTERNS = {0x01: (0x4001FE00068200000000, 0), 0x02: (0x4001FFC0050380000000, 0), 0x03: (0x20007FFFFFFF00000000, 1),
+            0x04: (0x0000FFFFFFFFFFFFFFFF, 0), 0x05: (0x3C00FFFFFFFFFFFFF800, 0), 0x06: (0x3F80FFFFFF0000000000, 0),
+            0x07: (0x0001F65D8D9C00000000, 1), 0x08: (0x7FFF001E000000000000, 1), 0x09: (0x43FF000E000000000000, 0),
+            0x0A: (0x407F0006000000000000, 0), 0x0F: (0, 4), **{k: (0x4000 << 64, 4) for k in range(0x10, 0x30)}}
+_CR_PREC = {'X': 'X', 'S': 'G', 'D': 'H'}                                   # the mantissa is rounded, no range is checked
+
+
 def _movecr(offset, fpcr):
-    return Done(Exact(0, *CONSTANTS[offset], precision(fpcr)) if offset in CONSTANTS else 0)    # elsewhere +0 (F-24)
+    if offset & 0x40:
+        raise ValueError('FMOVECR with offset $40 to $7F takes line F (F-24)')
+    if offset in PATTERNS:
+        return Done(PATTERNS[offset][0])
+    return Done(Exact(0, *CONSTANTS[offset], _CR_PREC[precision(fpcr)]))
 
 
 def movecr(offset, fpcr):
-    return finish(_movecr(offset & 127, fpcr), fpcr)
+    offset &= 127
+    if offset in PATTERNS and not offset & 0x40:
+        return R(*PATTERNS[offset], 0, None)
+    return finish(_movecr(offset, fpcr), fpcr)
 
 
 # ------------------------------------------------------------------ FMOVE FPm to memory or Dn (FM 7 and 8)
@@ -451,7 +478,7 @@ def store(fmt, val, fpcr, k=None):
     if fmt == 'P':
         if k is None or not -64 <= k <= 63:
             raise ValueError('P needs a k-factor from -64 to 63')
-        exc = OPERR if k > 17 else 0                                        # for every operand (F-21)
+        exc = OPERR if k > 17 and kind == NUM else 0                        # for a number only (F-21)
     if kind == NAN:
         if not val & QUIET:
             exc |= SNAN
@@ -471,13 +498,14 @@ def store(fmt, val, fpcr, k=None):
             return _integer(limit, size), OPERR
         if kind == ZERO:
             return bytes(size), 0
-        if e + m.bit_length() > 40:                                         # far too large; spares a long shift
-            return _integer(limit, size), OPERR
         q, rem, den = split(m, -e)
+        inexact = INEX2 if rem else 0                                       # F-19: also beside OPERR, if it was no integer
+        if e + m.bit_length() > 40:                                         # far too large
+            return _integer(limit, size), OPERR | inexact
         q += goes_up(mode, sign, q & 1, rem, den)                           # the range test comes after rounding
         if q > top + sign:
-            return _integer(limit, size), OPERR
-        return _integer(-q if sign else q, size), INEX2 if rem else 0
+            return _integer(limit, size), OPERR | inexact
+        return _integer(-q if sign else q, size), inexact
 
     if fmt == 'P':
         if kind == NUM:
@@ -517,7 +545,12 @@ def _to_packed(sign, m, e, k, mode, exc):
     while reaches(t + 1):
         t += 1
     digits = k if k > 0 else t + 1 - k
-    digits = min(17, max(1, digits))                                        # F-21, U-FM-23, U-FM-24
+    if digits <= 0:                                                         # F-21: the place k names is above the first digit.
+        up = goes_up(mode, sign, 0, num * 10 ** -k, den)                    # Rounded there the number is 0 or one unit: digits 0,
+                                                                            # or 1 (design: not asked of the chip), exponent k
+        text = sign << 95 | (k < 0) << 94 | int(str(-k % 1000), 16) << 80 | up << 64
+        return text.to_bytes(12, 'big'), exc | INEX2
+    digits = min(17, digits)                                                # F-21, U-FM-23
     unit = t + 1 - digits
     if unit >= 0:
         den *= 10 ** unit
@@ -569,14 +602,14 @@ def predicate(p, cc):
         n and not (nan or z),                           # OLT  LT
         z or n and not nan,                             # OLE  LE
         not (nan or z),                                 # OGL  GL
-        not nan,                                        # OR   GLE
+        z or not nan,                                   # OR   GLE   (F-11, as the chip: true with Z and NAN both set)
         nan,                                            # UN   NGLE
         nan or z,                                       # UEQ  NGL
         nan or not (n or z),                            # UGT  NLE
         nan or z or not n,                              # UGE  NLT
         nan or n and not z,                             # ULT  NGE
         nan or z or n,                                  # ULE  NGT
-        not z,                                          # NE   SNE
+        nan or not z,                                   # NE   SNE   (F-11: the same)
         True,                                           # T    ST
     )[p & 15]
     return result, bool(p & 16) and nan
@@ -625,7 +658,7 @@ def exceptional_operand(code, dst, src, fpcr, fmt='X'):
 
 
 def movecr_exceptional_operand(offset, fpcr):
-    return _shown(_movecr(offset & 127, fpcr), 0, fpcr)
+    return None if offset & 127 in PATTERNS else _shown(_movecr(offset & 127, fpcr), 0, fpcr)
 
 
 def store_exceptional_operand(fmt, val, fpcr, k=None):
@@ -694,7 +727,7 @@ def _functions():
             FLOG10: lambda x: mp.ln(x) / mp.ln(10), FLOG2: lambda x: mp.ln(x) / mp.ln(2)}
 
 
-def _in_range(code, sign, m, e, prec):
+def _in_range(code, sign, m, e, prec, mode=RN):
     """The function of a finite non-zero x: a Done, never with INEX2 (the caller adds it)."""
     while m & 1 == 0:
         m, e = m >> 1, e + 1
@@ -707,7 +740,7 @@ def _in_range(code, sign, m, e, prec):
     if code == FATANH and is_one:
         return Done(_special(INF, sign), DZ)                                # F-25: the mathematical sign
     if code in (FACOS, FLOGN, FLOG10, FLOG2) and is_one and not sign:
-        return Done(0)
+        return Done(SIGN if code != FACOS and mode == RM else 0)            # F-18: the logarithms give -0 toward minus infinity
     if code in _TINY and top < -200:
         at, plus, minus = _TINY[code]
         side = minus if sign else plus
@@ -742,7 +775,7 @@ def _transc(code, src, fpcr):
     if kind == NAN:
         return [Done(src | QUIET, 0 if src & QUIET else SNAN)]
     if kind == NUM:
-        done = _in_range(code, sign, m, e, prec)
+        done = _in_range(code, sign, m, e, prec, rounding_mode(fpcr))
         if isinstance(done.val, Exact):                                     # F-22: INEX2 for all of these
             done = Done(done.val, done.exc | INEX2)
         return [done]
@@ -754,6 +787,8 @@ def _transc(code, src, fpcr):
     if entry == _HALFPI:
         m, e = CONSTANTS[0x00]
         return [Done(Exact(sign if code == FATAN else 0, m, e - 1, prec), INEX2)]
+    if kind == INF and entry & ~SIGN == INFINITY:                           # (F-12: an infinity from an infinite operand keeps its integer bit,
+        entry |= src & 1 << 63                                              #  here as in the other operations; the chip was not asked)
     return [Done(entry)]
 
 
@@ -761,8 +796,13 @@ def transc(code, src, fpcr, fmt='X'):
     """Correctly rounded results.  For FSINCOS ($30 to $37) the list is [sine, cosine]: both carry the instruction's whole
     exception byte, and the condition codes are the sine's; the cosine's cc is None."""
     src, inex1 = to_extended(src, rounding_mode(fpcr), fmt)
-    out = [finish(Done(d.val, d.exc | inex1), fpcr) for d in _transc(code, src, fpcr)]
+    done = _transc(code, src, fpcr)
+    out = [finish(Done(d.val, d.exc | inex1), fpcr) for d in done]
     if len(out) == 2:
         exc = out[0].exc | out[1].exc
-        out = [out[0]._replace(exc=exc), out[1]._replace(exc=exc, cc=None)]
+        cosine = out[1].val
+        if cosine is None:                                                  # F-14: the cosine register is written all the same,
+            cosine = done[1].val                                            # with the NaN that the result would have been
+            assert not isinstance(cosine, Exact)
+        out = [out[0]._replace(exc=exc), out[1]._replace(exc=exc, cc=None, val=cosine)]
     return out

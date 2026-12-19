@@ -39,6 +39,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     input  wire [31:0] op_d,         // (bytes and words right-justified)
     output reg         busy,         // the core has to wait
     output wire        busy_nx,      // the same for the next clock (A10: the core keeps it in a register of its own)
+    output wire        end_nx,       // it ends with the next clock for certain: `busy_nx` will be low then
+    output wire        end_c_nx,     // ... and the word that ends it is the last one that writes FPSR (a compare)
     input  wire [1:0]  q_sel,        // which word of the result the core wants: 0 to 2 of an extended number
     input  wire [3:0]  q_ix,         // ... which long word of a state frame
     output reg  [31:0] q,
@@ -46,6 +48,9 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     input  wire        cnd_bsun,
     input  wire [4:0]  cnd_p,
     input  wire        take,         // the exception of an FMOVE to an EA is taken
+    input  wire        wr_v,         // an instruction's command word (`cmd_n` a clock ago) or predicate (`cnd_p`) was written, whatever becomes of it
+    input  wire        wr_c,         // ... it is a predicate
+    input  wire        wr_ia,        // ... line F is taken for the addressing mode of a command that exists: FPIAR is loaded all the same (F-6)
     input  wire        stop,         // the instruction is abandoned (only while `long_o`)
     input  wire        kill,         // the core takes a bus error: a store in packed decimal is not worked out any further
     output reg         long_o,       // an FMOD or FREM with more than 256 steps to go: it may be abandoned
@@ -66,6 +71,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire        cld  = (ccls == 3'd1) & cmd[9];                                          // FRESTORE's operand
     wire        ccr  = (ccls == 3'd2) & (&cmd[12:10]);                                    // FMOVECR: a move from a page of constants, at the offset
     wire        cmem = ((ccls == 3'd2) & ~ccr) | (ccls == 3'd6) | cld;
+    // (F-24) The offsets of FMOVECR that the manual does not name, $01 to $0A and $10 to $2F: the chip's ROM holds patterns there
+    // that are loaded as they are.  $0F is the manual's 0.0, and $40 to $7F never come here (line F, the core's).
+    function crpat(input [6:0] o); crpat = (o[5:4] != 2'd3) & ((o[5:4] != 2'd0) | ((o[3:0] != 4'd0) & (o[3:0] < 4'd11))); endfunction
+    reg         o_cr, o_crp, o_lg;                                                            // FMOVECR; ... of a pattern
     reg         cgo;                                                                      // it starts without an operand
     always @(posedge clk) cgo <= (cmd_n[15:13] == 3'd0) | ((cmd_n[15:13] == 3'd2) & (&cmd_n[12:10])) | ((cmd_n[15:13] == 3'd3) & (cmd_n[12:10] != 3'd7))
                                | (cmd_n[15:13] == 3'd7) | ((cmd_n[15:13] == 3'd1) & ~cmd_n[9]);
@@ -73,6 +82,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg         o_add, o_sub, o_mul, o_cmp, o_tst, o_abs, o_neg, f_rf, f_int, f_s, f_d;
     reg         o_div, o_sgl, o_mod, o_rem, o_scl, o_sqrt, o_irz, o_gexp, o_gman;        // (o_mul, o_div: FSGLMUL, FSGLDIV too)
     reg         o_dm, o_sge;            // o_div or o_mod; o_sqrt, o_gexp or o_gman
+    reg         o_xp;                   // FINT, FINTRZ, FGETMAN: FPCR's precision and its range do not count (F-15)
     reg         o_st, st_x, st_i;       // FMOVE to an EA; in the format X; in an integer format
     reg  [2:0]  fmt;
     wire        pkd = (fmt == 3'd3) | (fmt == 3'd7);                                      // packed decimal (a store with the k-factor in Dn: 7)
@@ -90,6 +100,8 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             f_rf  <= ~cmem; fmt <= cmd[12:10];
             f_int <= cmint;
             f_s   <= (cmd[12:10] == 3'd1); f_d <= (cmd[12:10] == 3'd5);
+            o_cr  <= ccr; o_crp <= ccr & crpat(cmd[6:0]);
+            o_lg  <= ~cmd[15] & ~cmd[13] & ~ccr & (cmd[6:2] == 5'b00101) & (cmd[1:0] != 2'd3);
         end else if (uw[U_IEXP]) begin f_rf <= 1'b0; f_int <= 1'b1; end
         else if ((uw[U_RADR] & uw[U_IPC]) | mst) begin f_rf <= 1'b1; f_int <= 1'b0; end     // (B from the register file from now on)
         if (go) begin
@@ -98,6 +110,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             o_div <= (cop == 6'h20) | (cop == 6'h24); o_sgl <= (cop == 6'h24) | (cop == 6'h27);
             o_mod <= (cop == 6'h21) | (cop == 6'h25); o_rem <= (cop == 6'h25); o_scl <= (cop == 6'h26);
             o_sqrt <= (cop[5:1] == 5'h02); o_irz <= (cop == 6'h03); o_gexp <= (cop == 6'h1E); o_gman <= (cop == 6'h1F);
+            o_xp <= (cop == 6'h01) | (cop == 6'h03) | (cop == 6'h1F);
             o_dm <= (cop == 6'h20) | (cop == 6'h24) | (cop == 6'h21) | (cop == 6'h25); o_sge <= (cop[5:1] == 5'h02) | (cop == 6'h1E) | (cop == 6'h1F);
         end
         if (go) iph <= (cmd_v & cst & cmint) | (cop == 6'h01) | (cop == 6'h03) | (cop == 6'h26);
@@ -122,11 +135,12 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     // (worked out while the command is on its way into `cmd`, so that the ROM's address starts at a register)
     reg  [9:0]  ent_c;
     wire        npk = ncl[1] & (cmd_n[11:10] == 2'd3) & ~(~ncl[0] & cmd_n[12]);      // packed decimal, in or out
+    wire        ncrp = (ncl == 3'd2) & (&cmd_n[12:10]) & crpat(cmd_n[6:0]);              // FMOVECR of a pattern: FMOVEM's program, which changes nothing
     wire [5:0]  nop = cmd_n[5:0] & {6{~(ncl[1] & (cmd_n[11:10] == 2'd3))}};   // (0 for FMOVECR, and for a packed operand: first it is converted)
     always @(posedge clk) begin
         ent_c <= mg ? ((o_st & mw[0] & ~mw[1]) ? {5'b10111, 4'd6, 1'b0} : (~mbr & (mw[8:5] != 4'd0)) ? {5'b10110, mw[8:5], 1'b0}        // (a routine it names: MTAB)
                                                                         : {3'b110, mrd ? cw[5:0] : mw[35:30], 1'b0})
-               : (~ncl[2] & ~ncl[0]) ? (npk ? {5'b10111, 4'd5, 1'b0} : {2'b11, ncl[1] & nint, nop, 1'b0}) : {5'b10111, nix, 1'b0};
+               : (~ncl[2] & ~ncl[0]) ? (npk ? {5'b10111, 4'd5, 1'b0} : ncrp ? {5'b10111, 4'd7, 1'b0} : {2'b11, ncl[1] & nint, nop, 1'b0}) : {5'b10111, nix, 1'b0};
         cop <= mg ? (mrd ? cw[5:0] : mw[35:30]) : nop & {6{~ncl[2] & ~ncl[0]}};                                // (0 for every command that is not an operation)
     end
     wire [9:0]  ent_x;
@@ -162,7 +176,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg         mx;                    // the instruction's result is a temporary
     reg         minx, mto;             // inexact whatever the last step says (F-22); the result goes to FPc (FSINCOS)
     reg  [4:0]  m_a, m_d;
-    reg         sx;                    // sign of the argument
+    reg         sx, zx;                // sign of the argument; it is a zero
     reg         xen;                   // an exponent of $7FFF means infinity or NaN: not so in a macro program, unless its argument is one
     reg  [9:0]  rdf;                   // what the register file reads if nobody else asks: B, then A
     // (J_MEV: a routine asks for the next macro word while it still runs; that word's routine begins four clocks later, and the
@@ -215,6 +229,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         kq <= {kq[2:0], kill & busy & o_st & pkd & ~xph & ~rst};
         if (go) spk <= 1'b0; else if (uw[U_IEXP] & ~uw[U_IABS]) spk <= 1'b1;
         if (((jc == J_MACRO) & ~spk) | (uw[U_IEXP] & ~uw[U_IABS])) sx <= sb;
+        if (((jc == J_MACRO) & ~spk) | (uw[U_IEXP] & ~uw[U_IABS])) zx <= zrob;
         if (rst | cmd_v | (mg & mrd)) xen <= 1'b1; else if (jc == J_MACRO) xen <= xb;
         if (rst | cmd_v | kx | (mg & mrd)) begin mfn <= 1'b0; mnl <= 1'b0; end
         else if (jc == J_MACRO) begin mfn <= 1'b1; mnl <= 1'b1; end
@@ -237,7 +252,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire [1:0]  rmode = fpcr[5:4] & {2{~mx}};
     // Precision of the result: what FPCR says (3 is double, F-9), a store's format, single for FSGLMUL and FSGLDIV,
     // whose range stays the extended one.  p_x and p_s are the place where it is rounded: an integer at the extended one.
-    wire        b_x = o_st ? ~f_s & ~f_d : mx | mrn | (fpcr[7:6] == 2'd0), b_s = o_st ? f_s : ~mx & ~mrn & (fpcr[7:6] == 2'd1);
+    wire        b_x = o_st ? ~f_s & ~f_d : mx | mrn | o_xp | (fpcr[7:6] == 2'd0), b_s = o_st ? f_s : ~mx & ~mrn & ~o_xp & (fpcr[7:6] == 2'd1);
     reg         p_x, p_s, r_rz, px_q;
     always @(posedge clk) begin
         px_q <= b_x | o_sgl | o_st;
@@ -282,10 +297,10 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg          we;
     reg  [9:0]   wadr;
     reg  [89:0]  wdr;                  // the result, if it neither overflowed nor vanished
-    reg          wz, wo;               // it is a zero; it is wk, infinity or the largest number (decided beside wdr, put in behind it)
+    reg          wz, wo, wj;             // it is a zero; it is wk, infinity or the largest number (decided beside wdr, put in behind it)
     reg  [5:0]   wk;
     wire [88:0]  wkx = {2'b00, 1'b1, {4{wk[5]}}, {3{wk[4]}}, 6'h3F, wk[3], {24{wk[2]}}, {29{wk[1]}}, {11{wk[0]}}, 8'd0};
-    wire [89:0]  wd = {wdr[89], wz ? 89'd0 : wo ? wkx : wdr[88:0]};
+    wire [89:0]  wd = {wdr[89], wz ? 89'd0 : wo ? {wkx[88:72], wkx[71] | wj, wkx[70:0]} : wdr[88:0]};
     assign       wexn = ~we ? wex : mzq ? 17'h10000 : wd[88:72];           // (an argument that is zero may have any exponent)
     wire [9:0]   radr = uw[U_RADR] ? {1'b0, uw[U_RAC +: 9]}
                       : (cmd_v & ccr) ? {3'b001, cmd[6:0]} : {7'd0, cmd_v ? ((ccls[1:0] == 2'd3) ? cmd[9:7] : cmd[12:10]) : 3'd0} | (rdf & {10{~cmd_v}});
@@ -307,7 +322,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg         xa, za, ja, qa;        // exponent all ones; fraction zero; integer bit; quiet bit
     reg         xb, zb, jb, qb, nnb;
     reg         sla, slb;              // exponent all ones, or neither normalised nor a zero
-    wire        cut24 = uw[U_T24] & o_sgl & ja & jb & ~xa & ~xb;
+    wire        cut24 = uw[U_T24] & o_sgl & o_mul & ja & jb & ~xa & ~xb;       // (F-17: FSGLDIV takes its operands whole)
     reg         bs;
     reg  [16:0] be;
     reg  [63:0] bm;
@@ -317,10 +332,11 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
         else if (f_s) begin
             // (exponent field 0 weighs as much as 1, without the integer bit)
             be = (ow2[30:23] == 8'hFF) ? 17'h07FFF : {9'd0, ow2[30:24], ow2[23] | (ow2[30:24] == 7'd0)} + 17'd16256;
-            bm = {|ow2[30:23], ow2[22:0], 40'd0};
+            // (F-12: an infinity and a NaN come without the integer bit, as the chip widens them)
+            bm = {(|ow2[30:23]) & ~(&ow2[30:23]), ow2[22:0], 40'd0};
         end else if (f_d) begin
             be = (ow1[30:20] == 11'h7FF) ? 17'h07FFF : {6'd0, ow1[30:21], ow1[20] | (ow1[30:21] == 10'd0)} + 17'd15360;
-            bm = {|ow1[30:20], ow1[19:0], ow2, 11'd0};
+            bm = {(|ow1[30:20]) & ~(&ow1[30:20]), ow1[19:0], ow2, 11'd0};
         end else begin be = {2'b00, ow0[30:16]}; bm = {ow1, ow2}; end
     end
     wire [16:0] bie = f_rf ? rfq[88:72] : be;
@@ -442,11 +458,13 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     function [71:0] rev(input [71:0] v); integer i; for (i = 0; i < 72; i = i + 1) rev[i] = v[71 - i]; endfunction
     reg  [16:0] tm1;                   // how far below the range N is, less one
     reg  [16:0] emin, emax;
+    wire [16:0] tm1_d = emin - 17'd1 - en;
     always @(posedge clk) begin
         // (rounding to an integer: the last bit shall weigh 1)
-        emin <= iph ? 17'h0403E : (b_x | o_sgl | xph) ? 17'd0 : b_s ? 17'h03F81 : 17'h03C01;
-        emax <= (b_x | o_sgl) ? 17'h07FFE : b_s ? 17'h0407E : 17'h043FE;
-        tm1 <= emin - 17'd1 - en;
+        // (FMOVECR rounds its constant to the precision and does not look at the range: F-24)
+        emin <= iph ? 17'h0403E : (b_x | o_sgl | xph | o_cr) ? 17'd0 : b_s ? 17'h03F81 : 17'h03C01;
+        emax <= (b_x | o_sgl | o_cr) ? 17'h07FFE : b_s ? 17'h0407E : 17'h043FE;
+        tm1 <= tm1_d;
     end
     wire        tiny = ~tm1[16] & ~rz & ~(mx & ~iph);
     wire [2:0]  sin = uw[U_SIN +: 3];
@@ -541,7 +559,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         if (rst | (x_end & o_mod)) nab <= 3'd0; else if (stop) nab <= nab + 3'd1;
     end
     wire [6:0]  dv_q7;
-    cr_fdiv u_div (.clk(clk), .clr(go), .stop(stp), .far(dv_far), .ld(uw[U_DVLD]), .one(uw[U_DVGO]), .n(n), .d(mb), .sq(o_sqrt), .md(o_mod), .sgl(o_sgl),
+    cr_fdiv u_div (.clk(clk), .clr(go), .stop(stp), .far(dv_far), .ld(uw[U_DVLD]), .one(uw[U_DVGO]), .n(n), .d(mb), .sq(o_sqrt), .md(o_mod),
         .cnt0(o_mod ? dab : mx ? (o_sqrt ? 17'd68 : 17'd71) : (p_x | fpcr[12] | fpcr[11]) ? 17'd65 : p_s ? 17'd25 : 17'd54), .waiting(dv_wt), .out(dq), .nz(dv_nz), .ge(dv_ge), .q7(dv_q7));
     // FMOD and FREM: the remainder may be the destination itself.  FREM: twice the remainder against the divisor
     // is one step more; more than half, or half with an odd quotient: the next multiple is nearer.
@@ -561,7 +579,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     // ---- rounding ----------------------------------------------------------------------------------------------------------------------------------
     reg         rs;                    // sign of the result (a zero sum: see rsz)
     always @(posedge clk) rs <= (o_mul | o_div) ? sa ^ sb : o_mod ? sa ^ rup : o_scl ? sa : (o_add | o_sub) ? (age ? sa : sbe) : o_abs ? 1'b0 : sb ^ o_neg;
-    reg         up, inex, inx0, unfl, ov0, ov1, deep;
+    reg         up, inex, inx0, unfl, ov0, ov1;
     wire        or1 = (n[6:0] != 7'd0) | nst;
     wire        or2 = (n[17:7] != 11'd0) | or1;
     wire        or3 = (n[46:18] != 29'd0) | or2;
@@ -575,12 +593,10 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         if (go) unfl <= 1'b0; else if (uw[U_RND1] & uw[U_UNFL]) unfl <= 1'b1;
         if (uw[U_RND1]) begin up <= upn; inex <= gb | sk; end
         if (go) inx0 <= 1'b0; else if (uw[U_RND1] & iph) inx0 <= gb | sk;                   // (lost on the way to the integer)
-        // FSGLMUL, FSGLDIV far below the range: rounded up, they give the smallest extended number, not the smallest one of 24 bits
-        if (go) deep <= 1'b0;
-        else if (uw[U_SH1] & (cs == CNT_TINY)) deep <= o_sgl & ((tm1[15:6] != 10'd0) | (&tm1[5:0]));
+        // (F-17: FSGLMUL, FSGLDIV far below the range round at bit 40 too, as the chip: the smallest number of 24 bits)
         if (uw[U_RND2]) begin
             rq <= {1'b0, n[71:48], n[47:19] & {29{~p_s}}, n[18:8] & {11{p_x}}}
-                + {24'd0, u2 & p_s & ~deep, 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & (p_x | deep)};
+                + {24'd0, u2 & p_s, 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & p_x};
             rql <= {n[7:1], n[0] | nst} & {8{mx & ~iph}};        // (the last bit says that something was cut off)
             ov0 <= ~en[16] & (en[15:0] > emax[15:0]);
             ov1 <= ~en[16] & (en[15:0] >= emax[15:0]);
@@ -612,20 +628,24 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     wire        c_eq = c_zz | (aeq & (sa == sb));
     wire        c_lt = ~c_eq & ((sa != sb) ? sa : (sa ^ ~age));
     // (A10) All of this through registers: the operands, and the compare, stand for a clock before the word that uses it.
-    reg         q_nan, q_oe, q_a, q_rs, q_z;
+    reg         q_nan, q_oe, q_a, q_rs, q_z, q_j;
+    // (F-12) an infinity that comes from an infinite operand keeps that operand's integer bit: the source's if it is one, else the destination's
+    wire        sp_j = infb ? jb : dy & infa & ja;
     reg  [7:0]  q_exc;
     reg  [3:0]  q_cc, q_ccn;           // condition codes of a special operand, of a compare of numbers
     always @(posedge clk) begin
-        q_nan <= sp_nan; q_oe <= sp_oe; q_a <= sp_a; q_rs <= rs_sp; q_z <= sp_z;
+        q_nan <= sp_nan; q_oe <= sp_oe; q_a <= sp_a; q_rs <= rs_sp; q_z <= sp_z; q_j <= sp_j;
         q_exc <= {1'b0, sp_sn, sp_oe, 2'd0, sp_dz & ~sp_nan, 2'd0};
-        q_cc  <= sp_nan ? {sp_a ? sa : sb, 3'b001} : sp_oe ? 4'b0001
+        // (F-12: FCMP with a NaN gives NAN alone, without N)
+        q_cc  <= sp_nan ? {(sp_a ? sa : sb) & ~o_cmp, 3'b001} : sp_oe ? 4'b0001
                : o_cmp ? {sp_lt | (sp_eq & sa), sp_eq, 2'b00} : o_tst ? {sb, zrob, infb, 1'b0} : {rs_sp, sp_z, ~sp_z, 1'b0};
         q_ccn <= {c_lt | (c_eq & sa), c_eq, 2'b00};
     end
 
     // ---- result, registers and status ------------------------------------------------------------------------------------------------------------------------
     wire        over = ~rz & (rq[64] ? ov1 : ov0);
-    wire        rsz = (rz & ~unfl & (o_add | o_sub) & (sa ^ sbe)) ? (rmode == 2'd2) : rs;
+    // (F-18: FLOGN, FLOG10 and FLOG2 of 1 give the zero of a difference too: -0 toward minus infinity)
+    wire        rsz = (rz & ~unfl & (((o_add | o_sub) & (sa ^ sbe)) | (o_lg & mfn & ~mnl))) ? (rmode == 2'd2) : rs;
     wire        oinf = (rmode == 2'd0) | (rmode[1] & (rs ^ rmode[0]));                 // overflow gives infinity, else the largest number
     reg  [7:0]  x_exc;                 // exceptions of this instruction, its condition codes
     reg  [3:0]  x_cc;
@@ -642,7 +662,9 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         wadr <= uw[U_RADR] ? {1'b0, uw[U_RAC +: 9]} : (mx | mrn) ? {5'b00001, m_d} : {7'd0, mto ? cw[2:0] : cw[9:7]};
         if (uw[U_SPEC] | uw[U_WR]) begin
             // (exponents: $7FFF for infinity, else the largest one of the precision, $7FFE, $43FE or $407E; all ones: the NaN of an invalid operation)
-            wz <= uw[U_SPEC] ? q_z & ~q_nan & ~q_oe : rz & (~uw[U_SUBF] | uw[U_IPC]);
+            // (F-15: a result that vanished below single or double precision's range keeps that precision's lowest exponent)
+            wz <= uw[U_SPEC] ? q_z & ~q_nan & ~q_oe : rz & (~uw[U_SUBF] | uw[U_IPC]) & ~(unfl & ~px_q);
+            wj <= uw[U_SPEC] & q_j;
             wo <= uw[U_SPEC] ? ~q_nan : (over & ~uw[U_SUBF] & ~mx) | (uw[U_IPC] & infb);
             wk <= (uw[U_SPEC] | uw[U_NORUP] | oinf) ? {3'b111, {3{uw[U_SPEC] & q_oe}}} : {b_x | o_sgl, ~b_s | o_sgl, 2'b01, ~p_s | o_sgl, p_x | o_sgl};
             // NORUP: B as it is, for FMOVEM, or the exceptional operand (an infinity's and a zero's other bits are 0)
@@ -650,17 +672,20 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             wdr[88:0] <= {rq[64] ? en + 17'd1 : en, rq[64] | rq[63], rq[62] | uw[U_SPEC], rq[61:0], rql};
         end
         if (uw[U_SPEC]) begin
-            x_end <= ~mnl; x_exc <= q_exc; x_cc <= q_cc; x_we <= ~hold & ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~hold & ~o_st;
+            // (F-14: a result held back by an enabled SNAN, OPERR or DZ still gives its condition codes, and FSINCOS its cosine register)
+            x_end <= ~mnl; x_exc <= q_exc; x_cc <= q_cc; x_we <= (~hold | mto) & ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~o_st;
             x_qw <= o_mod & ~q_nan & ~q_oe; x_den <= 1'b0;
         end else if (uw[U_CC]) begin
-            x_end <= ~mnl; x_exc <= {2'b00, minx | kbig, 5'd0}; x_cc <= q_ccn;             // (or a store in packed decimal)
+            x_end <= ~mnl; x_exc <= {2'b00, minx | (kbig & ~zx), 5'd0};         // (F-21: not for a zero)
+            x_cc <= q_ccn;             // (or a store in packed decimal)
         end else if (uw[U_WR]) begin
             // (SUBF: the result rounded to 64 bits, without a look at the range, into a temporary)
-            x_end <= ~uw[U_SUBF] & ~mnl; x_we <= uw[U_SUBF] | ~o_st | mfn; x_qw <= o_mod;
-            x_exc <= st_i ? {1'b0, nanb & ~qb, nanb ? qb : i_ov, 3'd0, inx0 & ~nanb & ~i_ov, 1'b0}
+            // (a pattern of FMOVECR: no exception; Z if it is all zero, NAN where the chip sets it, which the ROM word's last bit says)
+            x_end <= (~uw[U_SUBF] | o_crp) & ~mnl; x_we <= uw[U_SUBF] | ~o_st | mfn; x_qw <= o_mod;
+            x_exc <= o_crp ? 8'd0 : st_i ? {1'b0, nanb & ~qb, nanb ? qb : i_ov, 3'd0, inx0 & ~nanb, 1'b0}
                           : {3'b000, over, unfl, 1'b0, ((inex | minx) & ~rzx) | inx0, 1'b0};
             x_den <= ~rq[64] & ~rq[63];
-            x_cc <= {rsz, rz, over & oinf, 1'b0};
+            x_cc <= o_crp ? {1'b0, zb & ~jb, 1'b0, mb[0]} : {rsz, rz, over & oinf, 1'b0};
         end
     end
     wire        rs_sp = (o_mul | o_div) ? sa ^ sb : (o_mod | o_scl) ? sa : (o_add | o_sub) ? (infa ? sa : sbe) : rs;
@@ -672,7 +697,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         if (rst) begin fpcr <= 12'd0; fpsr <= 25'd0; fpiar <= 32'd0; end
         else begin
             // (F-10; with the last operand word, so that an instruction that meets a bus error has changed nothing)
-            if ((start_i & st_ar & (fpcr[14:8] != 7'd0)) | (cnd_v & cnd_bsun & fpcr[15])) fpiar <= {pc, 1'b0};
+            if (((start_i & st_ar) | (wr_v & wr_ia)) & (fpcr[14:8] != 7'd0) | (cnd_v & cnd_bsun & fpcr[15])) fpiar <= {pc, 1'b0};
             if (cnd_v & cnd_bsun) begin fpsr[15] <= 1'b1; fpsr[7] <= 1'b1; end
             if (x_end) begin
                 if (x_ccw) fpsr[27:24] <= x_cc;
@@ -681,8 +706,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
                 fpsr[7:3] <= fpsr[7:3] | {|x_ex[7:5], x_ex[4], x_ex[3] & x_ex[1], x_ex[2], x_ex[4] | x_ex[1] | x_ex[0]};
             end
             if (o_out) begin
-                fpsr[15:8] <= {1'b0, nanb & ~qb, kbig, 1'b0, ~jb & ~zb & ~xb & (eb == 17'd0), 3'b000};
-                fpsr[7] <= fpsr[7] | (nanb & ~qb) | kbig;
+                fpsr[15:8] <= {1'b0, nanb & ~qb, kbig & ~xb, 1'b0, ~jb & ~zb & ~xb & (eb == 17'd0), 3'b000};
+                fpsr[7] <= fpsr[7] | (nanb & ~qb) | (kbig & ~xb);          // (F-21: k above 17 is an operand error for a number only)
             end
             // a list of control registers comes in the order FPCR, FPSR, FPIAR; an empty list is FPIAR (F-5)
             if (uw[U_CTL] & cw[15]) begin
@@ -700,7 +725,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     // the exception at its end.  The vector is worked out from EXC and the enables at all times, not kept.
     reg         pend;
     reg         xph;                   // the exceptional operand is being worked out
-    reg  [15:0] lcmd;                  // the last command or predicate, for the state frame
+    reg  [15:0] lcmd;                  // the last command or predicate that used the unit, for the state frame: the culprit's while an exception waits
+    reg  [15:0] lw;                    // the last one written at all: of the instruction that reports, too (F-31)
     wire        st_ar = cmd_v ? (ccls[2] == 1'b0) & (ccls != 3'd1) : (cw[15] == 1'b0) & (cw[15:13] != 3'd1);       // ... of an arithmetic instruction
     wire [7:0]  ef = {fpsr[15:10], fpsr[9] | fpsr[12], fpsr[8]} & fpcr[15:8];        // (an overflow counts as inexact)
     reg         any_q;
@@ -712,7 +738,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         en_q <= fpcr[14:8] != 7'd0;
         any_q <= ef != 8'd0; due <= pend & any_q;
         vl <= ef[7] ? 3'd0 : ef[6] ? 3'd6 : ef[5] ? 3'd4 : ef[4] ? 3'd5 : ef[3] ? 3'd3 : ef[2] ? 3'd2 : 3'd1;
-        if (rst) begin pend <= 1'b0; null_st <= 1'b1; xev <= 1'b0; pgo <= 1'b0; xph <= 1'b0; lcmd <= 16'd0; end
+        if (rst) begin pend <= 1'b0; null_st <= 1'b1; xev <= 1'b0; pgo <= 1'b0; xph <= 1'b0; lcmd <= 16'd0; lw <= 16'd0; end
         else begin
             xev <= (x_end & ~o_st) | x_st;
             if (cmd_v) xph <= 1'b0; else if (xev) xph <= 1'b1;
@@ -721,10 +747,13 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
             else if (xev) pend <= (ef[6:0] != 7'd0);
             else if (uw[U_CTL] & ~cw[15]) pend <= (cw[8:7] == 2'd2) & ~ow1[27];
             if (uw[U_CTL] & ~cw[15] & ~&cw[8:7]) null_st <= (cw[8:7] == 2'd1);
-            else if ((start_i & (cmd_v ? ccls != 3'd1 : cw[15:13] != 3'd1)) | (cmd_v & (ccls == 3'd5)) | cnd_v) null_st <= 1'b0;
+            // (F-30: the reset state ends with the first command word or predicate that is written, one that takes line F too)
+            else if ((start_i & (cmd_v ? ccls != 3'd1 : cw[15:13] != 3'd1)) | (cmd_v & (ccls == 3'd5)) | cnd_v | wr_v) null_st <= 1'b0;
             if (cnd_v) lcmd <= {11'd0, cnd_p};
             else if (start_i & st_ar) lcmd <= cmd_v ? cmd : cw;
-            else if (uw[U_CTL] & ~cw[15] & (cw[8:7] == 2'd2)) lcmd <= ow2[31:16];
+            else if (uw[U_CTL] & ~cw[15] & (cw[8:7] == 2'd2)) lcmd <= ow2[15:0];
+            if (wr_v) lw <= wr_c ? {11'd0, cnd_p} : cmd;
+            else if (uw[U_CTL] & ~cw[15] & (cw[8:7] == 2'd2)) lw <= ow2[31:16];
         end
     end
     // SNAN, OPERR, DZ: the source; OVFL, UNFL: the result before its range was looked at, for a store in the store's precision
@@ -732,7 +761,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     // ---- to the core ---------------------------------------------------------------------------------------------------------------------------------------------
     // One line for each thing that can go out, and at most one of them is 1.  FMOVE to an EA in S and D takes it from the
     // result register, in X, and FMOVEM, from B, an integer from I_M.  (A chain of choices took 470 cells, this half of it.)
-    // **The state frames, in long words (provisional, see the top)**: 0 the format word; 1 the command word; 10 to 12 the exceptional
+    // **The state frames, in long words (provisional, see the top)**: 0 the format word; 1 the last word written and the last command word; 10 to 12 the exceptional
     // operand, as FMOVEM would write it; 14 the flags; the others are 0.
     reg         q_fr, q_ct, q_sw, q_dw, q_xw, q_pw, qs_i, qs_nl, qs_nw, qs_nb;         // (which instruction it is: long known)
     always @(posedge clk) begin
@@ -749,7 +778,9 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     wire        qs_x2 = (q_xw & q_sel[1]) | (q_fr & (q_ix == 4'd12));
     wire        qs_s  = q_sw, qs_dh = q_dw & q_sel[0], qs_dl = q_dw & ~q_sel[0];
     wire        qs_f0 = q_fr & (q_ix == 4'd0), qs_f1 = q_fr & (q_ix == 4'd1), qs_fe = q_fr & (q_ix == 4'd14);
-    wire        qs_j1 = mb[71] & ~(infb & o_st), qs_qb = mb[70] | (nanb & o_st);             // (an infinity's integer bit; a NaN gets quiet)
+    // (an infinity's integer bit; a NaN gets quiet: in a store.  A frame's exceptional operand goes out as it is, whatever the last command
+    //  was: one with the exponent $7FFF and the mantissa of 1 is a wrapped number, and lost its integer bit behind a store until 19 December 2026)
+    wire        qs_j1 = mb[71] & ~(infb & o_st & ~q_fr), qs_qb = mb[70] | (nanb & o_st & ~q_fr);
     wire [31:0] q_nx =
           ({32{qs_ia}} & fpiar) | ({32{qs_sr}} & {4'd0, fpsr, 3'd0}) | ({32{qs_cr}} & {16'd0, fpcr, 4'd0})
         | ({32{qs_x0}} & {sb, eb[14:0], 16'd0}) | ({32{qs_x1}} & {qs_j1, qs_qb, mb[69:40]}) | ({32{qs_x2}} & mb[39:8])
@@ -758,7 +789,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         | ({32{qs_dl}} & wd[50:19]) | {(qs_s | qs_dh) & wd[89], 31'd0}
         | ({32{qs_i | qs_p0}} & i_m) | {qs_p0 & sb, 31'd0}
         | {16'd0, {16{qs_nw}} & {mb[71], 1'b1, mb[69:56]}} | {24'd0, {8{qs_nb}} & {mb[71], 1'b1, mb[69:64]}}      // (a NaN as an integer: its first bits)
-        | ({32{qs_f0}} & {null_st ? 16'h0038 : 16'h1F38, 16'hFFFF}) | ({32{qs_f1}} & {lcmd, 16'hFFFF})
+        | ({32{qs_f0}} & {null_st ? 16'h0038 : 16'h1F38, 16'hFFFF}) | ({32{qs_f1}} & {lw, lcmd})
         | ({32{qs_fe}} & (pend ? 32'h770FFFFF : 32'h7F0FFFFF));
     always @(posedge clk) q <= q_nx;
 
@@ -787,6 +818,22 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     always @(posedge clk) if (rst | start) tl <= 3'd0; else if (tail) tl <= 3'd7; else if (tl != 3'd0) tl <= tl - 3'd1;
     assign busy_nx = rst | start | (busy & ~(ended & ~tail) & (tl != 3'd1));
     always @(posedge clk) busy <= busy_nx;
+    // The word that ends an instruction is known a clock before it acts, by its address (`upc` is the address of the word on its way out
+    // of the ROM, whose own output comes too late in the clock for this).  Whether the result is below the range (J_TINY: then it
+    // does not end there) is known then too: `tm1` is a register of `en`.  Only where nothing is enabled (no tail), no macro program
+    // has run and the instruction writes an FP register or compares: the core lets its last word go by this.
+    wire [2:0]  ue = uend(upc);
+    assign end_nx = busy & ~start & ~rst & ue[0] & ~mfn & ~en_q & ~cw[15] & ~cw[13] & ~(ue[1] & ~tm1_d[16]);
+    // FPSR has an instruction's condition codes two clocks after the word that makes them.  That word is the one that ends the instruction
+    // (a compare), or it comes up to two words later: then a conditional may not follow a clock sooner than it does without this.
+    assign end_c_nx = end_nx & ~ue[2];
+`ifdef CR_CHECK
+    reg         end_q;
+    always @(posedge clk) begin
+        end_q <= end_nx & ~rst;
+        if (end_q & (busy_nx | ~busy)) $display("CHECK the FPU said it ends and does not");
+    end
+`endif
 endmodule
 
 // Divide, square root and remainder, one bit of the result a clock: what is left, less the divisor (or twice the root so far
@@ -798,7 +845,7 @@ module cr_fdiv (
     output wire        far,          // more than 256 steps to go
     input  wire        one,          // one step that gives no bit of the quotient
     input  wire [71:0] n, d,
-    input  wire        sq, md, sgl,
+    input  wire        sq, md,
     input  wire [16:0] cnt0,         // steps less one (negative: none)
     output reg         waiting,      // goes low two clocks before the result can be used
     output wire [71:0] out,          // quotient or root; with `md` what is left, times two
@@ -813,7 +860,7 @@ module cr_fdiv (
     wire [72:0] t = {1'b0, rem} - {1'b0, y};
     wire        b = ~t[72];
     always @(posedge clk) begin
-        if (ld) rem <= {1'b0, n[71:48], n[47:1] & {47{~sgl}}};
+        if (ld) rem <= {1'b0, n[71:1]};                 // (F-17: FSGLDIV's dividend whole too)
         else if (run | one) rem <= {b ? t[70:0] : rem[70:0], 1'b0};
         if (ld) y <= sq ? {3'd1, 69'd0} : {1'b0, d[71:1]};
         else if (run & sq) y <= {1'b0, q[71:1] | (w[71:1] & {71{b}})} | {3'd0, w[71:3]};

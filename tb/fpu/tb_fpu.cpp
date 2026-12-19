@@ -23,6 +23,7 @@ static long n_tr, n_off;
 static bool close(X g, X e, unsigned cr) {
     n_tr++; if (g.m == e.m && g.se == e.se) return true;
     if ((g.se ^ e.se) & 0x8000) return false;
+    if ((g.se & 0x7fff) == 0x7fff || (e.se & 0x7fff) == 0x7fff) return false;         // (an infinity or a NaN is right in every bit, the integer bit too: F-12)
     __int128 a = ((__int128)(g.se & 0x7fff) << 63) + (g.m & ~0ull >> 1), b = ((__int128)(e.se & 0x7fff) << 63) + (e.m & ~0ull >> 1), d = a > b ? a - b : b - a;
     unsigned p = cr >> 6 & 3; n_off++;
     static const bool say = getenv("FPU_OFF"); if (say) printf("off: fpcr %04x got %04x%016llx want %04x%016llx\n", cr, g.se, g.m, e.se, e.m);   // (FPU_OFF=1: every result that is not the nearest)
@@ -77,6 +78,7 @@ int main(int c, char **v) {
         if (cmd >> 13 == 3 && (cmd >> 10 & 3) == 3) kcmd = cmd;
         auto *r = t->rootp; X a = rd(sa), b = rd(sb), e = rd(sr);
         put(0, a); put(1, b); r->cr_fpu__DOT__fpcr = cr >> 4; r->cr_fpu__DOT__fpsr = psr >> 3;
+        if (trans(cmd) && (cmd & 0x78) == 0x30 && !(cmd >> 14) && (cmd & 7) > 1) put(cmd & 7, a);        // (FSINCOS: the cosine's register holds something else before)
         t->cmd_n = cmd; clk(); t->cmd_v = 1; clk(); t->cmd_v = 0;
         bool o = cmd >> 13 == 3, qbad = false; unsigned nq = n; if (o) { n = 0; t->q_sel = 3 - nq; }       // (a store: the words are the result)
         unsigned dg = 0; bool po = o && (cmd >> 10 & 3) == 3, pi = cmd >> 10 == 19 && !(cmd & 127);
