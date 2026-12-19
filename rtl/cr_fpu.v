@@ -316,7 +316,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg         xa, za, ja, qa;        // exponent all ones; fraction zero; integer bit; quiet bit
     reg         xb, zb, jb, qb, nnb;
     reg         sla, slb;              // exponent all ones, or neither normalised nor a zero
-    wire        cut24 = uw[U_T24] & o_sgl & ja & jb & ~xa & ~xb;
+    wire        cut24 = uw[U_T24] & o_sgl & o_mul & ja & jb & ~xa & ~xb;       // (F-17: FSGLDIV takes its operands whole)
     reg         bs;
     reg  [16:0] be;
     reg  [63:0] bm;
@@ -552,7 +552,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         if (rst | (x_end & o_mod)) nab <= 3'd0; else if (stop) nab <= nab + 3'd1;
     end
     wire [6:0]  dv_q7;
-    cr_fdiv u_div (.clk(clk), .clr(go), .stop(stp), .far(dv_far), .ld(uw[U_DVLD]), .one(uw[U_DVGO]), .n(n), .d(mb), .sq(o_sqrt), .md(o_mod), .sgl(o_sgl),
+    cr_fdiv u_div (.clk(clk), .clr(go), .stop(stp), .far(dv_far), .ld(uw[U_DVLD]), .one(uw[U_DVGO]), .n(n), .d(mb), .sq(o_sqrt), .md(o_mod),
         .cnt0(o_mod ? dab : mx ? (o_sqrt ? 17'd68 : 17'd71) : (p_x | fpcr[12] | fpcr[11]) ? 17'd65 : p_s ? 17'd25 : 17'd54), .waiting(dv_wt), .out(dq), .nz(dv_nz), .ge(dv_ge), .q7(dv_q7));
     // FMOD and FREM: the remainder may be the destination itself.  FREM: twice the remainder against the divisor
     // is one step more; more than half, or half with an odd quotient: the next multiple is nearer.
@@ -572,7 +572,7 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
     // ---- rounding ----------------------------------------------------------------------------------------------------------------------------------
     reg         rs;                    // sign of the result (a zero sum: see rsz)
     always @(posedge clk) rs <= (o_mul | o_div) ? sa ^ sb : o_mod ? sa ^ rup : o_scl ? sa : (o_add | o_sub) ? (age ? sa : sbe) : o_abs ? 1'b0 : sb ^ o_neg;
-    reg         up, inex, inx0, unfl, ov0, ov1, deep;
+    reg         up, inex, inx0, unfl, ov0, ov1;
     wire        or1 = (n[6:0] != 7'd0) | nst;
     wire        or2 = (n[17:7] != 11'd0) | or1;
     wire        or3 = (n[46:18] != 29'd0) | or2;
@@ -586,12 +586,10 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         if (go) unfl <= 1'b0; else if (uw[U_RND1] & uw[U_UNFL]) unfl <= 1'b1;
         if (uw[U_RND1]) begin up <= upn; inex <= gb | sk; end
         if (go) inx0 <= 1'b0; else if (uw[U_RND1] & iph) inx0 <= gb | sk;                   // (lost on the way to the integer)
-        // FSGLMUL, FSGLDIV far below the range: rounded up, they give the smallest extended number, not the smallest one of 24 bits
-        if (go) deep <= 1'b0;
-        else if (uw[U_SH1] & (cs == CNT_TINY)) deep <= o_sgl & ((tm1[15:6] != 10'd0) | (&tm1[5:0]));
+        // (F-17: FSGLMUL, FSGLDIV far below the range round at bit 40 too, as the chip: the smallest number of 24 bits)
         if (uw[U_RND2]) begin
             rq <= {1'b0, n[71:48], n[47:19] & {29{~p_s}}, n[18:8] & {11{p_x}}}
-                + {24'd0, u2 & p_s & ~deep, 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & (p_x | deep)};
+                + {24'd0, u2 & p_s, 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & p_x};
             rql <= {n[7:1], n[0] | nst} & {8{mx & ~iph}};        // (the last bit says that something was cut off)
             ov0 <= ~en[16] & (en[15:0] > emax[15:0]);
             ov1 <= ~en[16] & (en[15:0] >= emax[15:0]);
@@ -817,7 +815,7 @@ module cr_fdiv (
     output wire        far,          // more than 256 steps to go
     input  wire        one,          // one step that gives no bit of the quotient
     input  wire [71:0] n, d,
-    input  wire        sq, md, sgl,
+    input  wire        sq, md,
     input  wire [16:0] cnt0,         // steps less one (negative: none)
     output reg         waiting,      // goes low two clocks before the result can be used
     output wire [71:0] out,          // quotient or root; with `md` what is left, times two
@@ -832,7 +830,7 @@ module cr_fdiv (
     wire [72:0] t = {1'b0, rem} - {1'b0, y};
     wire        b = ~t[72];
     always @(posedge clk) begin
-        if (ld) rem <= {1'b0, n[71:48], n[47:1] & {47{~sgl}}};
+        if (ld) rem <= {1'b0, n[71:1]};                 // (F-17: FSGLDIV's dividend whole too)
         else if (run | one) rem <= {b ? t[70:0] : rem[70:0], 1'b0};
         if (ld) y <= sq ? {3'd1, 69'd0} : {1'b0, d[71:1]};
         else if (run & sq) y <= {1'b0, q[71:1] | (w[71:1] & {71{b}})} | {3'd0, w[71:3]};
