@@ -834,9 +834,14 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
 `endif
 endmodule
 
-// Divide, square root and remainder, one bit of the result a clock: what is left, less the divisor (or twice the root so far
-// and the next bit); if it is not negative it is kept and the bit is 1.  What is left moves to the left by one each time, so
-// the divisor stands still.  Weights: rem[70] and y[70] are 1, as n[71] and d[71]; q[71] is the first bit.
+// Divide, square root and remainder, two bits of the result a clock.  A step is: what is left, less the divisor (or twice the
+// root so far and the next bit); if it is not negative it is kept and the bit is 1; what is left moves to the left by one, so the
+// divisor stands still.  Two steps are taken at once with three subtractions side by side: the first step's (s1), and the second
+// step's for either outcome of the first: s2 if its bit was 0, s3 if it was 1 (two numbers are taken off there; they are brought
+// to one by a row of carry-save adders, so every one of the three is one carry chain long).
+// `rem` is twice what is left, 73 bits: a run with an odd number of steps starts half a step early, with a step that gives a 0
+// for certain, and needs the bit below.  Weights: rem[71] and yr[70] are 1, as n[71] and d[71]; q[71] is the first bit.
+// (The square root never takes more than 69 steps: with the last two of 72, what is taken off would have bits below the last one.)
 module cr_fdiv (
     input  wire        clk, clr, ld,
     input  wire        stop,
@@ -851,29 +856,50 @@ module cr_fdiv (
     output reg         ge,           // the last step's bit
     output reg  [6:0]  q7
 );
-    reg  [71:0] rem, q, w;
+    reg  [72:0] rem;
+    reg  [71:0] q;
+    reg  [71:0] yr;                     // half the divisor; half the root so far
+    reg  [72:0] w, ws, wk;              // where the next bit goes (2^72: the step before the first); the same, for a root only; that and an eighth of it
     reg  [16:0] cnt;
     reg         run;
-    reg  [71:0] y;                      // what is taken off: the divisor, or the root so far with the bit now tried (half of either)
-    wire [72:0] t = {1'b0, rem} - {1'b0, y};
-    wire        b = ~t[72];
+    wire        odd = ~cnt0[16] & ~cnt0[0];
+    wire [71:0] y1 = yr | {1'b0, ws[72:2]};             // what the first step takes off; the second one after a 0
+    wire [71:0] y2 = yr | {2'b00, ws[72:3]};
+    wire [73:0] s1 = {1'b0, rem} - {1'b0, y1, 1'b0};
+    wire [74:0] s2 = {1'b0, rem, 1'b0} - {2'b00, y2, 1'b0};
+    // after a 1: twice what the first step took and what the second takes, (q | w) / 2 + w / 8 for a root: together 2 yr + w + w / 8 and yr
+    wire [72:0] o1 = {yr, 1'b0} | wk;
+    wire [75:0] ca = {2'b00, rem, 1'b0}, cb = ~{2'b00, o1, 1'b0}, cc = ~{3'b000, yr, 1'b0};
+    wire [75:0] sm = ca ^ cb ^ cc, cr = (ca & cb) | (ca & cc) | (cb & cc);
+    // (sm + 2 cr + 2: bit 0 is 0 and cr[0] is 1, so above it sm + cr + 1, which is sm less the complement of cr)
+    wire [74:0] s3 = sm[75:1] - ~cr[74:0];              // (without its bit 0)
+    wire        b1 = ~s1[73], z2 = ~s2[74], z3 = ~s3[74];
+    wire        b0 = b1 ? z3 : z2;
+    wire        hold = ld | one;
+    wire [72:0] m0 = ld ? (odd ? {1'b0, n[71:1]} : {n[71:1], 1'b0}) : one ? {rem[71:0], 1'b0} : {rem[70:0], 2'b00};
+    wire [72:0] m1 = one ? {s1[71:0], 1'b0} : {s1[70:0], 2'b00};
+    wire [72:0] u0 = (z2 & ~hold) ? {s2[71:0], 1'b0} : m0;
+    wire [72:0] u1 = (z3 & ~hold) ? {s3[70:0], 2'b00} : m1;
+    wire [71:0] qn = b1 ? (q | w[71:0] | (w[72:1] & {72{z3}})) : (q | (w[72:1] & {72{z2}}));
     always @(posedge clk) begin
-        if (ld) rem <= {1'b0, n[71:1]};                 // (F-17: FSGLDIV's dividend whole too)
-        else if (run | one) rem <= {b ? t[70:0] : rem[70:0], 1'b0};
-        if (ld) y <= sq ? {3'd1, 69'd0} : {1'b0, d[71:1]};
-        else if (run & sq) y <= {1'b0, q[71:1] | (w[71:1] & {71{b}})} | {3'd0, w[71:3]};
-        if (run | one) ge <= b;
-        if (clr) begin q <= 72'd0; w <= 72'd0; q7 <= 7'd0; end
-        else if (ld) w <= {1'b1, 71'd0};
-        else if (run) begin q <= q | (w & {72{b}}); w <= w >> 1; q7 <= {q7[5:0], b}; end
+        if (ld | run | one) rem <= (b1 & ~ld) ? u1 : u0;
+        if (ld) yr <= sq ? 72'd0 : {1'b0, d[71:1]};
+        else if (run & sq) yr <= {1'b0, qn[71:1]};
+        if (run) ge <= b0; else if (one) ge <= b1;
+        if (clr) begin q <= 72'd0; w <= 73'd0; ws <= 73'd0; wk <= 73'd0; q7 <= 7'd0; end
+        else if (ld) begin
+            w  <= {odd, ~odd, 71'd0};
+            ws <= {odd & sq, ~odd & sq, 71'd0};
+            wk <= {odd & sq, ~odd & sq, 1'b0, odd & sq, ~odd & sq, 68'd0};
+        end else if (run) begin q <= qn; w <= w >> 2; ws <= ws >> 2; wk <= wk >> 2; q7 <= {q7[4:0], b1, b0}; end
         if (clr | stop) begin run <= 1'b0; waiting <= 1'b0; end
         else if (ld) begin run <= ~cnt0[16]; waiting <= ~cnt0[16]; end
         else begin run <= run & (cnt != 17'd0); waiting <= run & ((cnt[16:2] != 15'd0) | (&cnt[1:0])); end
-        cnt <= ld ? cnt0 : cnt - 17'd1;
+        cnt <= ld ? {cnt0[16], cnt0[16:1]} : cnt - 17'd1;
     end
-    assign out = md ? rem : q;
-    assign far = run & (cnt[15:8] != 8'd0);
-    assign nz = (rem != 72'd0) | d[0];     // (a divisor with a last bit, which only a temporary has, is not exact: something is always left)
+    assign out = md ? rem[72:1] : q;
+    assign far = run & (cnt[15:7] != 9'd0);
+    assign nz = (rem != 73'd0) | d[0];     // (a divisor with a last bit, which only a temporary has, is not exact: something is always left)
 endmodule
 
 // a + b, a - b - 1 (`sub`) or a (neither), chosen for every bit, with the choice inside the carry cells: P pairs of bits.

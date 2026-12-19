@@ -42,7 +42,17 @@ t "steps for double"       "17'd25 : 17'd54" "17'd25 : 17'd52"
 t "odd exponent of a root" '(cs == CNT_ODD) & eb[0]' "1'b0"
 t "root's exponent"        '{16'"'"'d0, x_sqr & eb[0]}' "17'd0"
 t "cut to 24 bits"         'uw[U_T24] & o_sgl & ja' "1'b0 & ja"
-t "F-17: FSGLDIV's dividend whole" "if (ld) rem <= {1'b0, n[71:1]};" "if (ld) rem <= {1'b0, n[71:48], 47'd0};"
+t "F-17: FSGLDIV's dividend whole" "(odd ? {1'b0, n[71:1]} : {n[71:1], 1'b0})" "(odd ? {1'b0, n[71:48], 47'd0} : {n[71:48], 48'd0})"
+# the divider's two bits a clock (step 3 of 19 December 2026)
+t "divider: an odd number of steps starts half a step early" "(odd ? {1'b0, n[71:1]} : {n[71:1], 1'b0})" "{n[71:1], 1'b0}"
+t "divider: the second bit after a 1" "wire        b0 = b1 ? z3 : z2;" "wire        b0 = z2;"
+t "divider: what is left after two 1s" "{s3[70:0], 2'b00} : m1;" "{s3[69:0], 3'b000} : m1;"
+t "divider: what is left after a 0 and a 1" "{s2[71:0], 1'b0} : m0;" "{s2[70:0], 2'b00} : m0;"
+t "root: the second step after a 0" "wire [71:0] y2 = yr | {2'b00, ws[72:3]};" "wire [71:0] y2 = yr | {1'b0, ws[72:2]};"
+t "root: the second step after a 1" "wire [72:0] o1 = {yr, 1'b0} | wk;" "wire [72:0] o1 = {yr, 1'b0} | ws;"
+t "root: half the root so far" "else if (run & sq) yr <= {1'b0, qn[71:1]};" "else if (run & sq) yr <= {1'b0, q[71:1]};"
+t "divider: the number of clocks" "cnt <= ld ? {cnt0[16], cnt0[16:1]} : cnt - 17'd1;" "cnt <= ld ? {cnt0[16], cnt0[16], cnt0[16:2]} : cnt - 17'd1;"
+t "divider: the single step takes the divisor off (FREM's tie)" "wire [72:0] m1 = one ? {s1[71:0], 1'b0} :" "wire [72:0] m1 = one ? {rem[71:0], 1'b0} :"
 t "old product left"       'if (uw[U_LDB] | uw[U_WBB]) begin acc' 'if (uw[U_LDB]) begin acc'
 t "FSGLDIV's range"        "emax <= (b_x | o_sgl)" "emax <= b_x"
 t "smallest, 24 bits"      'o_sgl & ((tm1[15:6]' "1'b0 & ((tm1[15:6]"
@@ -57,7 +67,7 @@ t "bits lost by FINT"      '& ~rzx) | inx0' '& ~rzx)'
 t "FSCALE, 2^14"           '(eb[3] & eb[2] & (eb[1] | eb[0]))' '(eb[3] & eb[2] & eb[1])'
 t "FSCALE, source 0"       'sc_far = ~zrob &' 'sc_far ='
 t "divide by zero"         'o_div & zrob & ~zroa & ~xa' 'o_div & zrob & ~zroa'
-t "root: the bit tried"    "{3'd0, w[71:3]}" "72'd0"
+t "root: the bit tried"    "wire [71:0] y1 = yr | {1'b0, ws[72:2]};" "wire [71:0] y1 = yr;"
 t "root of a negative"     '(o_sqrt & sb & ~zrob)' "1'b0"
 t "root of -0"             '(zrob & (o_sqrt | o_gexp | o_gman)) | (sb & o_sqrt)' '(zrob & (o_gexp | o_gman)) | (sb & ~zrob & o_sqrt)'
 t "integer out: range"     '(iz | (im_s == sb))' "1'b1"
