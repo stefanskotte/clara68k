@@ -2598,7 +2598,7 @@ module cr68020 #(
     wire [2:0]  fp_cl = fp_ek[15:13], fp_fm = fp_ek[12:10];
     // (codes with bit 6 set do not exist; all the others do something, the redundant ones (F-4) included)
     wire        fp_opok = ~fp_ek[6];
-    wire        fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);                                // FMOVECR: no operand, every offset is legal
+    wire        fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);                                // FMOVECR: no operand; offsets $40 to $7F do not exist (F-24)
     wire        fp_reg  = (fp_cl == 3'd0) | fp_mcr;                                  // what the EA field says does not matter
     wire        fp_dn = (mc == 4'd0), fp_an = (mc == 4'd1), fp_memw = (mc >= 4'd2) & (mc <= 4'd8);
     wire        fp_mem  = (mc >= 4'd2) & (mc <= 4'd10), fp_imm = (mc == 4'd11);
@@ -2610,7 +2610,7 @@ module cr68020 #(
         case (fp_cl)
             3'd0:    fp_ok0 = fp_opok;
             3'd1:    fp_ok0 = 1'b0;
-            3'd2:    fp_ok0 = fp_mcr | fp_opok & (fp_mem | fp_imm | (fp_dn & ~fp_big));
+            3'd2:    fp_ok0 = fp_opok & (fp_mcr | fp_mem | fp_imm | (fp_dn & ~fp_big));
             3'd3:    fp_ok0 = fp_memw | (fp_dn & ~fp_big);
             3'd4:    fp_ok0 = fp_mem | fp_imm | (~fp_cmu & fp_dn) | (fp_cia & fp_an);
             3'd5:    fp_ok0 = fp_memw | (~fp_cmu & fp_dn) | (fp_cia & fp_an);

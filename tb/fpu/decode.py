@@ -22,7 +22,7 @@ CONTROL = {'ind', 'd16', 'idx', 'absw', 'absl', 'pc', 'pcx'}
 def legal(cmd, ea, all_built=True):
     """None: it runs; else who finds that it does not"""
     c, f, k, op = cmd >> 13, cmd >> 10 & 7, kind(ea), cmd & 127
-    if c == 1 or c in (0, 2) and op & 64 and not (c == 2 and f == 7): return 'fpu'
+    if c == 1 or c in (0, 2) and op & 64: return 'fpu'            # (FMOVECR too: offsets $40 to $7F do not exist, F-24)
     if not all_built and (c == 0 and op in MISSING_OPS or c == 2 and f != 7 and (op in MISSING_OPS or f == 3 and MISSING_P) or c == 3 and f in (3, 7) and MISSING_P): return 'fpu'
     if c == 0 or c == 2 and f == 7: return None
     if c == 2: ok = MEM | ({'dn'} if f in (0, 1, 4, 6) else set())
@@ -35,7 +35,7 @@ def legal(cmd, ea, all_built=True):
     return None if k in ok else 'mpu'
 
 def table():
-    want = {0: (262144, 0, 262144), 1: (0, 0, 524288), 2: (243200, 51712, 229376), 3: (376832, 147456, 0), 4: (417792, 106496, 0), 5: (393216, 131072, 0),
+    want = {0: (262144, 0, 262144), 1: (0, 0, 524288), 2: (210432, 51712, 262144), 3: (376832, 147456, 0), 4: (417792, 106496, 0), 5: (393216, 131072, 0),
             6: (294912, 229376, 0), 7: (278528, 245760, 0)}
     for c in range(8):
         n = {None: 0, 'mpu': 0, 'fpu': 0}

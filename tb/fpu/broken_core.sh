@@ -51,8 +51,9 @@ d "an operation left out"         "fp_opok = ~fp_ek[6];" "fp_opok = ~fp_ek[6] & 
 d "codes with bit 6 set"          "fp_opok = ~fp_ek[6];" "fp_opok = 1'b1;"
 # part 4, step 2: FMOVECR
 t "FMOVECR has no operand"        "fp_reg  = (fp_cl == 3'd0) | fp_mcr;" "fp_reg  = (fp_cl == 3'd0);"
-d "FMOVECR: any EA field"         "fp_ok0 = fp_mcr | fp_opok" "fp_ok0 = fp_mcr & (mc != 4'd1) | fp_opok"
-d "FMOVECR: any offset"           "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);" "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm) & ~fp_ek[6];"
+d "FMOVECR: any EA field"         "fp_ok0 = fp_opok & (fp_mcr | fp_mem" "fp_ok0 = fp_opok & (fp_mcr & (mc != 4'd1) | fp_mem"
+d "F-24: FMOVECR from offset \$40 on is line F" "fp_ok0 = fp_opok & (fp_mcr | fp_mem" "fp_ok0 = (fp_opok | fp_mcr) & (fp_mcr | fp_mem"
+t "F-24: FMOVECR from offset \$40 on, on the programs" "fp_ok0 = fp_opok & (fp_mcr | fp_mem" "fp_ok0 = (fp_opok | fp_mcr) & (fp_mcr | fp_mem"
 # part 3, step 4: exceptions, conditionals, FMOVEM, the state frames
 t "vector of the trap"            "fp_vec <= fp_pend ? {5'b00110, fp_vl} :" "fp_vec <= fp_pend ? 8'd49 :"
 t "pending before line F"         "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & fp_ok)"

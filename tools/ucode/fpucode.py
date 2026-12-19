@@ -178,8 +178,9 @@ def to_integer():
 ONE, XOP, XNAN, XTMP, XDOWN, XUP, XI63 = range(16, 23)         # (XI63: the exponent of an integer of 64 bits)
 import fpmacro
 TX, TA = fpmacro.SYM['TX'], fpmacro.SYM['TA']                                             # the argument of a transcendental function; the constants and tables of those are there
-# FMOVECR's constants stand in a page of 128 words, at their offsets; where the manual names none the word is 0, which is +0
-# (F-24, **provisional**: the owner's 68882 will be asked; what it answers goes into `fmovecr_constants`, and nowhere else)
+# FMOVECR's constants stand in a page of 128 words, at their offsets (F-24, as the owner's 68882 has them: fpu_model.py).  Where the
+# manual names none the chip's ROM holds a pattern, which is loaded as it is by FMOVEM's program (rtl/cr_fpu.v, `ncrp`): its word here
+# is the pattern, with the last bit set where the chip sets NAN in the condition codes.  Offsets $40 to $7F take line F in the core.
 CONST = 128
 def number(v):
     """v = mantissa x 2^exponent as a word of the register file: 72 bits, the last one 1 if something is cut off"""
@@ -188,8 +189,8 @@ def number(v):
     return (e + n + 71 + 16383) << 72 | m
 def fmovecr_constants():
     import fpu_model
-    return dict(fpu_model.CONSTANTS)
-CONSTANTS = fmovecr_constants()
+    return dict(fpu_model.CONSTANTS), {k: (v >> 64) << 72 | (v & (1 << 64) - 1) << 8 | (cc & 1) for k, (v, cc) in fpu_model.PATTERNS.items() if v}
+CONSTANTS, PATTERNS = fmovecr_constants()
 
 L('idle'); w('ALWAYS', 'idle'); w('ALWAYS', 'idle')
 
@@ -372,7 +373,7 @@ def cut(index, name, base=OTHER):
     a, b = prog[n], prog[n + 1]
     if a[0] is None: enter(base + 2 * index, a, b, name + '_2')
     else: table[base + 2 * index], table[base + 2 * index + 1] = a, b      # (a program of one word: it goes to `idle` itself)
-for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', 'pin', 'put', None, 'outs', 'outi', 'outx', 'outp', 'ctl', 'ctl', 'mmin', 'mmout')):
+for i, n in enumerate(('xsave', 'xnull', 'xcom', 'ctl', 'xload', 'pin', 'put', 'mmin', 'outs', 'outi', 'outx', 'outp', 'ctl', 'ctl', 'mmin', 'mmout')):
     if n: cut(i, n)
 for i, n in enumerate(MROUTINES):
     if n: cut(i, n, MTAB)
@@ -394,6 +395,7 @@ def main():
         nan = 0x7fff << 72 | ((1 << 64) - 1) << 8                  # FP0 to FP7 after reset (F-8)
         const = {ONE: 16383 << 72 | 1 << 71, XI63: 16383 + 63 << 72, XNAN: nan, XDOWN: 0x1A000 + 0x3FFF << 72, XUP: 0x6000 + 0x3FFF << 72}
         const.update({CONST + k: number(v) for k, v in CONSTANTS.items()})
+        const.update({CONST + k: v for k, v in PATTERNS.items()})
         assert not set(const) & set(fpmacro.RF) and not set(fpmacro.RF) & set(range(CONST, CONST + 128)), 'two numbers at one address'
         const.update({k: fpmacro.word(v) for k, v in fpmacro.RF.items()})
         f.write(''.join('%023x\n' % (nan if i < 8 else const.get(i, 0)) for i in range(1024)))

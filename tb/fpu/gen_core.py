@@ -204,7 +204,7 @@ def arith(op, b, f, src, e, x, t, after, d):
     if r.val is not None: fp[d] = r.val
     return l
 def movecr(d):
-    k = R.choice(list(M.CONSTANTS) * 2 + list(range(128))); r = M.movecr(k, cr['cr'])
+    k = R.choice(list(M.CONSTANTS) * 2 + list(range(64))); r = M.movecr(k, cr['cr'])         # (from $40 on it is line F: among the traps below)
     instr(0xf200 | (R.choice((0x18, 0x23, 0x2a, 0x31, 0x39, 0x3c)) if R.random() < .2 else 0), 0x5c00 | d << 7 | k, [], '', done=(r.exc, r.cc, None, M.movecr_exceptional_operand(k, cr['cr'])))
     if r.val is not None: fp[d] = r.val
 def stored(f, n, e, where_, k=None):
@@ -494,7 +494,7 @@ for n in range(N):
         ind, inc, dec = 0x10 | a, 0x18 | a, 0x20 | a
         op, cmd = R.choice(((0x140 | dec, None), (0x100 | inc, None), (inc, 0xf0ff), (dec, 0xd0ff), (ind, 0x2032), (0, 0x0042), (d, 0x6800), (d, 0x7480))) if R.random() < .4 else R.choice((
             *((ea, c) for c in (0x4c40 | d << 7, 0x404e, 0x4050, 0x2000) for ea in (ind, inc, dec)),        # (formats, operations, class 1)
-            (0, 0x0042), (0, 0x0442), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x4c00, 0x6c11, 0x7c10, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
+            (0, 0x0042), (0, 0x0442), (0, 0x5c40 | d << 7), (0x1a, 0x5c7f | d << 7), (d, 0x5c40 | R.getrandbits(6)), *((d, c) for c in (0x6800, 0x7480, 0x4822, 0x4c00, 0x6c11, 0x7c10, 0x5400, 0x9800, 0xb800, 0xbc00, 0xd0ff, 0xf0ff)),   # Dn
             *((8 | a, c) for c in (0x4400, 0x4022, 0x6400, 0x9000, 0x8800, 0xb000, 0xa800, 0x9c00, 0xac00, 0xd080, 0xf080)),          # An
             (dec, 0xd0ff), (inc, 0xf0ff), (0x3a, 0x6400), (0x3b, 0xb000), (0x3a, 0xf0ff), (0x3c, 0xd0ff), (0x3c, 0x6400), (0x3c, 0xa400), (0x3d, 0x4400),
             (0x7d, 5), (0x7f, 0), *((0x100 | ea, None) for ea in (d, 8 | a, inc, 0x3a, 0x3b, 0x3c)),                                                # FScc, FSAVE
