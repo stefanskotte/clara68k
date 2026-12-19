@@ -77,6 +77,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     reg         o_add, o_sub, o_mul, o_cmp, o_tst, o_abs, o_neg, f_rf, f_int, f_s, f_d;
     reg         o_div, o_sgl, o_mod, o_rem, o_scl, o_sqrt, o_irz, o_gexp, o_gman;        // (o_mul, o_div: FSGLMUL, FSGLDIV too)
     reg         o_dm, o_sge;            // o_div or o_mod; o_sqrt, o_gexp or o_gman
+    reg         o_xp;                   // FINT, FINTRZ, FGETMAN: FPCR's precision and its range do not count (F-15)
     reg         o_st, st_x, st_i;       // FMOVE to an EA; in the format X; in an integer format
     reg  [2:0]  fmt;
     wire        pkd = (fmt == 3'd3) | (fmt == 3'd7);                                      // packed decimal (a store with the k-factor in Dn: 7)
@@ -103,6 +104,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
             o_div <= (cop == 6'h20) | (cop == 6'h24); o_sgl <= (cop == 6'h24) | (cop == 6'h27);
             o_mod <= (cop == 6'h21) | (cop == 6'h25); o_rem <= (cop == 6'h25); o_scl <= (cop == 6'h26);
             o_sqrt <= (cop[5:1] == 5'h02); o_irz <= (cop == 6'h03); o_gexp <= (cop == 6'h1E); o_gman <= (cop == 6'h1F);
+            o_xp <= (cop == 6'h01) | (cop == 6'h03) | (cop == 6'h1F);
             o_dm <= (cop == 6'h20) | (cop == 6'h24) | (cop == 6'h21) | (cop == 6'h25); o_sge <= (cop[5:1] == 5'h02) | (cop == 6'h1E) | (cop == 6'h1F);
         end
         if (go) iph <= (cmd_v & cst & cmint) | (cop == 6'h01) | (cop == 6'h03) | (cop == 6'h26);
@@ -243,7 +245,7 @@ module cr_fpu #(parameter UCODE = "gen/fpu_ucode.hex", parameter RFINIT = "gen/f
     wire [1:0]  rmode = fpcr[5:4] & {2{~mx}};
     // Precision of the result: what FPCR says (3 is double, F-9), a store's format, single for FSGLMUL and FSGLDIV,
     // whose range stays the extended one.  p_x and p_s are the place where it is rounded: an integer at the extended one.
-    wire        b_x = o_st ? ~f_s & ~f_d : mx | mrn | (fpcr[7:6] == 2'd0), b_s = o_st ? f_s : ~mx & ~mrn & (fpcr[7:6] == 2'd1);
+    wire        b_x = o_st ? ~f_s & ~f_d : mx | mrn | o_xp | (fpcr[7:6] == 2'd0), b_s = o_st ? f_s : ~mx & ~mrn & ~o_xp & (fpcr[7:6] == 2'd1);
     reg         p_x, p_s, r_rz, px_q;
     always @(posedge clk) begin
         px_q <= b_x | o_sgl | o_st;
@@ -649,7 +651,8 @@ cr_addsub #(.P(37)) u_add (.a({1'b0, xv, 1'b1}), .b({2'b00, n[71:1], n[0] | nst}
         wadr <= uw[U_RADR] ? {1'b0, uw[U_RAC +: 9]} : (mx | mrn) ? {5'b00001, m_d} : {7'd0, mto ? cw[2:0] : cw[9:7]};
         if (uw[U_SPEC] | uw[U_WR]) begin
             // (exponents: $7FFF for infinity, else the largest one of the precision, $7FFE, $43FE or $407E; all ones: the NaN of an invalid operation)
-            wz <= uw[U_SPEC] ? q_z & ~q_nan & ~q_oe : rz & (~uw[U_SUBF] | uw[U_IPC]);
+            // (F-15: a result that vanished below single or double precision's range keeps that precision's lowest exponent)
+            wz <= uw[U_SPEC] ? q_z & ~q_nan & ~q_oe : rz & (~uw[U_SUBF] | uw[U_IPC]) & ~(unfl & ~px_q);
             wo <= uw[U_SPEC] ? ~q_nan : (over & ~uw[U_SUBF] & ~mx) | (uw[U_IPC] & infb);
             wk <= (uw[U_SPEC] | uw[U_NORUP] | oinf) ? {3'b111, {3{uw[U_SPEC] & q_oe}}} : {b_x | o_sgl, ~b_s | o_sgl, 2'b01, ~p_s | o_sgl, p_x | o_sgl};
             // NORUP: B as it is, for FMOVEM, or the exceptional operand (an infinity's and a zero's other bits are 0)
