@@ -12,7 +12,7 @@ Two kinds of numbers appear below and they are kept apart:
 - **counted estimate**: worked out from those counts for a design that does not exist yet. No estimate
   below has been checked by building the thing.
 
-## 0. The owner's decisions (18 December 2026)
+## 0. The owner's decisions (18 and 19 December 2026)
 
 The study ended with five open points, P-1 to P-5 (`docs/LOG.md`). The owner answered them on
 18 December 2026, in these words: "use your recommendations for P-1 to P-5". That is:
@@ -24,6 +24,24 @@ The study ended with five open points, P-1 to P-5 (`docs/LOG.md`). The owner ans
 | P-3 | The micro-code matters first: the taken DBcc, register shifts in one word, a look at CMPM |
 | P-4 | No timing round for 14x with the FPU now; 12x with the FPU until the pipeline work has changed the structure, then one round for both |
 | P-5 | The overlap is built without forwarding first; place and route decides later whether the forwarding mux fits |
+
+**19 December 2026.** After the micro-code matters and the predictor were built (section 9), the
+owner answered the four points that session left open, in these words: "For now compatibility
+matters, so keep all speed ups that don't upset memory or cause different behaviour, we can
+experiment with those later". And on the branch: "Merge it - you are free to do that going
+forward". That is:
+
+| | Decision (19 December 2026) |
+|---|---|
+| The rule for stores | `PRED_WCMP` stays 0, the exact rule: a guess is given up when a store comes before its jump (section 9.3) |
+| ROM space under MapROM | never guessed, under MapROM too, for now |
+| The table's size | stays at 32 entries |
+| The check on clock counts | bench c inside every run must fall; whole runs are reported |
+| FPU concurrency (5.4) | later, as an experiment: it changes when things become visible to software |
+| The branch `pipe-study` | merged into `main` on 19 December 2026 |
+
+Whatever changes what software or the memory system can see is an experiment for later; a gain
+that leaves every result, flag, exception, frame and bus access the same is taken.
 
 The sections below are the study as it was written, before anything was built. What was built
 afterwards, with measured numbers, is in section 9.

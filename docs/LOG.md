@@ -1,5 +1,80 @@
 # Log (newest first)
 
+## 19 December 2026: the owner's answers on merging and on what comes next; `pipe-study` merged into `main`
+
+**The owner's words, 19 December 2026.**
+
+- On merging: "Merge it - you are free to do that going forward". So `pipe-study` is merged, and from now on a session merges its branch into
+  `main` itself once its checks pass (nothing is pushed: there is no remote).
+- On what comes next: "For now compatibility matters, so keep all speed ups that don't upset memory or cause different behaviour, we can
+  experiment with those later".
+
+**What that decides.** "Compatibility first": a gain is taken now only if it leaves every result, flag, exception, stack frame and bus access as
+it is; whatever changes what software or the memory system can see waits, as an experiment for later.
+
+| Open point | Decided (19 December 2026) |
+|---|---|
+| A14b, 1: the rule for stores, `PRED_WCMP` | stays 0, the exact rule: a guess is given up when a store comes before its jump |
+| A14b, 2: guesses in ROM space under MapROM | ROM space is never guessed, under MapROM too, for now |
+| A14b, 3: the predictor's table | stays at 32 entries |
+| A14b, 4: the acceptance line "clock counts may only fall" | worded as proposed: bench c inside every run must fall; whole runs are reported |
+| FPU gains (`FPU_ARCH.md` 10.6), 1: the core goes on while the FPU works | **later, an experiment**: it changes when things become visible to software |
+| FPU gains, the rest | wanted now, each only if it leaves every result, flag, exception, frame and bus access the same. This session's task names three: the core's last word started before the FPU is free (2), a faster divider for FDIV, FSGLDIV and FSQRT (4), and the packed store (7) if it fits in the free micro-code words. Gains 3, 5 and 6 are not in this session's task |
+| The DBRA that branches (17 clocks; the timing entry's open point 2) | already done: the micro-code matters of `pipe-study` make it 5 clocks, and the merge brings that beside the FPU |
+
+**The merge (step 0 of the task).** `git merge --no-ff pipe-study` into `main` (commit `52a5783`). Three files had changes on both sides:
+
+- `docs/LOG.md`: both sides' entries kept, newest first.
+- `tb/Makefile`: every ROM target of both sides (`fputime.bin`, `prof_*.bin`) and the target `prof`.
+- `tb/adapter/tb_adapter.cpp`: both sides had added a profiler under the argument `prof=1`. Both are kept: **`prof=1` is the study's** (where
+  the clocks go, by class); **the per-instruction profile of the chip timing is `iprof=1` now**. `tb/fpu/chiptime.sh`, `tools/fpu/chiptime.py`,
+  `tb/adapter/README.md`, `tb/adapter/rom/fputime.s` and `FPU_ARCH.md` 10.6 use the new name.
+
+**Checks on the merged tree, before the merge was committed.**
+
+| Check | Result |
+|---|---|
+| `make -C tb adapter` | 235 of 235 runs pass |
+| `make -C tb a7` | 15 of 15 runs pass |
+| the core's records (`make -C tb ref`, waits 0 and 0 to 3) | 33,936 run, 0 failed, both |
+| operation word map; directed programs | 131,072 words, 0 differences; equal to Musashi |
+| the same with the FPU (`make -C tb fpu-int`) | 0 failed, 0 differences |
+| `make -C tb prof`, clocks per instruction from fast RAM | bench c 4.425, cc 5.157, copy 6.814, os 5.640, fp 12.559 (as on `pipe-study`) |
+| `tb/fpu/chiptime.sh build/hw1/run1.txt build/hw1/run2.txt` | below |
+| place and route, 12x with the FPU, seed 1 | 16,202 LUT4 cells (1,298 left of the owner's 17,500), 7,039 flip-flops, 47 block RAMs, 8 multipliers; 10.20 ns of 11.75 (98.01 MHz) |
+
+The timing loops against the chip with both branches together. The loop alone is 5.03 clocks a turn where it was 17, so every turn is 12
+clocks shorter; the instructions themselves are as before (clocks: FMOVE 10, FADD 16, FMUL 19, FDIV 81, FSQRT 80, FSIN 265, FETOX 244, the
+packed store 2,559, a double from memory 23).
+
+| A turn of the loop | The chip, clocks of 50 MHz | Ours, clocks | ns at 12x | The chip's time over ours |
+|---|---|---|---|---|
+| the loop alone (DBRA) | 7.9 | 5.03 | 59 | 2.67 |
+| FMOVE.X FP1,FP0 | 26.9 | 15.02 | 176 | 3.04 |
+| FADD.X FP1,FP0 | 42.8 | 21.02 | 247 | 3.47 |
+| FMUL.X FP1,FP0 | 61.6 | 24.02 | 282 | 4.37 |
+| FDIV.X FP1,FP0 | 93.9 | 86.02 | 1,010 | 1.86 |
+| FSQRT.X FP1,FP0 | 94.7 | 85.02 | 999 | 1.90 |
+| FSIN.X FP1,FP0 | 376.1 | 270.02 | 3,172 | 2.37 |
+| FETOX.X FP1,FP0 | 374.2 | 249.02 | 2,925 | 2.56 |
+| FMOVE.P FP1,12(A2){#17} | 1,376.8 | 2,568.02 | 30,167 | 0.91 |
+| FMOVE.D (A2),FP0 | 46.0 | 28.02 | 329 | 2.80 |
+
+**Read.** `CLAUDE.md`, `docs/PLAN.md` (the priority, rows A10 and A14), this log's newest entries, `docs/PIPELINE_STUDY.md` sections 0 and 9,
+`docs/FPU_ARCH.md` 10.6, the three files with conflicts and the files that name the profiler's argument. No Motorola manual, no web page, no
+HDL of any other 68k core, no FPU source of anyone else, no Kickstart image.
+
+**One thing to report under the clean-room rule.** While looking for test data of earlier sessions, a `find` was started in `~/Devel` with
+`~/Devel/base64_gateware020` left out of the *output* by `-not -path`, not pruned: `find` therefore walked that directory's names. Nothing of it
+was printed, opened or read, and nothing from it reached this session. Searches are not started above this repository's own directories again.
+
+**Oracles.** Musashi as a black box through the project's harnesses (the records, the operation word map, the directed programs); its source
+was not read. WinUAE: not run for the merge.
+
+**Produced.** The merge commit; this entry; `PLAN.md` rows A10 and A14; `PIPELINE_STUDY.md` section 0. **Next (the same task, the entry
+that will stand above this one):** on a new branch `a10-chipfix`, the 11 changes the probe's results call for, then the speed that changes no
+behaviour.
+
 ## 18 and 19 December 2026: session A14b, the owner's answers to P-1 to P-5; the micro-code matters; the branch predictor (branch `pipe-study`, not merged)
 
 **The owner's answers.** On 18 December 2026 the owner answered the open points P-1 to P-5 of the pipelining study (the entry below), in these words:
