@@ -139,9 +139,7 @@ def deliver(x, mode):
     if rem:
         exc |= INEX2
     if goes_up(mode, sign, q & 1, rem, den):
-        if x.prec == 'G' and top < -BIAS - 63:
-            return sign << 79 | 1, exc                                      # U-FM-15: the smallest extended number
-        q += 1
+        q += 1                                                              # (FSGLMUL, FSGLDIV far below the range: bit 40, F-17)
         if q >> p:                                                          # carry out of the integer bit
             q, last = q >> 1, last + 1
     if tiny and x.prec in 'SD':                                             # F-15: it stays unnormalised, with the precision's
@@ -333,7 +331,7 @@ def _dyadic(code, kd, sd, md, ed, ks, ss, ms, es, mode, prec, of=0):
         if kd == ZERO or ks == INF:
             return Done(_special(ZERO, sign))
         if code == FSGLDIV:
-            (md, ed), (ms, es), prec = _cut24(md, ed), _cut24(ms, es), 'G'
+            prec = 'G'                                                      # F-17: the operands are not cut
         m, e = _quotient(md, ms)
         return Done(Exact(sign, m, e + ed - es, prec))
 

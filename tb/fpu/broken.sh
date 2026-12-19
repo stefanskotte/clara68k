@@ -42,7 +42,7 @@ t "steps for double"       "17'd25 : 17'd54" "17'd25 : 17'd52"
 t "odd exponent of a root" '(cs == CNT_ODD) & eb[0]' "1'b0"
 t "root's exponent"        '{16'"'"'d0, x_sqr & eb[0]}' "17'd0"
 t "cut to 24 bits"         'uw[U_T24] & o_sgl & ja' "1'b0 & ja"
-t "dividend cut too"       'n[47:1] & {47{~sgl}}' 'n[47:1]'
+t "F-17: FSGLDIV's dividend whole" "if (ld) rem <= {1'b0, n[71:1]};" "if (ld) rem <= {1'b0, n[71:48], 47'd0};"
 t "old product left"       'if (uw[U_LDB] | uw[U_WBB]) begin acc' 'if (uw[U_LDB]) begin acc'
 t "FSGLDIV's range"        "emax <= (b_x | o_sgl)" "emax <= b_x"
 t "smallest, 24 bits"      'o_sgl & ((tm1[15:6]' "1'b0 & ((tm1[15:6]"
@@ -84,6 +84,8 @@ t "F-12: a double NaN without the integer bit" "bm = {(|ow1[30:20]) & ~(&ow1[30:
 t "F-12: an infinity keeps its integer bit" "wj <= uw[U_SPEC] & q_j;" "wj <= 1'b0;"
 t "F-12: the source's integer bit comes first" "wire        sp_j = infb ? jb : dy & infa & ja;" "wire        sp_j = (dy & infa) ? ja : infb & jb;"
 t "F-19: INEX2 beside OPERR on an integer store" "3'd0, inx0 & ~nanb, 1'b0}" "3'd0, inx0 & ~nanb & ~i_ov, 1'b0}"
+t "F-17: FSGLDIV takes its operands whole" "uw[U_T24] & o_sgl & o_mul & ja" "uw[U_T24] & o_sgl & ja"
+t "F-17: FSGLMUL and FSGLDIV far below the range round at bit 40" "+ {24'd0, u2 & p_s, 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & p_x};" "+ {24'd0, u2 & p_s & ~(o_sgl & unfl), 28'd0, u2 & ~p_s & ~p_x, 10'd0, u2 & (p_x | (o_sgl & unfl))};"
 t "F-12: FCMP with a NaN, no N" "{(sp_a ? sa : sb) & ~o_cmp, 3'b001}" "{(sp_a ? sa : sb), 3'b001}"
 t "FMOVECR: the page"      "{3'b001, cmd[6:0]}" "{3'b000, cmd[6:0]}"
 t "FMOVECR: no operand"    '((ccls == 3'"'"'d2) & ~ccr)' '(ccls == 3'"'"'d2)'
