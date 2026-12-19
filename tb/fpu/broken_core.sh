@@ -4,7 +4,10 @@ export KINDS=${KINDS:-plain faults}
 D=build/fpucore/broken; mkdir -p $D; miss=0
 u() { F=cr_fpu.v; t "$@"; F=cr68020.v; }      # the same with rtl/cr_fpu.v
 F=cr68020.v
+# ONLY=regular expression: only the runs whose name matches
+only() { [ -z "$ONLY" ] || echo "$1" | grep -qE "$ONLY"; }
 t() {   # name, text in rtl/cr68020.v (fixed), its replacement
+  only "$1" || return 0
   cp rtl/cr68020.v rtl/cr_fpu.v $D/
   python3 - "$2" "$3" rtl/$F > $D/$F <<'P'
 import sys
@@ -16,6 +19,7 @@ P
   case "$r" in *"SOME WRONG"*) echo "$1: noticed ($(echo "$r" | grep -c waits) of $((${P:-6} * 4)) runs)";; *) echo "$1: NOT NOTICED"; miss=1;; esac
 }
 d() {   # the same for the decode test (T-14)
+  only "$1" || return 0
   python3 - "$2" "$3" rtl/$F > $D/$F <<'P'
 import sys
 s = open(sys.argv[3]).read(); assert s.count(sys.argv[1]) == 1, (s.count(sys.argv[1]), sys.argv[1])
@@ -51,9 +55,12 @@ d "FMOVECR: any EA field"         "fp_ok0 = fp_mcr | fp_opok" "fp_ok0 = fp_mcr &
 d "FMOVECR: any offset"           "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm);" "fp_mcr  = (fp_cl == 3'd2) & (&fp_fm) & ~fp_ek[6];"
 # part 3, step 4: exceptions, conditionals, FMOVEM, the state frames
 t "vector of the trap"            "fp_vec <= fp_pend ? {5'b00110, fp_vl} :" "fp_vec <= fp_pend ? 8'd49 :"
-t "pending before line F"         "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15])" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15] & fp_ok)"
+t "pending before line F"         "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & fp_ok)"
 t "pending at a conditional"      "fp_due & (fp_cnd ? fp_ok :" "fp_due & (fp_cnd ? 1'b0 :"
-t "no report by FMOVEM"           "(fp_ty == 3'd0) & ~fp_ek[15])" "(fp_ty == 3'd0))"
+t "F-28: FMOVEM and the control registers report" "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15])"
+t "F-28: FMOVEM reports"          "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~&fp_ek[15:14])"
+t "F-28: the control registers report" "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~(fp_ek[15:14] == 2'd2))"
+t "F-28: FSAVE passes"            "(fp_cnd ? fp_ok : (fp_ty == 3'd0))" "(fp_cnd ? fp_ok : (fp_ty == 3'd0) | (fp_ty == 3'd4))"
 t "BSUN trap"                     "| (fp_bsun & fp_enb);" ";"
 t "BSUN only with bit 4"          "fp_cnd & fp_p[4] & fp_cc[0]" "fp_cnd & fp_cc[0]"
 t "BSUN recorded"                 "fp_bs_v <= fp_bsun" "fp_bs_v <= 1'b0"

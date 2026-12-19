@@ -2650,9 +2650,10 @@ module cr68020 #(
     reg  [4:0]  fp_pq;
     always @(posedge clk) fp_pq <= fp_p;
     wire        fp_bsun = fp_cnd & fp_p[4] & fp_cc[0];
-    // A pending exception goes before everything else in an arithmetic instruction and in a conditional, also before the
-    // line-F trap of a command word or an addressing mode that does not exist.  The other types have no command word to send.
-    wire        fp_pend = fp_due & (fp_cnd ? fp_ok : (fp_ty == 3'd0) & ~fp_ek[15]);
+    // A pending exception goes before everything else in every instruction of the general type (the moves of the control
+    // registers and FMOVEM too: F-28, as the owner's 68882 does) and in a conditional, also before the line-F trap of a
+    // command word or an addressing mode that does not exist.  Only FSAVE and FRESTORE pass.
+    wire        fp_pend = fp_due & (fp_cnd ? fp_ok : (fp_ty == 3'd0));
     wire        fp_trap = fp_pend | ~fp_ok | (fp_bsun & fp_enb);
     wire        fp_out3 = (fp_ty == 3'd0) & (fp_cl == 3'd3) & fp_dn & fp_ena;
     wire        fp_byt = ~fp_cl[2] & (fp_fm == 3'd6), fp_wrd = ~fp_cl[2] & (fp_fm == 3'd4);
