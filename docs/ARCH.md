@@ -1352,6 +1352,32 @@ bench c: 4.058 clocks per instruction, D0 = `$61FEF797`, unchanged.
   follows from `bfm` but no test reaches it (the bench cannot make the
   reset vectors fault).
 
+### What a real MC68030 does in the same places
+
+Added on 20 December 2026 from the MMU probe's run on the owner's 68030
+(`docs/spec/mmu-chip.md` section 7; row A15). Nothing in the core was
+changed for it. This core is a 68020 and its frames are its own; the
+list is here because whoever builds the continuation (step 5a of
+`docs/STUDY_68030.md` 8.2) starts from this section.
+
+| Place | This core, as above | The chip |
+|---|---|---|
+| A read fault | frame `$B`, the instruction's PC | the same |
+| A single write that faults (MOVE to memory) | frame `$A`, the next instruction's PC (a late fault) | the same format and the same PC |
+| A write fault inside MOVEM, or of a traced instruction | frame `$B` at the instruction that waits for the port | frame `$B` at the instruction itself |
+| Special status word of a data fault | `$3100` and the access: RC and RB always set, the undefined bits zero | `$0700` and the access: **RC and RB clear**; bits 10 and 9 set, bit 3 set for a word or a long word (undefined bits) |
+| Special status word of a fetch fault | `$B000` | `$B24D`, `$B60D`: FC, RC and RB with undefined bits and a stale low byte |
+| Stage images at +`$0C`, +`$0E` | not written, not read by RTE | written; RTE takes a stage's word from the frame when its rerun bit is clear |
+| Version word at +`$36` | `$1008`, `$100C` | top four bits `$F`, the rest internal |
+| After RTE with DF cleared, a read | the instruction is run again and takes the data input buffer once | the instruction goes on from where it faulted; its next faulting access is a new bus error |
+| TAS with DF cleared | run again | taken as done |
+| A fault and a pending trace | the trace is lost for a late write | bus error, then the trace exception |
+| A write that crosses from a valid page into an invalid one | (one request at the port; the adapter decides) | the first part is written, the frame has the second page's address and the size that is left |
+
+The first two rows are why a handler written for the chip finds the
+PC it expects here. The rows on the stage images, on going on after
+RTE and on RC and RB are rows e, c, d and f of the study's 4.6.1.
+
 ## 16. State after S-final
 
 S-final added no structure. It ran WinUAE's cputest data on the core

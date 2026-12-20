@@ -1,5 +1,132 @@
 # Log (newest first)
 
+## 20 December 2026: the MMU probe's answers from the owner's real MC68030 (row A15, step 1 of the study's 8.2; documents only, no RTL, no tool built)
+
+**Goal (the owner's task of 20 December 2026).** The probe of `tools/mmu/probe` ran on the owner's A1200 with its
+68030 accelerator, booted from the floppy alone (WebFloppy), Kickstart 3.x (exec 39): both runs to END, about
+3.5 minutes each, no crash. Analyse what came back: every DIFF and INFO against the probe's model and the manual,
+the nine open points of the study's 2.4.1, the times, and what the emulator answers differently; say for each
+DIFF whether it is the chip's answer or the model's mistake; find out why run 2's file has holes; write the
+answers into the study, `docs/ARCH.md` and row A15; say whether an estimate or a recommendation moves; list what
+a second probe would ask, without building it. On `main`.
+
+**Read.**
+- The returned files, read only and never edited: `~/Devel/cleanroom-68020-bitstreams/a15_probe/results/`
+  `run1_mmuprobe.txt`, `run2_mmuprobe.txt` and `mmuprobe_returned.adf`; and the blank image that was handed over
+  (`a15_probe/mmuprobe.adf`). The images were parsed with a script of this session (the file system's blocks),
+  not mounted or written.
+- The MC68030 User's Manual, third edition (`MC68030UM_3ed_NXP.pdf`), PDF pages 276 to 278 (privilege and the
+  line-F forms), 323 to 324, 334 to 335, 341 to 345 (the search's flowcharts, as page images), 353 to 354, 360 to
+  364, 514 to 516 and 523 (the instruction times). Nothing of its text or figures is copied. The second edition
+  was not opened in this session.
+- This repository: `CLAUDE.md`, the study, `tools/mmu/probe/` (its sources and README), `docs/ARCH.md`
+  section 15, row A15, `tests/fpu/chip/` and `docs/spec/fpu-chip.md` (where the 68882 probe's results are kept).
+- Oracle run, a black box: the owner's WinUAE port (`~/Devel/winuae-alice/build-cosim/winuae`) as an A1200 with
+  a 68030 and its MMU, Kickstart 3.1 by path, the handed-over image, twice: 6,000 frames (too few: stopped inside
+  run 1) and 40,000 frames (both runs to END, 697 lines each, 351 OK, 170 DIFF, 50 INFO). Its source was not
+  read. Results in `build/mmuprobe/uae/a1200cmp/`, not in the repository.
+- Not read: any 68k HDL core; anything under `~/Devel/base64_gateware020` (not opened, listed or searched); the
+  target programs' sources (O-45); no web search was made.
+
+**Produced.**
+- `tests/mmu/chip/run1/mmuprobe.txt`, `tests/mmu/chip/run2/mmuprobe.txt`: copies to the byte of the two returned
+  files (90,154 bytes each), where the 68882 probe's are (`tests/fpu/chip/`), and `tests/mmu/chip/README.md`.
+  The returned image is not copied (it is the handed-over image plus these two files).
+- `docs/spec/mmu-chip.md`: the analysis in ten sections (the runs and the holes; the verdicts; the 17 DIFFs one
+  by one; the information lines; the nine open points; what the OK lines settle; frames, RTE and the rows a to h
+  of the study's 4.6.1; the times; the emulator case by case; what follows, with the list for a second probe).
+- `docs/STUDY_68030.md`: the top, the summary, 2.2, 2.3 (CACR, CAAR, the data cache), 2.4 and 2.4.1 (the open
+  points' table has a column "The chip"), 2.5, 4.1, 4.4, 4.6 and 4.6.1, 7.2, 8.2, section 9 (O-47 to O-49),
+  section 10.
+- `docs/ARCH.md` section 15: a new part, what a real MC68030 does where this core's frames and RTE are
+  described. `docs/PLAN.md` row A15. `tools/mmu/probe/README.md`: what came back and what the next build of the
+  probe must change. **The probe itself was not changed or built**, so the disk and its sources still agree.
+
+**Results.**
+
+*The counts.* Each run: 543 as the model, 17 different, 11 for information (12 INFO lines: R00 is written
+outside the count), nothing skipped, no list lost. The two runs agree in every line both have, except the time
+lines and one long word of an internal, undefined field of one frame (under F42).
+
+*The 17 different cases, in four groups.*
+
+| Cases | What the chip does | Whose |
+|---|---|---|
+| R21 | CRP (and SRP) keep all 64 bits written; the manual calls some not alterable | the chip's answer; the model followed the manual |
+| X01, X03, X05, X07 | PBcc, PDBcc, PScc and PTRAPcc (`$F080`, `$F048`, `$F050`, `$F07C`) take vector 11 in user state, not vector 8 | **the model's mistake, and the study's.** The manual gives the privilege violation to the general form only; the study read it for every word with coprocessor number 0. The rule by the first word's bits 8 to 6: general form and the save and restore forms are privileged in user state, the conditional forms are line F in both states. Corrected in the study (2.4, 4.1) |
+| S050 and S052, steps b, c, d | a long table descriptor whose limit refuses the next index is not marked used | the chip's answer; the manual's flowcharts write the bit first, and so did the model |
+| S055 and S058, steps a, b, c | a root pointer of type "page": MMUSR has M set | the chip's answer; the manual is silent and the model's 0 was a guess presented as an expectation |
+
+*The nine open points of 2.4.1.* 1: an indirect descriptor gets no used bit. 2: a root of type "page" has its
+limit checked, with FCL set too (a root of type table has its limit ignored under FCL). 3: no M is written
+anywhere when the access is write protected. 4: after a supervisor violation only the descriptors above the one
+with S are marked used. 5: no question (the sum rule fails first). 6: no configuration exception with E clear.
+7: an early termination's address is a true addition, with carry. 8: PTEST writes neither U nor M (86 searches).
+9: N is the number of descriptors fetched; searches with E clear behave as with E set.
+
+*Frames and going on.* A read fault: format `$B` at the instruction; one faulted write: format `$A` at the next
+instruction; MOVEM's writes, TAS, CAS and a traced write: `$B` at the instruction; fetch faults `$B` or `$A`
+with their own status words; RC and RB clear in every data fault's frame; a write across a page boundary writes
+its first part and the frame describes the rest; a prefetch that is not used does not fault. Rows a to h of the
+study's 4.6.1 (the access completed by the handler, the page left invalid) all behave as the study wrote them;
+a traced fault gives the bus error first, then the trace.
+
+*Other answers.* The MMU registers as found hold arbitrary values, the same in both runs (Kickstart 3.x does
+not write them); CACR reads back `$3313`, CAAR 32 bits; 22 entries in the translation cache; a data cache hit
+is not checked by the MMU.
+
+*The times* (ReadEClock, 709,379 Hz, least of five, net of the loop). A search of three short tables 62
+clocks of the chip at 50 MHz with PTEST, 59 with PLOADR, three long 74, four short 67; a read with its entry
+9; so a missed search alone about 45 clocks, 0.90 µs. PFLUSHA 22 (the manual: 14), PMOVE to TC 55 (40). The
+processor's clock is 50 MHz (the owner, O-33); that board's bus cycle is not known (O-47), so these are times
+of that machine, not clock counts to copy.
+
+*Run 2's file.* 90,154 bytes as run 1, but 3,584 of them are zero: `$AC00` to `$B1FF` and `$D800` to `$DFFF`,
+21 lines gone and 4 cut. On the returned image these are disk blocks 1463 to 1465 (track 133, sectors 0 to 2)
+and 1485 to 1488 (track 135, sectors 0 to 3): whole sectors at the start of a track, each inside one of the
+probe's writes where it crossed onto a new track, and still as they were on the blank image. The file's header,
+its size and every other block are right, and the probe's Write reported no error. So it is **not the probe's
+buffer or its file writing**: the loss is below the file system, where a track's first sectors did not reach
+the image, most likely in the floppy emulation; the image alone cannot prove which side. The 68882 probe's
+file of 18 December has 170 zero bytes at a block boundary too. **What can be trusted:** the verdicts of the
+lost lines are certain for run 2 as well (the summary is counted in memory and equals run 1's, and the screen
+named the same cases); their values rest on run 1 alone.
+
+*The emulator, case by case* (572 cases). With the chip OK and the emulator OK: 347 (200 lines equal to the
+letter). Chip OK, emulator DIFF or INFO: 196. Of the chip's 17 DIFFs the emulator agrees with the chip in 5
+(R21 and the four line-F words, which the probe's README had listed as the emulator's fault), with the model
+in 4, with neither in 8. The emulator cannot check PTEST level 0 (it answers "invalid" for every function code
+but 6), the registers' masks, the configuration exception's frame, the status word's upper bits, or completion
+by a handler; `docs/spec/mmu-chip.md` section 9 has the table.
+
+**Estimates and recommendations: none moves.** About 1,500 cells and 2 block RAMs more, the timing and the
+clocks per instruction stand as the study has them; the chip's 0.90 µs for a missed search says this design's
+estimate (0.24 to 0.35 µs with the tables cached) is not slower than the original. The continuation (step 5a)
+is still not counted; it now has vectors (rows a to h as the chip stacks them). One point for the block's
+design: if both pages of a crossing write are checked before either part is done, the frame must describe the
+whole access (the study's 4.6).
+
+**Faults of the probe found** (not repaired: the program is unchanged): the user-state expectation of the four
+conditional forms; the model's order of limit and used bit; the guess for a root of type "page"; R21's mask;
+the frames' fields are printed but only the number of exceptions is compared; `uae.sh` breaks with fewer than
+three arguments and its 6,000 frames are too few; the labels "open 8" and "open 9" are mixed in the comment
+lines. Listed in `tools/mmu/probe/README.md`.
+
+**For the owner (this session stops here on them).**
+- **O-47 (new):** the machine: the accelerator's name and revision, the processor's marking and mask, the
+  card's memory; and the floppy path of both probes' runs (WebFloppy or a drive). Left as asked: not known.
+- **O-48 (new):** a second probe (eleven questions, section 10 of `docs/spec/mmu-chip.md`; not built).
+  Recommended: with the specification (step 4), not now; the target programs as black boxes on that A1200
+  (MuScan, MuForce, WHDLoad) first.
+- **O-49 (new):** follow the chip in the four places where it differs from the manual? Recommended: yes, as
+  for the FPU (O-35).
+- Still open: when (O-36), and O-46.
+
+**Limits.** One chip, of a mask that is not known, on one machine. The values of 25 lines rest on one run. The
+times include that board's bus. Step 1 is not finished: the target programs have not been run on the chip.
+`rtl/` is unchanged since `89dbb58`; nothing was synthesised, so no cell count changed (the last reported
+figures stand).
+
 ## 20 December 2026: the owner's answers to O-43, O-44 and O-45 (row A15; documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026).** Record the owner's answers to O-43, O-44 and O-45 as the log's recommendations

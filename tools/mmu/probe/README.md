@@ -114,6 +114,12 @@ MMU instructions and does nothing), so that run says nothing about a machine wit
 (`mmuprobe off`) its searches do not follow TC's fields at all, so that mode's 240 DIFFs are the emulator's
 too; what the chip does with E clear is open point 9.
 
+(Added on 20 December 2026, after the chip's run. Two things in the paragraph above are wrong. Vector 11 for
+PBcc, PDBcc, PScc and PTRAPcc in user state is what the chip does too: that was the model's mistake, not the
+emulator's. And "its table search agrees with the model" covers two places where the model itself is not the
+chip: the used bit of a table descriptor whose limit refuses, and M for a root of type "page". The comparison
+case by case is section 9 of `docs/spec/mmu-chip.md`.)
+
 ## One fault found on the way, worth knowing
 
 The first versions crashed the emulated machine with "Program failed (error #80000006)" after a few cases. It
@@ -127,6 +133,25 @@ the same inline way**; it ran on the real machine, but the hazard is there if it
 `run1/mmuprobe.txt` and `run2/mmuprobe.txt` from the owner's machine. The two should agree but for the Z lines.
 Every DIFF and INFO line is then an entry for the reference model of the MMU (the study's 7.3) and settles an
 open point of 2.4.1 or a row of 4.6.1. `SUMMARY` counts them; "lost lists" should be 0.
+
+## What came back (20 December 2026)
+
+Both runs reached END on the owner's A1200: 543 OK, 17 DIFF, 11 INFO, nothing skipped, no list lost. The files
+are in `tests/mmu/chip/`, the analysis in `docs/spec/mmu-chip.md`. **This program was not changed or built
+again afterwards**, so the disk and these sources still agree. What the next build must change:
+
+| Where | What is wrong or missing |
+|---|---|
+| `group_x`: the expectation for user state | **The model's mistake.** PBcc, PDBcc, PScc and PTRAPcc (`$F080`, `$F048`, `$F050`, `$F07C`) take vector 11 in user state on the chip, not vector 8. The privilege violation belongs to the general form of the first word (bits 8 to 6 zero) and to the save and restore forms, the latter for every coprocessor number (`$F568`) |
+| `model()`: a table descriptor with a limit | The chip checks a long descriptor's limit against the next index **before** it writes that descriptor's used bit; the model writes the bit first (the manual's flowchart) |
+| `model()`: a root of type "page" | The chip reports M set (PTEST level 7 and level 0); the model has 0, and presented a guess as an expectation |
+| `rw64` for R21 | CRP and SRP keep all 64 bits on the chip; the expectation masks the "not alterable" bits |
+| `f_show` for the frames | Only the number of exceptions is compared. The special status word, the format and the stacked PC of each kind of fault are now known and should be expectations |
+| `flush()` | Run 2's file lost seven disk sectors below the file system (and the 68882 probe lost 170 bytes two days before). Keep the whole text and write it a second time at the end under another name, put a checksum on each line, and wait a moment after ACTION_FLUSH before the next list masks the interrupts |
+| `uae.sh` | With no third argument `shift 3` fails and the name and the ROM path are added to the configuration as two junk lines; and 6,000 frames are not enough for both runs (40,000 are) |
+| The comment in the result file | "open 9" is used for PTEST's levels and N, and this README's table says "open point 8" for them and "open point 9" for the searches with E clear. The study's numbers are: 8, does PTEST write U or M; 9, what N holds |
+
+The questions a second probe would ask are in `docs/spec/mmu-chip.md` section 10.
 
 ## Files
 
