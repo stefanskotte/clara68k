@@ -30,6 +30,20 @@ may influence this one.
     check figures and tables against the page image.
   - `~/Devel/m68k-docs/BR509.pdf`: the Technical Summary, 26 pages, also a
     scan. Its first page has no usable text layer: read the page image.
+- For the study of a 68030 (row A15 of `docs/PLAN.md`,
+  `docs/STUDY_68030.md`), since 20 December 2026 by the owner's decision
+  ("Yes download it and start the study"): the **MC68030 Enhanced 32-Bit
+  Microprocessor User's Manual** (Motorola), second edition, 1989, 677
+  pages, at `~/Devel/m68k-docs/MC68030UM_2ed_1989.pdf`, under the same
+  rules as the manuals above: read it with page ranges, never copy its
+  text or figures into this repository, describe behaviour in your own
+  words and tables. It is a scan with an OCR text layer, so its text can
+  contain errors: where the text looks wrong, check figures and tables
+  against the page image. NXP's own copy (the third edition) could not be
+  fetched; if one is added later it takes precedence where the editions
+  differ. The file stays under `~/Devel/m68k-docs/`, not in this
+  repository. A 68030 is **not in scope** to build: the study is documents
+  only, and the owner decides whether anything is built.
 - Your own general knowledge of digital design and of the 68000 family's
   documented behaviour.
 - Test oracles, used as black boxes to compare results (details below):
