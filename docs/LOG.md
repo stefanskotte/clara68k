@@ -1,5 +1,23 @@
 # Log (newest first)
 
+## 20 December 2026: a new allowed source: the MC68030 User's Manual (documents only; no RTL)
+
+**Goal.** Record the owner's decision on the 68030 manual before the study of a 68030 (row A15) reads it.
+
+**The owner, 20 December 2026, in their own words:** "Could you do a preliminary study session on the 68030 being a possibility?" and, on
+the manual, "Yes download it and start the study".
+
+**The source.** The MC68030 Enhanced 32-Bit Microprocessor User's Manual (Motorola), second edition, 1989, 677 pages, at
+`~/Devel/m68k-docs/MC68030UM_2ed_1989.pdf` (35,119,741 bytes; it was there when this session began; this session did not download
+anything). It is a scan with an OCR text layer. Same rules as the other Motorola manuals: read with page ranges, nothing of its text or
+figures copied into the repository, behaviour described in our own words. NXP's own copy (third edition) could not be fetched; if one is
+added later it takes precedence where the editions differ.
+
+**Changed.** `CLAUDE.md`: the manual is in the list of allowed sources, for the study, with a line that a 68030 is not in scope to build.
+
+**Read.** `CLAUDE.md`, `docs/PLAN.md`, the two newest entries of this log. The manual's title pages and table of contents (PDF pages 1 to
+26), to see that the file is the edition named. No oracle run, no build, no web page, no search.
+
 ## 20 December 2026: the fixed size limit of 17,500 cells (O-31) is dropped; timing decides (documents only; no RTL)
 
 **Goal.** Record the owner's decision on the size limit, and take the old limit out of every place that states it as current.
