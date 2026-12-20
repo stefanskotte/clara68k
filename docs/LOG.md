@@ -1,5 +1,106 @@
 # Log (newest first)
 
+## 20 December 2026: the owner's answers to O-36, O-37 and O-38; the 68030's target set (row A15; documents only, no RTL)
+
+**Goal (the owner's task of 20 December 2026).** Record the owner's answers to three of the study's open questions; find out from what is
+allowed what WHDLoad, the MMU libraries and HyperCache need from the MMU and the caches; write that into the study as the target set,
+replacing the study's own guess where it differs; say what it means for the restart holes of `ARCH.md` section 15 and for the order of
+the build steps, and whether an estimate or a recommendation moves.
+
+**The owner's answers, 20 December 2026, in their own words, and how they are read.**
+
+| # | The owner | Read as | Still open |
+|---|---|---|---|
+| O-36 | "mmu as default" | The goal is a 68030 with a working MMU, and that 68030 is the **default build**: not the name only, not nothing | **When.** Not answered, so the study's sequencing stands until the owner says otherwise: no lasting RTL before A7's step 3 has passed on the board and the owed timing round is done; the steps without lasting RTL may run earlier |
+| O-37 | "full 68030 with mmu" | The owner's A1200 accelerator has a full MC68030 with an MMU, not a 68EC030. The chip is a reference for the MMU | **Whether a probe may switch its MMU on briefly** (interrupts off, everything the machine uses left untranslated) was not answered explicitly |
+| O-38 | "whdload and mmulibs, hypercache from aminet to test" | The programs that must run are WHDLoad, the MMU libraries (`mmu.library` and its tools) and HyperCache from Aminet, the last as a test | Which HyperCache (O-43, below); whether `memory.library` belongs to "mmulibs" (O-44) |
+
+O-39 to O-42 were not answered and stay open as asked.
+
+**Result in short.**
+
+| | |
+|---|---|
+| The target set | The study's new section 2.7: per program what its documentation says and what that asks of this design, and one list of seven points |
+| WHDLoad | Runs without an MMU. On a 68030 it cannot tell a full chip from an EC one, so its default there is to **switch the MMU off** (a PMOVE that must work on a 68030 personality: inferred), and the user gives the option `MMU` to have it used. Then it takes the MMU over while a program runs: its own tree, **4 KB pages, every page mapped onto itself**, valid only the program's memory, the custom chip and CIA registers and its own memory; any other access ends the program with a report. Caches by CACR and by the CI bit per page. Its developer functions (snooping, the protect functions, the detector of self-modifying code) make pages invalid or write-protected **and let the program go on after each fault by emulating the access**, for instruction words too, and use trace mode with write protection |
+| The MMU libraries | A 68030 with a working MMU, AmigaOS 2.04 or later (so not Kickstart 1.3). `mmu.library` builds its own tree when loaded through SetPatch (everything invalid, then ROM read-only, memory from exec's lists, boards and chip registers not cacheable; transparent registers cleared), or copies an existing set-up, the transparent registers included. Three levels at start; any layout the chip allows can be asked for. User and supervisor address spaces, remapping, write protection, supervisor-only, indirect descriptors, the used and modified bits, a switch of address space with exec's tasks. A fault handler may repair and have the access run again, or **complete a write, or supply a read's value, and have the CPU continue**; MuForce does the last two. On a 68030 a MOVEM over an invalid page is one fault per access |
+| HyperCache | **Aminet has no program of that name.** One entry is found, `docs/rview/HyperCacheProf`: a review of 1993 of HyperCache Professional 1.01B, a commercial disk cache for a 68000 and up, which by the review patches a disk device and uses neither an MMU nor the processor's caches. No requirement can be taken from it. Asked back as O-43 |
+| Where the target set differs from the study's guess | The study said debuggers "complete or skip the faulted cycle themselves" and that this core's restart is enough for them. **It is not.** They complete the access and leave the page invalid, so every further access of the same instruction faults too, and they complete instruction fetches through the frame. This core runs an instruction again from its start with one read replaced, repeats a write that is followed by another access, and does not take instruction words from the frame: in those three cases the instruction **never ends** (the study's new 4.6.1, rows c, d, e). Reasoned from the documents and `ARCH.md` section 15; **not run** |
+| The restart holes of `ARCH.md` section 15 | Needed for the target set, in this order: several completed accesses in one instruction (new; MOVEM, CMPM, ADDX and the like, the FPU's long operands), a completed instruction fetch (new: the frame's stage images are not written and RC and RB are not looked at), RC and RB always set in a data fault's status word, TAS, CAS and CAS2 completed by the handler, a write fault under trace. **Not** needed unless virtual memory is wanted (O-44): MOVEM with the base in the list after a repaired page, CAS2 and the five-byte bit field after a first write, a fault in an exception frame's pushes |
+| The order of the build steps | Steps 1 to 4 as they were, with more in them: the probe also runs the target programs as black boxes on the real chip and takes frames of each kind; the restart sweep runs with a second handler (complete and leave the fault) and with trace; the timing trial is a gate for the default build. **A new step 5a, the continuation**, is taken out of step 7 and stands beside step 5; it is in the core and can be built with injected bus errors on the 68020 as it is. The first board test that can pass the whole target set is after 5 **and** 5a. Step 6 unchanged. Step 7 keeps only the holes that virtual memory needs, and runs only on the owner's word |
+| Estimates | **The MMU block: not moved.** About +1,500 cells (1,100 to 2,100), +2 block RAMs, no multiplier; clocks as before, and the target set mostly maps pages onto themselves, which is the case the fast paths of 4.2 serve. **New and not counted: the continuation (5a).** The one analogy is today's bus fault machinery, 194 LUT4 and 34 flow words; "of that order" is a guess, not a count. As the default build the MMU's cells are in every bitstream, and the second flow ROM bank also where there is no FPU |
+| Recommendations | "Never the name only" and "the MMU, complete" are now decisions. "Not now" stands, because when was not answered. New: **the restart sweep as early as the owner allows**, because it now sizes a part of the default build that no estimate contains. The timing trial weighs more: a default build must lose no clock with translation off and must meet 0.5 ns on 8 seeds, where an option could have been left out |
+
+**How the three never-ending cases follow** (the study's 4.6.1 has the table). The manual lets a handler complete a faulted cycle in
+software: for a read, the value goes into the long frame's data input buffer and DF is cleared; for a write, DF is cleared; for an
+instruction fetch, the word goes into the frame's image of the pipe stage and the stage's rerun bit is cleared (8.2.1 to 8.2.3, read again
+today). The chip then continues the instruction. This core (section 15) runs the instruction again and gives its read **at the fault
+address** the buffer's value: one read. With two faulting reads, the second faults on the second run; on the third run the buffer answers
+the second address and the first read faults again. A write whose fault arrives while the same instruction waits for the port stacks that
+instruction's PC, and it runs again from the start. The stage images are not written and RC and RB are not looked at, so a completed
+fetch is fetched again. None of this was simulated today.
+
+**Read.**
+
+- `CLAUDE.md`; `docs/STUDY_68030.md` (whole); this log's four entries of 20 December 2026 on the 68030; row A15 of `docs/PLAN.md`;
+  `docs/ARCH.md` section 15 (whole); `docs/ADAPTER_SPEC.md` (searched for where the 16 MB and the control board come from: the lines
+  shown).
+- **The MC68030 User's Manual, third edition** (PDF pages 292 to 300, text layer): 8.2.1's paragraphs on the fault and rerun bits, 8.2.2
+  and the start of 8.2.3, searched for the pipe stages and the rerun bits and the lines found read. Extracted to `build/a030t/`
+  (gitignored), deleted at the end.
+- **WHDLoad's documentation**, fetched today from `whdload.de` (first through a helper that reported facts with their page, then the
+  pages themselves, saved outside the repository): the manual's pages on the MMU and on the protect functions, read whole; on
+  snooping and on the caches, their first halves (how they work; the per-processor overview and the default set-up); on options, the
+  entry for `MMU` and the helper's report of the cache options; on requirements, the helper's report and a search; the developer autodoc, of which these entries were read:
+  `WHDLTAG_CBAF_SET`, `resload_ProtectRead`, `resload_ProtectSMC`, `resload_ProtectWrite` (its limits), `resload_SetCPU`. The autodoc's
+  assembler **examples** inside those entries were seen; no source file of WHDLoad or of a Slave was opened, and its developer archive
+  was not fetched.
+- **The MMU libraries' documentation**, from Aminet: the package pages and read-me files of `util/libs/MMULib`, `docs/misc/MuManual`,
+  `dev/debug/MuForce`, `dev/debug/MuGuardianAngel`, `util/boot/MuFastZero`, `util/boot/MuRedox`, `misc/emu/MuEVD`,
+  `util/boot/MuLockLib`, `dev/c/MMULib` (through the helper); and `MuManual.lha` itself (1,008,286 bytes, version 47.12.1), from which
+  **only documents were extracted**: the guide, the autodocs `mmu.doc`, `exceptions.doc`, `memory.doc`, `mmuexternals.doc`, `680x0.doc`,
+  and the programmer's manual `mmudoc.pdf`. Read of the manual: its contents, sections 2, 4.1, the tags of the table layout in 9.1,
+  8.1 from the exception data to the per-processor limits, 11.5, 12 to 12.3's first commands; the rest and the autodocs were searched
+  for words (the MMU instructions' names, page size, virtual memory) and the lines found read. `memory.doc`: its first sixty lines.
+  **Not extracted and not read: the archive's `C_Sources`, `Include`, `fd`, `sfd`, `BMAPs` and `Shell_Only` directories.** The licence
+  (THOR-Software Licence) allows free distribution and use and does not forbid reading; the sources were left alone because the task
+  said documentation, and the question is O-45.
+- **Aminet's search and one package page**, for HyperCache (through the helper): three searches, `docs/rview/HyperCacheProf` with its
+  read-me and its text file (the review).
+- One web search (the words "HyperCache Aminet Amiga readme", restricted to aminet.net). No search for any 68k core, no HDL of any kind,
+  nothing under `~/Devel/base64_gateware020`, no gateware of another accelerator. No oracle run, no build, no simulation, no synthesis.
+  No program of the target set was run.
+- The copies are in `~/Devel/m68k-docs/a030-sw/` (`whdload/`: the eight pages as fetched and as text; `mumanual/`: the archive, its
+  read-me, and the extracted documents under `x/`). Nothing of them is in the repository, and nothing of their text is copied into the
+  study: the tables are in this project's own words.
+
+**Produced.** `docs/STUDY_68030.md`: a note at its top; the summary (two rows changed, one new); a correction under 2.5; **the new 2.7
+(the target set)**; **the new 4.6.1 (what the target set asks of the bus error model)**; a note in 5; 7.2 (the chip is a full 68030; the
+target programs as black boxes on it); 7.3 items 5 and 8; 8.1 (the decision); 8.2 (the order after the answers, with step 5a); 8.3;
+section 9 (the answers with their words, O-43 to O-45); 10. Row A15 of `docs/PLAN.md`. `CLAUDE.md`: the paragraph "a 68030 is not in
+scope to build" is replaced by the owner's three answers and the sequencing that stands, and the programs' public documentation is
+listed as an allowed source for the target set, with their sources not read. This entry.
+
+**Open for the owner.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-36 (the rest) | **When** is the 68030 built? | As the study had it: lasting RTL after A7's step 3 has passed on the board and after the owed timing round. Steps 1 and 2 earlier, and step 2 soon: it now sizes the continuation |
+| O-37 (the rest) | May a probe switch the A1200's MMU on for short moments, interrupts off, everything the machine uses left untranslated? | Yes, as for the 68882. If the owner already runs `mmu.library` or WHDLoad with the MMU on that machine, it is switched on daily |
+| O-39 to O-42 | As asked in the study's entry below | As recommended there. On O-42: "as default" says which processor a build is when nothing is chosen; whether the 68020 stays available, and how, is still O-42 |
+| **O-43** (new) | **Which HyperCache?** Aminet has no program of that name, only the review of a commercial disk cache that uses neither the MMU nor the processor's caches. Which program is meant, where does it come from, and what should it show? | None possible without the owner. If the disk cache is meant as a general test, it belongs to the adapter's tests (A7) and needs a disk device on the board |
+| **O-44** (new) | Is `memory.library` (virtual memory, in the same archive as `mmu.library`) part of the target? It alone needs step 7 | Not in the first target: `mmu.library`, its processor libraries and its tools first |
+| **O-45** (new) | May a session read the sources that come with the programs' documentation (C sources of some Mu tools in the manual's archive; WHDLoad's developer archive)? They are software, not a 68k core, and their licences do not forbid reading | Not needed now: the black-box runs on the real chip answer the same questions. Ask again if a program fails on the board and its documents do not say why |
+
+**Honest limits.** Everything about the target programs is from their documents, read in the parts named above and not whole, and from
+a helper's reports for the Aminet pages. Neither WHDLoad's nor the libraries' documents name the frame fields they use; that they
+complete accesses the manual's way is inferred from what they say the user sees (WHDLoad gives the 68030's frame sizes, 92 and 32
+bytes, which are the long and the short frame; the libraries' manual speaks of the CPU's "input pipeline"). The three never-ending cases
+are reasoned, not simulated: the restart sweep with the second handler is where they are shown or refuted. The continuation's cost is a
+guess from one analogy. Which table layout and page size `mmu.library` picks on a 68030, how it and WHDLoad detect or switch the MMU,
+and whether a handler of theirs reads RC and RB, are not in the documents: MuScan and the programs themselves on the owner's A1200
+would show them. Kickstart's own behaviour on a 68030 is as unknown as before.
+
 ## 20 December 2026: the 68030 study rechecked against the manual's third edition (row A15; documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026).** Recheck `docs/STUDY_68030.md` against the third edition of the MC68030 User's Manual (the

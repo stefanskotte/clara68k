@@ -48,8 +48,29 @@ may influence this one.
     677 pages. A second source: use it to check a doubtful reading of the
     third edition's scan, and say in the log where the two differ.
 
-  A 68030 is **not in scope** to build: the study is documents only, and
-  the owner decides whether anything is built.
+  **What a 68030 is to this project** (the owner's answers of 20 December
+  2026, recorded in `docs/LOG.md` and `docs/STUDY_68030.md` section 9):
+  the goal is a 68030 **with a working MMU, as the default build** ("mmu
+  as default"); the owner's A1200 accelerator has a full MC68030 with an
+  MMU and is the reference for it ("full 68030 with mmu"); the programs
+  that must run are WHDLoad, the MMU libraries (`mmu.library` and its
+  tools) and HyperCache ("whdload and mmulibs, hypercache from aminet to
+  test"; the target set is the study's section 2.7). **When it is built
+  was not answered.** Until the owner says otherwise the study's
+  sequencing stands: no lasting RTL for it before A7's step 3 has passed
+  on the board and the owed timing round is done; the steps without
+  lasting RTL (the probe, the restart sweep, the timing trial) may run
+  earlier.
+- For the 68030's target set (since 20 December 2026): the **public
+  documentation** of WHDLoad (whdload.de: the manual and the developer
+  autodoc) and of the MMU libraries (Aminet `util/libs/MMULib`,
+  `docs/misc/MuManual`: read-me files, the guide, the autodocs, the
+  programmer's manual), and Aminet's pages. Copies are under
+  `~/Devel/m68k-docs/a030-sw/`, not in this repository; nothing of their
+  text is copied here. The programs may be run as black boxes. **Their
+  source code is not read** (the manual's archive has C sources and
+  include files; WHDLoad's developer archive has sources) unless the
+  owner allows it: the question is O-45 in the log.
 - Your own general knowledge of digital design and of the 68000 family's
   documented behaviour.
 - Test oracles, used as black boxes to compare results (details below):
