@@ -127,6 +127,8 @@ times include that board's bus. Step 1 is not finished: the target programs have
 `rtl/` is unchanged since `89dbb58`; nothing was synthesised, so no cell count changed (the last reported
 figures stand).
 
+**After the commit (`a6f62c2`), on `main`:** `make -C tb adapter` 235 of 235 runs pass; `make -C tb a7` 15 of 15 runs pass.
+
 ## 20 December 2026: the owner's answers to O-43, O-44 and O-45 (row A15; documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026).** Record the owner's answers to O-43, O-44 and O-45 as the log's recommendations
