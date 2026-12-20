@@ -106,6 +106,13 @@ are in `diff` or `info` as well.
 
 ## For the developer
 
+- **Owed at the next change or build (the owner's decision of 20 December 2026, O-46; not done now):** `main.c`
+  writes its library calls as inline assembly with the library's base in A6. The same pattern broke the MMU
+  probe when gcc kept a frame pointer in A6 although `-fomit-frame-pointer` was set. Before this program is
+  changed or built again, its library calls go through a routine that saves A6, as `libcall()` in
+  `tools/mmu/probe/harness.s` does. The program as it ran is unchanged, and its results from the real machine
+  stand.
+
 - `mkprobes.py` writes `probes.s`, where each case stands with its expected result. The expected results come
   from `../fpu_model.py`, which was written from the specification alone: they are not facts about the chip.
 - `harness.s` starts the program and runs the cases; `main.c` compares and writes; `mkhunk.py` makes the Amiga

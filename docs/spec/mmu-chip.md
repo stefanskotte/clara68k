@@ -7,6 +7,11 @@ drive), Kickstart 3.x (exec version 39, AttnFlags `$8037`). This part says what 
 case where it matters, and what follows for a 68030 in this project. `docs/STUDY_68030.md` has the answers in
 short in the places they belong to (2.4.1, 4.6.1 and others).
 
+**Decided by the owner on 20 December 2026** ("I will go with your suggestions"; O-46, O-48 and O-49, section
+10): where this chip differs from the manual, in the four places of section 3, **the core follows the chip**;
+the second probe is not built now but together with the MMU specification; before it, the target programs are
+run on this machine by the owner.
+
 Sources: the two result files, kept unchanged in `tests/mmu/chip/run1/mmuprobe.txt` and
 `tests/mmu/chip/run2/mmuprobe.txt`; the returned disk image (read only, not in the repository); the probe's
 sources; the MC68030 User's Manual, third edition, for the places named below (the pages are in the log). A case
@@ -123,6 +128,9 @@ is written (R23, R25: type 0 takes the configuration exception and the register 
 An answer of the chip. The model's expectation was the manual's sentence; the manual is wrong for this chip, or
 describes a later intention. (The emulator keeps every bit too: one of its 170 "differences" was right.)
 
+**Decided (O-49, 20 December 2026): the core follows the chip.** CRP and SRP are 64-bit registers that keep
+and return every bit; only the type field is checked on a write.
+
 ### 3.2 X01, X03, X05, X07: which line-F words are privileged
 
 In **supervisor** state every line-F word that is not one of the four instructions takes the line-F trap
@@ -150,6 +158,10 @@ general form, save, restore), and is made before the command word is looked at.*
 are not privileged anywhere, so they trap as line F in both states. (The emulator does this too: 4 more of its
 170 were right.)
 
+**Decided (O-49, 20 December 2026): the core follows the chip as recorded in the table above**: vector 11 for
+PBcc, PDBcc, PScc and PTRAPcc in user state as in supervisor state, vector 8 in user state for the general
+form and the save and restore forms.
+
 Not asked: bits 8 to 6 = 110 and 111 with coprocessor number 0. Section 10.
 
 ### 3.3 S050 and S052: a limit that refuses leaves the used bit alone
@@ -171,6 +183,9 @@ An answer of the chip; the manual's flowchart has the two steps in the other ord
 table B's descriptor (does table A's descriptor, one level up, keep the used bit it has just got? By S005 and
 S008, where an invalid descriptor in B leaves A's descriptor marked, probably yes). Section 10.
 
+**Decided (O-49, 20 December 2026): the core follows the chip.** The limit is checked before the used bit is
+written, and a long descriptor whose limit refuses the address is left unchanged.
+
 ### 3.4 S055 and S058: a root pointer of type "page" reports M
 
 With a root pointer of type 1 there is no table and no descriptor: the physical address is the logical one
@@ -183,6 +198,9 @@ descriptor and it says nothing. **The chip makes the entry with M set**, which i
 through an entry whose M is clear starts a search to set M in memory, and here there is nowhere to set it. The
 model's zero was a guess that the line presented as an expectation ("chk" in these lines refers to the limit,
 which came out as expected). An answer of the chip on a point the manual leaves open.
+
+**Decided (O-49, 20 December 2026): the core follows the chip.** The entry made for a root pointer of type
+"page" has M set, and PTEST reports M for it.
 
 ## 4. The information lines
 
@@ -425,10 +443,12 @@ exception's frame and causes; that entries of failed searches and write-protecte
 writes nothing; N as the number of descriptors fetched; the frame formats and the stacked PC of each kind of
 fault (7.1); both exceptions for a traced fault, the bus error first.
 
-**Where the chip and the manual differ, which to follow is the owner's to say (O-49).** Four places: the
-root pointers keep all 64 bits (3.1); a limit that refuses leaves the used bit alone (3.3); a root of type
-"page" has M set (3.4); the four conditional forms trap as line F in user state (3.2, where the manual is not
-contradicted, only read too widely). Recommended: the chip in all four, as the FPU follows the chip (O-35).
+**Where the chip and the manual differ, the core follows the chip** (the owner, 20 December 2026, O-49: "I
+will go with your suggestions"; the suggestion was the chip in all four, as the FPU follows the chip, O-35).
+Four places: the root pointers keep all 64 bits (3.1); a limit that refuses leaves the used bit alone (3.3); a
+root of type "page" has M set (3.4); the four conditional forms trap as line F, vector 11, in user state (3.2,
+where the manual is not contradicted, only read too widely). The specification (step 4) is written from these
+sections in the four places. What it rests on: one chip, marked MC68030RC50C, of a mask that is not known.
 
 **One thing for the design of the block** (the study's 4.6): the chip writes the first part of a write that
 crosses into an invalid page and describes the rest in the frame (7.1). The study proposed to check both pages
@@ -442,7 +462,10 @@ and the rest of this section are a few flip-flops and some decoding inside the 1
 continuation (step 5a) is still not counted; what changes for it is that it now has vectors: the frames of
 rows a to h as the chip stacks them, and what the chip does after each completion.
 
-**A second probe, if one is made** (not built; O-48 asks when). In the order of what it would decide:
+**The second probe** (not built). **Decided by the owner on 20 December 2026 (O-48, "I will go with your
+suggestions"): not now; it is built together with the MMU specification (step 4 of the study's 8.2).** Before
+it, the target programs are run on this machine (the last paragraph of this section). Its questions, in the
+order of what they would decide:
 
 1. A data fault while a prefetch is pending: are RC or RB ever set in a data fault's frame (row f), and what
    must a handler do then? A fetch fault with FB set (both stages, a two-word instruction across the page
@@ -468,3 +491,8 @@ rows a to h as the chip stacks them, and what the chip does after each completio
 
 Not a matter for a probe, and still owed by step 1 of the study's 8.2: the target programs run as black boxes
 on that machine (MuScan's print of the tables, MuForce and WHDLoad with the MMU), which need the owner.
+**Decided on 20 December 2026 (O-48): this run comes before the second probe**, as the real-program test, on
+the owner's A1200 with the Blizzard 1230 MkIV; it is the owner's, on his time. Not run yet.
+
+**The 68882 probe** (O-46, decided the same day): `tools/fpu/probe/main.c` gets the library-call fix of this
+probe (`libcall()`, which saves A6) the next time it is touched or built; not now.

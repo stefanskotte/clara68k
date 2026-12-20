@@ -1,5 +1,74 @@
 # Log (newest first)
 
+## 20 December 2026: the owner's answer to O-46, O-48 and O-49 ("I will go with your suggestions"; row A15; documents only, no RTL)
+
+**Goal (the owner's task of 20 December 2026).** Record the owner's answer to O-46, O-48 and O-49 in this log, in the study
+(section 9 and where each point is used), in `docs/spec/mmu-chip.md` and in row A15 of `docs/PLAN.md`; say whether an estimate
+moves. On `main`. No RTL, no tool, no test bench, nothing built.
+
+**The owner, 20 December 2026, in these words:** "I will go with your suggestions".
+
+The suggestions were the three recommendations of the log's last table. They are now decisions:
+
+| # | Decided |
+|---|---|
+| O-46 | **The 68882 probe gets the MMU probe's library-call fix the next time it is touched or built; not now.** The fault: gcc can keep a frame pointer in A6 although `-fomit-frame-pointer` is set, and library calls written as inline assembly with the library's base in A6 destroy it. The fix is the MMU probe's `libcall()` (in `tools/mmu/probe/harness.s`), which saves A6. `tools/fpu/probe/` was not changed; its results from the real machine stand |
+| O-48 | **The second MMU probe is not built now. It is built together with the MMU specification** (step 4 of the study's 8.2). **Before that, the target programs (MuScan, MuForce, WHDLoad) are run on the owner's A1200 (Blizzard 1230 MkIV) as the real-program test.** That run is the owner's, on his time; no session waits on a date for it |
+| O-49 | **Where the real chip differs from the manual, the core follows the chip, as for the FPU (O-35).** The four places of the probe, below |
+
+**O-49, the four places** (`docs/spec/mmu-chip.md` sections 3.1 to 3.4 have the cases as recorded):
+
+| Place | The manual, or the study's reading of it | The chip, which the core follows | Where the study uses it |
+|---|---|---|---|
+| CRP and SRP (R21) | bits 15 to 2 of the first long word not alterable; the address's low four bits ignored | **all 64 bits are kept and read back**; only the type field is checked on a write | 2.4, the registers |
+| A long descriptor whose limit refuses the address (S050, S052) | the flowcharts write the used bit, then check the limit | **the descriptor is not marked used**: the limit is checked first and nothing is written | 2.4.1, step 5 |
+| A root pointer of type "page" (S055, S058) | silent | **M is reported set** (the entry is made with M set) | 2.4.1, step 1 |
+| PBcc, PDBcc, PScc, PTRAPcc in user state (X01, X03, X05, X07) | the manual is not contradicted: the study had read its privilege rule too widely | **the line-F trap, vector 11**, in user state as in supervisor state, as recorded; the general form and the save and restore forms stay privileged | 2.4, the instructions |
+
+**Does an estimate or a recommendation move? No.**
+
+- Estimates: none. The MMU block stays at about +1,500 cells (1,100 to 2,100) and +2 block RAMs, counted and not synthesised;
+  the timing and the clocks with translation on stay as they were; the continuation (step 5a) stays **not counted**. Following
+  the chip in the four places was already inside the counted range when the probe's results were written (the root pointers'
+  extra bits are a few tens of flip-flops; the other three are the order of two steps, one bit of an entry and a decode term).
+  Nothing was synthesised in this session, so this is the same count as before, not a new measurement.
+- Recommendations: the three became decisions, as written. The order of the study's 8.2 changes in one place only: the second
+  probe leaves step 1 and is built with step 4; step 1 keeps the reference model and the black-box runs of the target programs.
+- **O-36's "when" is not part of this answer.** The study's sequencing stands: no lasting RTL for the 68030 before A7's step 3
+  has passed on the board and the owed timing round is done.
+
+**What the answer does not settle (limits).**
+
+- Following the chip follows **one chip**, marked MC68030RC50C, of a mask and date code that were not given, on one machine.
+  Whether another mask does the same in the four places is not known.
+- **The target programs have not been run** on the A1200, on an emulator or on this core. Step 1 of the study's 8.2 is not
+  finished until they have, and when that happens is the owner's.
+- "Together with the specification" fixes no date: step 4 has not started, and when it starts hangs on O-36.
+- The 68882 probe still has the hazard in its sources until it is next touched; a note for whoever does that is in its README.
+
+**Read.** `CLAUDE.md`; this log (the three entries of 20 December 2026 on O-43 to O-49); `docs/STUDY_68030.md` (the head, the
+summary, the parts of 2.4 and 2.4.1 on the root pointers, the line-F rule, the search's steps 1 and 5 and the open points'
+table, 7.2, 8.2, 8.3, sections 9 and 10); `docs/spec/mmu-chip.md` (the head, sections 3.1 to 3.4 and 10); row A15 of
+`docs/PLAN.md`; the parts of `tools/mmu/probe/README.md` and `tools/fpu/probe/README.md` on the library calls and the next
+build. No manual, no web page, no program's documentation, no oracle run, no build, no simulation. No other 68k HDL. Nothing
+under `~/Devel/base64_gateware020` was opened, listed or searched. The programs' sources were not read (O-45).
+
+**Produced.** This entry. `docs/STUDY_68030.md`: the head, a paragraph for the answer, the decision at each of the four places
+(2.4 twice, 2.4.1), 7.2 (the second probe; the target programs first), 8.2 (the rows for steps 1 and 4), the rows O-46, O-48
+and O-49 of section 9, one limit in section 10. `docs/spec/mmu-chip.md`: the head, a line under each of 3.1 to 3.4, section 10
+(the decision in place of the question, the second probe, the owner's run, the 68882 probe). `docs/PLAN.md` row A15.
+`tools/mmu/probe/README.md` and `tools/fpu/probe/README.md`: a note each for the next build. `rtl/`, `tb/` and the programs
+under `tools/` are untouched (`rtl/` unchanged since `89dbb58`), so no test was run and no cell count changed (the last
+reported figures stand). Nothing was pushed.
+
+**Still open for the owner.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-36 (the rest) | **When** is the 68030 built? | As before: lasting RTL after A7's step 3 has passed on the board and after the owed timing round |
+
+Also the owner's, with no question attached: the run of MuScan, MuForce and WHDLoad on the A1200.
+
 ## 20 December 2026: the owner's answer to O-47 (the machine of both probes), and `CLAUDE.md` brought up to the answers to O-43 and O-45 (documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026).** Record the owner's answer to O-47 where the machine is described: this log,

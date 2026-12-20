@@ -127,7 +127,9 @@ The first versions crashed the emulated machine with "Program failed (error #800
 was not the MMU: gcc gave one function a frame pointer in A6 although `-fomit-frame-pointer` was set, and the
 library calls, written as inline assembly with the library's base in A6, destroyed it. Library calls now go
 through `libcall()` in `harness.s`, which saves A6. **`tools/fpu/probe/main.c` has its library calls written
-the same inline way**; it ran on the real machine, but the hazard is there if it is ever changed.
+the same inline way**; it ran on the real machine, but the hazard is there if it is ever changed. **Decided by
+the owner on 20 December 2026 (O-46):** the 68882 probe gets `libcall()` the next time it is touched or built;
+not now.
 
 ## What comes back, and what to do with it
 
@@ -152,7 +154,11 @@ again afterwards**, so the disk and these sources still agree. What the next bui
 | `uae.sh` | With no third argument `shift 3` fails and the name and the ROM path are added to the configuration as two junk lines; and 6,000 frames are not enough for both runs (40,000 are) |
 | The comment in the result file | "open 9" is used for PTEST's levels and N, and this README's table says "open point 8" for them and "open point 9" for the searches with E clear. The study's numbers are: 8, does PTEST write U or M; 9, what N holds |
 
-The questions a second probe would ask are in `docs/spec/mmu-chip.md` section 10.
+The questions a second probe would ask are in `docs/spec/mmu-chip.md` section 10. **Decided by the owner on
+20 December 2026 (O-48): it is not built now**, but together with the MMU specification (step 4 of the study's
+8.2); the target programs (MuScan, MuForce, WHDLoad) are run on the owner's A1200 first. And where the chip
+differs from the manual (the first four rows of the table above), **the core follows the chip (O-49)**, so the
+next build's model is corrected to the chip in all four.
 
 ## Files
 
