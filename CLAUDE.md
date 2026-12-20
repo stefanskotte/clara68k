@@ -52,15 +52,21 @@ may influence this one.
   2026, recorded in `docs/LOG.md` and `docs/STUDY_68030.md` section 9):
   the goal is a 68030 **with a working MMU, as the default build** ("mmu
   as default"); the owner's A1200 accelerator has a full MC68030 with an
-  MMU and is the reference for it ("full 68030 with mmu"); the programs
-  that must run are WHDLoad, the MMU libraries (`mmu.library` and its
-  tools) and HyperCache ("whdload and mmulibs, hypercache from aminet to
-  test"; the target set is the study's section 2.7). **When it is built
-  was not answered.** Until the owner says otherwise the study's
-  sequencing stands: no lasting RTL for it before A7's step 3 has passed
-  on the board and the owed timing round is done; the steps without
-  lasting RTL (the probe, the restart sweep, the timing trial) may run
-  earlier.
+  MMU and is the reference for it ("full 68030 with mmu": a Blizzard
+  1230 MkIV whose processor is marked MC68030RC50C, the owner, 20
+  December 2026, O-47); the programs that must run are WHDLoad and the
+  MMU libraries (`mmu.library`, its processor libraries and its tools;
+  "whdload and mmulibs, hypercache from aminet to test"; the target set
+  is the study's section 2.7). **HyperCache is not among them** (the
+  owner's answer to O-43, 20 December 2026): it is a commercial disk
+  cache that uses neither the MMU nor the processor's caches, and is a
+  later test of the adapter with a disk device (row A7 of
+  `docs/PLAN.md`). `memory.library` (virtual memory) is not in the first
+  target (O-44). **When it is built was not answered.** Until the owner
+  says otherwise the study's sequencing stands: no lasting RTL for it
+  before A7's step 3 has passed on the board and the owed timing round
+  is done; the steps without lasting RTL (the probe, the restart sweep,
+  the timing trial) may run earlier.
 - For the 68030's target set (since 20 December 2026): the **public
   documentation** of WHDLoad (whdload.de: the manual and the developer
   autodoc) and of the MMU libraries (Aminet `util/libs/MMULib`,
@@ -69,8 +75,11 @@ may influence this one.
   `~/Devel/m68k-docs/a030-sw/`, not in this repository; nothing of their
   text is copied here. The programs may be run as black boxes. **Their
   source code is not read** (the manual's archive has C sources and
-  include files; WHDLoad's developer archive has sources) unless the
-  owner allows it: the question is O-45 in the log.
+  include files; WHDLoad's developer archive has sources): decided by
+  the owner on 20 December 2026 (O-45, "go with your recommendations on
+  O-43 to O-45"), for now. If a program fails on the board and its
+  documents do not explain why, write the question in `docs/LOG.md`
+  again and stop; don't read the sources on your own.
 - Your own general knowledge of digital design and of the 68000 family's
   documented behaviour.
 - Test oracles, used as black boxes to compare results (details below):

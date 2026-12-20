@@ -1,8 +1,9 @@
 # The MMU: what a real MC68030 answered (MC)
 
 20 December 2026. The probe `tools/mmu/probe/` (disk `mmuprobe 1`, the image of 20 December 2026, md5
-`5a5ed75f955ff17fd31da794fc1feaf2`) ran twice on the owner's A1200 with its 68030 accelerator, booted from the
-floppy alone, Kickstart 3.x (exec version 39, AttnFlags `$8037`). This part says what the chip did, case by
+`5a5ed75f955ff17fd31da794fc1feaf2`) ran twice on the owner's A1200 with its 68030 accelerator (a Blizzard 1230
+MkIV, the processor marked MC68030RC50C), booted from the floppy alone (WebFloppy, a floppy emulator, not a
+drive), Kickstart 3.x (exec version 39, AttnFlags `$8037`). This part says what the chip did, case by
 case where it matters, and what follows for a 68030 in this project. `docs/STUDY_68030.md` has the answers in
 short in the places they belong to (2.4.1, 4.6.1 and others).
 
@@ -13,8 +14,21 @@ is named as in the files (`S050b`). No emulator's source and no 68k HDL was read
 
 **The machine**, as the files and the owner say: exec's memory lists give 32 MB at `$78000020` to `$7A000000`
 and 2 MB of Chip RAM; VBR 0; CACR as found `$00002001` (instruction cache on, write allocate set, data cache
-off). The processor clock is 50 MHz (the owner, 18 December 2026, O-33). **The accelerator's name and revision,
-the marking on the processor and its mask are not known: asked (O-47).** Each run took about 3.5 minutes.
+off). The processor clock is 50 MHz (the owner, 18 December 2026, O-33). Each run took about 3.5 minutes.
+
+**What the machine is** (the owner's answer to O-47, 20 December 2026, in these words: "It's a Blizzard 1230
+MkIV, CPU says MC68030RC50C"):
+
+| | | From |
+|---|---|---|
+| The accelerator | a Blizzard 1230 MkIV, in the A1200 | the owner |
+| The processor's marking | MC68030RC50C: a full MC68030 (not an MC68EC030), the 50 MHz grade | the owner; it agrees with O-37 and with the probe, whose MMU cases ran |
+| The mask and the date code | **not given, not known** | |
+| The card's memory | **not given by the owner.** The probe's own memory list, above, has one fast memory region of 32 MB, `$78000020` to `$7A000000`, and that is what this document goes by; whether all of it is the card's, and what is fitted, was not said | the result files |
+| The floppy | **WebFloppy**, the owner's wifi floppy emulator as DF0, **not a real drive**; the same for the 68882 probe of 16 to 18 December 2026 | the owner |
+
+The manual says that times, and possibly details, differ between masks; with the mask not known, the answers
+here are those of one chip of the 50 MHz grade and no more exact than that.
 
 ## 1. The two runs, and the holes in run 2's file
 
@@ -56,7 +70,10 @@ byte offsets.
   That probe never touches the MMU.
 
 **Conclusion.** Not the probe's buffer and not its writing: the data was lost below the file system's
-interface, between `trackdisk.device` and the medium. The pattern (the first sectors of a track written for
+interface, between `trackdisk.device` and the medium. **The medium was not a disk:** both probes ran from
+WebFloppy, the owner's wifi floppy emulator, in DF0 (the owner, 20 December 2026, O-47), so there was no real
+drive and no magnetic disk in either run, and the holes point at the floppy emulator. **That is still not
+proven:** nothing was measured on the emulator, and no run from a real drive exists to compare with. The pattern (the first sectors of a track written for
 the first time, in a write that crosses onto it; twice in about 32 crossings of the two runs; a different loss two days
 earlier) fits **a track write that the floppy emulation (WebFloppy) did not keep in full**, with the sectors
 read back as they were before. It cannot be proven from the image, and the file system or the track buffer
@@ -308,7 +325,7 @@ restart sweep showed never to end on this core, 4.6.2) are exactly what the chip
 
 E-clock ticks of 1/709,379 s (1.4097 µs: 70.5 processor clocks at 50 MHz) around 1,000 turns, the least of
 five, the lower of the two runs; "net" has the loop alone taken off. Both caches off, so every instruction
-word is a bus cycle of this board's memory, whose length in clocks is not known.
+word is a bus cycle of this board's memory (a Blizzard 1230 MkIV, O-47), whose length in clocks is not known.
 
 | | Ticks | Net, in clocks a turn | The manual's table (11.7.2, two-clock bus cycles) |
 |---|---|---|---|

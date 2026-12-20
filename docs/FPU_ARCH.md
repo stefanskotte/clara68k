@@ -782,7 +782,7 @@ multiples and half multiples of the reductions' steps, multiples of pi/2 with a 
 
 ### 10.6 Against the real 68882: the probe's timing loops (18 December 2026)
 
-The owner asked for a comparison like for like with the real chip. The probe `fpuprobe 3` ran on the owner's A1200 with a Blizzard accelerator: a 68030 and an MC68882, both clocked from the same 50 MHz clock (the owner:
+The owner asked for a comparison like for like with the real chip. The probe `fpuprobe 3` ran on the owner's A1200 with a Blizzard accelerator (a 1230 MkIV, the processor marked MC68030RC50C; O-47, 20 December 2026): a 68030 and an MC68882, both clocked from the same 50 MHz clock (the owner:
 "the blizzard is clocked synchronously 50mhz for 68030 cpu and 68882 fpu"). Its group Z times ten loops of 1,000 turns with timer.device's `ReadEClock` (709,379 ticks a second on that machine). The same ten loops, byte for byte,
 were run on this design in simulation: `b64_top` with the FPU, the loops and their data in fast RAM, user state, the caches as they are after a reset (on), at 12x and at 14x. **Nothing here was run on the board, and no RTL was changed.**
 

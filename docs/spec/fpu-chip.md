@@ -11,8 +11,10 @@ Sources: the two result files only, kept unchanged in `tests/fpu/chip/run1/fpupr
 part and no FPU source of anyone was read.
 
 **The board and its clock** (the owner, 18 December 2026, O-33: "the blizzard is clocked synchronously 50mhz for
-68030 cpu and 68882 fpu"): the 68882 and the 68030 run at 50 MHz from the same clock. The chip's mask and its
-marking were not given: **unknown**. Section 5 has the times in 68882 clocks. The owner's two other answers of
+68030 cpu and 68882 fpu"): the 68882 and the 68030 run at 50 MHz from the same clock. The board is a Blizzard 1230 MkIV and its processor is
+marked MC68030RC50C (the owner, 20 December 2026, O-47). The 68882's own mask and its marking were not given:
+**unknown**. Both runs were started from WebFloppy, the owner's wifi floppy emulator in DF0, not from a real
+drive (the owner, the same day). Section 5 has the times in 68882 clocks. The owner's two other answers of
 that day are in section 3.6 (O-35: FMOVECR follows the chip) and section 8 (O-34: five places where this FPU
 does not follow the chip).
 
@@ -25,7 +27,9 @@ does not follow the chip).
 | Summary line | ok 724, diff 171, near 386 (worst 472), info 138, traps 64 | the same |
 
 - **Run 1's file has a hole**: 170 zero bytes on line 1,045, from the middle of the line of `G142` to the start
-  of the line of `G144` (a block of the disk that was not written, it seems). G143 is lost, G142 is cut short,
+  of the line of `G144` (a block of the disk that was not written, it seems; the disk was a floppy emulator,
+WebFloppy, which lost seven sectors of the MMU probe's file two days later, `docs/spec/mmu-chip.md` section 1:
+the emulator is the likely place, not proven). G143 is lost, G142 is cut short,
   and G144 is whole but sits behind the hole on the same line (it is the same as in run 2). The summary line
   counts all three, so the cases ran; the tools take the three from run 2. Counting verdicts in run 1 gives OK 723
   and NEAR 385 for that reason.

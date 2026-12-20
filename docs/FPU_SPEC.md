@@ -185,7 +185,7 @@ When the FPU is built, not before. `SPEC.md` describes the core as it stands.
 
 ## 6. What a real 68882 settled, and what is still open
 
-The owner's 68882 (an accelerator board in an A1200, 16 December 2026, O-30) ran the probe `tools/fpu/probe/`
+The owner's 68882 (an accelerator board in an A1200, 16 December 2026, O-30; a Blizzard 1230 MkIV, O-47) ran the probe `tools/fpu/probe/`
 twice on 18 December 2026. The result files are in `tests/fpu/chip/`, and `spec/fpu-chip.md` says what they show.
 Everything this section used to list is settled: the last bits of the transcendental functions and the last digit of
 packed decimal (F-20, F-22), the signs of FATANH (F-25), the k-factor (F-21), the redundant extension codes (F-4),

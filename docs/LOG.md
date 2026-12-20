@@ -1,5 +1,82 @@
 # Log (newest first)
 
+## 20 December 2026: the owner's answer to O-47 (the machine of both probes), and `CLAUDE.md` brought up to the answers to O-43 and O-45 (documents only, no RTL)
+
+**Goal (the owner's task of 20 December 2026).** Record the owner's answer to O-47 where the machine is described: this log,
+`docs/spec/mmu-chip.md`, the study and the 68882 probe's results notes. Correct the lines of `CLAUDE.md` that lag the answers to
+O-43 and O-45 (the session of `40e10d6` left them and said so), and put the HyperCache test into row A7 of `docs/PLAN.md` if it is
+not there. On `main`. No RTL, no tool, no test bench. O-46, O-48 and O-49 stay open.
+
+**The owner, 20 December 2026, in these words:** "It's a Blizzard 1230 MkIV, CPU says MC68030RC50C".
+
+| What O-47 asked | Answer | From |
+|---|---|---|
+| The accelerator | **a Blizzard 1230 MkIV**, in the A1200. Its revision was not given | the owner's words |
+| The processor's marking | **MC68030RC50C** | the owner's words |
+| The mask and the date code | **not given, not known** | |
+| The card's memory | **not given.** The probe's own memory list (in both result files) has one fast region of 32 MB, `$78000020` to `$7A000000`, and 2 MB of Chip RAM. The documents go by that list and say so; whether all 32 MB are the card's, and what is fitted, was not said | `tests/mmu/chip/` |
+| The floppy | **WebFloppy**, the owner's wifi floppy emulator in DF0, **not a real drive**, for both probes: the 68882 probe of 16 to 18 December and the MMU probe of 20 December | the owner, with the task |
+
+**What it means.**
+
+- *The marking, as this session reads it* (general knowledge of Motorola's part numbers, no document opened): `MC68030` and not
+  `MC68EC030` is the full processor with its MMU, which agrees with O-37 and with the probe, whose MMU cases ran; `50` is the
+  50 MHz grade, which agrees with O-33. The letters `RC` and the last `C` are part of the order number; **nothing is concluded
+  from them about the mask.** The mask and the date code are other lines of the marking and were not given.
+- *The log already had the board's name once:* the entry of 18 December 2026 ("rebuild the floppy") says "an A1200 with a Blizzard
+  1230 MkIV ... started from the floppy through a floppy emulator". The session that wrote O-47 did not find it there and asked
+  again. The two agree; the owner's words of today are the record.
+- *The holes in run 2's file.* The analysis had shown that the loss is below the file system, between `trackdisk.device` and the
+  medium, and called the floppy emulation the likely place. With no real drive and no magnetic disk in either probe's run, the
+  drive mechanism and the medium are out as causes, and **the holes point at the floppy emulator. This is still not proven:**
+  nothing was measured on the emulator, no run from a real drive exists to compare with, and the image cannot exclude the file
+  system or the track buffer. The same holds for the 170 zero bytes in the 68882 probe's first file of 18 December. What may be
+  trusted is unchanged: run 2's verdicts are certain, the values of its 25 lost lines rest on run 1.
+- *The times* of `docs/spec/mmu-chip.md` section 8 are now times of a named board, a Blizzard 1230 MkIV at 50 MHz. Its bus cycle
+  in clocks is still not known, so they are still not clock counts to copy.
+- **No estimate and no recommendation moved.** Nothing here touches the MMU block's cells, block RAMs, timing or clocks.
+
+**`CLAUDE.md`, two corrections.**
+
+| Where | Was | Now |
+|---|---|---|
+| "What a 68030 is to this project" | the programs that must run are WHDLoad, the MMU libraries and HyperCache | WHDLoad and the MMU libraries (`mmu.library`, its processor libraries and its tools). HyperCache is not among them (O-43): a commercial disk cache, a later test of the adapter with a disk device, row A7. `memory.library` is not in the first target (O-44). The owner's words of O-38 are kept as they were said. The board's name and the processor's marking are added (O-47) |
+| The 68030's target set, the programs' sources | not read "unless the owner allows it: the question is O-45 in the log" | not read: decided by the owner (O-45, "go with your recommendations on O-43 to O-45"), for now. If a program fails on the board and its documents do not explain why, the question goes into the log again and the session stops |
+
+**Row A7 of `docs/PLAN.md`** did not have the HyperCache test (the session of `40e10d6` wrote it into row A15 and the study's 2.7
+only). It is there now, as a later test outside steps 1 to 4: when the board has a disk device (the SD card of row A12, or
+another), with the copy supplied by the owner (the program is not on Aminet). Not built, not scheduled.
+
+**Read.** `CLAUDE.md`; this log (the entries of 20 December 2026 on O-43 to O-49, and searched for the board's name and the
+floppy); `docs/spec/mmu-chip.md` (the head, section 1, the end of 7, sections 8 and 10); `docs/STUDY_68030.md` (the head, 7.2,
+sections 9 and 10); `docs/spec/fpu-chip.md` (the head and section 1), `tests/fpu/chip/README.md`, `tests/mmu/chip/README.md`,
+`tools/fpu/probe/README.md`, `tools/mmu/probe/README.md`, one paragraph each of `docs/FPU_SPEC.md` and `docs/FPU_ARCH.md`; rows
+A7 and A15 of `docs/PLAN.md` and step 3 of "A7, step by step". No manual, no web page, no program's documentation, no oracle run,
+no build, no simulation. No other 68k HDL. Nothing under `~/Devel/base64_gateware020` was opened, listed or searched. The result
+files in `tests/` were not touched.
+
+**Produced.** This entry. `CLAUDE.md` (the two places above). `docs/spec/mmu-chip.md`: the head, a table "What the machine is"
+in place of the sentence that asked, the conclusion on the holes, one line of section 8. `docs/STUDY_68030.md`: the top, a
+paragraph for the answer, 7.2, the row O-47 of section 9, the limit in section 10. The 68882 probe's notes:
+`docs/spec/fpu-chip.md` (the board, the floppy, the hole), `tests/fpu/chip/README.md`, `tools/fpu/probe/README.md`, and half a
+line each in `docs/FPU_SPEC.md` section 6 and `docs/FPU_ARCH.md`. `tests/mmu/chip/README.md`, `tools/mmu/probe/README.md`.
+`docs/PLAN.md` rows A7 and A15. `rtl/`, `tb/` and the programs under `tools/` are untouched (`rtl/` unchanged since `89dbb58`),
+so no test was run and no cell count changed (the last reported figures stand). Nothing was pushed.
+
+**Limits.** The mask, the date code, the board's revision and the card's memory size are not known; the 68882's own marking was
+never given either (`docs/spec/fpu-chip.md`). That the floppy emulator lost the sectors is an inference, not a measurement. One
+way to test it, not asked for and not done: the same disk run once from a real drive, or the second probe's file written twice
+with a checksum on each line (already on the list of `docs/spec/mmu-chip.md` section 10, O-48).
+
+**Still open for the owner.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-36 (the rest) | **When** is the 68030 built? | As before: lasting RTL after A7's step 3 has passed on the board and after the owed timing round |
+| O-46 | Give the 68882 probe the MMU probe's `libcall()` before it is ever built again? | Yes, when that probe is next touched |
+| O-48 | A second probe (eleven questions, `docs/spec/mmu-chip.md` section 10; not built)? | With the specification (step 4), not now; the target programs as black boxes on that A1200 first |
+| O-49 | Follow the chip in the four places where it differs from the manual? | Yes, as for the FPU (O-35) |
+
 ## 20 December 2026: the MMU probe's answers from the owner's real MC68030 (row A15, step 1 of the study's 8.2; documents only, no RTL, no tool built)
 
 **Goal (the owner's task of 20 December 2026).** The probe of `tools/mmu/probe` ran on the owner's A1200 with its

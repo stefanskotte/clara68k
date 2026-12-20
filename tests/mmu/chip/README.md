@@ -2,7 +2,9 @@
 
 The probe `tools/mmu/probe/` (disk `mmuprobe 1`, the image of 20 December 2026) ran twice on the owner's A1200
 with its 68030 accelerator on 20 December 2026, started from the floppy alone (exec version 39, AttnFlags
-`$8037`). This directory keeps what came back. `docs/spec/mmu-chip.md` says what the answers mean.
+`$8037`). The accelerator is a Blizzard 1230 MkIV and its processor is marked MC68030RC50C (the owner, 20
+December 2026, O-47; the mask and the date code were not given). The floppy was WebFloppy, the owner's wifi
+floppy emulator in DF0, not a real drive. This directory keeps what came back. `docs/spec/mmu-chip.md` says what the answers mean.
 
 | File | What |
 |---|---|
@@ -18,7 +20,8 @@ The returned disk image is not kept here; the owner's copy is
 of the disk that were not written (the first three sectors of track 133 and the first four of track 135).
 21 lines are gone and 4 are cut: from the end of S055b to the start of S058b, and from the end of S074d to the
 start of S077c. `grep` and `diff` call the file binary because of it: use `grep -a` and `diff -a`. Take those
-lines from run 1. Run 2's summary line, which the program counts in memory, is the same as run 1's, so the
+lines from run 1. With no real drive in the run, the holes point at the floppy emulator; that is not proven
+(`docs/spec/mmu-chip.md` section 1). Run 2's summary line, which the program counts in memory, is the same as run 1's, so the
 verdicts of the lost lines were the same.
 
 Apart from the holes, the two files differ only in the times of group Z and in one long word of the stack

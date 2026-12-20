@@ -4,7 +4,8 @@ Session of 20 December 2026 (row A15 of `docs/PLAN.md`; step 1 of `docs/STUDY_68
 for it, the same day: "it's fine to probe my 68030 in terms of mmu".
 
 There is no oracle for a 68030's MMU but the chip (the study's section 7). This program asks the owner's chip
-(an A1200 accelerator with an MC68030 and MC68882 at 50 MHz) everything the study lists as open about the MMU,
+(an A1200 accelerator with an MC68030 and MC68882 at 50 MHz: a Blizzard 1230 MkIV, the processor marked
+MC68030RC50C, as the owner said on 20 December 2026, O-47) everything the study lists as open about the MMU,
 the caches and the bus error frames, and writes the answers to a text file. It is built the way the 68882 probe
 was (`tools/fpu/probe/`): one bootable floppy, results in a file on that floppy, and it runs to the word `END`
 whatever happens on the way.
@@ -147,7 +148,7 @@ again afterwards**, so the disk and these sources still agree. What the next bui
 | `model()`: a root of type "page" | The chip reports M set (PTEST level 7 and level 0); the model has 0, and presented a guess as an expectation |
 | `rw64` for R21 | CRP and SRP keep all 64 bits on the chip; the expectation masks the "not alterable" bits |
 | `f_show` for the frames | Only the number of exceptions is compared. The special status word, the format and the stacked PC of each kind of fault are now known and should be expectations |
-| `flush()` | Run 2's file lost seven disk sectors below the file system (and the 68882 probe lost 170 bytes two days before). Keep the whole text and write it a second time at the end under another name, put a checksum on each line, and wait a moment after ACTION_FLUSH before the next list masks the interrupts |
+| `flush()` | Run 2's file lost seven disk sectors below the file system (and the 68882 probe lost 170 bytes two days before). Both ran from WebFloppy, a floppy emulator, not a drive (O-47), so the emulator is the likely place; not proven. Keep the whole text and write it a second time at the end under another name, put a checksum on each line, and wait a moment after ACTION_FLUSH before the next list masks the interrupts |
 | `uae.sh` | With no third argument `shift 3` fails and the name and the ROM path are added to the configuration as two junk lines; and 6,000 frames are not enough for both runs (40,000 are) |
 | The comment in the result file | "open 9" is used for PTEST's levels and N, and this README's table says "open point 8" for them and "open point 9" for the searches with E clear. The study's numbers are: 8, does PTEST write U or M; 9, what N holds |
 

@@ -2,6 +2,9 @@
 
 The probe `tools/fpu/probe/` (disk `fpuprobe 3`) ran twice on the owner's A1200 with a 68030 and a real
 MC68882 on 18 December 2026. This directory keeps what came back and the test vectors made from it.
+The machine, as the owner said on 20 December 2026 (O-47): the accelerator is a Blizzard 1230 MkIV, its
+processor is marked MC68030RC50C, and the disk was WebFloppy, the owner's wifi floppy emulator in DF0, not a
+real drive. What is printed on the 68882 was not given.
 `docs/spec/fpu-chip.md` says what the answers mean.
 
 | File | What |
@@ -16,7 +19,9 @@ kept here so that the benches need neither mpmath nor the probe.
 
 **Run 1's file has 170 zero bytes** on line 1,045 (a hole from the middle of G142 to the start of G144; G143 is
 lost). `grep` and `diff` call the file binary because of it: use `grep -a` and `diff -a`. The tools skip that line
-and take G142 to G144 from run 2.
+and take G142 to G144 from run 2. The MMU probe's second file of 20 December 2026 came back from the same
+floppy emulator with seven sectors of zeros (`tests/mmu/chip/README.md`); both losses point at the emulator,
+which is not proven.
 
 ## A line of `unit.vec`
 
