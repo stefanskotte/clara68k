@@ -285,3 +285,8 @@ fpu:
 fpu-broken:
 	cd $(ROOT) && tb/fpu/broken.sh
 	cd $(ROOT) && P=3 tb/fpu/broken_core.sh
+
+# The restart sweep (row A15; tb/restart/README.md): bus errors injected at every bus cycle of 248 instruction forms
+.PHONY: restart
+restart:
+	sh restart/run.sh

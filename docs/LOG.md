@@ -1,5 +1,87 @@
 # Log (newest first)
 
+## 20 December 2026: the restart sweep on today's core (row A15, step 2 of the study's 8.2; test bench only, no RTL)
+
+**Goal (the owner's task of 20 December 2026, step 2 b).** Today's core in simulation with bus errors injected at every bus cycle of a
+set of instructions: check that the bus error frame and its restart behave as `docs/ARCH.md` section 15 says, and list the restart
+holes that the target programs (O-38: WHDLoad, the MMU libraries, HyperCache) would hit. Test bench work only. On the branch
+`a15-probe` (worktree `../cr-a15`).
+
+**How it was done.** A sub-session of this session wrote the bench in `tb/restart/`; this session read its report and its README,
+ran `make -C tb restart` itself (status 0, 1 min 52 s, the same tables) and wrote the documents.
+
+**Produced.** `tb/restart/` (`gen.py` the 248 forms, `rt.s` and `rt.ld` the run-time with its handlers, `tb_restart.cpp` the bench,
+`report.py`, `build.sh`, `run.sh`, `expect.txt` today's results in 1,488 lines, `README.md`); a `restart` target in `tb/Makefile`.
+`docs/STUDY_68030.md`: 4.6.1's first paragraph, the new 4.6.2, 8.2's row for step 2, two sentences that said "not simulated".
+`docs/ARCH.md` section 15, the list of limits: one line corrected and five added (below). Row A15 of `docs/PLAN.md`. **No RTL and no
+microcode was changed** (`git status`: `rtl/` untouched).
+
+**The numbers** (`main`'s RTL at 89dbb58, the core with the FPU, memory that answers in 2 clocks):
+
+- 248 instruction forms, each with trace off and with trace on; **8,478 injection points** (every data cycle and every fetched long
+  word of each form); 8,706 runs of the core, 64.4 million clocks. No run hung.
+- **Frames:** 64,026 bus fault frames checked against section 15. Format, vector offset, version word, special status word, fault
+  address and data output buffer are right in every one. RC and RB are set in 43,124 of 43,124 data fault frames, as section 15 says.
+- **A handler that repairs and returns** (RTE runs the cycle again; what virtual memory needs), trace off: right at **1,590 of 1,662
+  points** (636 of 707 data cycles, 954 of 955 fetches); 24 halts that the architecture defines (a bus error inside address error
+  processing); **48 points in 17 instructions are restart holes**.
+- **A handler that completes the access and leaves the fault in place** (what WHDLoad's snooping and MuForce do, as the study's 2.7
+  reads their documents), trace off: the bytes of one access protected, 412 right of 643 (116 never end, 111 not run because the range
+  is in the supervisor stack in use); a page of 256 bytes protected, 274 right of 374 (76 never end); a long word of the instruction
+  stream protected, **none of the 670 points where the word is used ends right: 291 never end and 379 halt the core**.
+- With trace on, wrong ends rise from 44 to 205 (repair, data cycles), from 1 to 150 and from 0 to 127 (complete); a bus error inside
+  the trace exception's own processing loses the trace at 1,210 of 1,210 points.
+- **Does a pass mean anything:** a "repair" handler that drops the write gives 191 wrong ends (44 with the right one); a "complete"
+  handler that supplies a read's value with one bit changed gives 397 (1). `run.sh` requires both to be noticed. A run with 0 to 3
+  random wait clocks gave the same verdict at every point.
+
+**The study's rows a to h of 4.6.1, which were reasoned and are now simulated.** a, b: work (b also for a read and a write of the same
+operand, and for a memory-to-memory MOVE inside one protected page). c, d: never end, as reasoned (MOVEM, MOVEP, CMPM, ADDX, ABCD,
+CMP2, CHK2, five-byte bit fields, RTR, PACK, UNPK, CAS2, FPU operands of two long words or more, FMOVEM, FSAVE, FRESTORE, and a
+memory indirect mode with pointer and operand in the page): 70 of the 248 forms, in 15 of 29 classes. **e: worse than reasoned**, a
+halt of the core where the faulted long word holds the instruction's first word (the fetch after RTE faults while `bfm` is still
+set). f: confirmed. g: never ends with a handler that completes the read like any other; a handler that emulates the whole instruction
+was not tried. h: confirmed, 157 boundary write faults lose the trace exception, 138 inside an instruction keep it.
+
+**Where the simulation contradicts or adds to `ARCH.md` section 15** (the document was corrected; the RTL was not touched):
+
+| | What | Points |
+|---|---|---|
+| corrected | CAS2 and the five-byte BFCHG, BFSET, BFCLR: the hole is at the **first** write, not the second. Section 15 had it the other way round | 6 |
+| new | The supervisor stack pointer ends 2, 4 or 6 bytes low after a fault in the second or a later push of an instruction's own exception | 35, in 12 forms |
+| new | RTD adds its displacement to the stack pointer twice when the read of the return address faults | 1 |
+| new | RTE whose PC read faults after the SR was loaded runs again under the new SR | 2 |
+| new | LINK.L with a fetch fault on its displacement's second word pushes the new A5 | 1 |
+| stated | A fetch fault for the instruction that the handler's RTE returns to halts the core. It follows from the `bfm` rule but was not written as a consequence | 379 |
+
+Everything else of section 15 was seen as written.
+
+**What the target programs would meet today** (from their documentation as the study's 2.7 has it; no program was run). WHDLoad with
+its option MMU as plain memory protection, and MuFastZero, MuFastRom, MuProtectModules, MuScan: nothing. WHDLoad's snooping and
+protect functions, MuForce, MuGuardianAngel: rows c, d and e, e as a machine halt; MuForce also g. WHDLoad's detector of
+self-modifying code: row h. A repair-and-rerun handler and `memory.library` (O-44): the MOVEM, CAS2 and bit field, RTD and LINK.L
+holes; the two others need a faulting supervisor stack, which both programs forbid. HyperCache: unknown (O-43).
+
+**What it says about step 5a** (no design was made). A fix per instruction does not close it: two causes are addressing, not
+instructions (memory indirect; the instruction stream). What works today is at most one completed read followed by at most one
+completed write as the last access. The halt of row e, the trace loss and the stack pointer leak are separate and smaller. The sweep
+stays as a regression: step 5a is done when its "never ends" and "halt" columns are empty.
+
+**Limits, plainly.** Injected bus errors after the port's two clocks, not an MMU's timing. Pages of 256 bytes and one operand
+placement per form: the page results are a lower bound. The completing handler is this project's reading of the manual, not the
+programs' code. The comparison is with this core's own run without a fault, not with a 68020 or a 68030. Not in the list: an FPU
+exception with a faulting frame `$9` push, STOP with a write fault pending, interrupts between a fault and its rerun, faults in the
+reset vectors. BFINS over five bytes ended right; the hole the study's 4.6 lists for its flags did not show with this operand.
+
+**Read.** `docs/ARCH.md` section 15 (whole), `docs/INTERFACE.md` lines 1 to 200, `tb/tb_core.cpp`, `tb/Makefile`,
+`tests/directed/berr.s` (its head and bus handler); in `rtl/cr68020.v` only the lines that a search for `sub_a`, `sub_d`, `dbg_insn`,
+`dbg_pc` and `CR68020_FPU` gave. MC68020 User's Manual, PDF pages 147 to 149 and 153 (where the stage B and C words are, the FC, FB,
+RC and RB bits, the frame offsets); its text was extracted to `build/restart/um.txt` and deleted, nothing was copied. No 68030
+manual for this step, no web page, no Musashi run, no WinUAE run, no other 68k HDL. Nothing under `~/Devel/base64_gateware020` was
+opened, listed or searched.
+
+**No decision for the owner arose from this step.** O-36, O-43, O-44 and O-45 stand.
+
 ## 20 December 2026: the owner's answers to O-39 to O-42 and to the rest of O-37 (row A15; documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026, step 1).** Record the owner's second answer of the day on the 68030's open questions, on
