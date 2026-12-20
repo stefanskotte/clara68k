@@ -1,5 +1,88 @@
 # Log (newest first)
 
+## 20 December 2026: the 68030 study rechecked against the manual's third edition (row A15; documents only, no RTL)
+
+**Goal (the owner's task of 20 December 2026).** Recheck `docs/STUDY_68030.md` against the third edition of the MC68030 User's Manual (the
+primary source since the entry below): read in full what the study had not, the descriptor formats and the table search with its
+variations, and everything the study marked as resting on general knowledge; correct the study; say what changed and whether any estimate
+or recommendation moved.
+
+**Result in short.**
+
+| | |
+|---|---|
+| Was anything in the study wrong? | **No.** No statement of the first version is contradicted by the third edition |
+| Do the editions differ? | In sections 6, 8 and 9 their prose is the same (below). The one difference that matters: **the third edition's section 3 is only a summary**; the pages of PMOVE, PFLUSH, PLOAD and PTEST are gone (it sends the reader to the Programmer's Reference Manual), and its summary rows for PFLUSH and PTEST show the 68040's forms. For the instruction words the second edition's section 3 and `M68000PRM.pdf` are the sources |
+| Cells | **Not moved in substance.** Still about +1,500 (1,100 to 2,100). Two parts are now named that the count had not named: the search's adder (50 to 70 cells) and the translation cache's choice of index by page size (about 30). If neither was inside the lines they belong to, the middle is about 1,600; the range covers it, and no total was changed |
+| Block RAMs, multipliers | not moved: +2, none |
+| Timing | not moved: still the main risk and still not shown. Nothing read adds logic to the paths named in the study's 6.2 |
+| Clocks per instruction | not moved (none with translation off; 1 % to 3 %, or 3 % to 13 %, with it on) |
+| Clocks of one table search | **moved for long descriptors.** They are two long words and take two reads each, which the first version did not count: three levels in the data cache about 30 to 45 clocks (short descriptors 20 to 30, as before), about 100 when not cached (60). The study's "20 to 60 for each page not in the translation cache" is now "20 to about 100". The manual's own timing table (11.7) gives the chip 31 to 37 of its clocks for two short levels, 36 to 46 for three, 43 to 53 for three long ones, 59 to 77 for five long ones, so the estimate is of the chip's order |
+| Recommendation, options, steps | **not changed.** Feasible, not now; never a 68030 in name only; if wanted, a build option in seven steps. O-36 to O-42 stand exactly as asked; no new question for the owner |
+
+**What changed in the study** (each place is marked "(third edition)" or is in the new 2.4.1).
+
+1. **New section 2.4.1: the descriptors and the table search, in full.** The eight descriptor layouts by bit number (root pointer, table
+   and page descriptors in both formats, invalid, indirect in both formats), the type codes, and the search in eleven steps: which root,
+   the function code level, the index fields, the address of a descriptor as an addition, two reads for a long descriptor, the limit rule
+   (only from a long descriptor or the root; lower or upper by L/U; applied by a long early termination descriptor to the next index
+   field), early termination as an addition of the unused index bits, indirection (one more fetch; a second indirection is invalid), what
+   ends a search, how WP and S accumulate, when U and M are written and when not.
+2. **Nine open points** where the manual is silent or its text and flowcharts disagree, added to the probe's list (7.2): whether an
+   indirect descriptor gets a U bit written; whether a root of type "page" has its limit checked when FCL is set (9.7.1 says yes, figure
+   9-28 no); whether M is set after a WP bit was met (text no, figure 9-29 shows no condition); which descriptors get U after a supervisor
+   violation; whether a TC that breaks table 9-1's rule for TIA takes the configuration exception; a reserved page size with E clear; the
+   carry of the early termination addition ("signed" in one figure, "unsigned" in the text for the root); whether PTEST sets U and M (its
+   timing shows no write cycles); what N counts.
+3. **Details added.** The MMU configuration exception's frame is format `$2` by the manual's table of frames (the first version had
+   inferred it). TC keeps the bad value with E cleared. An unimplemented line-F word with coprocessor number 0 takes the line-F trap in
+   supervisor state and a **privilege violation in user state**, so the core's privilege check comes first. A translation cache entry
+   with B or WP set **stays** until flushed, reloaded or replaced (a handler must flush after repairing a table), so failed searches are
+   stored as entries in this design too. The key holds all 24 upper address bits, the ones the initial shift skips included. A
+   read-modify-write cycle is transparent only through a register with RWM set. PTEST changes no entry; PLOAD replaces one and leaves
+   MMUSR alone; MMUSR's bit positions. For TAS, CAS and CAS2 the chip's own RTE runs the whole instruction again, so restart is the chip's
+   way too for these. From section 6: a read that hits the chip's cache is not checked by the MMU; table searches never go through the
+   chip's data cache (here they do, and software cannot tell); the clear-entry requests act whatever the enable and freeze bits say.
+4. **The 68EC030**, which the first version called undocumented: the Programmer's Reference Manual has it. It keeps the two transparent
+   registers as access control registers, a status register with one defined bit, PMOVE for those and PTEST. What its PMOVE to TC, CRP
+   and SRP, its PFLUSH and its PLOAD do is in no allowed source. Option B's risk line and O-37's recommendation say so now; neither
+   recommendation changed.
+5. **Section 10 (limits)** rewritten for the manual: what is read now, what is not, and that no statement about a descriptor field rests
+   on general knowledge any more. Still from general knowledge, unchanged and still marked: how exec finds a 68030, Kickstart 1.3, the
+   Unix systems (2.5).
+
+**How the editions were compared.** The text layers of both were extracted to `build/a030txt/` (gitignored). A script of this session
+(not kept) took sections 6, 8 and 9 of each as lists of words and printed every run where they differ. All differences are in the text
+layers of figures, in page headers and in where a page breaks, except one sentence of 9.8 that pointed to section 3 and is gone in the
+third edition. The other sections were not compared.
+
+**Read.**
+
+- `CLAUDE.md`, `docs/STUDY_68030.md` (whole), this log's entries of 20 December 2026, row A15 of `docs/PLAN.md`.
+- **The MC68030 User's Manual, third edition** (PDF page numbers of `MC68030UM_3ed_NXP.pdf`): 1 to 4; 98 and 108 (section 3's MMU rows);
+  139 to 147 and 157 to 162 (section 6: 6.1 to 6.1.3.1, 6.2, 6.3); 272 to 278 (8.1.1, 8.1.2, 8.1.5); 288 to 289 (8.1.10); 290 to 301
+  (8.1.12, 8.1.13, 8.2, 8.3, 8.4); **302 to 372 (section 9 from its start to 9.9.3.6)**; 469 and 514 (two paragraphs of section 11);
+  519 to 523 (11.7: the table of search times and the MMU instructions' times; the shell script before it was not read); 529 to 530
+  (12.1.3). The contents pages were searched for section numbers. **Page images looked at:** 320 (the translation cache's entry), 325 to
+  329 (figures 9-10 to 9-18), 342 to 345 (figures 9-25 to 9-29), 360 (figure 9-38). **Not read:** 9.10 (searched for the instruction
+  names), sections 2, 4, 5, 7, 10, 13, 14 and the rest of 11.
+- **The second edition**: its sections 6, 8 and 9 only through the comparison script; no page of it was read anew.
+- **The M68000 Family Programmer's Reference Manual** (`M68000PRM.pdf`, PDF pages 22 to 23, 505 to 506, 522 to 523): the 68EC030's
+  registers, PMOVE and PTEST. Found by searching its text layer for "MC68030 only" and "MC68EC030".
+- No oracle run, no build, no simulation, no web page, no search engine. Nothing under `~/Devel/base64_gateware020` and no HDL of a 68k
+  core was opened, listed or searched. Nothing of the manuals' text or figures is in the repository: the layouts and the search are
+  restated in this project's own words and tables.
+
+**Produced.** `docs/STUDY_68030.md` (a note at its top, 2.1, 2.3, 2.4, the new 2.4.1, 2.5, 2.6, 4.1, 4.3, 4.4, 4.6, 5, 6.3, 7.2, 8.1,
+O-37's line, 10); row A15 of `docs/PLAN.md`; this entry. The extracted text and the page images in `build/a030txt/` were deleted at the
+end of the session.
+
+**Open for the owner.** Nothing new. O-36 to O-42 of the entry of the study (two entries below) stand.
+
+**Honest limits.** The recheck is a reading, as the study was: nothing was synthesised, placed or simulated. The "about 100 cells" of the
+two newly named parts is counted, not built. The nine open points are open in the manual; only the owner's real 68030 can close them, and
+only if it is not a 68EC030 (O-37). The first version's text file in `/tmp/m030/` (see the study's entry) was not touched by this session.
+
 ## 20 December 2026: the MC68030 User's Manual, third edition, is the primary source for the 68030 (documents only; no RTL)
 
 **Goal.** Record the owner's decision on the third edition before the study of a 68030 (row A15) is rechecked against it.
