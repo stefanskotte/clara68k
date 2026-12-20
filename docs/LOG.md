@@ -1,5 +1,62 @@
 # Log (newest first)
 
+## 20 December 2026: the owner's answers to O-43, O-44 and O-45 (row A15; documents only, no RTL)
+
+**Goal (the owner's task of 20 December 2026).** Record the owner's answers to O-43, O-44 and O-45 as the log's recommendations
+stand, in the log, in the study (the target set and section 9) and in row A15 of `docs/PLAN.md`; say whether an estimate or a
+recommendation moves. On `main`. No RTL, no tool, no test bench.
+
+**The owner, 20 December 2026, in these words:** "go with your recommendations on O-43 to O-45".
+
+| # | Read as |
+|---|---|
+| O-43 | **HyperCache is taken as the commercial disk cache the review describes** (HyperCache Professional, Aminet `docs/rview/HyperCacheProf`). It uses neither the MMU nor the processor's caches, so it sets **no requirement for the 68030 target**. It becomes a **general test of the adapter with a disk device** (row A7's tests, when the board has a disk), not part of the 68030's target set |
+| O-44 | **`memory.library` is not in the first target.** `mmu.library`, its processor libraries and its tools come first. **Step 7** of the study's 8.2 (the rerun holes) **is not needed for the first target** |
+| O-45 | **No session reads the programs' shipped sources for now** (the C sources and include files in the MMU manual's archive, WHDLoad's developer archive). The black-box runs on the real chip answer the same questions. The question is asked again if a program fails on the board and its documents do not explain why |
+
+**Does an estimate or a recommendation move? No.**
+
+- Estimates: none is touched. The MMU block stays at about +1,500 cells (1,100 to 2,100) and +2 block RAMs, counted and not
+  synthesised; the clocks with translation on stay as they were; the continuation (step 5a) stays **not counted**. Step 7 never had
+  a number ("unknown until step 2" in the study's first table), so leaving it out of the first target takes nothing off a total.
+- Recommendations: the three became decisions, as written. The order of the study's 8.2 already had step 7 "only on the owner's
+  word"; that word is now "not for the first target". 8.3 is unchanged: when the 68030 is built is still O-36.
+- The target set (the study's 2.7) is now: the four Kickstarts, WHDLoad without and with its option `MMU` and with its developer
+  functions, and `mmu.library` with its processor libraries and tools. HyperCache has left it; `memory.library` is outside the
+  first target. The board list of the study's 7.3 item 8 lost its two conditional entries.
+
+**What the answers do not settle (limits).**
+
+- **Where a copy of HyperCache comes from.** It is a commercial program and not on Aminet (only its review is). Nothing needs it
+  until the adapter has a disk device and row A7's tests reach it; it is the owner's to supply then. Row A7 of `docs/PLAN.md` was
+  not edited in this session (the task named row A15); the test is recorded in row A15 and in the study's 2.7.
+- **Repair and return is still in the first target**, as `mmu.library`'s first way of handling a fault (the study's 2.7, item 6):
+  only the closing of its remaining holes (step 7) is left out. Today it ends right at 1,590 of 1,662 points of the restart sweep.
+  That no tool of the first target repairs a page and has one of the hole instructions run again is **not known from the documents**:
+  it follows only from `memory.library` being the one part the documents describe as rerunning after a page comes back. The
+  black-box runs on the chip and the board test are what would show otherwise.
+- O-45's answer is "for now". `CLAUDE.md` already says the sources are not read unless the owner allows it; that text stands and
+  was not edited.
+
+**Still open for the owner.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-36 (the rest) | **When** is the 68030 built? | As before: lasting RTL after A7's step 3 has passed on the board and after the owed timing round |
+| O-46 | The 68882 probe's `tools/fpu/probe/main.c` has the inline library calls that broke the MMU probe. Give it the MMU probe's `libcall()` before it is ever built again? | Yes, when that probe is next touched; its results from the real machine stand |
+
+Also waiting for the owner, unchanged: the run of the MMU probe's floppy on the A1200 (`run1/mmuprobe.txt`, `run2/mmuprobe.txt`).
+
+**Read.** `CLAUDE.md`; `docs/STUDY_68030.md` (its head, the summary, 2.7, 4.6.2's end, 7.3, 8.2, 8.3, sections 9 and 10; searched
+for O-43 to O-46, HyperCache, `memory.library`, virtual memory and step 7); this log's entries of 20 December 2026 on O-43 to O-46;
+row A15 of `docs/PLAN.md`. No manual, no web page, no program's documentation, no oracle run, no build, no simulation. No other 68k
+HDL. Nothing under `~/Devel/base64_gateware020` was opened, listed or searched.
+
+**Produced.** `docs/STUDY_68030.md`: the note at its top and a paragraph for the third answer; the summary's row on who needs an
+MMU; 2.7 (the answer under the owner's words, the row on virtual memory, the paragraph on HyperCache, items 6 and 7 of the list);
+4.6.2 (two mentions of O-44); 7.3 item 8; 8.2 (the row for step 7 and the sentence on the order); the rows O-43 to O-46 of
+section 9. Row A15 of `docs/PLAN.md`. This entry. `rtl/`, `tb/` and `tools/` are untouched, so no test was run. Nothing was pushed.
+
 ## 20 December 2026: the MMU probe for the owner's real 68030 (row A15, step 1 of the study's 8.2; a tool, no RTL)
 
 **Goal (the owner's task of 20 December 2026, step 2 a).** A probe for the owner's A1200 accelerator (MC68030 and MC68882 at 50 MHz),
