@@ -1,5 +1,28 @@
 # Log (newest first)
 
+## 20 December 2026: the MC68030 User's Manual, third edition, is the primary source for the 68030 (documents only; no RTL)
+
+**Goal.** Record the owner's decision on the third edition before the study of a 68030 (row A15) is rechecked against it.
+
+**The owner, 20 December 2026, in their own words:** "And get the nxp one", then "I put it in project dir".
+
+**The source.** The MC68030 Enhanced 32-Bit Microprocessor User's Manual (Motorola), third edition, MC68030UM/AD Rev 2, copyright 1990,
+599 pages, at `~/Devel/m68k-docs/MC68030UM_3ed_NXP.pdf` (22,470,628 bytes; supplied by the owner; this session downloaded nothing). The
+file is in `~/Devel/m68k-docs/` beside the other manuals, not in this repository: no PDF is in the working tree. It is a scan with a text
+layer. Same rules as the other Motorola manuals: read with page ranges, nothing of its text or figures copied into the repository,
+behaviour described in our own words, figures and tables checked against the page image where the text looks wrong.
+
+**The decision as recorded.** The third edition is the **primary** allowed source for the 68030 and takes precedence where the editions
+differ (as the entry below already provided for). The second edition (`MC68030UM_2ed_1989.pdf`) stays as a second source, to check a
+doubtful reading of the scan. A 68030 is still **not in scope** to build.
+
+**Changed.** `CLAUDE.md`: the paragraph on the 68030 manual in the list of allowed sources.
+
+**Read.** `CLAUDE.md`; `docs/STUDY_68030.md` (whole); this log's three entries of 20 December 2026; the row A15 of `docs/PLAN.md`. Of the
+third edition: PDF pages 1 to 4 (the title pages and the copyright page) and the contents lines of section 9, to see that the file is the
+edition named. For reading, its text layer was extracted to `build/a030txt/` (gitignored), to be deleted at the end of the next entry's
+work. No oracle run, no build, no web page, no search.
+
 ## 20 December 2026: a 68030: preliminary feasibility study (row A15; branch `a030-study`; documents only, no RTL)
 
 **Goal (the owner, 20 December 2026: "Could you do a preliminary study session on the 68030 being a possibility?").** What a 68030 is to

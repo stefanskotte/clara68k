@@ -31,19 +31,25 @@ may influence this one.
   - `~/Devel/m68k-docs/BR509.pdf`: the Technical Summary, 26 pages, also a
     scan. Its first page has no usable text layer: read the page image.
 - For the study of a 68030 (row A15 of `docs/PLAN.md`,
-  `docs/STUDY_68030.md`), since 20 December 2026 by the owner's decision
-  ("Yes download it and start the study"): the **MC68030 Enhanced 32-Bit
-  Microprocessor User's Manual** (Motorola), second edition, 1989, 677
-  pages, at `~/Devel/m68k-docs/MC68030UM_2ed_1989.pdf`, under the same
-  rules as the manuals above: read it with page ranges, never copy its
-  text or figures into this repository, describe behaviour in your own
-  words and tables. It is a scan with an OCR text layer, so its text can
-  contain errors: where the text looks wrong, check figures and tables
-  against the page image. NXP's own copy (the third edition) could not be
-  fetched; if one is added later it takes precedence where the editions
-  differ. The file stays under `~/Devel/m68k-docs/`, not in this
-  repository. A 68030 is **not in scope** to build: the study is documents
-  only, and the owner decides whether anything is built.
+  `docs/STUDY_68030.md`), since 20 December 2026 by the owner's decisions
+  ("Yes download it and start the study", then "And get the nxp one"):
+  the **MC68030 Enhanced 32-Bit Microprocessor User's Manual**
+  (Motorola), in two editions, under the same rules as the manuals above:
+  read them with page ranges, never copy their text or figures into this
+  repository, describe behaviour in your own words and tables. Both are
+  scans with a text layer, so their text can contain errors: where the
+  text looks wrong, check figures and tables against the page image. The
+  files stay under `~/Devel/m68k-docs/`, not in this repository:
+  - `~/Devel/m68k-docs/MC68030UM_3ed_NXP.pdf`: the **third edition**
+    (MC68030UM/AD Rev 2, 1990), 599 pages, supplied by the owner on
+    20 December 2026. It is the **primary source** for the 68030: where
+    the editions differ, it takes precedence.
+  - `~/Devel/m68k-docs/MC68030UM_2ed_1989.pdf`: the second edition, 1989,
+    677 pages. A second source: use it to check a doubtful reading of the
+    third edition's scan, and say in the log where the two differ.
+
+  A 68030 is **not in scope** to build: the study is documents only, and
+  the owner decides whether anything is built.
 - Your own general knowledge of digital design and of the 68000 family's
   documented behaviour.
 - Test oracles, used as black boxes to compare results (details below):
