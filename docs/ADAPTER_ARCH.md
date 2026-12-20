@@ -665,7 +665,10 @@ distributed RAM cells. All four seeds meet 11.75 ns; the slowest is
 
 The core alone is 5,185 LUT4 with a worst path of 10.93 ns, so the
 adapter's skeleton is about 3,060 cells. The owner's existing build
-uses about 15,500 cells; routing gets hard above about 18,000.
+uses about 15,500 cells; routing gets hard above about 18,000. (Note of
+20 December 2026: that 18,000 is the experience of the owner's existing
+build, not of this design, and is no longer a limit here. This design's
+timing decides, and the chip's 24,288 cells; see the top of `PLAN.md`.)
 
 What the margin says. The block RAM paths, which were the structural
 problem, are gone from the list. What is left at 11.0 to 11.7 ns is

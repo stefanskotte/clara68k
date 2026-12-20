@@ -22,6 +22,12 @@ instruction is built (section 9).
 | LUT4 cells | **4,600** (3,600 to 5,500) | 7,900 to the 18,000 line, 14,190 to the end | about 3,300 to the 18,000 line (2,400 to 4,300) |
 | Block RAMs | **13** (9 for the FPU, 4 for a larger flow ROM in the core) | 24 | 11 |
 | Multipliers | **4** | 24 | 20 |
+
+(Note of 20 December 2026: "the 18,000 line" here and in section 8 is no longer a
+limit. It came from the experience of the owner's other build, not from this
+design. By the owner's decision of that date this design's timing decides: all 8
+seeds at 12x with about 0.5 ns of margin. The chip's 24,288 cells are the only
+limit on the count. See the budget at the top of `PLAN.md`.)
 | Clock | 10.07 ns looks possible path by path; **the margin of the whole design is the risk** (0.26 ns on the worst seed today) | | |
 
 | Clocks, register to register, core's part included | This FPU (counted) | 68882 (FPUM 8-13) |
@@ -975,7 +981,7 @@ A turn of the probe's loops against the chip, with (a) (`tb/fpu/chiptime.sh`; th
 
 With (a): 16,233 cells (79 more), 7,065 flip-flops, 47 block RAMs, 8 multipliers; eight seeds at 12x: 9.96, 10.56, 10.69, 10.43, 10.00,
 10.29, 10.26 and 10.25 ns of 11.75. (A first version, with two new terms in the stall equations, had one seed at 11.80 ns and was not
-kept.) **As merged, with change 13: 16,309 cells, 1,191 left of the owner's 17,500; eight seeds 10.27, 11.15, 10.10, 10.31, 10.12, 10.63,
+kept.) **As merged, with change 13: 16,309 cells, 1,191 left of the 17,500 that was then the stop-and-ask point (O-31; dropped by the owner on 20 December 2026: 7,979 are left of the chip's 24,288); eight seeds 10.27, 11.15, 10.10, 10.31, 10.12, 10.63,
 10.19 and 10.49 ns, all inside 11.75.** The timing loops are the same with change 13.
 
 **(b) The divider at two bits a clock: built and checked, not merged (branch `a10-div2`).** `cr_fdiv` makes two bits of the quotient or
@@ -991,7 +997,7 @@ It is not merged, for three reasons:
   unit and so does not see it. Some division inside a macro program uses the divider in a way the model of it did not cover. This has to
   be found first.
 
-- **1,031 cells** and 143 flip-flops (section 4 had guessed 350): 17,264 cells on top of (a), which left **236 of 17,500** (about 160 with change 13).
+- **1,031 cells** and 143 flip-flops (section 4 had guessed 350): 17,264 cells on top of (a), which left **236 of 17,500** (about 160 with change 13). Since 20 December 2026 that count is not a limit (the owner: timing decides; 7,024 would be left of the chip's 24,288), so the size no longer keeps the divider out; the other two reasons do.
 - **One seed of eight does not close: 11.79 ns** (the others 10.67 to 11.12). Its worst path is inside the divider: the subtraction, the
   bit, and from there the choice of the root's next half (`yr`). Timing has to close by structure, so this needs another round first:
   the divide alone at two bits with 3 x divisor kept in a register and the root left at one bit a clock, or a remainder kept in

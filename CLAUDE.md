@@ -197,9 +197,18 @@ written from documentation and from jbilander's own Base64 gateware
 - Later stages, not in the first plan: SD card boot (an SD socket on the
   board), run-time clock switching, and the owner's `speed` / `maprom`
   style utilities.
-- Size: the whole design must fit the LFE5U-25F with room to spare; the
-  owner's existing build uses about 15,500 of 24,288 cells, and routing
-  gets hard above about 18,000.
+- Size: the whole design must fit the LFE5U-25F. The hard limits are the
+  chip's: 24,288 LUT4 cells, its 56 block RAMs and its 28 multipliers.
+  Below them this design's own timing decides, not a cell count (the
+  owner's decision, 20 December 2026): anything that adds cells must
+  still close at 12x (11.75 ns) on all 8 seeds with about 0.5 ns of
+  margin, and every session reports the cell count and what is left of
+  the 24,288, without stopping at a number. Two older figures are no
+  longer limits: "routing gets hard above about 18,000 cells" came from
+  the experience of the owner's existing (incumbent) build, which uses
+  about 15,500 cells, and not from this design; and the 17,500 cells of
+  O-31 (17 December 2026) was a stop-and-ask point proposed by a
+  session, not a limit of the chip.
 - **Benchmarks to compare with** (the incumbent, v2.2, at 12x, caches on,
   on an A500+): SysInfo 12,608 Dhrystones, AIBB MemTest 19.08 MB/s,
   xSysInfo 22,118 Dhrystones and fast RAM 26.51 MB/s. These are numbers

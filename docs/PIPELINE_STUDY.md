@@ -227,7 +227,9 @@ Two findings decide the design of an overlap:
 ## 5. The options
 
 Cells are estimates by judgement from the size of comparable logic in this core; none was synthesised.
-The whole design has 15,620 cells with the FPU today (10,228 without); the owner's limit is 17,500.
+The whole design has 15,620 cells with the FPU today (10,228 without); when this was written
+a stop-and-ask point of 17,500 cells applied (O-31). **It was dropped by the owner on 20 December 2026:** timing decides now (all 8 seeds at
+12x with about 0.5 ns of margin), and the only limit on the count is the chip's 24,288 cells. The mentions of 17,500 below are of their day.
 
 ### 5.1 (a) The stage that 14x with the FPU needs
 
@@ -437,7 +439,7 @@ counted estimates.
 | os | 7.284 | 6.27 | 5.88 | 5.15 (-29%) |
 | Cells with the FPU | 15,620 | about 16,070 | about 16,570 | about 16,970 |
 
-The last column stays under the owner's 17,500, with about 500 to spare; that margin is smaller than
+The last column stays under the 17,500 of that day (dropped on 20 December 2026, see section 5), with about 500 to spare; that margin is smaller than
 the uncertainty of the cell estimates. For comparison: 14x instead of 12x is 16.7% more speed, and c1
 alone is 11% to 19% (1 / (1 - 0.10) to 1 / (1 - 0.16)) without touching the clock.
 
@@ -460,7 +462,8 @@ alone is 11% to 19% (1 / (1 - 0.10) to 1 / (1 - 0.16)) without touching the cloc
    answers on the open FPU points are in.
 
 After every step: the whole regression, 16 seeds at 12x and 14x with and without the FPU, the five
-loads through the profiler, and the cell count against 17,500.
+loads through the profiler, and the cell count with what is left of the chip's 24,288 (until
+20 December 2026: against 17,500).
 
 ## 8. Limits of this study
 

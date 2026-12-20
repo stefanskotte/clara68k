@@ -1,5 +1,59 @@
 # Log (newest first)
 
+## 20 December 2026: the fixed size limit of 17,500 cells (O-31) is dropped; timing decides (documents only; no RTL)
+
+**Goal.** Record the owner's decision on the size limit, and take the old limit out of every place that states it as current.
+
+**The owner, 20 December 2026, in their own words:**
+
+> "Yes please go with your suggestion"
+
+**The suggestion that was accepted:**
+
+- The fixed limit of 17,500 cells (O-31, the entry of 17 December 2026) is dropped. It was a stop-and-ask point proposed by a session, not a
+  limit of the chip.
+- The line "routing gets hard above about 18,000 cells" in `CLAUDE.md` came from the experience of the owner's other (incumbent) build, not
+  from this design. It is not a limit either.
+- From now on the rule is timing, not a cell count: **anything that adds cells must still close at 12x (limit 11.75 ns) on all 8 seeds, with
+  about 0.5 ns of margin.**
+- Every session reports the cell count and what is left of the chip's 24,288, without stopping at a number.
+- The hard limits stay the chip's: 24,288 LUT4 cells, its 56 block RAMs and its 28 multipliers.
+
+**Where the design stands against the new rule** (figures from the entries of 19 December 2026 below; nothing was built today):
+
+| | Cells | Left of 24,288 | 8 seeds at 12x, of 11.75 ns |
+|---|---|---|---|
+| `main` with the FPU, as merged | 16,309 | 7,979 | 10.10 to 11.15 (margin 0.60 ns) |
+| `a10_1_fpu_fall`, as placed for step 4 | 16,342 | 7,946 | 9.87 to 11.74 (**one seed with 0.01 ns**) |
+| `a10_1_fpu_rise` | 16,335 | 7,953 | 10.03 to 10.62 |
+| `a10_1_nofpu_fall` | 10,654 | 13,634 | **two seeds miss: 12.00 and 11.77** |
+| `a10_1_nofpu_rise` | 10,758 | 13,530 | one seed misses (12.02) |
+
+So the step-4 builds of today's `main` do not have 0.5 ns on all 8 seeds, with one build and without the FPU. That was known and logged on
+19 December; it is not new, and nothing here changes it. It is what the new rule measures the next change against, and it is open.
+
+The divider at two bits a clock (branch `a10-div2`, not merged) had three reasons against it. The size (236 left of 17,500) is no longer
+one: 7,024 would be left of 24,288. The other two stand: one FATANH value differs in its last bit, and one seed of eight is at 11.79 ns.
+
+**Read.** `CLAUDE.md`; the top of `docs/PLAN.md`; this log's entries of 17 December 2026 (O-31 and O-32) and 19 December 2026. No manual,
+no oracle run, no build, no simulation.
+
+**Changed.**
+
+| File | What |
+|---|---|
+| `CLAUDE.md` | the size line of the adapter's requirements: the chip's limits, the timing rule, where the 18,000 came from, and that O-31's 17,500 was a session's stop-and-ask point |
+| `docs/PLAN.md` | the budget at the top: the rule; the 7,800 "room to plan with" and the "to the 18,000 line" count are gone; today's figures against 24,288. Rows A10 and A14: dated notes where 17,500 stood as a limit (the counts of their day stay) |
+| `docs/FPU_ARCH.md` | a note at the table of section 1 on the 18,000 line; section 10.7: the two places with "left of 17,500" |
+| `docs/PIPELINE_STUDY.md` | section 5 (the limit), section 6 (the table's last column), section 7 (the check after every step now reports cells against 24,288) |
+| `docs/ADAPTER_ARCH.md` | a note where the 18,000 is first given |
+
+**Left as they were, as history:** every older entry of this log, and the dated results in `docs/ADAPTER_ARCH.md` (the sizes of A5 and A6
+"under about 18,000") and in section 9 of `docs/PIPELINE_STUDY.md` (1,448 left of 17,500).
+
+**Not checked by a build:** whether the design still closes with 0.5 ns as it grows towards 24,288. No design of this project above 17,264
+cells has been placed.
+
 ## 19 December 2026: step 4 for the board: the first bitstreams of today's `main`, with and without the FPU, and `fpucheck` (builds and simulation; nothing run on hardware; no RTL changed)
 
 **Goal (the owner, 19 December 2026: "Let's test on real hardware when you are ready, I will build the adapter").** The owner is
