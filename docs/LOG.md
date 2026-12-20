@@ -1,5 +1,225 @@
 # Log (newest first)
 
+## 20 December 2026: the MMU probe for the owner's real 68030 (row A15, step 1 of the study's 8.2; a tool, no RTL)
+
+**Goal (the owner's task of 20 December 2026, step 2 a).** A probe for the owner's A1200 accelerator (MC68030 and MC68882 at 50 MHz),
+in the manner of the 68882 probe: one bootable floppy that asks the chip everything the study lists as open about the MMU, the caches
+and the bus error frames, writes the answers to a file on the disk and reaches END whatever happens. The owner's word for it: "it's
+fine to probe my 68030 in terms of mmu". On the branch `a15-probe` (worktree `../cr-a15`).
+
+**Produced.**
+
+- `tools/mmu/probe/`: `main.c` (AmigaOS glue, the operations, the tables, a model of the table search, the cases), `harness.s`
+  (the supervisor part, the exception handlers, the restore), `probe.h`, `Makefile`, `startup-sequence`, `uae.sh`, `README.md`.
+- For the owner, outside the repository: `~/Devel/cleanroom-68020-bitstreams/a15_probe/` with `mmuprobe.adf` (md5
+  `5a5ed75f955ff17fd31da794fc1feaf2`), the program by itself and `README.txt` (how to run it, what to send back, what to do if it
+  stops).
+- `docs/STUDY_68030.md` (2.4.1's open point 5, 7.2, 8.2's row for step 1), row A15 of `docs/PLAN.md`, this entry.
+
+**What it asks:** about 580 cases and 9 timings.
+
+| Group | Cases | What |
+|---|---|---|
+| R | 33 | PMOVE to and from TC, TT0, TT1, CRP, SRP, MMUSR (which bits are kept); the configuration exception and its frame; CACR's 68030 bits and CAAR |
+| X | 84 | What a 68030 lacks, in supervisor and in user state: the 68851's and the 68040's MMU instructions, invalid PMOVE and PTEST forms, CALLM and RTM, privilege |
+| S | 355 | The table search in four steps a case (PTEST level 7 with the descriptor address; PLOADR and PTEST level 0; PLOADW and PTEST level 0; a read): every descriptor mix, invalid at each level, write protection, U and M, early termination, indirection, limits, the root pointer's types, the S bit, the function code level, SRP, page sizes, four levels, the initial shift, PTEST levels 1 to 6, E clear |
+| A | 29 | The translation cache as software sees it: the PFLUSH forms, PMOVE with and without FD, 23 and 40 loads against 22 entries, entries made under a fault or write protection, M on a second search |
+| T | 19 | Transparent translation by TT1: base, mask, function codes, R/W, RWM, CI |
+| F | 52 | Bus error frames of the MMU for every kind of access and of fetch; RTE with the frame as it is, after a repair, without a flush; the rows of the study's 4.6.1 with a handler that completes the access in the frame; trace |
+| Z | 9 | Times of PTEST, PFLUSHA, PLOAD (three short, three long, four levels), an access with and without an entry, PMOVE to TC, by ReadEClock |
+
+The nine open points of the study's 2.4.1 are named in the lines. **Open point 5 is no question:** with a page size of at most 15
+bits and an initial shift of at most 15, a TC with TIA 0, or TIA 1 and TIB 0, always fails the sum rule first. The study says so now.
+
+**How the machine is kept safe.** Translation is only ever on while TT0 holds `$007F8107` (everything with bit 31 clear is
+transparent), and the program checks that the value reads back before it sets E. Only addresses from `$80000000` up go through
+tables, which the program builds in 352 KB of its own. If memory, the program, its stack or the VBR lies at `$80000000` or above,
+translation is never switched on (`mmuprobe off` does the same by hand). If E is already set at the start, nothing is written to
+the MMU and no case is run. Each list of operations runs inside one `Supervisor()` call with interrupts masked, both caches off
+and a vector table of its own; afterwards TC, TT0, TT1, CRP, SRP, MMUSR, SFC, DFC, CACR, USP and VBR are put back and the
+translation cache is emptied. Every exception is caught and treated by the operation's policy; at most 8 bus errors an operation.
+The text is kept in memory and written to the disk every 24 steps together with ACTION_FLUSH, so the drive is at rest while a
+list runs; the names of the cases that have ended go to the screen.
+
+**Runs in WinUAE** (the owner's port, `~/Devel/winuae-alice/build-cosim/winuae`, as a black box: its source was not read; a 68030
+with its 68030 MMU emulation and a 68882, 2 MB of chip memory and 16 MB at `$40000000`; the Kickstart files used by path from
+`~/Documents/FS-UAE/Kickstarts/`, not copied and not read otherwise). The last build, floppy at normal speed:
+
+| Machine in the emulator | Kickstart file | Result |
+|---|---|---|
+| A1200, three boots | `amiga-os-310-a1200.rom` | 6 runs of 6 to END |
+| A500+ | `amiga-os-204.rom` | 2 of 2 |
+| A600 | `amiga-os-205.rom` | 2 of 2 |
+| A3000 (the ROM leaves TT0 and TT1 set; they are back afterwards) | `amiga-os-310-a3000.rom` | 2 of 2 |
+| A500+ | `amiga-os-310.rom` | 2 of 2 |
+| A1200, `mmuprobe off`, then a full run | `amiga-os-310-a1200.rom` | END (479 lines, 77 cases not run), then END |
+| A1200 with a 68020 | `amiga-os-310-a1200.rom` | refuses, nothing run |
+
+**16 runs of 16 to END** on the first five rows, 697 lines each; the two runs of a boot agree in every line but the times; each
+summary is 351 OK, 170 DIFF, 50 INFO, 0 not run, 0 lost lists. An earlier build also reached END with the emulator's MMU switched
+off (639 lines), but the emulator then accepts the MMU instructions and does nothing, which is not what a 68EC030 is said to do: that
+run says nothing about a machine without an MMU.
+
+**What the emulator answers differently** (the emulator's doing as far as can be told; not evidence about the chip either way): it
+keeps every bit written to TC, TT0, TT1, CRP and MMUSR; its configuration exception has a frame of format `$0`, not `$2`, and TC
+keeps E; PTEST level 0 reports I for every function code but 6 (140 of the 170 DIFFs: steps b and c of group S, and group A);
+PBcc, PDBcc, PScc and PTRAPcc in user state take vector 11, not 8; PFLUSHR and a command word `$E000` do not trap; one early
+termination descriptor gets U although its limit fails. Its search proper (PTEST level 7, the descriptor address, U and M, the value
+a read returns) agrees with the probe's model. **The model is the manual as this project reads it**, so on the chip a DIFF may be
+the model's mistake as well as an answer.
+
+**Two faults of the probe's own, found by these runs.**
+
+1. The emulated machine failed with "Program failed (error #80000006)" after a few cases. It looked like state left behind by
+   the supervisor part; it was not. gcc gave one function a frame pointer in A6 although `-fomit-frame-pointer` was set, and the
+   library calls, written as inline assembly with the library's base in A6, destroyed it. A build that never entered supervisor
+   state failed the same way, which showed it. Library calls now go through `libcall()` in `harness.s`, which keeps A6.
+   **`tools/fpu/probe/main.c` has its library calls written the same inline way.** It ran on the owner's machine; it was not
+   changed today, but the hazard is there if that file is compiled again with other code or another compiler.
+2. "Read error" and "write error on disk block" requesters in about one run of four. A control build that never entered
+   supervisor state got them in 7 runs of 7 with the emulator's floppy at eight times its speed, and none in 7 runs at normal speed;
+   the probe had none in 16 runs at normal speed. So it was the emulator's fast floppy. Before that was known the program was
+   changed to write only together with ACTION_FLUSH, and that stays: on a real drive a write that ends while interrupts are masked
+   is a risk worth not taking.
+
+Also changed on the way: an exception in one of the harness's own instructions that may trap (the restore of a root pointer of
+type 0) now leaves through its frame with RTE instead of dropping the frame.
+
+**Limits, plainly.** The probe has not run on a real 68030. An emulator that differs from the manual in 170 cases cannot show that
+the probe's handling of the real chip's frames is right: the cases of group F that complete a cycle in the frame depend on frame
+offsets taken from the manual (third edition, 8.2), and the chip may hold state in a long frame that makes a completed fetch go
+differently than the handler expects; the handler gives an operation up after 8 bus errors. The path "translation already on" was
+not run (no program at hand switches the MMU on); the path "memory at `$80000000` or above" was run only through `mmuprobe off`.
+The times on the screen and in the README (5 to 15 minutes a run) are a guess from one emulator run at normal floppy speed (415 of
+697 lines in 7 minutes); the E-clock times of group Z in an emulator mean nothing. HyperCache, WHDLoad and the MMU libraries were
+not run. Whether an accelerator's own hardware reacts to addresses from `$80000000` up (a card that decodes them) is not known:
+the probe's accesses there are translated to its own memory, and the address bus then carries the physical address.
+
+**Read.** `tools/fpu/probe/` (README, Makefile, `harness.s`, `main.c`, `mkhunk.py`) as the pattern. `docs/STUDY_68030.md` whole.
+M68000 Family Programmer's Reference Manual, PDF pages 486 to 531 (the MMU instructions' words and fields; the words the probe
+builds were also compared with what `m68k-elf-as` makes). MC68030 User's Manual, third edition, PDF pages 285 to 312 (8.2.1 to
+8.2.3 and the frames) and 318 to 400 (section 9), pages 360 and 361 as page images (MMUSR, table 9-3). Their text was extracted to
+`build/a15t/` for searching and deleted; nothing of it is in the repository. `~/Devel/winuae-alice/README_unix.md` for how to start
+the emulator, and the option names in its binary (`strings`); no WinUAE source. No Musashi run. No web page. No other 68k HDL.
+Nothing under `~/Devel/base64_gateware020` was opened, listed or searched.
+
+**For the owner.**
+
+- **To do:** run the floppy on the A1200 as `a15_probe/README.txt` says and send back `run1/mmuprobe.txt` and `run2/mmuprobe.txt`,
+  with the card's name and the marking on the CPU. Step 1 of 8.2 waits for that; the reference model is written from it.
+- **O-46 (new, small):** `tools/fpu/probe/main.c` has the inline library calls that broke this probe (fault 1). Should the 68882
+  probe be given the same `libcall()` before it is ever built again? Nothing is wrong with the results it already gave: that build
+  ran to END twice on the real machine.
+- O-36 (when), O-43 (which HyperCache), O-44 (`memory.library`), O-45 (the programs' sources) stand as asked.
+
+## 20 December 2026: the restart sweep on today's core (row A15, step 2 of the study's 8.2; test bench only, no RTL)
+
+**Goal (the owner's task of 20 December 2026, step 2 b).** Today's core in simulation with bus errors injected at every bus cycle of a
+set of instructions: check that the bus error frame and its restart behave as `docs/ARCH.md` section 15 says, and list the restart
+holes that the target programs (O-38: WHDLoad, the MMU libraries, HyperCache) would hit. Test bench work only. On the branch
+`a15-probe` (worktree `../cr-a15`).
+
+**How it was done.** A sub-session of this session wrote the bench in `tb/restart/`; this session read its report and its README,
+ran `make -C tb restart` itself (status 0, 1 min 52 s, the same tables) and wrote the documents.
+
+**Produced.** `tb/restart/` (`gen.py` the 248 forms, `rt.s` and `rt.ld` the run-time with its handlers, `tb_restart.cpp` the bench,
+`report.py`, `build.sh`, `run.sh`, `expect.txt` today's results in 1,488 lines, `README.md`); a `restart` target in `tb/Makefile`.
+`docs/STUDY_68030.md`: 4.6.1's first paragraph, the new 4.6.2, 8.2's row for step 2, two sentences that said "not simulated".
+`docs/ARCH.md` section 15, the list of limits: one line corrected and five added (below). Row A15 of `docs/PLAN.md`. **No RTL and no
+microcode was changed** (`git status`: `rtl/` untouched).
+
+**The numbers** (`main`'s RTL at 89dbb58, the core with the FPU, memory that answers in 2 clocks):
+
+- 248 instruction forms, each with trace off and with trace on; **8,478 injection points** (every data cycle and every fetched long
+  word of each form); 8,706 runs of the core, 64.4 million clocks. No run hung.
+- **Frames:** 64,026 bus fault frames checked against section 15. Format, vector offset, version word, special status word, fault
+  address and data output buffer are right in every one. RC and RB are set in 43,124 of 43,124 data fault frames, as section 15 says.
+- **A handler that repairs and returns** (RTE runs the cycle again; what virtual memory needs), trace off: right at **1,590 of 1,662
+  points** (636 of 707 data cycles, 954 of 955 fetches); 24 halts that the architecture defines (a bus error inside address error
+  processing); **48 points in 17 instructions are restart holes**.
+- **A handler that completes the access and leaves the fault in place** (what WHDLoad's snooping and MuForce do, as the study's 2.7
+  reads their documents), trace off: the bytes of one access protected, 412 right of 643 (116 never end, 111 not run because the range
+  is in the supervisor stack in use); a page of 256 bytes protected, 274 right of 374 (76 never end); a long word of the instruction
+  stream protected, **none of the 670 points where the word is used ends right: 291 never end and 379 halt the core**.
+- With trace on, wrong ends rise from 44 to 205 (repair, data cycles), from 1 to 150 and from 0 to 127 (complete); a bus error inside
+  the trace exception's own processing loses the trace at 1,210 of 1,210 points.
+- **Does a pass mean anything:** a "repair" handler that drops the write gives 191 wrong ends (44 with the right one); a "complete"
+  handler that supplies a read's value with one bit changed gives 397 (1). `run.sh` requires both to be noticed. A run with 0 to 3
+  random wait clocks gave the same verdict at every point.
+
+**The study's rows a to h of 4.6.1, which were reasoned and are now simulated.** a, b: work (b also for a read and a write of the same
+operand, and for a memory-to-memory MOVE inside one protected page). c, d: never end, as reasoned (MOVEM, MOVEP, CMPM, ADDX, ABCD,
+CMP2, CHK2, five-byte bit fields, RTR, PACK, UNPK, CAS2, FPU operands of two long words or more, FMOVEM, FSAVE, FRESTORE, and a
+memory indirect mode with pointer and operand in the page): 70 of the 248 forms, in 15 of 29 classes. **e: worse than reasoned**, a
+halt of the core where the faulted long word holds the instruction's first word (the fetch after RTE faults while `bfm` is still
+set). f: confirmed. g: never ends with a handler that completes the read like any other; a handler that emulates the whole instruction
+was not tried. h: confirmed, 157 boundary write faults lose the trace exception, 138 inside an instruction keep it.
+
+**Where the simulation contradicts or adds to `ARCH.md` section 15** (the document was corrected; the RTL was not touched):
+
+| | What | Points |
+|---|---|---|
+| corrected | CAS2 and the five-byte BFCHG, BFSET, BFCLR: the hole is at the **first** write, not the second. Section 15 had it the other way round | 6 |
+| new | The supervisor stack pointer ends 2, 4 or 6 bytes low after a fault in the second or a later push of an instruction's own exception | 35, in 12 forms |
+| new | RTD adds its displacement to the stack pointer twice when the read of the return address faults | 1 |
+| new | RTE whose PC read faults after the SR was loaded runs again under the new SR | 2 |
+| new | LINK.L with a fetch fault on its displacement's second word pushes the new A5 | 1 |
+| stated | A fetch fault for the instruction that the handler's RTE returns to halts the core. It follows from the `bfm` rule but was not written as a consequence | 379 |
+
+Everything else of section 15 was seen as written.
+
+**What the target programs would meet today** (from their documentation as the study's 2.7 has it; no program was run). WHDLoad with
+its option MMU as plain memory protection, and MuFastZero, MuFastRom, MuProtectModules, MuScan: nothing. WHDLoad's snooping and
+protect functions, MuForce, MuGuardianAngel: rows c, d and e, e as a machine halt; MuForce also g. WHDLoad's detector of
+self-modifying code: row h. A repair-and-rerun handler and `memory.library` (O-44): the MOVEM, CAS2 and bit field, RTD and LINK.L
+holes; the two others need a faulting supervisor stack, which both programs forbid. HyperCache: unknown (O-43).
+
+**What it says about step 5a** (no design was made). A fix per instruction does not close it: two causes are addressing, not
+instructions (memory indirect; the instruction stream). What works today is at most one completed read followed by at most one
+completed write as the last access. The halt of row e, the trace loss and the stack pointer leak are separate and smaller. The sweep
+stays as a regression: step 5a is done when its "never ends" and "halt" columns are empty.
+
+**Limits, plainly.** Injected bus errors after the port's two clocks, not an MMU's timing. Pages of 256 bytes and one operand
+placement per form: the page results are a lower bound. The completing handler is this project's reading of the manual, not the
+programs' code. The comparison is with this core's own run without a fault, not with a 68020 or a 68030. Not in the list: an FPU
+exception with a faulting frame `$9` push, STOP with a write fault pending, interrupts between a fault and its rerun, faults in the
+reset vectors. BFINS over five bytes ended right; the hole the study's 4.6 lists for its flags did not show with this operand.
+
+**Read.** `docs/ARCH.md` section 15 (whole), `docs/INTERFACE.md` lines 1 to 200, `tb/tb_core.cpp`, `tb/Makefile`,
+`tests/directed/berr.s` (its head and bus handler); in `rtl/cr68020.v` only the lines that a search for `sub_a`, `sub_d`, `dbg_insn`,
+`dbg_pc` and `CR68020_FPU` gave. MC68020 User's Manual, PDF pages 147 to 149 and 153 (where the stage B and C words are, the FC, FB,
+RC and RB bits, the frame offsets); its text was extracted to `build/restart/um.txt` and deleted, nothing was copied. No 68030
+manual for this step, no web page, no Musashi run, no WinUAE run, no other 68k HDL. Nothing under `~/Devel/base64_gateware020` was
+opened, listed or searched.
+
+**No decision for the owner arose from this step.** O-36, O-43, O-44 and O-45 stand.
+
+## 20 December 2026: the owner's answers to O-39 to O-42 and to the rest of O-37 (row A15; documents only, no RTL)
+
+**Goal (the owner's task of 20 December 2026, step 1).** Record the owner's second answer of the day on the 68030's open questions, on
+the branch `a15-probe` (worktree `../cr-a15`, made from `main` at 89dbb58).
+
+**The owner, 20 December 2026, in these words:** "Go with your recommendations- it's fine to probe my 68030 in terms of mmu".
+
+| # | Read as |
+|---|---|
+| O-39 | The translation cache is **512 entries in block RAM** (two block RAMs, about 110 cells), not the chip's 22 fully associative entries |
+| O-40 | **The caches stay physical and always coherent.** CACR's data cache bits and the cache inhibit bits (TT registers, descriptors) are stored and reported and change nothing |
+| O-41 | **The simple form first**: translation with a clock of its own, 3 % to 13 % slower with translation on, measured; then the faster form (translations beside the recent lines) |
+| O-42 | **68020 or 68030 is chosen at build time first.** A switch at a reset may come later |
+| O-37, second part | **A probe may switch the owner's 68030's MMU on for short moments**: interrupts off, everything the machine uses left untranslated (mapped onto itself or transparent), the machine's state put back after each case |
+
+**Still open for the owner:** O-36 (when the 68030 is built; until then no lasting RTL before A7's step 3 has passed on the board and
+the owed timing round is done), O-43 (which HyperCache), O-44 (is `memory.library` part of the target), O-45 (may the programs' sources
+be read). None of them is needed for the two steps that follow in this session (the probe, the restart sweep): neither has lasting RTL.
+
+**Read.** `CLAUDE.md`, `docs/STUDY_68030.md` (whole), row A15 of `docs/PLAN.md`, this log's entries of 20 December 2026. No manual, no
+web page, no oracle run, no build. Nothing under `~/Devel/base64_gateware020` was opened, listed or searched.
+
+**Produced.** `docs/STUDY_68030.md` (the note at its top, a paragraph before the summary, 4.3, 7.2, 8.2's rows for steps 1 and 6, the
+rows O-37 and O-39 to O-42 of section 9); row A15 of `docs/PLAN.md`; this entry. No estimate and no recommendation changed: the
+recommendations became decisions.
+
 ## 20 December 2026: the owner's answers to O-36, O-37 and O-38; the 68030's target set (row A15; documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026).** Record the owner's answers to three of the study's open questions; find out from what is

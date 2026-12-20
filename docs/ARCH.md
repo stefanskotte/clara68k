@@ -1306,8 +1306,13 @@ bench c: 4.058 clocks per instruction, D0 = `$61FEF797`, unchanged.
   with side effects.
 - MOVEM from memory with the base register in the list, faulting after
   that register was loaded, runs again with the wrong base.
-- CAS2 and a five-byte BFCHG whose first write succeeded and whose
-  second faulted run again on changed memory.
+- CAS2 and a five-byte BFCHG, BFSET or BFCLR whose **first** write
+  faults: RTE runs that write again and then the instruction again,
+  which now sees the changed memory (CAS2 fails its compare, BFCHG
+  flips its fifth byte back, BFSET and BFCLR give wrong flags). A fault
+  at the second write is right, because it is the last access. (This
+  line said it the other way round until 20 December 2026; the restart
+  sweep, `tb/restart`, showed which write it is.)
 - DF = 0 with RM = 1 (TAS, CAS, CAS2 completed by software): the
   instruction is run again, not skipped. The handler must set the
   stacked PC behind it.
@@ -1322,6 +1327,26 @@ bench c: 4.058 clocks per instruction, D0 = `$61FEF797`, unchanged.
   the instruction's operand is no longer in the log, and after RTE the
   instruction steps it again: DIVU (A1)+,D0 by zero, and with the FPU
   FMOVE to (A1)+ with frame `$9`. It takes a supervisor stack that faults.
+- The same pushes leave the **supervisor stack pointer 2, 4 or 6 bytes
+  too low** after RTE: the log holds two of the frame's three or four
+  pushes (`tb/restart`, 35 points in 12 forms; under trace, 736 of the
+  1,210 points inside the trace exception's own processing).
+- RTD whose read of the return address faults adds its displacement to
+  the stack pointer twice: the displacement is a word from the stream,
+  not one of the logged steps (`tb/restart`, 1 point).
+- RTE of a frame `$0` or `$2` whose read of the PC faults after the SR
+  was loaded: the bus fault frame stacks the new SR and RTE runs again
+  under it; for a return to user state that is a privilege violation
+  (`tb/restart`, 2 points). It takes a supervisor stack that faults.
+- LINK.L whose displacement's second word takes a fetch fault after A5
+  was pushed and loaded pushes the new A5 when it runs again
+  (`tb/restart`, 1 point).
+- A fetch fault for the instruction that the bus error handler's RTE
+  returns to is a double bus fault and halts: it comes while `bfm` is
+  still set. So a handler that returns to a PC whose page still faults
+  halts the machine instead of faulting again (`tb/restart`: 379 of 670
+  points with a completing handler and the instruction's first word in
+  the faulting long word).
 - STOP reached with a write fault pending is run again after RTE.
 - A fault in the reset vectors' reads, or an odd reset PC, halts. This
   follows from `bfm` but no test reaches it (the bench cannot make the
