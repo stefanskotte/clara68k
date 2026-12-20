@@ -1,5 +1,31 @@
 # Log (newest first)
 
+## 20 December 2026: the owner's answers to O-39 to O-42 and to the rest of O-37 (row A15; documents only, no RTL)
+
+**Goal (the owner's task of 20 December 2026, step 1).** Record the owner's second answer of the day on the 68030's open questions, on
+the branch `a15-probe` (worktree `../cr-a15`, made from `main` at 89dbb58).
+
+**The owner, 20 December 2026, in these words:** "Go with your recommendations- it's fine to probe my 68030 in terms of mmu".
+
+| # | Read as |
+|---|---|
+| O-39 | The translation cache is **512 entries in block RAM** (two block RAMs, about 110 cells), not the chip's 22 fully associative entries |
+| O-40 | **The caches stay physical and always coherent.** CACR's data cache bits and the cache inhibit bits (TT registers, descriptors) are stored and reported and change nothing |
+| O-41 | **The simple form first**: translation with a clock of its own, 3 % to 13 % slower with translation on, measured; then the faster form (translations beside the recent lines) |
+| O-42 | **68020 or 68030 is chosen at build time first.** A switch at a reset may come later |
+| O-37, second part | **A probe may switch the owner's 68030's MMU on for short moments**: interrupts off, everything the machine uses left untranslated (mapped onto itself or transparent), the machine's state put back after each case |
+
+**Still open for the owner:** O-36 (when the 68030 is built; until then no lasting RTL before A7's step 3 has passed on the board and
+the owed timing round is done), O-43 (which HyperCache), O-44 (is `memory.library` part of the target), O-45 (may the programs' sources
+be read). None of them is needed for the two steps that follow in this session (the probe, the restart sweep): neither has lasting RTL.
+
+**Read.** `CLAUDE.md`, `docs/STUDY_68030.md` (whole), row A15 of `docs/PLAN.md`, this log's entries of 20 December 2026. No manual, no
+web page, no oracle run, no build. Nothing under `~/Devel/base64_gateware020` was opened, listed or searched.
+
+**Produced.** `docs/STUDY_68030.md` (the note at its top, a paragraph before the summary, 4.3, 7.2, 8.2's rows for steps 1 and 6, the
+rows O-37 and O-39 to O-42 of section 9); row A15 of `docs/PLAN.md`; this entry. No estimate and no recommendation changed: the
+recommendations became decisions.
+
 ## 20 December 2026: the owner's answers to O-36, O-37 and O-38; the 68030's target set (row A15; documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026).** Record the owner's answers to three of the study's open questions; find out from what is
