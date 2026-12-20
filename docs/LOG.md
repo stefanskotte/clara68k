@@ -1,5 +1,100 @@
 # Log (newest first)
 
+## 20 December 2026: a 68030: preliminary feasibility study (row A15; branch `a030-study`; documents only, no RTL)
+
+**Goal (the owner, 20 December 2026: "Could you do a preliminary study session on the 68030 being a possibility?").** What a 68030 is to
+software beyond this 68020, how it would fit this design, what it would cost in cells, block RAMs and clocks, how it could be verified, and
+a recommendation. A study: the owner decides whether anything is built.
+
+**Result in short** (`docs/STUDY_68030.md`).
+
+| | |
+|---|---|
+| What it is | the MMU (TC, CRP, SRP, TT0, TT1, MMUSR; PMOVE, PFLUSH, PLOAD, PTEST; translation tables; a translation cache of 22 entries), a data cache with seven more CACR bits (all ones reads back `$3313`), CALLM and RTM gone (they trap here already). The exception stack frames have the same six formats as a 68020's; one new exception, MMU configuration, vector 56 |
+| Size, **counted, not synthesised** | about **+1,500 cells** (1,100 to 2,100), **+2 block RAMs**, no multiplier: about **17,850 of 24,288** with the FPU (16,342 today), about 6,450 left; 49 of 56 block RAMs; 8 of 28 multipliers. Without the FPU about 12,150 |
+| Timing | **the main risk, not shown either way.** Today's design does not meet today's rule (0.5 ns on 8 seeds): with the FPU one placement of 16 is at 11.74 ns, without it 3 of 16 miss. The MMU's logic sits on the same paths: the core's addresses into the caches' recent-line compares, and a new choice in front of the data port |
+| Clocks | translation off: none, if the fast paths close with wider keys. Translation on: about 1 % to 3 % with translations kept beside the caches' recent lines; **3 % to 13 %** with a clock of its own in front of the caches (bench c 4.425 to 4.86, cc 5.157 to 5.58, copy 6.814 to 7.70, os 5.640 to 6.31, fp 11.991 to 12.36). A table search: 20 to 60 clocks for each page not in the translation cache. Estimated from the profiler's event counts |
+| Verification | no oracle for the MMU can be run here and trusted (below). The reference that exists is the owner's real 68030, with a probe |
+| Amiga software | AmigaOS does not use the MMU. Its users: Enforcer, MuForce, guard-page tools, `mmu.library`, VMM, ROM remapping, Unix. A 68030 without an MMU gains almost nothing |
+| Recommendation | feasible, **not now**: the board (A7) and the owed timing round first. Never a 68030 in name only. If wanted: a build option, in seven steps, the first three cheap and deciding (the probe on the real chip; a restart sweep on today's core; a throw-away timing trial) |
+
+**Measured in this session.**
+
+1. `make -C tb prof` in the worktree, on `main`'s RTL (47 seconds). Clocks per instruction from fast RAM: bench c 4.425, cc 5.157, copy
+   6.814, os 5.640, fp 11.991. They are the figures of 19 December (4.425, 5.157, 6.814, 5.640; fp was 12.559 before `a10-chipfix`).
+   Per instruction, data reads / writes / changes of flow: bench c 0.223 / 0.153 / 0.134; cc 0.230 / 0.135 / 0.126; copy 0.415 / 0.221 /
+   0.361; os 0.442 / 0.057 / 0.204; fp 0.251 / 0.054 / 0.096. The study's clock estimates are made from these.
+2. **Musashi as a 68030, black box.** `tools/oracle/musashi_prog.c` was copied to `build/a030/` (gitignored), the CPU type changed there to
+   68030, and built twice against `~/Devel/m68k-ref/Musashi`, with and without its option to emulate the MMU. A trial program of about
+   thirty instructions (`build/a030/t.s`, assembled with `-m68030`; not in the repository) gave, with the option:
+
+   | Asked | Musashi | The manual |
+   |---|---|---|
+   | CACR after writing all ones | `$0000FF1F` | `$3313` (6.3.1) |
+   | TT0, CRP, TC read back | as written | as written (for these values) |
+   | A read at `$09020000` through a table whose entry 9 is an early page descriptor for `$08000000` | the long word at `$08020000` | the same |
+   | PTESTR, levels 7 and 0 | "unhandled PTEST", MMUSR 0 | MMUSR set |
+   | A write through an entry with the write protect bit | **carried out, no exception** | bus error |
+   | PFLUSHA | "unhandled PFLUSH" | the translation cache emptied |
+
+   Without the option the access at `$09020000` goes to the memory callback untranslated. So this Musashi translates valid mappings and
+   keeps the registers; it does not protect, test or flush. It is no oracle for an MMU.
+3. **WinUAE's cputest**, from its `readme.txt` and `cputestgen.ini` (searched, not run): a 68030 is supported and treated as a 68020; MMU
+   instructions are listed under what will not be done. No MMU test data can be made with it.
+
+**Not measured.** Nothing was synthesised or placed; no RTL was written, in the repository or outside it. Every cell count is by analogy
+with blocks whose size the log has. The clock figures are derived, not run.
+
+**Read.**
+
+- `CLAUDE.md`, `docs/PLAN.md` (whole), this log's entries of 20 and 19 December 2026, `docs/INTERFACE.md` (whole), `docs/ADAPTER_ARCH.md`
+  sections 3, 4, 5, 6 and 7, `docs/ARCH.md` section 15 and 22.7, `docs/FPU_ARCH.md` 10.3, `docs/ADAPTER_SPEC.md` (the cache policy lines),
+  `tb/Makefile` (the `prof` target), `tools/oracle/Makefile` and `musashi_prog.c`.
+- **The MC68030 User's Manual, second edition** (PDF page numbers of `MC68030UM_2ed_1989.pdf`; text layer only):
+  1 to 30 (title, contents, 1.1 and 1.2); 221 to 229 (PFLUSH, PLOAD, PMOVE, PTEST in section 3); 305 to 311 and 319 to 322 (section 6:
+  the caches' organisation in part, 6.1.3's last page, 6.2, 6.3); 413 (8.1.2); 423 (8.1.10); 425 to 434 (8.1.12, 8.1.13, 8.2, 8.3,
+  8.4); 435 (section 9's first page); 445 to 450 (9.2.1's end, 9.2.2, 9.2.3, 9.3, 9.4, the start of 9.5); 456 to 458 (9.5.2); 473 to
+  483 (9.6's end, 9.7, 9.8); 605 (12.1.3). **Searched for words only, not read:** 464 to 472 (9.5.4). **Not read:** 9.5.1 and 9.5.3
+  (descriptor layouts and table variations), 9.9, 9.10, sections 2, 4, 5, 7, 10, 11, 13. No page image was looked at; no bit layout in the
+  study rests on a figure alone. For reading, the whole text layer was extracted to `/tmp/m030/all.txt`, outside the repository; it is
+  still there (the session's attempt to delete it was refused by the tool's safety rule), and the owner may remove it.
+  Nothing of the manual's text or figures is in the repository: the study's tables are written from it in our own words.
+- **Musashi:** `m68k.h`, `m68kconf.h` and `readme.txt` were searched for the names of the CPU types and of the MMU option (grep; the lines
+  shown were read). Its C sources were not opened. It was built and run as described.
+- **WinUAE:** the directory listing of `~/Devel/m68k-ref/WinUAE` was seen (file names only); `cputest/readme.txt` and `cputestgen.ini`
+  were searched for "68030", "mmu" and the `cpu=` lines. **No WinUAE code was opened**, and none is in the repository.
+- **The web, one allowed source:** `https://arisamiga.github.io/amiga-bootcamp/AGENTS/` and five pages under it (exec base, cache
+  management, MMU management, the 68030/68040 page, Enforcer), fetched by a helper that reported facts with their page. The site contradicts
+  itself in places (two different sets of `CacheControl()` bit values; an offset given twice); the study uses only what it states plainly
+  and marks the rest. No search engine was used.
+- **Not opened, listed or searched:** anything under `~/Devel/base64_gateware020`; any HDL of a 68k core; any other accelerator's gateware.
+  No Kickstart image was read or run.
+
+**From general knowledge, and marked so in the study:** how exec finds a 68030 (believed: by CACR bits), that Kickstart 1.3 does not know
+it (the log of 19 December has 1.3 reporting `$0013` on a 68020, which fits), what a 68EC030 does with MMU instructions, that Linux and
+NetBSD need an MMU. None of it is used for an estimate.
+
+**Produced.** `docs/STUDY_68030.md`; row A15 in `docs/PLAN.md`; this entry; the entry below (the manual as a source) and `CLAUDE.md`'s
+line for it, committed first. In `build/a030/` (gitignored, not committed): the trial program and the two Musashi builds; in
+`build/prof.log` the profiler's output.
+
+**Open questions for the owner** (the study's section 9 has the reasons):
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-36 | What is wanted: nothing, a 68030 in name only (CACR, exec says 68030, no working MMU), or the MMU? And when? | The MMU or nothing, never the name only. Not before A7's step 3 has passed and the timing round is done. The two steps without RTL (the probe, the restart sweep) may run earlier |
+| O-37 | Is the A1200 accelerator's processor a full MC68030 or an MC68EC030 (the marking on the chip)? May a probe switch its MMU on for short moments, interrupts off, everything the machine uses left untranslated? | Yes to the probe, as for the 68882. If it is a 68EC030 there is no reference for the MMU, and the MMU should wait for one |
+| O-38 | Which programs must run in the end: Enforcer or MuForce, `mmu.library` and its tools, a ROM remapper, VMM, a Unix? | The debuggers and `mmu.library` first; virtual memory second (it decides whether the restart holes of `ARCH.md` section 15 must be closed); a Unix is no goal of a first plan |
+| O-39 | The translation cache: 22 entries as the chip (about 500 cells and 1,250 flip-flops), or 512 entries in two block RAMs (about 110 cells)? Does the second count as a "huge cache"? | The block RAM form: cheaper in cells, and software cannot tell but by timing |
+| O-40 | The adapter's caches stay physical and always coherent, so CACR's data cache bits and the MMU's cache inhibit bits are stored and reported and change nothing. Agreed? | Yes. It differs from the chip only where the chip can return stale data |
+| O-41 | With translation on, is 3 % to 13 % slower acceptable for a first build, to be brought down to 1 % to 3 % later? | Yes: the simple form first, measured, then the faster one |
+| O-42 | 68020 or 68030: chosen when the bitstream is built, as the FPU is, or switchable at a reset by the control board? | At build time first |
+
+**Honest limits.** The estimate of the FPU's size was 17 % low; the same error here gives about 1,800 cells. The loads are small programs:
+they say nothing about translation cache misses under real software. What Kickstart does on a 68030 (whether it executes PMOVE at a reset)
+is not known here and decides whether a 68030 without a working MMU could even boot; a boot in WinUAE as a black box, and later on the
+board, would settle it.
+
 ## 20 December 2026: a new allowed source: the MC68030 User's Manual (documents only; no RTL)
 
 **Goal.** Record the owner's decision on the 68030 manual before the study of a 68030 (row A15) reads it.
