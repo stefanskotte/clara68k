@@ -103,6 +103,10 @@ builds were also compared with what `m68k-elf-as` makes). MC68030 User's Manual,
 the emulator, and the option names in its binary (`strings`); no WinUAE source. No Musashi run. No web page. No other 68k HDL.
 Nothing under `~/Devel/base64_gateware020` was opened, listed or searched.
 
+**After the merge** (`a15-probe` into `main`, merge commit `1ce5a0c`; `rtl/` is the same as at 89dbb58), on `main`:
+`make -C tb adapter` 235 of 235 runs pass; `make -C tb a7` 15 of 15 runs pass. `make -C tb restart` was run on the branch before the
+merge (status 0). Nothing was pushed.
+
 **For the owner.**
 
 - **To do:** run the floppy on the A1200 as `a15_probe/README.txt` says and send back `run1/mmuprobe.txt` and `run2/mmuprobe.txt`,
