@@ -1,5 +1,100 @@
 # Log (newest first)
 
+## 21 December 2026: study of an IDE controller for lide.device (row A19; documents only, no RTL)
+
+**Goal (the owner's task of 21 December 2026).** "I'm curious if we can add ide controller to this somehow ?" and, on
+the driver, "preferably using lide.device by LIV2". A study, in a worktree (`../cr-ide`, branch `ide-study`, from `main`
+at c6d6fb4, brought up to 197be8b before its commit), documents only, merged into `main`.
+
+**Read.**
+- This repository: `CLAUDE.md`; `docs/PLAN.md` (the budget, rows A7, A9 to A12, A17, A18); this log's newest entries and
+  the places that speak of O-3; `docs/ADAPTER_SPEC.md` sections 2, 9, 10, 15 and 18; `docs/THIRD_PARTY.md` section 4;
+  `syn/adapter/base64_revc.lpf`; `tools/mmu/probe/uae.sh` (how the emulator was run before).
+- The Base64 hardware: `~/Devel/base64/repo/KiCad/Base64.kicad_pcb`, by a throw-away script that lists every part's
+  pads and nets. The module's README and Lattice's pin list in `~/Devel/m68k-docs/adapter/`.
+- From the web, on 21 December 2026, kept under `~/Devel/m68k-docs/ide/` (not in this repository): of
+  `github.com/LIV2/lide.device` the `README.md`, `DEVELOPING.md`, `dist/lide-update.readme`, `aide-boot/README.md`, the
+  list of its files' names and the release notes and file lists of its 30 newest releases; of
+  `github.com/LIV2/RIPPLE-IDE` the `README.md`, the list of its files' names and `Docs/Schematic.pdf` (4 pages, read
+  as images). Fetched and not opened: lide.device's `CONTRIBUTING.md`, `tools/README.md` and
+  `3rdparty/mounter/README.md`.
+- **`lide.rom` of Release-40.12 was fetched** (32,768 bytes, SHA-256
+  `e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37`, in
+  `~/Devel/m68k-docs/ide/lide-release-40.12/`). The task names the driver as a black box binary and a run in an
+  emulator; I took that to allow the fetch, and say so here because it was not said in so many words. Of the file, a
+  script printed the first 32 bytes and the places of its fill. **It was not disassembled and no other part of it was
+  looked at.**
+- **Not read: lide.device's source code** (no `.c`, `.h`, `.S`, `.i`, `.ld`, `Makefile` or `.py` file of it was
+  fetched), **RIPPLE's CPLD source** (`RTL/`, not fetched), its KiCad files, any 68k HDL core, anything under
+  `~/Devel/base64_gateware020/`, the reference gateware's SD files. No web search was made. No manual of Motorola's
+  was opened. The README's list of supported boards names accelerators whose gateware is forbidden here; none of their
+  pages was opened.
+
+**Runs.**
+
+| Run | Result |
+|---|---|
+| The owner's WinUAE port (`~/Devel/winuae-alice/build-cosim/winuae`), a black box, source not read. The names of its boards and of its settings were taken from the program's own text (`strings`): it has a RIPPLE board | |
+| A1200 settings with a 68020, Kickstart 3.1 by path (not read, not copied), the RIPPLE board with `lide.rom` 40.12, a 16 MB empty disk file on its first channel, 1,200 frames | The board is listed as `d2.07.00.00.14.4a.00.00.00.01.00.08`: Zorro II, boot vector valid, 128 KB; product 7; manufacturer 5194; serial 1; boot vector `$0008`; placed at `$EA0000`. The driver starts and sets the disk's multiple mode to 128 sectors. No set-features, initialise-parameters, recalibrate or unknown command is logged. The "insert disk" screen |
+| The same without a disk, 500 and 1,200 frames; with the disk, 500 frames | The "insert disk" screen by frame 500 in each: no long wait without a drive, in this emulator |
+| A first try with A500+ settings and an A4000's Kickstart 3.1 | The emulator restarted itself until the time limit; my wrong pairing of settings and ROM, nothing learned |
+
+**Results (`docs/STUDY_IDE.md`).**
+
+- **Feasible.** lide.device wants one Zorro II board: the ATA command block at offset `$1000`, the control block at
+  `$2000`, one register every 512 bytes (IDE A0 to A2 on A9 to A11), 8-bit registers on D15 to D8, the data bytes
+  swapped, pull-ups on D15 and D14 so that a missing drive reads as a floating bus, no interrupt, PIO only with no
+  mode set by the driver. On a 68020 it moves data by long words.
+- **`lide.rom` 40.12:** the letters `LIV2`, then a boot image of 1,000 bytes stored as nibbles (read by nibbles,
+  called at configuration time), fill, the driver's 25,236 bytes from offset 4,096, fill, four bytes at the end.
+  27,244 of 32,768 bytes in use. On RIPPLE the flash is 8 bits wide on D15 to D8 with its addresses from A1, so file
+  byte k is at board offset 2k and the boot vector is 8, which is what the emulator's board has.
+- **(a) A real IDE or CompactFlash port:** 24 to 26 pins. The FPGA has 38 pads on the SODIMM connector that the
+  carrier connects to nothing (33 plain, 5 of the configuration bank), but Rev C has no part that reaches them (its
+  only headers are the 68000's pins and J2): **a new carrier revision**, with three more bus switches for a 5 V
+  drive. 300 to 550 cells estimated, no block RAM. 3.3 MB/s at PIO mode 0, 8.1 at mode 2, 15.5 at mode 4.
+- **(b) An ATA disk emulated in the FPGA on the module's SD card:** no hardware change, the six pins are in the pin
+  file. Estimated by counting parts, **not synthesised**: about 1,200 cells (880 to 1,550) with the card in SPI mode,
+  about 1,700 with four data lines; 1 block RAM. Calculated: about 2.5 MB/s in SPI mode at 21.28 MHz, about 10 with
+  four lines, 15 to 20 in high-speed mode. With the FPU about 17,600 cells, about 6,700 left of 24,288; 48 of 56 block
+  RAMs. No ATAPI.
+- **The ROM:** block RAMs free are 9 with the FPU and 24 without. The file needs 16, its used bytes 13: **it does
+  not fit the build with the FPU**. In the SDRAM, loaded at power-up from the module's configuration flash behind the
+  bitstream: no block RAM, 100 to 200 cells, 64 KB of the 7 MB that are unused.
+- **Licences, stated:** `lide.rom` and RIPPLE are GPL-2.0-only; the carrier is CC BY-SA; this repository has no GPL
+  text. The ROM can be left to the user to fetch, shipped beside the bitstream, or built into it: the owner's
+  decision (O-61).
+- **Row A12 and O-3:** way (b) is row A12 by another route. The SD interface is written new and the driver is
+  lide.device, so neither the reference's GPL SD files nor its driver ROM without a licence is needed (O-62).
+- **Recommended:** (b), SPI mode first, the ROM in the SDRAM, RIPPLE's numbers for the first tests, lasting RTL after
+  step 3 of A7.
+
+**Limits, plainly.** Nothing was synthesised and no SD card or drive was touched: the cells are estimates with wide
+ranges and the speeds are arithmetic. The autoconfig numbers and what the driver does come from an emulator's model
+of a RIPPLE. **Three things the documentation does not give and the design needs:** how the ROM and the IDE
+registers share the board's addresses (the driver's bytes at file offsets `$1000` to `$17FF` would be read where the
+control block is), whether the driver checks the autoconfig numbers, and the exact list of commands. That the FPGA
+can read its configuration flash after configuration is general knowledge of the ECP5, not tried. Budget unchanged:
+16,386 cells with the FPU, 7,902 left of 24,288; 47 of 56 block RAMs; 8 of 28 multipliers.
+
+**Produced.** `docs/STUDY_IDE.md` (new), `docs/PLAN.md` (row A19; a note in row A12), this entry. **Nothing in
+`rtl/`, `tb/`, `syn/`, `fw/` or `tools/` changed. `CLAUDE.md` was not changed**: the new sources are question O-64.
+The scripts and the emulator's files are in `../cr-ide/build/` (ignored by git) and are not kept.
+
+**Open questions for the owner** (each with a recommendation; nothing is built before the answers).
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-58 | **Which way: (a) a real IDE or CompactFlash port, which needs a new carrier board, or (b) the SD card as an emulated ATA disk, which needs none?** | **(b).** (a) only if a real drive or a CD-ROM is wanted and a new carrier is acceptable; its FPGA side is small and can follow later on the same board front |
+| O-59 | **How the ROM and the registers share RIPPLE's addresses is not documented. May RIPPLE-IDE's CPLD source be read** (three Verilog files, GPL-2.0-only, the interface's reference design), or is it to be found out by black-box runs only? It is not a 68k core and not an accelerator, but it is Amiga bus gateware, so I did not open it | **Black box first:** a probe on the emulator's RIPPLE and a trace of what `lide.rom` does on our simulated board. If a gap is left, a helper reads the source and writes a description in its own words, and only the description is used |
+| O-60 | **Where does the ROM live?** It does not fit the block RAMs of the build with the FPU | **In the SDRAM, loaded at power-up from the configuration flash**, after two bench tests on the module alone (the study's section 3) |
+| O-61 | **`lide.rom` is GPL-2.0-only. Is it (L-1) left to the user to fetch from LIV2's releases, (L-2) shipped unchanged beside the bitstream with its licence and source offer, or (L-3) built into the bitstream?** No legal advice is given here | **L-1 until the owner decides otherwise**; not L-3 |
+| O-62 | **O-3, asked again with this in hand:** the SD interface written new and lide.device as the driver, the reference's GPL SD files and its driver ROM not used? | **Yes** |
+| O-63 | **Which autoconfig numbers?** RIPPLE's (manufacturer 5194, product 7, by the emulator), or a product number of our own, arranged with jbilander and LIV2 (the owner's contact to make; LIV2 invites additions) | **RIPPLE's for the first tests**, with 64 KB; an own number when the board works, if the owner wants one. To know: `lideflash` on the update disk would take the board for a RIPPLE and try to program a flash that is not there; the board must ignore it safely |
+| O-64 | **New allowed sources, to be written into `CLAUDE.md`:** lide.device's documentation and release notes and its released binaries as black boxes; RIPPLE-IDE's documentation and schematic; the ATA standard (T13's public drafts) and the CompactFlash specification; the SD Association's simplified physical layer specification; the RIPPLE board of the owner's WinUAE port as a black-box reference. **Not** lide.device's source | **Yes to all of these** |
+| O-65 | **When?** | **Lasting RTL after step 3 of A7 has passed on the board**, like row A18. The black-box runs and the bench tests on the module alone (no Amiga) may run before, if the owner wants them |
+| O-66 | **SPI mode first, SD mode with four lines later?** SPI is about 2.5 MB/s for about 1,200 cells; four lines about 10 MB/s for about 500 cells more. A host in SD mode may come under the SD Association's licence terms, which is for the owner to check | **SPI first**; four lines as a second step when the first works on the board |
+
 ## 21 December 2026: O-56 answered; AIBB 6.5 fetched, its manual read, run in an emulator, a disk for the owner (step 4 of A7; documents and tools only, no RTL)
 
 **Goal (the owner's task of 21 December 2026).** Record the answer to O-56; read AIBB's own documentation and check
