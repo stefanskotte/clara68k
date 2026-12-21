@@ -42,13 +42,21 @@ unread). In a worktree (`../cr-ide3`, branch `a19-ide`, from `main` at 8801d5f),
   page asks the reader to accept a licence agreement with obligations for the reader's organisation. That is
   the owner's to accept; this session did not, and kept nothing of the page. **The SD card's side
   (`b64_sdspi.v`) and the card model of the bench are therefore written from general knowledge of the card's
-  SPI mode and are not checked against the text** (question O-71).
+  SPI mode and are not checked against the text** (question O-75).
 - Oracles: Musashi as the processor for `lide.rom`'s code beside the RTL (`make -C tb/ide rtl`), as before.
   Its source was not read.
-- **Seen and not opened:** a folder `~/Devel/m68k-docs/ide/lide-src-40.12` appeared on this Mac at 16:37 on
-  21 December 2026, while this session ran. This session did not make it and has not listed or opened it; by
-  its name it is lide.device's source, which is not read. Nothing under `~/Devel/base64_gateware020/` was
-  touched. No GPL file of the reference gateware was opened for this work.
+- **The source archive of lide.device, copied and not opened:** a folder
+  `~/Devel/m68k-docs/ide/lide-src-40.12` appeared on this Mac at 16:37 on 21 December 2026, while this session
+  ran. This session did not make it and did not list or open it. The entry below (the bench tests 0c and 0d,
+  merged into this branch as 76aeb08) says what it is: the coordinator's copy of the author's source archive of
+  Release-40.12, to be shipped unopened (O-69). `syn/a19/deliver.sh` checks the SHA-256 of
+  `lide.device-Release-40.12.tar.gz` there (`5c66a719…8baf`, 121,583 bytes) and copies the file into each
+  hand-over folder. **It was not extracted, not listed and not read.** Nothing under
+  `~/Devel/base64_gateware020/` was touched. No GPL file of the reference gateware was opened for this work.
+- **Main moved while this session ran** (b70bda6 and 41e6b6d: the bench tests 0c and 0d built, the owner's
+  answers to O-67 to O-70, the complete-package rule). Main was merged into this branch (76aeb08; conflicts in
+  this log, in `docs/PLAN.md` and in `syn/a7/pincheck.py`, where both sessions had added a rule). The read-mes
+  of `a7/a7_0c_flash` and `a7/a7_0d_sd` outside the repository were read as the pattern for this session's.
 
 **Produced.**
 
@@ -150,7 +158,7 @@ SPI mode, the flash's three pins, `USRMCLK`).
 
 **The board costs about 2,700 cells, not the 1,100 estimated** (10,991 to 13,687 without the FPU; 16,386 to
 19,135 with it), and 1 block RAM. Alone: the disk about 1,390, the card's side about 1,130, the loader 115.
-Nothing was done about it: timing holds. Question O-74.
+Nothing was done about it: timing holds. Question O-78.
 
 **Found on the way.**
 - The first placement missed its clock on every seed (11.81 to 12.47 ns): the sector buffer's block RAM gives
@@ -164,10 +172,16 @@ Nothing was done about it: timing holds. Question O-74.
 - The acceptance program waited for BSY to end where, with no card, the bus reads `$FF`: the program's fault.
 
 **For the owner: `~/Devel/cleanroom-68020-bitstreams/a19_ide/`** (new; no other folder there was touched).
-Four directories, each with the bitstream alone (`.bit`), **one flash image with `lide.rom` behind the
-bitstream at `$100000`** (`_flash.bin`, 1,114,112 bytes) and a `README.txt`; `lide_slot.bin` (the ROM's 64 KB
-alone) and `COPYING` (the GNU General Public License, version 2, the copy that comes with Homebrew's gcc);
-every read-me carries lide.rom's notice and the pointer to its source.
+Four directories, **each a complete package** (the rule of 21 December 2026, in force since main was merged
+in; `syn/a19/deliver.sh` was rewritten for it and the folder made again): the bitstream alone (`.bit`); **one
+flash image with `lide.rom` behind the bitstream at `$100000`** (1,114,112 bytes, as `_flash.bit` and with the
+same bytes as `_flash.bin`, as test 0c's folder does); `lide_slot_100000.bin` (the 64 KB for `$100000` alone);
+`LIDE_NOTICE.txt` (the notice that is also in the image); `COPYING` (the GNU General Public License, version 2,
+the copy of test 0c's folder); `lide.device-Release-40.12.tar.gz` (the author's source archive, unopened); and
+a `README.txt` for a tester who is not the owner: what it is, what comes first, what is needed, loading and the
+serial port on Windows and on a Mac, what should be seen, the backup image of the card first, nine points to do
+and report, the licence, the SHA-256 of every file. The Windows commands and the `icesprog` command are
+untried. The bitstreams and images are the same files as before the rewrite.
 SHA-256:
 
 ```
@@ -179,31 +193,47 @@ bbc7829eff1d0e015e9973764e64a7b9fa9682138c4d5469834b7ddc157b542f  a19_1_nofpu_ri
 f5790ceed70ab9f902d2f0b9e9f555b1c039f31a1cfe564804825498e04827fa  a19_1_fpu_rise/a19_1_fpu_rise_flash.bin
 40a3434425af00d9dac3331b92fa805707999a72ebf04150f50657769959405d  a19_1_nofpu_fall/a19_1_nofpu_fall_flash.bin
 a40849b38eb1f389a1923096958ec9876e7b155cfa918a8fdaab77da72152fb5  a19_1_nofpu_rise/a19_1_nofpu_rise_flash.bin
-64ed2835969f53e8369cd8886445aa9d641c99c08215788113b55085cfdfacfb  lide_slot.bin
-231f7edcc7352d7734a96eef0b8030f77982678c516876fcb81e25b32d68564c  COPYING
+(each `_flash.bit` is the same as its `_flash.bin`; the next four are the same in all four directories)
+64ed2835969f53e8369cd8886445aa9d641c99c08215788113b55085cfdfacfb  lide_slot_100000.bin
+8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643  COPYING
+0460dd8acea0596599ee75b2006dc2b30fd441163f4b83c7eea49e7723b90682  LIDE_NOTICE.txt
+5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf  lide.device-Release-40.12.tar.gz
 ```
 
 **Whether the iCELink drive takes the one image is not known**: the module's documents do not say whether a
 dropped file is written as it is, or whether a later plain `.bit` erases `$100000`. The read-me gives the
-order to try: the image on the drive; if the serial line then says `ide=0:00`, `lide_slot.bin` at `0x100000`
-with `icesprog` once and the plain `.bit`. **The two short tests of the module alone stay named and not
-built**: 0c (the flash read after configuration, and how the ROM gets into it) and 0d (an SD card in SPI
-mode); they fit before these files and need no Amiga (`docs/PLAN.md`, "A7, step by step"; O-70 is not
-answered).
+order to try: the image on the drive; if the serial line then says `ide=0:00`, `lide_slot_100000.bin` at
+`0x100000` with `icesprog` once and the plain `.bit`. **The two short tests of the module alone are built
+(by the other session of this day, entry below) and not run**: 0c (`a7/a7_0c_flash`: the flash read after
+configuration, and how the ROM gets into it) and 0d (`a7/a7_0d_sd`: an SD card in SPI mode). They fit before
+these files and need no Amiga (`docs/PLAN.md`, "A7, step by step"), and the read-mes say so. Two things to
+compare when 0c has run: its table of the flash's sample points with this design's loader, which samples at
+one fixed point (3 clocks after the falling edge, at a quarter of the system clock), and what it shows about
+loading an image through the drive.
 
 **Not done, not shown.** Nothing ran on a board. No partition was mounted on this design. The card's protocol
-was not checked against the SD Association's text. The bench tests 0c and 0d are not built. No instructions
-for a new card were written (the owner has one). IDENTIFY's words were left as specified where ATA-6 asks
-otherwise (O-72).
+was not checked against the SD Association's text. No instructions for a new card were written (the owner has
+one). IDENTIFY's words were left as specified where ATA-6 asks otherwise (O-76). The checks on the branch
+after main was merged in are at the end of this entry.
 
-**Open questions for the owner.** O-67 to O-70 of the entry below stand.
+**Open questions for the owner.** O-67 to O-70 were answered on this day (the entry below), and that entry's
+O-71 to O-74 stand. This session's questions were first numbered O-71 to O-74 as well and were renumbered
+O-75 to O-78 when main was merged in.
 
 | # | Question | Recommendation |
 |---|---|---|
-| O-71 | **The SD Association's simplified specification needs a licence agreement accepted on its download page** (`https://www.sdcard.org/downloads/pls/`), with obligations for whoever accepts. Will the owner accept it and put the PDF under `~/Devel/m68k-docs/ide/sd-spec/`? Until then the card's side is from general knowledge only | **Yes**: a short session then checks `b64_sdspi.v` and the card model against it (the three gap bytes, the time-outs, whether the clock may stop inside a stream with the card selected) |
-| O-72 | **IDENTIFY DEVICE is as the specification says, which is not ATA-6 in four places**: word 50 (`$4000` asked), the flush bits of words 83 and 86, the PIO mode words 53 and 64 to 68, and the failing sector's address after an error (`docs/IDE_SPEC.md` section 5). lide.rom reads none of them. Change the specification, the model and the RTL together? | **Yes, after the board has run once as it is**: they cost a few cells and matter only to other software (a disk tool that reads the words) |
-| O-73 | **How does the image reach the flash?** Not answerable without the module: way 1 or way 2 of the read-me, or test 0c built first (O-70) | **Build 0c and 0d** (a short session) before these files are tried; they also give the card's first real answer without an Amiga in the way |
-| O-74 | **The board took 2,700 cells where 1,100 were estimated.** 5,131 are left with the FPU and timing holds with 0.6 ns or more. Shall a session slim the two state machines (an estimated 500 to 900 cells back, by a byte sequencer with a small table in place of the card's and the disk's long state machines), or is it left until cells are needed? | **Leave it** until the board has run: a rewrite now would change RTL that the tests have just covered |
+| O-75 | **The SD Association's simplified specification needs a licence agreement accepted on its download page** (`https://www.sdcard.org/downloads/pls/`), with obligations for whoever accepts. Will the owner accept it and put the PDF under `~/Devel/m68k-docs/ide/sd-spec/`? Until then the card's side is from general knowledge only | **Yes**: a short session then checks `b64_sdspi.v` and the card model against it (the three gap bytes, the time-outs, whether the clock may stop inside a stream with the card selected) |
+| O-76 | **IDENTIFY DEVICE is as the specification says, which is not ATA-6 in four places**: word 50 (`$4000` asked), the flush bits of words 83 and 86, the PIO mode words 53 and 64 to 68, and the failing sector's address after an error (`docs/IDE_SPEC.md` section 5). lide.rom reads none of them. Change the specification, the model and the RTL together? | **Yes, after the board has run once as it is**: they cost a few cells and matter only to other software (a disk tool that reads the words) |
+| O-77 | **How does the image reach the flash?** Not answerable without the module: way 1 or way 2 of the read-me. Test 0c (built on this day, not run) answers it, and its O-74 asks what a tester on Windows does if the drive does not take the data | **Run 0c and 0d before these files are tried**; they also give the card's first real answer without an Amiga in the way. If 0c shows another sample point or another way of loading than this design assumes, a short session changes the loader or the read-me |
+| O-78 | **The board took 2,700 cells where 1,100 were estimated.** 5,131 are left with the FPU and timing holds with 0.6 ns or more. Shall a session slim the two state machines (an estimated 500 to 900 cells back, by a byte sequencer with a small table in place of the card's and the disk's long state machines), or is it left until cells are needed? | **Leave it** until the board has run: a rewrite now would change RTL that the tests have just covered |
+**On the branch after main was merged in (76aeb08).** `make -C tb a7`: 15 of 15 and 37 of 37 runs pass.
+`make -C tb/ide`: the model's tests pass (32,920 and 25,431 checks), `mkflash.py`'s self-test 22 checks,
+`lide.rom`'s code on the model 70 checks. `make -C tb/ide rtl`: the RTL beside the model, 0 mismatches, 0 SD
+rules broken, `lide.rom`'s code 70 checks. `make -C tb ide-top`: 27 of 27 runs of the whole design pass. The
+four flash images made again with the merged `mkflash.py` are the same bytes as before, and `pincheck.py`
+says "pins ok" for all four bitstreams. Nothing was synthesised again: no RTL of the adapter changed in the
+merge.
+
 ## 21 December 2026: after the merge of the bench tests 0c and 0d (b70bda6), on main
 
 `main` had not moved, so the merge was a fast-forward and no log entries had to be put in order. On `main` after

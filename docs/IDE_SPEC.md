@@ -221,7 +221,7 @@ error bits, the signature after a reset, the command codes of section 4, a secto
 65,536 for the 48-bit commands), SET MULTIPLE MODE, the strings' byte order, words 47, 49 (bit 9), 59, 60, 61,
 80, 83, 84, 86, 87 and 100 to 103, and the two bytes each of the 48-bit registers. Words 0, 1, 3, 6, 53 and 54
 to 58 are obsolete in ATA-6 and could not be checked there. **Where this table is not what ATA-6 asks, and
-stays so for now** (the driver reads none of these words; the model is the reference; question O-72 in the
+stays so for now** (the driver reads none of these words; the model is the reference; question O-76 in the
 log):
 
 - Word 50 should be `$4000`; it is 0.
@@ -453,7 +453,7 @@ The slowest of the 32 placements has 0.63 ns of margin.
 disk (`b64_ide.v`) about 1,390 (1,057 lookup tables and 166 carry cells), the SD card's side (`b64_sdspi.v`)
 about 1,130, the flash loader 115. The estimate counted registers and adders and not the two state machines'
 decoding, IDENTIFY's table and the 48-bit range check. Nothing was done about it in this step: both builds
-keep their margin. It is the first place to look if cells are needed (the log, question O-74).
+keep their margin. It is the first place to look if cells are needed (the log, question O-78).
 
 **What the first placement showed, and what was changed by structure** (not by seeds): the sector buffer's
 block RAM has no output register and gives its data 5.8 ns after the clock; from there to the host's answer

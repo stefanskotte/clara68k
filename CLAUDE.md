@@ -251,7 +251,7 @@ written from documentation and from jbilander's own Base64 gateware
     the define `B64_IDE` (`rtl/adapter/b64_ide.v`, `b64_sdspi.v`, `b64_flash.v`; `syn/a19/build.sh`), and
     has not run on a board. SPI mode first, four data lines later (O-66).
   - The **SD Association's specification was not available** when the card's side was written: its
-    download asks for a licence agreement to be accepted, which is the owner's to do (O-71). Don't accept
+    download asks for a licence agreement to be accepted, which is the owner's to do (O-75). Don't accept
     it on the owner's behalf.
 
 **Additional forbidden sources for phase 2:**
