@@ -1,5 +1,210 @@
 # Log (newest first)
 
+## 21 December 2026: the IDE board built (rows A12 and A19; RTL behind `B64_IDE`; four bitstreams; nothing on a board)
+
+**Goal (the owner's task of 21 December 2026).** Build the IDE board as `docs/IDE_SPEC.md` specifies it. The
+owner, 21 December 2026, in these words: **"just build the ide support please."** **This sets aside O-65's
+sequencing** (lasting RTL only after step 3 of A7 has passed on the board): the RTL was written now. Everything
+else that was decided stands (O-58 to O-66 as recorded in the entry below: way (b), the ATA disk emulated in
+the FPGA on the SD card in SPI mode, `lide.rom` 40.12 in the SDRAM loaded from the configuration flash and
+built into the flash image, RIPPLE's autoconfig numbers, `lide.rom` may be disassembled, RIPPLE's CPLD source
+unread). In a worktree (`../cr-ide3`, branch `a19-ide`, from `main` at 8801d5f), merged into `main`.
+
+**Read.**
+- This repository: `CLAUDE.md`; `docs/STUDY_IDE.md` (whole); `docs/IDE_SPEC.md`; rows A7, A12 and A19 and
+  "A7, step by step" of `docs/PLAN.md`; the newest log entries; `docs/ADAPTER_SPEC.md` sections 9, 10 and 15;
+  the adapter's RTL and its bench; `tb/ide/` (the reference model, its tests, `lide_run.c`); `syn/a16/build.sh`,
+  `syn/a7/pincheck.py`, `syn/adapter/base64_revc.lpf`; the read-me files of `~/Devel/cleanroom-68020-bitstreams/`.
+- **`lide.rom` Release-40.12**, by path (SHA-256 checked by the tools each time), run as a black box on Musashi
+  and on this core. Four addresses of routines in the loaded driver are used by the acceptance program
+  (`tb/ide/fw/idetest.c`: the unit's set-up, the read, the write and the transfer method), as `tb/ide/lide_run.c`
+  of the preparation uses them: numbers, no listing, no part of the file. lide.device's source code was not
+  read.
+- **Standards and datasheets**, by an agent of this session that was given the specification's [G] items to
+  check and returned a table. Fetched and kept under `~/Devel/m68k-docs/ide/`, not in this repository:
+  - `ata-t13/ATA-d1410r3a.pdf`: the T13 draft of ATA/ATAPI-6 (T13/1410D revision 3a, 14 December 2001),
+    1,767,181 bytes, SHA-256 `a39075eee5434a28fdf69be200696e8abcb451aefe98fa8a33ee08170b588a5c`, from
+    `https://pdos.csail.mit.edu/6.828/2018/readings/hardware/ATA-d1410r3a.pdf` (a course's copy of the T13
+    draft: t13.org answered 404 or 403 for its own files). Read: the status and error registers, the reset
+    signature, the command table, the commands of specification 4, IDENTIFY DEVICE's words, the 48-bit
+    registers.
+  - `lattice-sysconfig/FPGA-TN-02039-ECP5-sysCONFIG.pdf`: Lattice's sysCONFIG guide, version 2.6, 2,831,917
+    bytes, SHA-256 `ec48c3ab291485b229460abd70983ed8d6734577f61edb1d63c96876d2723a2e`, from
+    `https://www.latticesemi.com/view_document?document_id=50462`. Read: `USRMCLK` (its two ports, the
+    tristate input wants a signal and not a constant), the master SPI pins after configuration. The guide
+    prints a template of the cell's instantiation; only the port names were taken from it.
+  - `winbond-w25q256jv/W25Q256JV_SPI_RevK_01292021_Plus.pdf`: 2,718,626 bytes, SHA-256
+    `9cd92a8a229a97ade68895ec8b499c043e2a54dea92f725e161d216bf9839612`, from
+    `https://www.winbond.com/resource-files/W25Q256JV%20SPI%20RevK%2001292021%20Plus.pdf`. Read: the address
+    mode and its register, the read commands `$03` and `$13`, the SPI timing.
+  - The module's README (`~/Devel/m68k-docs/adapter/icesugar-pro-README.md`) and Lattice's pin list there.
+- **Not read, and why it matters: the SD Association's simplified physical layer specification.** Its download
+  page asks the reader to accept a licence agreement with obligations for the reader's organisation. That is
+  the owner's to accept; this session did not, and kept nothing of the page. **The SD card's side
+  (`b64_sdspi.v`) and the card model of the bench are therefore written from general knowledge of the card's
+  SPI mode and are not checked against the text** (question O-71).
+- Oracles: Musashi as the processor for `lide.rom`'s code beside the RTL (`make -C tb/ide rtl`), as before.
+  Its source was not read.
+- **Seen and not opened:** a folder `~/Devel/m68k-docs/ide/lide-src-40.12` appeared on this Mac at 16:37 on
+  21 December 2026, while this session ran. This session did not make it and has not listed or opened it; by
+  its name it is lide.device's source, which is not read. Nothing under `~/Devel/base64_gateware020/` was
+  touched. No GPL file of the reference gateware was opened for this work.
+
+**Produced.**
+
+RTL, all of it only in a build with the define `B64_IDE`:
+- `rtl/adapter/b64_flash.v` (new): the loader. Command `$13` and four bytes; if they are `LIV2`, the whole
+  32,768 bytes once the SDRAM is ready, each byte into both halves of a word at `$0900000`, through the
+  controller's write buffer; the board is offered only with `LIV2` at the start and `LIDE` at the end. The
+  clock through `USRMCLK`.
+- `rtl/adapter/b64_sdspi.v` (new): the SD card in SPI mode: the start-up (three kinds of card), streams of
+  sectors read (CMD18) and written (CMD25), their ends, the time-outs, counts for the debug channel.
+- `rtl/adapter/b64_ide.v` (new): the board's 64 KB (the address rule, the ROM from the SDRAM) and the ATA
+  disk: task file, the commands of specification 4, IDENTIFY, the four-sector buffer in one block RAM.
+- `b64_zorro.v` (board 3 in the chain, with RIPPLE's numbers, offered only if the ROM was found),
+  `b64_decode.v` (the board's 64 KB are the adapter's own), `b64_reset.v` (the power-up hold waits for the
+  loader in its first half), `b64_ports.v` (the board's ROM reads take the SDRAM's read channel between the
+  core's), `b64_top.v` (the instances, the pins, the second fault register), `b64_dbg.v` and `fw/dbgtext.py`
+  with `fw/dbgtext_ide.hex` (four more items on the `S` line). **Without `B64_IDE` these six files are the
+  same text after the preprocessor as on `main`** (compared with `verilator -E`, with and without the FPU;
+  `b64_top.v` differs by one line break), and `fw/dbgtext.hex` is byte for byte the same: the builds without
+  the board are the netlists of `a16_*`.
+- **The debug channel's revision is 2** for a build with the board: `b=20` without the FPU, `b=21` with it
+  (`docs/ADAPTER_SPEC.md` 15.1); the other builds stay revision 1.
+
+Tests (`tb/ide/README.md` describes them): `sdcard_model.h` and `flash_model.h` (the card in SPI mode with
+rule checks; the flash with command `$13` only); `ide_unit.v` and `tb_ide.cpp` (the RTL beside the model);
+`fw/idetest.c` and `fw/glue.s` with `tb/adapter/rom/ide.s` (the acceptance program on the core); `top.sh` (the
+whole design's run list); the bench's options for the board and `refph=`; two more tests in `test_model.c` (a
+RESET inside a read and inside a write). 19 fault bits.
+
+Build: `syn/a19/build.sh` (the four bitstreams, the pin table of the build with the board, the flash image),
+`syn/a19/deliver.sh` (the owner's folder and its read-me files), `syn/a7/pincheck.py` (the rule for these
+files: the socket in SPI mode, the flash's three pins, `USRMCLK` there).
+
+Documents: `docs/IDE_SPEC.md` (as built: sections 6, 7 and 9; the check against ATA-6 in 5; results in 11 and
+12), `docs/ADAPTER_SPEC.md` 15 and 15.1, `tb/ide/README.md`, `docs/PLAN.md` rows A12 and A19, this entry.
+
+**Results.**
+
+| Check | Result |
+|---|---|
+| `make -C tb adapter` (the builds without the board) | **238 of 238 runs pass** |
+| `make -C tb a7` | **15 of 15 runs pass** |
+| `make -C tb/ide` (the model, as before, with two more tests) | 32,920 and 25,431 checks pass; the flash image tool's 13; lide.rom's code on the model, 70 |
+| `make -C tb/ide mutants` | 12 of 12 found |
+| `make -C tb/ide rtl`: the RTL beside the model | **no difference** in 2,768,253, 2,189,735 and 2,118,550 accesses on three kinds of card (32,920, 25,426 and 27,793 checks); lide.rom's code on two kinds, 253,105 accesses and 70 checks each; no rule of the card broken |
+| `make -C tb/ide rtl-mutants` | **17 of 17 found** by the model's tests on the RTL; lide.rom's code alone, on a card that counts in bytes, finds 14 (not 7, the block size ignored; not 9, the upper address bytes; not 13, the RESET inside a stream) |
+| `make -C tb ide-top`: the whole design | **27 of 27 runs pass** |
+| `sh tb/ide/top.sh mutants` | 4 of 4 found (18: check 104, the board must not be there; 19: check 200, the ROM's first byte; 1: check 501, the data; 16: the card model's rule, a command while the card is busy), and the same build with no fault bit passes |
+
+**Compatibility.** With the flash empty the build with the board runs the adapter's test ROM (two settings) and
+the profiler's five loads with the same console text and **the same clocks, whole run and timed pass, as the
+build without the board** (test ROM 9,796,255 and 12,397,502 clocks; timed passes 32,659, 86,708, 33,851,
+129,940 and 60,413). With the ROM in the flash and a card in the socket, nobody using the board, four timed
+passes are again the same and the fifth, the FP load, takes **60,411 clocks and not 60,413**. Cause, shown
+without the board: the power-up hold is longer by the fetch of the ROM, the program starts 1,056,288 clocks
+later, and the SDRAM's refresh timer, which runs free from power-up with a period of 640 clocks, stands
+288 clocks differently against the program; one opcode fetch of the FP load's timed pass meets a refresh in
+the one case and not in the other. **The build without the board, with its refresh timer started at 288 (the
+bench's new `refph=288`), takes 60,411 too**, and against that reference all five timed passes are the same
+to the clock and all five whole runs exactly 1,056,288 clocks longer. This is the bench's hold of 2^10
+clocks; on the board the hold is 2^25 clocks and the loader ends inside its first half, so the hold does not
+change there.
+
+**The acceptance test: exactly how far it gets.** In the simulation of the whole design, with `lide.rom`
+(SHA-256 `e151f10b…3b37`) in the model of the configuration flash and a simulated SD card of 8,192 sectors:
+1. The loader fetches the ROM during the power-up hold; the bench finds it in the SDRAM equal to the file.
+2. A program on the core (`tb/ide/fw/idetest.c`) does what expansion.library does: autoconfig finds **board 3
+   with RIPPLE's numbers** and puts it at `$EA0000`; the boot image is read by nibbles from the boot vector;
+   **`lide.rom`'s own loader runs on this core** and loads the driver, which names itself "lide 40.12
+   (03.08.2026) Release-40.12-a387f65".
+3. **The driver's own routines identify the emulated drive on the card**: drive 0 found, 8,192 sectors, blocks
+   of 4 (IDENTIFY DEVICE, SET MULTIPLE MODE); drive 1 "not there" after one wait of 10 ms; nothing on the
+   second channel.
+4. **The driver's own read and write routines read and write sectors**, 1 to 300 at a time, by long words,
+   twice over, compared with what the card model holds; at the end the card holds exactly what the program
+   left (300 sectors read in 10.54 million clocks, 1.21 MB/s; 258 written in 11.14 million, 0.99 MB/s).
+5. A RESET instruction in the middle of a read: the boards are configured again, the disk starts clean.
+6. With no card: the board and the driver are there, the bus reads empty, no wait. With no ROM in the flash:
+   no board 3.
+**It does not mount an RDB partition.** That was not cheap: the mount is done by the driver's own task and
+its mounter with exec, expansion.library and AmigaDOS under them, and the acceptance program has none of
+them (it gives the driver's routines stand-ins for the four exec calls they use). A mount needs Kickstart,
+which is not in this repository and whose first run with this board is the owner's. The mount by this same
+ROM was shown in the preparation, in the owner's WinUAE port on its own RIPPLE.
+
+**Size and timing** (`syn/a19/build.sh`, 12x, 11.75 ns, `--placer-heap-timingweight 30`, eight seeds each):
+
+| Bitstream | Cells | Flip-flops | Block RAMs | Multipliers | Worst path of the eight seeds | Used |
+|---|---|---|---|---|---|---|
+| `a19_1_nofpu_fall` | 13,687 | 5,895 | 33 | 4 | 9.53 to 9.94 ns | seed 8, 9.53 |
+| `a19_1_nofpu_rise` | 13,479 | 5,879 | 33 | 4 | 9.69 to 10.90 ns | seed 2, 9.69 |
+| `a19_1_fpu_fall` | 19,135 | 7,997 | 48 | 8 | 10.14 to 11.12 ns | seed 7, 10.14 |
+| `a19_1_fpu_rise` | 19,157 | 7,981 | 48 | 8 | 10.14 to 10.85 ns | seed 3, 10.14 |
+
+All 32 placements meet 11.75 ns; the slowest has 0.63 ns of margin. **Left of the chip with the FPU:
+5,131 of 24,288 cells (21 %), 8 of 56 block RAMs, 20 of 28 multipliers; without it 10,601 cells, 23 block
+RAMs, 24 multipliers.** The pins of all four files are right in the bitstream itself (121 pins; the socket in
+SPI mode, the flash's three pins, `USRMCLK`).
+
+**The board costs about 2,700 cells, not the 1,100 estimated** (10,991 to 13,687 without the FPU; 16,386 to
+19,135 with it), and 1 block RAM. Alone: the disk about 1,390, the card's side about 1,130, the loader 115.
+Nothing was done about it: timing holds. Question O-74.
+
+**Found on the way.**
+- The first placement missed its clock on every seed (11.81 to 12.47 ns): the sector buffer's block RAM gives
+  its data 5.8 ns after the clock. Changed by structure: a register on the card's side and one on the host's,
+  with one more clock between the two words of a long word access. The driver's read speed in simulation went
+  from 1,216 to 1,211 KB/s.
+- The router could not put the card's data-out register at its pad, because the register also fed its own
+  logic. It now follows the shifter's top bit one clock later.
+- The card's clock had another phase in the slow start-up than afterwards, and the card model did not answer;
+  the loader's last long word was lost at the hand-over of the write buffer. Both found by the benches.
+- The acceptance program waited for BSY to end where, with no card, the bus reads `$FF`: the program's fault.
+
+**For the owner: `~/Devel/cleanroom-68020-bitstreams/a19_ide/`** (new; no other folder there was touched).
+Four directories, each with the bitstream alone (`.bit`), **one flash image with `lide.rom` behind the
+bitstream at `$100000`** (`_flash.bin`, 1,114,112 bytes) and a `README.txt`; `lide_slot.bin` (the ROM's 64 KB
+alone) and `COPYING` (the GNU General Public License, version 2, the copy that comes with Homebrew's gcc);
+every read-me carries lide.rom's notice and the pointer to its source.
+SHA-256:
+
+```
+69df94ddc55a38d834befbe87088afea2b088ecd8668dce834f2fff8c3eac6a7  a19_1_fpu_fall/a19_1_fpu_fall.bit
+1df54a2d565df7f5949042d251990cc3d1b7468df91aa4daa028cc535a1cde2e  a19_1_fpu_rise/a19_1_fpu_rise.bit
+b05784675aa4f6ef99871876243a045b32f49d8d4692784ee6770526696705a6  a19_1_nofpu_fall/a19_1_nofpu_fall.bit
+bbc7829eff1d0e015e9973764e64a7b9fa9682138c4d5469834b7ddc157b542f  a19_1_nofpu_rise/a19_1_nofpu_rise.bit
+07809238352e5a6a08a8a8d602ad3b59611bcb6fb58ee0e5739e28c8431ee535  a19_1_fpu_fall/a19_1_fpu_fall_flash.bin
+f5790ceed70ab9f902d2f0b9e9f555b1c039f31a1cfe564804825498e04827fa  a19_1_fpu_rise/a19_1_fpu_rise_flash.bin
+40a3434425af00d9dac3331b92fa805707999a72ebf04150f50657769959405d  a19_1_nofpu_fall/a19_1_nofpu_fall_flash.bin
+a40849b38eb1f389a1923096958ec9876e7b155cfa918a8fdaab77da72152fb5  a19_1_nofpu_rise/a19_1_nofpu_rise_flash.bin
+64ed2835969f53e8369cd8886445aa9d641c99c08215788113b55085cfdfacfb  lide_slot.bin
+231f7edcc7352d7734a96eef0b8030f77982678c516876fcb81e25b32d68564c  COPYING
+```
+
+**Whether the iCELink drive takes the one image is not known**: the module's documents do not say whether a
+dropped file is written as it is, or whether a later plain `.bit` erases `$100000`. The read-me gives the
+order to try: the image on the drive; if the serial line then says `ide=0:00`, `lide_slot.bin` at `0x100000`
+with `icesprog` once and the plain `.bit`. **The two short tests of the module alone stay named and not
+built**: 0c (the flash read after configuration, and how the ROM gets into it) and 0d (an SD card in SPI
+mode); they fit before these files and need no Amiga (`docs/PLAN.md`, "A7, step by step"; O-70 is not
+answered).
+
+**Not done, not shown.** Nothing ran on a board. No partition was mounted on this design. The card's protocol
+was not checked against the SD Association's text. The bench tests 0c and 0d are not built. No instructions
+for a new card were written (the owner has one). IDENTIFY's words were left as specified where ATA-6 asks
+otherwise (O-72).
+
+**Open questions for the owner.** O-67 to O-70 of the entry below stand.
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-71 | **The SD Association's simplified specification needs a licence agreement accepted on its download page** (`https://www.sdcard.org/downloads/pls/`), with obligations for whoever accepts. Will the owner accept it and put the PDF under `~/Devel/m68k-docs/ide/sd-spec/`? Until then the card's side is from general knowledge only | **Yes**: a short session then checks `b64_sdspi.v` and the card model against it (the three gap bytes, the time-outs, whether the clock may stop inside a stream with the card selected) |
+| O-72 | **IDENTIFY DEVICE is as the specification says, which is not ATA-6 in four places**: word 50 (`$4000` asked), the flush bits of words 83 and 86, the PIO mode words 53 and 64 to 68, and the failing sector's address after an error (`docs/IDE_SPEC.md` section 5). lide.rom reads none of them. Change the specification, the model and the RTL together? | **Yes, after the board has run once as it is**: they cost a few cells and matter only to other software (a disk tool that reads the words) |
+| O-73 | **How does the image reach the flash?** Not answerable without the module: way 1 or way 2 of the read-me, or test 0c built first (O-70) | **Build 0c and 0d** (a short session) before these files are tried; they also give the card's first real answer without an Amiga in the way |
+| O-74 | **The board took 2,700 cells where 1,100 were estimated.** 5,131 are left with the FPU and timing holds with 0.6 ns or more. Shall a session slim the two state machines (an estimated 500 to 900 cells back, by a byte sequencer with a small table in place of the card's and the disk's long state machines), or is it left until cells are needed? | **Leave it** until the board has run: a rewrite now would change RTL that the tests have just covered |
+
 ## 21 December 2026: the IDE board made ready to build (row A12; O-58 to O-66 answered; documents, tools and test benches only, no RTL)
 
 **Goal (the owner's task of 21 December 2026).** Record the owner's answers to O-58 to O-66; settle the three

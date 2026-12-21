@@ -440,3 +440,15 @@ answers (`$F00038`).
   test ROM reads at its cold start.
 - The caches with another master writing the fast RAM: no such master
   exists (specification 13.4).
+
+## The build with the IDE board
+
+`b64_top` built with `B64_IDE` (and the bench with `TB_IDE`) has the IDE
+board of `docs/IDE_SPEC.md`: `tb_adapter_ide`, `tb_adapter_idefpu` and,
+with the fault registers, `tb_adapter_ideflt`. The bench then has a model
+of the configuration flash and of an SD card on the pins (`tb/ide/`), the
+options `lide=`, `flashimg=`, `card=`, `cardkind=`, `cardcheck=`, `spid=`
+and `fault2=`, and it checks revision 2 of the debug channel's `S` line.
+`refph=N` (every build) starts the SDRAM's refresh timer at N. The runs,
+what they show and the fault bits: `tb/ide/README.md`; `make -C tb ide`,
+`make -C tb ide-mutants`. `make -C tb adapter` does not build or run it.
