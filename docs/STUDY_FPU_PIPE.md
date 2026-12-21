@@ -558,112 +558,165 @@ their own and stay as recommended: with the next change of the core's microcode,
 
 ## 10. The floating-point benchmark: AIBB 6.5
 
-### 10.1 What was read, and what was not
+### 10.1 What was read, and what was run
 
-- **AIBB 6.5 is not on this machine** (searched on 21 December 2026: the home directory's index, the FS-UAE
-  folders with the hard disk image and the floppy images, `~/Devel/m68k-docs`, `~/Devel/m68k-ref`, the
-  download and desktop folders). So it was not run, and **its manual was not read**: the manual is inside the
-  program's archive.
-- **Read:** Aminet's two pages for it, on 21 December 2026 (`https://aminet.net/package/util/moni/AIBB_65`
-  and `https://aminet.net/util/moni/AIBB_65.readme`), and Aminet's search list for "aibb". The archive itself
-  (`util/moni/AIBB_65.lha`, 200,362 bytes, uploaded 4 February 1995, author P. LaMonte Koop) **was not
-  fetched**. Whether it may be is question O-56 in `docs/LOG.md`.
-- What those pages say: the program has built-in tests of the processor, the FPU and the graphics; it shows
-  comparisons with four machines, by default an **A600, an A1200, an A3000 at 25 MHz and an A4000 with a
-  68040**; results of other machines can be made into data files ("modules") and loaded for comparison. The
-  archive holds the program, a manual (as a text and as a guide file), notes on system requirements, on the
-  comparison systems, on the 68040, and a distribution licence. Aminet also carries modules that users made
-  on their machines, among them several of a Blizzard 1230 IV with a 68882 at 50 MHz, the board of the
-  owner's A1200.
-- **Everything in 10.2 that goes beyond those pages is from general knowledge of the program and is not
-  checked against its manual.** It is marked "(unchecked)". The names of tests, menus and options must be
-  taken from the program as it shows them, not from this section.
+- **O-56 is answered** (the owner, 21 December 2026: "you can download aibb 6.5, but I think it might be in the
+  webfloppy library"). It was not in the owner's WebFloppy library (no title matched; checked by the
+  coordinator), so it was fetched from Aminet: `https://aminet.net/util/moni/AIBB_65.lha`, **200,907 bytes,
+  SHA-256 `f5d3a37b88c5faa80b0e0e3af190119d2079dfa92d2e16ede6b2f0381b5527c5`**, kept with its Aminet read-me
+  in `~/Devel/m68k-docs/aibb65/` and unpacked into `unpacked/` there. Nothing of it is in this repository.
+  (The entry of the same day below this one gave 200,362 bytes from Aminet's page; the file is 200,907.)
+- **Read, of the archive's 14 files:** the user's manual (`AIBB_Users_Manual`, 2,128 lines, whole), the notes
+  on requirements, on the comparison systems and on the 68040, the two read-me files and the distribution
+  licence. Of the version notes only the changes of 6.5. **Not read:** the guide file (the manual again in
+  another format, by its size and Aminet's description; not compared), the bug report form, a bulletin
+  board's advertisement. The program file was run and not looked into.
+- **Run** as a black box in the owner's WinUAE port (section 10.6). **An emulator's figures are not a
+  reference for anything** and none is kept here.
+- The licence: freely distributable, not public domain; the archive's files stay together and unchanged,
+  notices may be added; not with a commercial product without the author's permission.
 
-### 10.2 Which tests use the FPU (unchecked, except where a source is named)
+### 10.2 The tests, and which use the FPU (from the manual and from the program's screen)
 
-AIBB 6.5 has about twenty tests. The floating-point ones, as remembered (unchecked):
+AIBB 6.5 has **20 tests**: 12 general ones (white on its screen) and 8 floating-point ones (yellow).
 
-| Test | What it measures (unchecked) | Which FPU work it would be here |
-|---|---|---|
-| Savage | a chain of functions applied to one number over and over (tangent, arc tangent, exponential, logarithm, square root) | the functions: 250 to 270 clocks each here, and the square root 84 |
-| TranTest | transcendental functions (sine, cosine, and others) in a loop | the functions |
-| FMath | add, subtract, multiply and divide in a loop | the short operations and the divider |
-| FMatrix | operations on matrices of floating-point numbers | the short operations with operands from memory |
-| Flops | a mix of arithmetic that reports a rate of floating-point operations | add, multiply and divide |
-| FTrace | the arithmetic of a ray tracer, without a picture | multiply, add, divide, square root |
-| CplxTest | arithmetic on complex numbers | multiply, add, divide |
-| BeachBall | draws a shaded ball on a screen: floating-point arithmetic and pixel writes | the short operations and the square root, beside writes to Chip RAM and graphics library calls |
+| Floating-point test | What it does, by the manual | Result as shown | Functions (the manual's own scale) | Which FPU work it is here |
+|---|---|---|---|---|
+| FMath | the arithmetic of the integer test IMath (add, subtract, multiply, divide) on floating-point numbers, **single precision** | seconds | none | the short operations and the divider, with single operands |
+| Savage | the well-known Savage test: functions nested in each other to make one value, **double precision** | seconds | heavy: almost nothing else | the functions (250 to 270 clocks each here) |
+| FMatrix | the integer Matrix test's operations on matrices of **doubles** (38,400 bytes); much of it is moving data, and the numbers cannot stay in FPU registers | seconds | none | the short operations with operands from and to memory |
+| Flops | a mix of operations, reported as a rate | "Scalar AIBB MFlops" (millions of operations a second) | none | add, multiply, divide |
+| TranTest | functions only, in a long loop | seconds | heavy: nothing else | the functions |
+| BeachBall | a shaded ball drawn on a 640 by 400 interlaced screen of 16 colours (after a program from Byte, March 1988): arithmetic, and drawing through the graphics library | seconds | light (5 to 20 %) | the short operations, beside calls of the ROM and writes to Chip RAM |
+| FTrace | part of the arithmetic of a ray tracer, without a picture | seconds | light | multiply, add, divide, square root (the last two are a guess: the manual does not name the operations) |
+| CplxTest | arithmetic on complex numbers, with many small moves of memory | seconds | light to moderate (up to 50 %) | the short operations, memory operands, some functions |
 
-The other tests (unchecked: a sieve, Dhrystone, a sort, an integer matrix, integer arithmetic, a memory test,
-an instruction mix, an emulator test, and graphics tests of pixels, lines, ellipses and text) do not use the
-FPU. They add to the benchmarks of `CLAUDE.md` (the incumbent's AIBB number there is the memory test's).
+The manual does not say which functions Savage and TranTest call, nor the precision of the four tests where
+none is given above.
 
-**The setting that decides whether a test exercises the FPU at all (unchecked).** AIBB can run its tests with
-code for the plain 68000 or for the 68020 and later, and its floating-point tests with standard mathematics
-(the system's mathematics libraries, or software) or with coprocessor instructions in the test's own code.
-Only the coprocessor setting gives line-F instructions back to back, which is what this study models. With
-the libraries every operation is a call with tens of integer instructions around it, and whether the FPU is
-used at all then depends on the library (Kickstart 2.04 and later use a coprocessor in the IEEE libraries
-when one is found; unchecked). So each floating-point test is run in both settings and the setting is
-reported with the number.
+The 12 general tests, which do not use the FPU: EmuTest (a small emulator of a 68000; simulated MHz),
+EllipseTest, LineTest, TGTest (text) and WritePixel (graphics library calls, to Chip RAM), InstTest (a 6 KB
+loop of common instructions; instructions a second; the code setting does not change it), Matrix (three 50 by
+50 integer matrices), Sieve, IMath, Sort (30,000 words), Dhrystone, and MemTest (moves of 32 KB in long
+words, in fast RAM when there is any; MB a second: **this is the "AIBB MemTest" of `CLAUDE.md`'s
+benchmarks**).
 
-### 10.3 The reference machines
+**The two settings, per machine.** In the table at the right of AIBB's screen each machine, the host ("You")
+and each of the four it is compared with, has two gadgets that step through the code types:
 
-- Built in (Aminet's read-me): A600, A1200, A3000 at 25 MHz, A4000 with a 68040. Of these the **A3000 has a
-  68030 with a 68882 at 25 MHz** (general knowledge), so it is the built-in machine to read the
-  floating-point tests against. An A600 and an A1200 have no FPU, so their floating-point figures are
-  software mathematics.
-- **The owner's A1200 with the Blizzard 1230 MkIV (68030 and 68882 at 50 MHz) is the better reference**: it
-  is the chip this FPU was compared with instruction by instruction (`FPU_ARCH.md` 10.6), so the study's
-  table 2.2 can be set beside AIBB's figures. The owner runs AIBB there with the same settings and saves the
-  result as a module; loaded on the board, AIBB then shows the ratio itself. Modules of the same board type
-  that others uploaded to Aminet are not used as the reference: their memory, settings and AIBB options are
-  not known.
+- processor code: **68000** (runs on any processor) or **68020** (what the manual calls 68020+ code); it
+  applies to every test except InstTest;
+- mathematics: **SC Math** (standard: floating point done in software), **CP Math** (FPU instructions in the
+  test's own code; only offered with an FPU), and on a 68040 a third one with the functions built from the
+  68040's own instructions. It applies to the eight floating-point tests only.
+
+**Only CP Math exercises the FPU.** What the earlier text guessed about the system's libraries was wrong for
+this program as far as it can be seen from outside: with SC Math the eight tests ran from a disk with no
+library on it at all (the IEEE double libraries are disk files), and Savage took more than a hundred times as long as
+with CP Math on the same emulated machine. So SC Math is AIBB's own software arithmetic and measures the
+integer core; with it nothing of this study shows. The manual only says "software emulation".
+
+**Each row has its own setting, and the built-in machines start at 68000 and SC Math**, the A3000-25 too.
+The column "KoopRate" is every machine's speed against the base machine (1.00; menu Test Parameters, Set
+Comparison Base). A ratio means something only when both rows are set alike.
+
+**Other settings** (menu Test Parameters): Disable Multitasking and Screen Overlay (a small one-plane screen
+in front during a test, so the display takes little of the Chip RAM bus) are both on from the start, and all
+built-in figures were made with them; the display mode of the graphics tests can be chosen (needs
+asl.library of 2.1 or later). The cache gadgets on the main screen show and switch CACR's bits.
+
+**What AIBB does at its start, of interest to this core:** it finds the processor, the FPU and the MMU by
+trying instructions and expecting the trap where the part is missing (the manual says so of the MMU: on
+boards where the FPU answers another coprocessor's number AIBB fails). Here line F with any number but 1
+takes the line-F trap (`FPU_SPEC.md` F-3), which is what it needs. It also estimates a clock for the
+processor and one for the FPU and shows them. If it misjudges, the types can be forced on the command line
+(`-c2 -f2 -m0` for a 68020, a 68882 and no MMU). **It plays a click through the audio hardware at every
+press of a gadget and waits for the sound to end**: in an emulator without audio interrupts it took no
+further input (found the hard way, 10.6). On the board that sound depends on the audio interrupt arriving;
+`-b` switches the click off.
+
+### 10.3 The reference machines, results as files, and modules
+
+- **Built in** (the note on comparison systems): **A600-NF** (68000, Chip RAM only, Kickstart 2.x),
+  **A1200-NF** (68EC020, Chip RAM only, 3.0), **A3000-25** (**68030 and 68882 at 25 MHz**, fast RAM that
+  takes burst fills, 2.x) and **A4000-40** (68040 at 25 MHz, 3.0). All were measured with code and data in
+  the fastest memory of the machine, from ROM, with multitasking off and the overlay on. Only the A3000-25
+  has figures with CP Math worth reading the board against; the two without fast RAM have software figures.
+- **A log file** (menu Special, Start Log File): a text file with the machine's data and each test as it is
+  run. This is the file to ask the owner for.
+- **A module** (menu Special, All Tests | Make Module): AIBB runs all 20 tests in every combination of code
+  types the machine allows (four on a 68020 or 68030 with an FPU), with multitasking off and the overlay on,
+  and then offers to save the lot as a file; a name of at most 8 letters goes under the graph. After it,
+  averages for integer, graphics and floating point against each loaded machine are shown. A module is
+  loaded in place of one of the four machines from that machine's System Information Display (menu Load
+  New, From File), or by a path in Load Module Prefs for every start. The file format is that of all 6.x
+  versions.
+- **Both need a file requester library in `LIBS:`** (asl.library of Kickstart 2.0 or later, kd_freq,
+  req or reqtools; the manual and the requirements note give the order differently). Without one AIBB says
+  so at its start, the two menu items are ghosted, and results can only be read off the screen. asl.library
+  is a file of the Workbench disk, Commodore's, and not freely distributable.
+- **The owner's A1200 with the Blizzard 1230 MkIV (68030 and 68882 at 50 MHz) is the reference**, as before:
+  the chip this FPU was compared with instruction by instruction (`FPU_ARCH.md` 10.6). The owner makes a
+  module there and loads it on the board; with both rows at 68020 and CP Math and the A1200 as the base, the
+  KoopRate of "You" is the board against the chip, test by test. Modules that others put on Aminet are not
+  used: their memory and settings are not known.
 
 ### 10.4 How the owner runs it, and what to report
 
+**The disk** (21 December 2026): `~/Devel/cleanroom-68020-bitstreams/aibb65/aibb65.adf` with a `README.txt`
+(the same text is on the disk as `README.cleanroom`). It holds the archive's 14 files unchanged, a
+startup-sequence of one line, and two empty drawers (`Libs`, `Results`); nothing of Commodore's. It is named
+`AIBB`, so `AIBB:`, where the program looks for its settings first, is the disk. Made by `make adf` in
+`tools/aibb`. SHA-256 of the image handed over:
+`040dac5d81ceb7bf3c2477e1cbc8b2db76e620e6fd51bee87f58a262f3c7cab8`.
+
 **When.** With the file of step 4 that has the FPU (`a10_1_fpu_<edge>`, later `a16_1_fpu_<edge>`), after
 step 3 of A7 has passed; and again, with the same settings, after the overlap is built (that pair is the
-measurement of O-50's gain on real compiled code).
+measurement of O-50's gain on real compiled code). On the A1200 at any time.
 
-**How.** Kickstart 2.04 or later (what AIBB needs is in its own requirements file; unchecked). Started from a
-plain Workbench with nothing else running, the program and its work area in fast RAM, the caches as the
-system leaves them. Every test, not only the floating-point ones. The floating-point tests once with the
-coprocessor setting and once with standard mathematics; the code setting for the 68020 and later, and once
-the plain one if time allows. Each run twice, to see how far two runs differ.
+**How.** Two ways, both in the README:
 
-**What to report** (photographs of the screen are enough):
+- **A, from the owner's own Workbench** (2.04 or later, with SetPatch, nothing else running), the disk in a
+  drive and `AIBB:AIBB` in a Shell. Only this way the log file and the module can be saved, because the
+  Workbench has asl.library. Start a log, run All Tests | Make Module, save the module to `AIBB:Results`,
+  stop the log; all of it twice. On the board afterwards: load the A1200's module, set both rows to 68020
+  and CP Math, make the A1200 the base, and go through the eight floating-point tests in Review Mode.
+- **B, from the disk alone** (Kickstart 2.04 or later): AIBB starts by itself, shows its two notices, and
+  every test can be run by hand; results are photographs. The owner can copy his asl.library into the
+  disk's `Libs` drawer to make B as good as A (not tried here).
 
-1. The file loaded and the debug channel's line (`id`, `b`); the Kickstart; Chip RAM and fast RAM as `avail`
-   has them.
-2. What AIBB says the machine is: processor, FPU, MMU, the cache settings, the clock it estimates. This is a
-   compatibility result of its own: a 68020 and a 68882 are expected.
-3. AIBB's settings: code type, mathematics type, multitasking on or off, the screen, which machine is the
-   base of the comparison.
-4. For each test: the number as shown, with its unit, and the comparison figures against each of the four
-   machines as shown.
-5. The same from the A1200 with the Blizzard (item 2 as well), and its module file if AIBB saved one.
-6. Anything that is not a number: a test that stops, a requester, a wrong picture (BeachBall draws one: say
-   whether it looks right).
+**What to report:**
 
-Optional: the file without the FPU, floating-point tests with standard mathematics. It gives the software
-figure on the same core.
+1. The file loaded and the debug channel's line (`id`, `b`); the Kickstart; way A or B.
+2. What AIBB says the machine is: processor, FPU, MMU, the two clocks it estimates, the cache indicators,
+   and from the System Information Display the memory nodes and where AIBB's code and data are. This is a
+   compatibility result of its own: **68020, 68882 and no MMU are expected on the board**, 68030, 68882 and
+   68030 on the A1200.
+3. The log files and the modules from `AIBB:Results`, or for way B a photograph after each test (the
+   result with its unit, and the KoopRate column with the code types of each row).
+4. The averages AIBB shows after All Tests.
+5. Anything that is not a number: a test that stops, a requester, the mouse ignored after a press (the
+   click sound), a wrong picture (BeachBall draws one: say whether it looks right).
+
+Optional: the file without the FPU. AIBB should then say FPU NONE and offer SC Math only; that is a check of
+the line-F trap, and its SC Math figures are the software figures on the same core.
 
 ### 10.5 What the study's estimates say about AIBB's tests, and what they do not
 
 **No number of this study is a prediction of an AIBB figure.** The fp load is one small compiled program and
 AIBB's tests were not traced; the code of each test is not known here and is not looked into (the program is
-a black box). What can be related:
+a black box; what the manual says of each test is in 10.2). What can be related:
 
 1. **The kind of work decides which option shows.** From the probe's loops (section 4.2), a turn with the
    overlap against today: FMOVE 1.56, FADD 1.43, FMUL 1.35, an add with a double from memory 1.50, FDIV 1.08,
-   FSIN 1.03. So **the overlap should show in the tests of plain arithmetic (FMath, FMatrix, Flops, CplxTest,
-   FTrace) and hardly in the tests of functions (Savage, TranTest): there at most about 3 %**, which two runs
+   FSIN 1.03. So **the overlap should show in the tests the manual marks as free of functions (FMath,
+   FMatrix, Flops), less in those with some (FTrace and BeachBall light, CplxTest light to moderate), and
+   hardly in the two that are functions throughout (Savage, TranTest): there at most about 3 %**, which two runs
    of the same build may differ by. No option of this study shortens the functions (section 7.1). The divider
    of `a10-div2` would show where a test divides or takes square roots (FDIV's turn 85 to 52).
 2. **A test's gain is smaller than a loop's** by its share of other work: if s is the share of its time in
-   floating-point-dense code and g the gain there, the test gains 1 / ((1 - s) + s / g). With the libraries'
-   mathematics s is small and nearly nothing will show; with coprocessor code s may be near the fp load's
+   floating-point-dense code and g the gain there, the test gains 1 / ((1 - s) + s / g). With SC Math s is
+   nothing (no FPU instruction, 10.2) and nothing will show; with coprocessor code s may be near the fp load's
    (0.9). The pair of runs before and after the overlap measures the product; s alone it does not give.
 3. **Against the owner's 68882 at 50 MHz** the probe's loops are, today, 1.9 times the chip (divide, square
    root), 2.4 to 2.6 (the functions), 3.3 to 4.6 (move, add, multiply), and the empty loop 2.7 (table 2.2).
@@ -674,8 +727,45 @@ a black box). What can be related:
    from ten loops of one instruction each, not from AIBB.
 4. **Against AIBB's built-in A3000 at 25 MHz** only the direction is known: its chip runs at half the clock
    of the owner's, so the ratios should be larger than those of item 3. How much larger was not measured.
+   Its row must be set to 68020 and CP Math first (10.2): as AIBB starts, it shows that machine's software
+   figures.
 5. **BeachBall** is not a measure of the FPU alone: its pixels go through the graphics library to Chip RAM,
    at the Amiga's bus speed.
 
 **What AIBB does not answer:** the share of floating-point time in an application (a ray tracer, a
 spreadsheet). AIBB's tests are loops made to measure one thing. The limit of section 1 stands in that form.
+
+### 10.6 AIBB in an emulator (21 December 2026): that it starts, what it offers, that its tests run
+
+**The figures of these runs are an emulator's and are not a reference for anything: none is written down
+here.** The emulator is the owner's WinUAE port (`~/Devel/winuae-alice/build-cosim/winuae`, a black box as in
+row A15: its source was not read), not FS-UAE, because it runs without a window and takes pictures by itself.
+The Kickstart files were used by path from `~/Documents/FS-UAE/Kickstarts/`, not copied and not read.
+
+AIBB is worked with the mouse only and the emulator has no way to move the mouse from outside, so a small
+program of this project (`tools/aibb/mouse.c`) runs beside AIBB and writes mouse events into input.device,
+from a list of steps (`tools/aibb/steps.py`); `tools/aibb/uae.sh` makes a floppy with AIBB, that program and
+the list, runs it and keeps the pictures. AIBB's files are not changed and not looked into.
+
+| Machine in the emulator | Kickstart file | What was seen |
+|---|---|---|
+| 68020 and 68882, ECS, 1 MB Chip RAM and 8 MB fast RAM; a floppy with AIBB and no library | `amiga-os-310.rom` | AIBB starts. It names the machine **68020, 68882, MMU NONE**. Two notices: no preferences file; no requester library, so no file functions. The menus: General, System, Test Parameters, Special; in Special the items Start Log File, All Tests \| Make Module and Show Aggregate Results are ghosted. **With 68020 code and CP Math all 20 tests were started one after the other: 18 results were read off the screen with their units; LineTest and TGTest were still drawing when their picture was taken** and the next press came after they had ended. With 68020 code and SC Math the 8 floating-point tests were started: 7 results read (FMath's picture was taken too early) |
+| 68030 with its MMU and 68882, AGA, 2 MB Chip RAM and 16 MB of 32-bit fast RAM | `amiga-os-310-a1200.rom` | AIBB names it **68030, 68882, MMU 68030**. 68020 code and CP Math: all 20 started, 17 results read (LineTest, TGTest and Flops were running when their picture was taken) |
+| The disk made for the owner, as a 68020 and 68882 | `amiga-os-310.rom`, `amiga-os-204.rom` | boots into AIBB on both; the disk is not written to by a boot |
+| The same | `amiga-os-130.rom` | boots to the Shell's prompt; AIBB does not come up and prints nothing. Not followed further: AIBB's notes ask for Commodore's SetPatch on 1.3, which is not on the disk |
+
+**Not tried:** saving a log file or a module, loading a module, All Tests | Make Module (no requester
+library is on this machine outside the owner's own disk images, which were not opened); the 68000 code
+setting; the cache gadgets.
+
+**Three things learned that matter beyond the emulator:**
+
+1. With the emulator's sound switched off altogether AIBB showed its first notice and then took no input at
+   all, although the same events worked in the Shell. With the emulator's audio interrupts on it works. So
+   AIBB waits for its click sound to end (10.2). On the board the audio interrupt comes from the Amiga's own
+   chips through the adapter's interrupt path.
+2. With an FPU set before the processor model in the emulator's configuration the 68030 run had no FPU at
+   all, and AIBB said so: 68EC030, FPU NONE, and it offered SC Math only. That is how it should look with a
+   file without the FPU.
+3. Each result stays on the screen with its unit and the KoopRate of all five rows, so a photograph after
+   each test is a complete record where no log file can be written.

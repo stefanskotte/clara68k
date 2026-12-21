@@ -1,5 +1,118 @@
 # Log (newest first)
 
+## 21 December 2026: O-56 answered; AIBB 6.5 fetched, its manual read, run in an emulator, a disk for the owner (step 4 of A7; documents and tools only, no RTL)
+
+**Goal (the owner's task of 21 December 2026).** Record the answer to O-56; read AIBB's own documentation and check
+section 10 of `docs/STUDY_FPU_PIPE.md` against it; run AIBB 6.5 as a black box in an emulator with a 68020 and a 68882
+(and a 68030 if cheap) on Kickstart 3.1; make a disk the owner can boot on the board and on the A1200, with a read-me.
+On `main`. No RTL.
+
+**The owner's answer to O-56**, 21 December 2026, in these words: **"you can download aibb 6.5, but I think it might be
+in the webfloppy library"**. It was not in the owner's WebFloppy library (no title matched; checked by the coordinator
+before this session), so the coordinator fetched it from Aminet: `https://aminet.net/util/moni/AIBB_65.lha`,
+**200,907 bytes, SHA-256 `f5d3a37b88c5faa80b0e0e3af190119d2079dfa92d2e16ede6b2f0381b5527c5`** (both checked in this
+session), with its Aminet read-me beside it, in `~/Devel/m68k-docs/aibb65/`. (The entry below gave 200,362 bytes, read
+from Aminet's page; the file has 200,907.) Unpacked with `lha` into the new, empty folder `unpacked/` there: 14 plain
+files, no script was run from it, everything in it was treated as data. Nothing of it is in this repository.
+
+**Read.** `CLAUDE.md`; section 10 of the study; the entry below. Of AIBB's archive: `AIBB_Users_Manual` (2,128 lines,
+whole), `System_Requirements`, `Comparison_Systems`, `68040_Notes`, `Distribution_License`, both read-me files, and of
+`Version_Changes` the head with the changes of 6.5 only. **Not read:** `AIBB.guide` (not opened beyond a count of its
+nodes, which found none by that spelling; by its size it is the manual again), the bug report form, a bulletin board's
+advertisement that came in the archive. The program file was run, not disassembled and not searched for text. From this
+project: `docs/FPU_SPEC.md` (F-3, by search), `tools/mmu/probe/` (its Makefile, its `uae.sh` and the head of its
+`harness.s`, as the pattern for a program and a floppy), `tools/fpu/probe/mkhunk.py` (used as it is). The names of the
+environment switches of the owner's WinUAE port were listed from its program file (`strings`) and its folder was listed by file name once; **its source was not
+read**, nor Musashi's. No manual of Motorola's was opened. No web page was fetched, no search made, no other HDL, nothing
+under `~/Devel/base64_gateware020/`. The owner's FS-UAE hard disk images and configurations were listed by name and not
+opened. Kickstart files were used by path only (`amiga-os-310.rom`, `amiga-os-310-a1200.rom`, `amiga-os-204.rom`,
+`amiga-os-130.rom` in `~/Documents/FS-UAE/Kickstarts/`): run, not read, not copied.
+
+**What the manual corrected in the study's 10.2 to 10.4** (all "unchecked" marks are gone; the section now names its
+source for each statement):
+
+- The eight floating-point tests were remembered rightly by name: FMath, Savage, FMatrix, Flops, TranTest, BeachBall,
+  FTrace, CplxTest. There are 20 tests in all; the other 12 are EmuTest, EllipseTest, LineTest, InstTest, WritePixel,
+  Matrix, Sieve, IMath, Dhrystone, MemTest, Sort and TGTest.
+- New from the manual: FMath is single precision; Savage, FMatrix are double; the manual's own scale of how much of a
+  test is functions (none: FMath, FMatrix, Flops; light: BeachBall, FTrace; light to moderate: CplxTest; heavy: Savage,
+  TranTest); Flops reports "MFlops", the others seconds; BeachBall draws on a 640 by 400 interlaced screen through the
+  graphics library. The manual does not name the functions Savage and TranTest call.
+- **The mathematics setting was described wrongly.** It is "SC Math" (software), "CP Math" (FPU instructions in the
+  test's code) and a third one for a 68040. SC Math is not the system's libraries as far as can be seen from outside:
+  it ran from a disk with no library on it. **Only CP Math uses the FPU.** The processor code setting is 68000 or
+  68020.
+- **Each row of the comparison table has its own two settings, and the built-in machines start at 68000 and SC
+  Math**, the A3000-25 too. A ratio means something only with both rows set alike. This was not known before and is
+  the easiest way to misread AIBB.
+- The built-in machines: A600 and A1200 without fast RAM, an A3000 with a 68030 and 68882 at 25 MHz, an A4000 with a
+  68040 at 25 MHz.
+- Results as files: a log file (text) and a module (all 20 tests in every combination of code types, saved in AIBB's
+  format, loadable as a comparison machine). **Both need a file requester library in `LIBS:`** (asl.library, kd_freq,
+  req or reqtools); without one those menu items are ghosted. asl.library is a Workbench file.
+- Requirements: Kickstart 1.2 or 1.3 by its notes (with Commodore's SetPatch there), 2.0 for a 68040; 512 KB.
+- At its start AIBB finds processor, FPU and MMU by trying instructions and expecting traps. This design's line-F trap
+  for every coprocessor number but 1 (`FPU_SPEC.md` F-3) is what that needs. The types can be forced on the command
+  line.
+
+**The emulator runs** (the study's new section 10.6). The owner's WinUAE port was used, as a black box as in row A15,
+because it runs without a window and takes its own pictures; FS-UAE was not started. **The figures are an emulator's
+and are not a reference for anything; none is written down.** AIBB is worked with the mouse only and the emulator
+cannot move the mouse from outside, so a small AmigaOS program of this project (`tools/aibb/mouse.c`) plays the mouse
+into input.device beside it.
+
+| Machine in the emulator | Kickstart | Seen |
+|---|---|---|
+| 68020 and 68882, 1 MB Chip RAM, 8 MB fast RAM, a floppy with no library | 3.1 | AIBB starts and names it **68020, 68882, MMU NONE**. 68020 code and CP Math: all 20 tests started, 18 results read with their units (LineTest and TGTest were still drawing when their picture was taken). 68020 code and SC Math: the 8 floating-point tests started, 7 results read |
+| 68030 with MMU and 68882, AGA, 16 MB of 32-bit fast RAM | 3.1 (A1200) | named **68030, 68882, MMU 68030**. 68020 code and CP Math: all 20 started, 17 results read |
+| the owner's disk, 68020 and 68882 | 3.1, 2.04 | boots into AIBB; the disk is not written to |
+| the same | 1.3 | boots to the prompt, AIBB does not come up. Not followed further |
+
+Not tried: a log file, a module, All Tests | Make Module (no requester library here), 68000 code, the cache gadgets.
+
+**It took several tries to get there, and one of them is a finding.** AIBB took no input after its first notice,
+although the same events moved windows in the Shell. The cause was the emulator's configuration (`sound_output=none`):
+**AIBB plays a click through the audio hardware at every press of a gadget and waits for the sound to end.** With the
+emulator's audio interrupts on, it works. On the board this depends on the audio interrupt reaching the core; the
+read-me tells the owner what it looks like and that `AIBB -b` switches the click off. A second slip: the first 68030 run
+had no FPU in the emulator (the configuration line for the FPU came before the processor's), and AIBB said so (68EC030,
+FPU NONE, SC Math only); it was run again with the FPU.
+
+**Produced.**
+
+- `~/Devel/cleanroom-68020-bitstreams/aibb65/aibb65.adf` (901,120 bytes, SHA-256
+  `040dac5d81ceb7bf3c2477e1cbc8b2db76e620e6fd51bee87f58a262f3c7cab8`, MD5 `78160596b973b10b9cb3a93c60d06dfc`) and
+  `README.txt` beside it. On the disk: AIBB's 14 files unchanged (three of them read back and compared with the
+  archive), a startup-sequence of one line, empty drawers `Libs` and `Results`, and the read-me as `README.cleanroom`.
+  **Nothing of Commodore's.** The disk is named `AIBB`, so `AIBB:` is the disk. About 430 KB are free for results.
+- The read-me gives two ways. **A:** boot the owner's own Workbench (2.04 or later; its asl.library lets AIBB save),
+  start `AIBB:AIBB`, start a log file, run All Tests | Make Module, save the module, twice; on the board then load the
+  A1200's module and compare with both rows at 68020 and CP Math. **B:** boot the disk alone, run each test by hand,
+  photograph each result. It asks for the log files and the modules, and for photographs of what AIBB says the
+  machine is.
+- `tools/aibb/`: `mouse.c`, `start.s` (the mouse program), `steps.py` (the list of steps for all tests), `uae.sh` (a
+  run in the emulator), `Makefile` (`make adf`), `startup-sequence` and `README.txt` (what goes on the disk),
+  `README.md`.
+- `docs/STUDY_FPU_PIPE.md`: 10.1 to 10.4 rewritten from the manual, 10.5 corrected where it named tests and the
+  mathematics setting, **10.6** the emulator runs. `docs/PLAN.md`: row A17 and step 4 of A7. `CLAUDE.md`: the paragraph
+  on the floating-point benchmark (the answer, where the file came from, its size and SHA-256, where it is kept).
+
+**Not changed, to be known.** No RTL, test bench or build script was touched, so no regression was run: the last runs
+are those recorded after the merge of the FPU pipeline study (adapter 238 of 238, a7 15 of 15). Cells as before: 16,386 with the
+FPU, 7,902 left of 24,288; 47 of 56 block RAMs; 8 of 28 multipliers. AIBB was not run on this project's own core in
+simulation.
+
+**What the owner should know before running it.** How long All Tests | Make Module takes on real hardware is not
+known (it runs every floating-point test in software as well). Way B on Kickstart 1.3 does not start AIBB in the
+emulator. Copying asl.library into the disk's `Libs` drawer to make way B save files is the read-me's suggestion and
+was not tried.
+
+**Open question for the owner:**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-57 | The disk cannot save a log or a module when booted alone, because AIBB needs a file requester library and the only one at hand, asl.library, is Commodore's. **May `reqtools.library` be fetched from Aminet and put in the disk's `Libs` drawer** (it is one of the four AIBB accepts and is distributed freely, by its own licence, which would be read first), so that the disk saves results without the owner's Workbench? | **Not needed if way A works for the owner** (his own Workbench, or his asl.library copied to the disk). If the A500 with the board is easier to boot from one floppy, yes. Nothing waits for it |
+
 ## 21 December 2026: the owner's answers to O-50 to O-55; the floating-point benchmark is AIBB 6.5 (rows A17 and A18; documents only, no RTL)
 
 **Goal (the owner's task of 21 December 2026).** Record the owner's answer to the six questions of the FPU pipeline study
@@ -84,6 +197,9 @@ regression was run: the last runs are those of the entry below (adapter 238 of 2
 | # | Question | Recommendation |
 |---|---|---|
 | O-56 | **May AIBB 6.5's archive be fetched from Aminet** (`util/moni/AIBB_65.lha`), kept under `~/Devel/m68k-docs/` outside this repository, to read its manual and its notes and to run the program as a black box in FS-UAE with a 68020 or 68030 and a 68882? Or does the owner supply the copy that will run on the board? | **Yes, fetch it from Aminet, or the owner copies the one from the board's disk: either, but the same file on both.** Then section 10.2 of the study is checked against the manual, the unchecked marks go, and the run in the emulator shows which tests it offers and what it says of the FPU. Nothing depends on it before step 4 of A7 |
+
+**O-56 was answered on 21 December 2026** ("you can download aibb 6.5, but I think it might be in the webfloppy
+library"): the entry above.
 
 ## 21 December 2026: study of a deeper FPU pipeline, a faster FPU clock, overlap and two pipelines (row A17; documents only, no RTL)
 
