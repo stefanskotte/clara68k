@@ -159,6 +159,8 @@ named, not built**: they are throw-away bitstreams, and this session made no RTL
 | O-69 | **When an image with `lide.rom` in it is given to anyone else**, the licence asks for its text, the notices, and the source code or a written offer of it (`docs/IDE_SPEC.md` section 10; stated, not advised). The notice is in the image and `COPYING` can lie beside it. **In which form does the source go along**: a copy of Release-40.12's source archive beside the image (fetched and stored unread), or an offer? And is it worth asking LIV2, whom the owner knows, what he prefers | The owner's decision. Nothing is passed on before it |
 | O-70 | **Shall a short session build the bench tests 0c and 0d now** (throw-away bitstreams outside `rtl/`, for the module alone), before step 3 of A7? O-65's recommendation allowed it "if the owner wants them" | **Yes**: they need no Amiga, and 0c decides how every later image is loaded |
 
+**After the merge, on `main`** (fast-forward to 12b4c64): `make -C tb adapter` 238 of 238 runs pass; `make -C tb a7` 15 of 15 runs pass; `make -C tb ide` passes (32,908 and 25,414 checks, 13, 70); `make -C tb ide-mutants` 12 of 12.
+
 ## 21 December 2026: study of an IDE controller for lide.device (row A19; documents only, no RTL)
 
 **Goal (the owner's task of 21 December 2026).** "I'm curious if we can add ide controller to this somehow ?" and, on
