@@ -15,6 +15,7 @@
 //     expect=fail   the run is expected to end with checker errors (a test of the checker)
 //     expect=romfail  the run is expected to end with the test ROM's "FAIL nnnn"
 //     expect=any    the run is expected to fail in one way or another
+//     expect=dbg    the run is expected to fail in the check of the debug channel's lines and nowhere else
 //     tco=ns        the adapter's output delay at the socket           (default 8)
 //     ipl=ns        the IPL lines follow the requests after this time  (default 100)
 //     iplskew=ns    ... plus 0..iplskew at random, each line for itself (default 0)
@@ -30,7 +31,8 @@
 //     dbg=0         do not look at the debug channel at the end of the run (default 1)
 //     dbgtext=1     print what the debug channel sent
 //     cmds=1        send commands to the debug channel while the test ROM runs
-//     id=hhhh       the build's number the debug channel must show       (default 33C1)
+//     id=hhhh       the build's number the debug channel must show       (default 33C4; 83E5 at 14x)
+//     b=hh          ... and its item `b`                                 (default 10; 11 in a build with the FPU)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
@@ -426,7 +428,12 @@ int main(int argc, char **argv) {
         wait([&] { return false; }, 25000);
         auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
-        want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C1" : "83E2");
+        want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C4" : "83E5");
+#ifdef TB_FPU
+        want("b", kv.count("b") ? kv["b"] : "11");
+#else
+        want("b", kv.count("b") ? kv["b"] : "10");
+#endif
         want("lock", "1"); want("slip", "0"); want("run", "1"); want("halt", "0"); want("rst", "1"); want("hlt", "1"); want("cfg", "0");
         want("sd", "1"); want("late", "0"); want("tr", "R");
         if (!kv.count("trig") || kv["trig"] != "H") want("flt", hx(m.last_berr, 6));
@@ -444,6 +451,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, " ), counts rd %u wr %u cia %u iack %u berr %u cut %u pf %u rst %u ri %u qf %u bg %u lost %u ref %u sdr %u aerr %u cfg %u; %ld clocks after the run; errors %d\n",
                 cn[0], cn[1], cn[2], cn[3], cn[4], cn[5], cn[6], cn[7], cn[8], cn[9], cn[10], cn[11], cn[12], cn[13], cn[14], cn[15], k - kk, dbg.errors);
         if (dbg.errors) { bad = 1; fprintf(stderr, "FAIL: the debug channel\n"); }
+        if (kv.count("expect") && kv["expect"] == "dbg") {       // a test of this check: only the debug channel's lines are wrong
+            if (dbg.errors && !m.errors) { fprintf(stderr, "ok: the debug channel's check objects, as this run expects\n"); return 0; }
+            fprintf(stderr, "FAIL: the debug channel's check did not object alone in a run where it must\n"); return 1;
+        }
     }
     delete top;
     return (bad || m.errors) ? 1 : 0;

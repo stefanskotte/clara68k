@@ -13,16 +13,16 @@ COUNTS = 'rd wr cia iack berr cut pf rst ri qf bg lost ref sdr aerr cfg'.split()
 F = {'t': (16, 0, 4), 'id': (16, 4, 4), 'col': (17, 0, 4), 'pra': (17, 4, 2), 'vec': (17, 6, 2), 'pc': (18, 0, 8),
      'last': (19, 0, 6), 'flt': (23, 0, 6), 'age': (24, 0, 3), 'gap': (24, 3, 3), 'len': (24, 6, 2),
      'addr': (25, 0, 6), 'fc': (25, 6, 1), 'lvl': (25, 7, 1), 'data': (26, 0, 4),
-     'iob': (22, 4, 2), 'RW': (28, 0, 1), 'DS': (29, 0, 1), 'HOW': (30, 0, 1), 'TR': (31, 0, 1)}
+     'iob': (22, 4, 2), 'b': (22, 6, 2), 'RW': (28, 0, 1), 'DS': (29, 0, 1), 'HOW': (30, 0, 1), 'TR': (31, 0, 1)}
 for w, names in ((20, 'lock slip run halt rst hlt br bgk'), (21, 'cfgin ipl own ac map sd late'), (22, 'z2 z2b z2s io')):
     for i, n in enumerate(names.split()): F[n] = (w, i, 1)
 for i, n in enumerate(COUNTS): F['#' + n] = (i, 2, 6)
 
-S = ('S t={t} id={id} lock={lock} slip={slip} run={run} halt={halt} rst={rst} hlt={hlt} br={br} bgk={bgk} cfg={cfgin} '
+S = ('S t={t} id={id} b={b} lock={lock} slip={slip} run={run} halt={halt} rst={rst} hlt={hlt} br={br} bgk={bgk} cfg={cfgin} '
      'ipl={ipl} own={own} z2={z2}:{z2b}:{z2s} io={io}:{iob} ac={ac} map={map} sd={sd} late={late} col={col} pra={pra} '
      'pc={pc} last={last} flt={flt} vec={vec} tr={TR}\r\n')
 C = 'C ' + ' '.join('%s={#%s}' % (n, n) for n in COUNTS) + '\r\n'
-PIECES = {0: '\r\ncr68020 adapter id={id}  commands: s status, d last 64 cycles, D all 512, r run trace, c clear counts\r\n',
+PIECES = {0: '\r\ncr68020 adapter id={id} b={b}  commands: s status, d last 64 cycles, D all 512, r run trace, c clear counts\r\n',
           128: S + C, 704: 'T reason={TR} t={t}\r\n',
           768: '{age} g={gap} n={len} {RW} {DS} {addr} {data} f={fc} i={lvl} {HOW}\r\n', 896: 'T end\r\n'}
 

@@ -304,9 +304,19 @@ module b64_top #(
 
     // ------------------------------------------------------- debug channel
     // It only looks: its one output is the serial pin (specification section 15.1).
+    // The item `b` (version 2 of the lines): first digit DBG_REV, the design's revision; second digit 1 with the FPU.
+    // DBG_REV is raised here, by hand, each time bitstreams of changed RTL are built for the board
+    // (the list is in specification 15.1).  1: the timing round of 20 December 2026.
+    localparam [3:0] DBG_REV = 4'd1;
+`ifdef CR68020_FPU
+    localparam       DBG_FPU = 1'b1;
+`else
+    localparam       DBG_FPU = 1'b0;
+`endif
     generate if (DEBUG) begin : g_dbg
         (* keep_hierarchy *) b64_dbg #(
-            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, (MUL == 12) ? 4'd1 : (MUL == 14) ? 4'd2 : 4'd3}),
+            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, (MUL == 12) ? 4'd4 : (MUL == 14) ? 4'd5 : 4'd6}),
+            .BUILD({DBG_REV, 3'd0, DBG_FPU}),
             .BAUD(DBG_BAUD), .SEC(DBG_SEC), .REF(SD_REF), .WD(DBG_WD)) u_dbg (
             .clk(clk), .tick_r(tick_r), .beg(dbg_beg), .cap(dbg_cap), .fin(dbg_fin), .how(dbg_how),
             .a(dbg_a), .we(ab_we), .uds_n(dbg_uds_n), .lds_n(dbg_lds_n), .fc(ab_fc), .d(dbg_d), .ipl(ipl), .own(own),

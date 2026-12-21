@@ -20,6 +20,7 @@
 
 module b64_dbg #(
     parameter [15:0]  ID   = 16'h0000,
+    parameter [7:0]   BUILD = 8'h00,     // the item `b` of the heading and of the S line (specification 15.1, version 2)
     parameter integer BAUD = 739,        // clocks per bit: 85.13 MHz / 115,200
     parameter integer SEC  = 85130000,   // clocks per second
     parameter integer REF  = 640,        // clocks a refresh may wait before it counts as late (one refresh interval)
@@ -247,7 +248,7 @@ module b64_dbg #(
         2'd1: begin m0 <= {col, pra, 2'd0, vec};         m1 <= {3'd0, x_pin[0], 1'b0, x_ipl, 3'd0, x_own, 3'd0, x_ac,
                                                                 1'b0, x_cfg[2:0], 3'd0, x_rdy, 3'd0, late, 4'd0};
                     m2 <= {tq[38:16], tk == 3'd6 && tq[39], 1'b0, tq[44:42], 1'b0, tq[47:45]}; chr <= !tcy ? "-" : tq[40:39] == 2'b00 ? "w" : tq[40] ? "l" : "u"; end
-        2'd2: begin m0 <= {x_fa, 2'b00};                 m1 <= {3'd0, x_cfg[20], x_cfg[19:12], 3'd0, x_cfg[11], x_cfg[10:3], 8'd0};
+        2'd2: begin m0 <= {x_fa, 2'b00};                 m1 <= {3'd0, x_cfg[20], x_cfg[19:12], 3'd0, x_cfg[11], x_cfg[10:3], BUILD};
                     m2 <= {tq[15:0], 16'd0};
                     chr <= !tq[71] ? "." : tk == 3'd0 ? "D" : tk == 3'd1 ? "V" : tk == 3'd2 ? "B" : tk == 3'd3 ? "X" :
                            tk == 3'd4 ? "?" : tk == 3'd5 ? "r" : tk == 3'd6 ? "c" : "n"; end

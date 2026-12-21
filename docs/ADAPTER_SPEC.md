@@ -186,7 +186,7 @@ not change: it has no PLL.
 | SDRAM refresh every | 640 clocks, 7.52 µs | 746 clocks, 7.51 µs | 853 clocks, 7.52 µs |
 | SDRAM capture edge, first choice | falling | rising | open |
 | Serial divider for 115,200 baud | 739 | 862 | 985 |
-| Last digit of the debug `id` (15.1) | 1 | 2 | 3 |
+| Last digit of the debug `id` (15.1; version 2 of the lines, version 1 had 1, 2, 3) | 4 | 5 | 6 |
 
 Every multiple is even, so both edges of 7M stay on a grid step. The
 states of a 68000 cycle (section 4) keep their places: step 0 and the half
@@ -1279,7 +1279,8 @@ The `S` line:
 | Name | Meaning |
 |---|---|
 | `t` | seconds since configuration (decimal, 4 digits) |
-| `id` | the build: `PHASE_OFS`, `DTACK_LAT`, then a digit of `IPL_SETTLE` x 4 + 2 if the SDRAM edge is rising + 1 if the build is the plain one, then the debug channel's version and the speed (1 at 12x, 2 at 14x, 3 at 16x; below) |
+| `id` | the build: `PHASE_OFS`, `DTACK_LAT`, then a digit of `IPL_SETTLE` x 4 + 2 if the SDRAM edge is rising + 1 if the build is the plain one, then the debug channel's version and the speed (version 2: 4 at 12x, 5 at 14x, 6 at 16x; version 1: 1, 2, 3; below) |
+| `b` | (version 2 only) the build, two digits: the design's revision, then 1 if the core has the FPU and 0 if not (below) |
 | `lock`, `slip` | the grid follows 7M now; it has slipped at some time |
 | `run`, `halt` | the core is out of reset; it has halted (double bus fault) |
 | `rst hlt br bgk cfg` | the levels of the pins RESET, HALT, BR, BGACK, CFGIN |
@@ -1354,13 +1355,14 @@ lines now; `d` stop the trace and send the last 64 entries; `D` the
 same with all 512 (about 2 seconds); `r` let the trace run again; `c`
 set the counts to zero; `?` the heading. Anything else is ignored.
 
-**The exact format, version 1.** Written down so that a program can read
+**The exact format, versions 1 and 2.** Version 2 (since the timing round of 20 December 2026) is version 1 with one
+item more, `b=hh`, behind `id=hhhh` in the `S` line and in the heading; nothing else differs. Written down so that a program can read
 it. `h` stands for one hexadecimal digit (`0` - `9`, `A` - `F`), `d` for a
 decimal one. Every line ends with CR LF. Items are separated by one space,
 always present, always in this order, always of this width. Each block
 below is one line, broken here only for the page.
 
-    S t=dddd id=hhhh lock=h slip=h run=h halt=h rst=h hlt=h br=h bgk=h
+    S t=dddd id=hhhh [b=hh] lock=h slip=h run=h halt=h rst=h hlt=h br=h bgk=h
       cfg=h ipl=h own=h z2=h:h:h io=h:hh ac=h map=h sd=h late=h col=hhhh
       pra=hh pc=hhhhhhhh last=hhhhhh flt=hhhhhh vec=hh tr=c
 
@@ -1381,7 +1383,9 @@ below is one line, broken here only for the page.
 - A dump is `T reason=`, an `S` line, a `C` line, 64 trace lines (512 after
   `D`), `T end`.
 - The heading is an empty line and then
-  `cr68020 adapter id=hhhh  commands: ` with the list of commands.
+  `cr68020 adapter id=hhhh  commands: ` with the list of commands
+  (version 2: `cr68020 adapter id=hhhh b=hh  commands: `).
+- `[b=hh]` is there in version 2 and not in version 1 (the brackets are not printed).
 - A reader must ignore lines it does not know, and broken ones: the first
   line after a file is loaded or the port is opened can be a fragment.
 
@@ -1389,14 +1393,33 @@ below is one line, broken here only for the page.
 line and in the heading: `id=33C1` is version 1. Since session A9 it says the
 speed too: 1, 2 and 3 are version 1 of the lines at 12x, 14x and 16x (a reader
 needs that for every number counted in system clocks); the default 14x build is
-`id=83E2`. `REF_STEP` (3.1) has no digit of its own, `PHASE_OFS` tells it. The next
-version of the lines takes 4 to 6. A `C` or trace line has no
+`id=83E2`. `REF_STEP` (3.1) has no digit of its own, `PHASE_OFS` tells it. **Version 2**
+of the lines has 4, 5 and 6 at 12x, 14x and 16x: the default builds are `id=33C4` and `id=83E5`.
+The first three digits mean what they meant. The bitstreams built before 20 December 2026 (the
+files of A7's steps 1 to 3 and of step 4, `a10_1_*`) print version 1 and are read by version 1's
+tables, as before. The version after 2 takes 7 to 9. A `C` or trace line has no
 number of its own; it belongs to the last `S` line or heading before it. In
 a dump the `S` line comes before the trace. **Rule:** any change of these
 lines (an item added, removed, renamed, moved, or with another width or
 meaning; a new letter) raises the number by one, in `b64_top.v` where `ID`
 is put together, and this section then describes both versions. A
 bitstream with another number must not be read by these tables.
+
+**The item `b` (version 2).** `id` says how a build is set; `b` says which design it is, so that two
+bitstreams with the same settings can be told apart on the serial line.
+
+| Digit | Meaning |
+|---|---|
+| first | the design's revision, `DBG_REV` in `b64_top.v`. It is raised by hand, there and in the list below, each time bitstreams of changed RTL are built for the board |
+| second | options of the build: 1 if the core has the FPU (`CR68020_FPU`), 0 if not; 2, 4 and 8 are free |
+
+| Revision | The design |
+|---|---|
+| (no `b`, version 1) | everything up to step 4's files: `a7_*` (from commit 2247d61) and `a10_1_*` (from 1d7cdaa). Those two sets cannot be told apart by what they print; the file's name must be noted |
+| 1 | the timing round of 20 December 2026 (`a16_*`): `b=10` without the FPU, `b=11` with it |
+
+The bench checks `id` and `b` of every run's status line, and three runs that must fail show that it objects to
+version 1's number and to the other build's `b`.
 
 ## 16. Decisions
 

@@ -61,7 +61,7 @@ struct DbgCheck {
         if (l.empty()) return;
         if (l.compare(0, 2, "S ") == 0) {
             s = fields(l); n_status++;
-            if (s.size() != 26) err("an S line with " + std::to_string(s.size()) + " items: " + l);
+            if (s.size() != 27) err("an S line with " + std::to_string(s.size()) + " items: " + l);
         } else if (l.compare(0, 2, "C ") == 0) {
             c = fields(l);
             if (c.size() != 16) err("a C line with " + std::to_string(c.size()) + " items: " + l);
