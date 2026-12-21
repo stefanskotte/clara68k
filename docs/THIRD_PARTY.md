@@ -106,6 +106,17 @@ these is in the repository.
 | `fw/libsoc/minfat.c`, the jtag capture files | GPL v3 or later | Not used |
 | `rtl/autoconfig/autoconfig.v` | header says it is another Amiga project's autoconfig logic | **A helper read its first 71 lines before stopping.** That project is on the forbidden list. Nothing from it was reported in detail or used; the autoconfig of this repository is specified from the Hardware Reference Manual. Recorded in `docs/LOG.md` |
 
+## 4a. lide.rom (row A12): used, but not in this repository
+
+`lide.rom` of LIV2's lide.device, Release-40.12 (GPL-2.0-only; 32,768 bytes, SHA-256
+`e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37`), is the driver ROM of the IDE board
+(`docs/IDE_SPEC.md`). By the owner's decision of 21 December 2026 it was disassembled to learn what it asks of
+the hardware (notes in our own words: `docs/STUDY_IDE.md` section 8) and it is built into the flash image
+behind the bitstream, unchanged. **No byte of it and no listing of it is in this repository**: the build step
+(`tools/ide/mkflash.py`) and the run in `tb/ide/` take the file by path and check its digest. What goes with an
+image that is passed on: `docs/IDE_SPEC.md` section 10. lide.device's source code and RIPPLE-IDE's CPLD source
+were not read.
+
 ## 5. Not opened
 
 These were in the copy although they should not have been (open point

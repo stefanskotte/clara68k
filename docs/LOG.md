@@ -1,5 +1,164 @@
 # Log (newest first)
 
+## 21 December 2026: the IDE board made ready to build (row A12; O-58 to O-66 answered; documents, tools and test benches only, no RTL)
+
+**Goal (the owner's task of 21 December 2026).** Record the owner's answers to O-58 to O-66; settle the three
+unknowns of the IDE study with a disassembly of `lide.rom`; specify the board so that it can be built after step 3
+of A7; write a reference model of the ATA disk and, if cheap, run `lide.rom` against it; name the two bench tests
+that need the module. In a worktree (`../cr-ide2`, branch `ide-prep`, from `main` at 7d73b1b), merged into `main`.
+**Nothing in `rtl/` changed.**
+
+**The owner's answers**, 21 December 2026, in these words: **"lets go with simple way (b), I know LIV2 and you are
+free to disassemble lide.rom if needed - it should live in sdram, fetch it for me, include it in the bitstream. use
+ripple autoconfig id's to behing with. Building as you recommend"**.
+
+| # | Answer |
+|---|---|
+| O-58 | Way (b): the ATA disk emulated in the FPGA, on the SD card |
+| O-59 | RIPPLE's CPLD source was not asked for and **stays unread**; instead `lide.rom` **may be disassembled** (the owner knows its author) |
+| O-60 | The ROM lives in the SDRAM |
+| O-61 | `lide.rom` is included (built in). The coordinator fetched it: `~/Devel/m68k-docs/ide/lide-release-40.12/lide.rom`, 32,768 bytes, SHA-256 `e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37` (checked in this session), the digest GitHub gives for that asset of Release-40.12 (`https://github.com/LIV2/lide.device/releases/download/Release-40.12/lide.rom`) |
+| O-62 | O-3 is answered: the SD interface written new, lide.device as the driver |
+| O-63 | RIPPLE's autoconfig numbers to begin with |
+| O-64 | The new sources as recommended, and the disassembly of `lide.rom` (the binary as data; notes in our own words; no listing in the repository). Written into `CLAUDE.md` |
+| O-65 | As recommended: lasting RTL after step 3 of A7 |
+| O-66 | SPI mode first, four data lines later |
+
+**Read.**
+- This repository: `CLAUDE.md`; `docs/STUDY_IDE.md` (whole); rows A7, A12 and A19 and "A7, step by step" (step 0)
+  of `docs/PLAN.md`; the newest log entries; `docs/ADAPTER_SPEC.md` sections 9, 9.1, 9.2, 10 and 15;
+  `docs/INTERFACE.md` (the data port's signals, by search); `syn/adapter/base64_revc.lpf` (the SD pins);
+  `tools/oracle/Makefile` and the head of `tools/oracle/musashi_prog.c` (how Musashi is built and called);
+  `tools/mmu/probe/uae.sh`; the headings of `docs/THIRD_PARTY.md`.
+- **`lide.rom` Release-40.12, disassembled** (the owner's leave, above). A throw-away script split it into the boot
+  image (1,000 bytes from 2,000 nibble bytes) and the driver (an AmigaDOS load file, one hunk, 24,676 bytes of code,
+  127 relocations); `m68k-elf-objdump` made listings in `build/ide/` (ignored by git, not kept). Read: the boot image
+  whole (328 lines); of the driver's 8,174 lines about 2,400: its init and channel start (`$1E8` to `$5A0`), the
+  transfer and wait routines, the set-up of a drive, SET MULTIPLE MODE, read, write, the three task-file set-ups,
+  SET FEATURES, the pass-through, the reset and the start of the ATAPI probe (`$BC0` to `$2254`), the task's start
+  and its command dispatch (`$3F60` to `$4480`, `$47B0` to `$4836`), the inquiry's use of IDENTIFY (`$3A60` to
+  `$3B40`). **Not read:** the mounter, the SCSI emulation, the ATAPI packet code, the rest. Its strings were listed.
+  **No listing and no byte of the file is in this repository**; four entry offsets and the facts of
+  `docs/STUDY_IDE.md` section 8 are.
+- Outside the repository: Lattice's pin list for the package (`~/Devel/m68k-docs/adapter/LFE5U-25F-5BG256-Pinout.csv`,
+  the flash's pins, by search); the module's README there (the flash's type, `icesprog`'s options, by search);
+  the earlier session's emulator configuration in `../cr-ide/build/uae/` (how the disk file is attached).
+- Musashi (`~/Devel/m68k-ref/Musashi`): built and run as the processor of `tb/ide/lide_run.c`; of its files only
+  `m68k.h` was looked at, for the names of its public calls. Its source was not read.
+- The owner's WinUAE port: run as a black box; its program file was searched once for the names of its trace
+  switches and its IDE log texts (`strings`). **Its source was not read.**
+- **Not read, not opened, not fetched:** lide.device's source; RIPPLE-IDE's CPLD source; RIPPLE's schematic (not
+  opened again); the ATA standard, the CompactFlash specification and the SD Association's specification (allowed
+  since today, **not opened in this session**: everything the specification says about ATA and SD beyond what the
+  ROM's code shows is general knowledge and is marked so); any 68k HDL core; anything under
+  `~/Devel/base64_gateware020/`; the reference gateware's SD files. No web page was fetched and no search made. No
+  manual of Motorola's was opened. Kickstart 3.1 was used by path (`amiga-os-310-a1200.rom`): run, not read, not
+  copied.
+
+**The three unknowns, settled** (`docs/STUDY_IDE.md` section 8).
+
+1. **How the ROM and the registers share the addresses: by the kind of access, with no switch.** The loader in the
+   boot image reads the driver as an AmigaDOS load file from board offset `$2000`, one byte from every second
+   address, and it reads at **odd** addresses when the low word of the board's serial number is 1 (or `$0100`).
+   The driver reads and writes its registers as bytes at even addresses, the data register by words and long words.
+   The loader never writes and is done before the driver starts; the driver never reads the ROM. So: a byte at an
+   odd address is the ROM's everywhere; inside `$1000` to `$2FFF` everything else is a register. What RIPPLE's CPLD
+   does was not found out and is not needed.
+2. **Whether the driver checks the autoconfig numbers: it does not search by them (it takes the board from the
+   current binding), but it reads them.** Manufacturer 5194 with product 7: two channels without a probe, the
+   second channel's command block at `$2000`, **no control block at all**. The serial number chooses odd or even
+   ROM addresses. A board of 128 KB is searched for a second ROM bank; one of 64 KB is not.
+3. **The commands.** By its own code the driver sends a disk `$EC` (IDENTIFY DEVICE), `$C6` (SET MULTIPLE MODE, with
+   the count of IDENTIFY's word 47), `$C4` and `$C5` (READ and WRITE MULTIPLE), `$20` and `$30` only if `$C6`
+   failed, `$29` and `$39` only for a disk of `$0FFFFFFF` sectors or more with bit 10 in word 83. `$EF` only on a
+   device command of its own; `$08`, `$A1`, `$A0` for ATAPI; anything a tool passes through. Registers in the order
+   device, count, LBA low, mid, high, features, command. Polling: BSY for 10 s at set-up and before another drive is
+   selected; ready (`status & $C0 = $40`) for 3 s before a command, after four long word reads of the status;
+   IDENTIFY's DRQ for 0.5 s; each block's DRQ for 5 s; ERR or DF ends a command. **The DRQ wait does not look at
+   BSY, and the status is not read after the last block of a read or a write.** IDENTIFY's words used: 1, 3, 6
+   (must not be zero), 10 to 13, 23, 24, 27 to 38, 47, 49, 60, 61, 83, 100 to 102.
+
+   Found on the way: **the driver leaves drive 1 selected after looking for it and then waits there for BSY to
+   clear** before its first command to drive 0. An absent drive 1 must therefore not look like an empty bus (that
+   would cost 10 s); the board answers status `$01` for drive 1 and the driver gives it up after one 10 ms wait.
+   And: sectors are moved by `MOVEM.L` of 13 long words at the data register's offsets `$1CC` to `$1FC` by default,
+   by plain long word moves on a device command; the study's "long word moves on a 68020 by itself" is not what
+   this release's code does.
+
+**Produced.**
+- `docs/IDE_SPEC.md` (new): the board in the chain, the address rule, the task file and what each state shows, the
+  commands in two groups, IDENTIFY's words, the sector buffer, the SD card in SPI mode with its start-up and
+  commands, the ROM in the SDRAM at `$0900000`, the flash layout and the build step, the licence's facts, what was
+  checked, the estimates.
+- `tb/ide/`: `ide_model.c`, `ide_model.h` (the reference model of the board and its disk, with twelve switchable
+  faults), `test_model.c` (an ATA host written from the specification), `lide_run.c` (lide.rom's own code on the
+  model, Musashi as the processor), `Makefile`. `tb/Makefile`: the targets `ide` and `ide-mutants`.
+- `tools/ide/mkflash.py` (the build step: bitstream, `$FF` up to `$100000`, `lide.rom` unchanged, a notice;
+  with a self-test), `tools/ide/uae.sh` (the black-box run in the emulator).
+- `docs/STUDY_IDE.md` (a note at its head, sections 7 and 8), `docs/PLAN.md` (rows A12 and A19; steps 0c and 0d in
+  "A7, step by step"), `CLAUDE.md` (the sources for row A12; the later stages' line), `docs/ADAPTER_SPEC.md`
+  (section 15 points to the new specification), `docs/THIRD_PARTY.md` (section 4a), this entry.
+
+**Runs.**
+
+| Run | Result |
+|---|---|
+| `make -C tb ide`: the model's tests on two seeds | 32,908 and 25,414 checks pass |
+| the flash tool's self-test | 13 checks pass |
+| **lide.rom's own code on the model** (`tb/ide/lide_run.c`): the boot image read by nibbles as Kickstart does; the configuration routine; the loader; the driver's set-up of both drives of both channels; reads and writes | **70 checks pass.** The loader reads 25,236 bytes at odd addresses, touches no register, and hands over "lide 40.12 (03.08.2026) Release-40.12-a387f65". Drive 0 found: 8,192 sectors, 8/16/63, blocks of 4; one IDENTIFY, one SET MULTIPLE MODE. Drive 1 not there after one 10 ms timer wait. Second channel and "no card": nothing, no wait. Reads of 1, 12 and 300 sectors, writes of 7 and 258, to even and odd addresses, by MOVEM, by long word moves, and with a slow card: all as on the card; a read over the end is an error. Commands sent: `$C4` 15 times, `$C5` 9, `$C6` 1, `$EC` 1, no other. A 256 GB card: found with 48 bits, written and read above 128 GB by `$39` and `$29` |
+| `make -C tb/ide mutants` | 12 of 12 found by the model's tests, and 12 of 12 by lide.rom's code |
+| `tools/ide/mkflash.py` on `a10_1_fpu_fall`'s bitstream (466,845 bytes) and the ROM | An image of 1,114,112 bytes; `--check` reads it back: Release-40.12, CRC-32 `$36BA8AAB` |
+| `tools/ide/uae.sh`: the owner's WinUAE port, **its own RIPPLE and its own disk emulation**, Kickstart 3.1, a 68020, a 16 MB image with a partition table and one bootable partition, 1,500 frames (run twice) | The board is found, the driver sets block mode, **mounts the partition, Kickstart boots from it**, and the file the start-up script writes is on the image afterwards (4 blocks changed) |
+
+**What is not shown, plainly.**
+- **lide.rom mounting a partition on this model.** The model run has no exec, no tasks and no AmigaDOS: it calls
+  the routines for one drive directly, at four offsets found in the disassembly, with stand-ins for `AllocMem`,
+  `FreeMem`, `DoIO` and `InitResident`. The driver's task, its mounter and the boot were seen only in the emulator,
+  on the emulator's own RIPPLE and disk. A full run on our own board needs the RTL and a Kickstart in the adapter's
+  bench, or the board.
+- **Nothing of the SD card**: no card model, no card touched. Section 7 of the specification is general knowledge,
+  to be checked against the SD Association's text when the RTL is written.
+- **Nothing was synthesised.** About 1,100 cells (790 to 1,370) is a count of parts. The cell count of the design is
+  unchanged: 16,386 with the FPU, 7,902 left of 24,288; 47 of 56 block RAMs; 8 of 28 multipliers. With the board:
+  about 17,500, about 6,800 left, 48 block RAMs (estimated). The rule (8 seeds at 11.75 ns, about 0.5 ns) is to be
+  met by a trial build before any lasting RTL.
+- That the FPGA can read its flash after configuration, and how the ROM gets into the flash, are still untried:
+  bench test 0c.
+- What the driver does outside the lines read (about 5,700 of 8,174) is not known from the disassembly; the two
+  runs cover it only as far as they go.
+
+**Design choices made in this session, for the owner to overrule.**
+- **Drive 1 answers status `$01`, error `$04`**, which is not what the ATA standard gives for a missing drive 1; it
+  is the fastest answer for this driver (10 ms against 0.5 s or 10 s).
+- **LBA only**: cylinder-head-sector commands are refused. **The disk never updates the LBA registers.** **No
+  control block.** **No checksum on the card's data in the first build** (SPI mode's default; about 60 cells buy
+  it later).
+- **Blocks of 4 sectors** (one block RAM); more is a later choice.
+- **The ROM is not in this repository** (question O-67).
+
+**Found on the way.** My test host looped for ever on one of the model's faults (a block size of zero) and two
+background runs had to be stopped; the host now gives up after 1,000 reads with BSY. A check macro in both test
+programs evaluated its arguments twice, which called the ROM's configuration routine twice; fixed. The model's time
+passes with status reads, and the driver reads none after a write's last block, so `lide_run.c` lets the model
+finish before it looks at the card. `xdftool` 0.4.0 cannot write into a partition of an image with a partition
+table (it formats over the table or stops with an error); `tools/ide/uae.sh` builds the file system as an image of
+its own and puts it behind the table.
+
+**The two bench tests** ("A7, step by step" in `docs/PLAN.md`): **0c**, the configuration flash read after
+configuration, and whether one file with the ROM behind the bitstream can be copied onto the iCELink drive and
+survives a later bitstream; **0d**, an SD card's start-up, size and a read in SPI mode, read-only. Both on the
+module alone, like 0a and 0b; they do not wait for steps 1 to 3 and are needed before row A12's RTL. **They are
+named, not built**: they are throw-away bitstreams, and this session made no RTL of any kind.
+
+**Open questions for the owner.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-67 | **`lide.rom` is kept out of this repository** (like Kickstart and AIBB): the build step and the tests take it by path and check its SHA-256; the flash image holds it. Is that right, or shall the file be committed? Committing it puts a GPL-2.0-only binary into a repository that has none | **Keep it out** |
+| O-68 | **"include it in the bitstream" was read as: in the flash image, behind the bitstream, one file from one build step**, because the block RAMs of the build with the FPU cannot hold it (16 needed, 9 free) and the answer also says it lives in the SDRAM. Is that the meaning? Truly inside the `.bit` is possible only for the build without the FPU | **The flash image.** Bench test 0c shows whether it loads like a `.bit` |
+| O-69 | **When an image with `lide.rom` in it is given to anyone else**, the licence asks for its text, the notices, and the source code or a written offer of it (`docs/IDE_SPEC.md` section 10; stated, not advised). The notice is in the image and `COPYING` can lie beside it. **In which form does the source go along**: a copy of Release-40.12's source archive beside the image (fetched and stored unread), or an offer? And is it worth asking LIV2, whom the owner knows, what he prefers | The owner's decision. Nothing is passed on before it |
+| O-70 | **Shall a short session build the bench tests 0c and 0d now** (throw-away bitstreams outside `rtl/`, for the module alone), before step 3 of A7? O-65's recommendation allowed it "if the owner wants them" | **Yes**: they need no Amiga, and 0c decides how every later image is loaded |
+
 ## 21 December 2026: study of an IDE controller for lide.device (row A19; documents only, no RTL)
 
 **Goal (the owner's task of 21 December 2026).** "I'm curious if we can add ide controller to this somehow ?" and, on

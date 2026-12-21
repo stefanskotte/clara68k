@@ -212,6 +212,32 @@ written from documentation and from jbilander's own Base64 gateware
   (the fx68k instance and the signals around it) tells you nothing about
   this core and need not be followed.
 
+- **For the disk of row A12** (`docs/PLAN.md`, `docs/IDE_SPEC.md`), since 21 December 2026 by the owner's
+  decisions (O-58 to O-66: "lets go with simple way (b), I know LIV2 and you are free to disassemble
+  lide.rom if needed - it should live in sdram, fetch it for me, include it in the bitstream. use ripple
+  autoconfig id's to behing with. Building as you recommend"): an ATA disk emulated in the FPGA on the
+  module's SD card, driven by LIV2's **lide.device** from its own ROM. Allowed for it:
+  - **lide.device's documentation, release notes and released binaries** (github.com/LIV2/lide.device),
+    the binaries run as black boxes. Copies are under `~/Devel/m68k-docs/ide/`, not in this repository.
+  - **`lide.rom` of Release-40.12 may be disassembled** (the owner knows its author and allows it):
+    `~/Devel/m68k-docs/ide/lide-release-40.12/lide.rom`, 32,768 bytes, SHA-256
+    `e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37`, fetched by the coordinator from
+    `https://github.com/LIV2/lide.device/releases/download/Release-40.12/lide.rom`. Treat the binary as
+    data. Disassembly notes are written in our own words (`docs/STUDY_IDE.md` section 8); **no listing
+    of it, and no part of the file, is copied into this repository**. It is GPL-2.0-only and is built
+    into the flash image unchanged by `tools/ide/mkflash.py`, by path (`docs/IDE_SPEC.md` sections 9
+    and 10 say what goes with it when an image is passed on).
+  - **lide.device's source code is not read.**
+  - **RIPPLE-IDE's documentation and schematic** (github.com/LIV2/RIPPLE-IDE). **Its CPLD source (`RTL/`)
+    is not read**: the owner did not release it for reading, and the disassembly made it unnecessary.
+  - The **ATA standard** (T13's public drafts) and the CompactFlash specification; the **SD Association's
+    simplified physical layer specification**. Save them under `~/Devel/m68k-docs/` and log what was
+    used. Example HDL in any of them is not used.
+  - The **RIPPLE board of the owner's WinUAE port** (`~/Devel/winuae-alice/build-cosim/winuae`), run as a
+    black box; its source is not read.
+  - Lasting RTL for it comes after step 3 of A7 has passed on the board (O-65). SPI mode first, four
+    data lines later (O-66).
+
 **Additional forbidden sources for phase 2:**
 - Any 68k CPU core, as before, including the fx68k and TG68K.C copies in
   jbilander's original repository (they are not in the filtered copy;
@@ -244,9 +270,10 @@ written from documentation and from jbilander's own Base64 gateware
   RAM (the budget's "excluding cache RAMs"); cache control from the core's
   cache port (CACR/CAAR, see `docs/INTERFACE.md`).
 - Chip RAM writes should not hold the CPU up where that can be avoided.
-- Later stages, not in the first plan: SD card boot (an SD socket on the
-  board), run-time clock switching, and the owner's `speed` / `maprom`
-  style utilities.
+- Later stages, not in the first plan: a disk on the module's SD card
+  (row A12 of `docs/PLAN.md`: an ATA disk emulated in the FPGA for
+  lide.device, decided on 21 December 2026), run-time clock switching,
+  and the owner's `speed` / `maprom` style utilities.
 - Size: the whole design must fit the LFE5U-25F. The hard limits are the
   chip's: 24,288 LUT4 cells, its 56 block RAMs and its 28 multipliers.
   Below them this design's own timing decides, not a cell count (the

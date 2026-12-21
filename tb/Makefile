@@ -279,6 +279,13 @@ fpu-int: $(B)/tb_ref_fpu
 	python3 opmap_check.py gen > $(ROOT)/build/ref/opmap_fpu.t68
 	cd $(ROOT) && $(B)/tb_ref_fpu build/ref/opmap_fpu.t68 -c > build/ref/opmap_fpu.out
 	python3 opmap_check.py check $(ROOT)/build/ref/opmap_fpu.out --fpu
+# the IDE board of row A12: the reference model's tests and lide.rom's own code on it (no RTL yet)
+.PHONY: ide ide-mutants
+ide:
+	$(MAKE) -C ide
+ide-mutants:
+	$(MAKE) -C ide mutants
+
 fpu:
 	cd $(ROOT) && tb/fpu/run.sh 200000 1
 	cd $(ROOT) && tb/fpu/core.sh 40 400

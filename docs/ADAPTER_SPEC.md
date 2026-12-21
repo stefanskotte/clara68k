@@ -1249,8 +1249,10 @@ writes costs the core 2 clocks each instead of about 100.
   channel, section 15.1.
 - The SD socket's six pins are in the constraint file and not driven in
   the first plan: command and data are inputs with a pull-up, the clock
-  is low. The SD card is a later stage (section 17 and open
-  point O-3).
+  is low. The SD card is a later stage: since 21 December 2026 it is
+  specified as an ATA disk for lide.device on a third autoconfig board,
+  in `docs/IDE_SPEC.md` (row A12; this answers open point O-3). Nothing
+  of it is built.
 
 ### 15.1 The debug channel
 

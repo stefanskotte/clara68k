@@ -3,6 +3,11 @@
 21 December 2026. Documents only: no RTL, nothing built, nothing run on the board. The owner's words: "I'm curious
 if we can add ide controller to this somehow ?" and, on the driver, "preferably using lide.device by LIV2".
 
+**Since this study was written** (the same day): the owner has answered O-58 to O-66 (section 7), `lide.rom`
+has been disassembled with the owner's leave and the three unknowns of section 1.7 are settled (section 8), and
+the board is specified in `docs/IDE_SPEC.md` with a reference model in `tb/ide/`. Sections 1 to 6 stand as they
+were written, as the record of what was known before; where section 8 corrects them it says so.
+
 **The answer in short.** Yes. lide.device needs very little from the hardware: one Zorro II board with a ROM and eight
 task-file registers, no interrupt. Two ways lead to a disk:
 
@@ -416,3 +421,170 @@ check before SD mode is chosen.
 - `lide.rom` was looked at as far as its first 32 bytes and the places of its fill; it was not disassembled.
 - The module's schematic was not opened for the flash's pins; the claim that they can be read after configuration is
   general knowledge of the ECP5 and is one of the bench tests.
+
+## 7. The owner's answers (21 December 2026)
+
+In these words: **"lets go with simple way (b), I know LIV2 and you are free to disassemble lide.rom if needed - it
+should live in sdram, fetch it for me, include it in the bitstream. use ripple autoconfig id's to behing with.
+Building as you recommend"**.
+
+| # | Answer |
+|---|---|
+| O-58 | **Way (b)**: the ATA disk emulated in the FPGA, on the module's SD card |
+| O-59 | RIPPLE's CPLD source was **not** asked for and **stays unread**. Instead the owner, who knows the driver's author, allows **`lide.rom` to be disassembled** |
+| O-60 | The ROM **lives in the SDRAM** |
+| O-61 | `lide.rom` is **included** in what is loaded onto the module (L-3 in section 4's words). The coordinator fetched it: `~/Devel/m68k-docs/ide/lide-release-40.12/lide.rom`, 32,768 bytes, SHA-256 `e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37`, the digest GitHub gives for that asset of Release-40.12. What the licence asks of whoever passes it on: `docs/IDE_SPEC.md` section 10 |
+| O-62 | O-3 is answered: **the SD interface written new, lide.device as the driver**. The reference's GPL SD files and its driver ROM are not used |
+| O-63 | **RIPPLE's autoconfig numbers** to begin with |
+| O-64 | The new sources as recommended, **and the disassembly of `lide.rom`**: the binary as data, notes in our own words, no listing of it in this repository (`CLAUDE.md`) |
+| O-65 | As recommended: **lasting RTL after step 3 of A7** has passed on the board |
+| O-66 | **SPI mode first**, four data lines later |
+
+One thing in the answer had to be read: "include it in the bitstream". Section 3 shows that the block RAMs
+of the build with the FPU cannot hold the ROM, and the answer also says "it should live in sdram". So it is
+built into the **flash image, behind the bitstream**, one file made by one build step
+(`tools/ide/mkflash.py`), and loaded into the SDRAM at power-up. Whether that one file can be copied onto the
+iCELink drive like a `.bit` is the bench test 0c; the log asks the owner whether this reading is the meant one
+(O-68).
+
+## 8. What the disassembly settled: the interface the hardware must meet
+
+**How it was done.** `lide.rom` Release-40.12 was split by a throw-away script into its boot image (the 2,000
+nibble bytes at file offset 4, 1,000 bytes) and the driver (an AmigaDOS load file of one code hunk, 24,676
+bytes of code and 127 relocations, at file offset 4,096). Both were disassembled with `m68k-elf-objdump` into
+`build/` (ignored by git, not kept). The boot image was read whole; of the driver, the start-up, the set-up of
+a drive, the routines that wait, select, identify, read, write and pass a command through, and the start of
+the ATAPI probe: about 2,400 of its 8,100 lines. The file system mounter, the SCSI emulation and the ATAPI
+packet code were not read. Everything below is in our own words; no listing is in this repository. The four
+entry offsets in `tb/ide/lide_run.c` are the only numbers taken from it besides those in this section.
+lide.device's source was not read, and neither was RIPPLE's.
+
+### 8.1 Booting: the boot vector, the boot image, the resident
+
+- The boot image's header says: read by nibbles, call at configuration time, 1,000 bytes, a configuration
+  routine, a boot routine, the name "Chainloader". expansion.library copies it to RAM.
+- **The configuration routine** relocates a resident structure that lies inside the image (it adds the copy's
+  address to its pointers), notes the board's base and its ConfigDev, and returns 1. For one other
+  manufacturer's board it rewrites the autoconfig numbers; not for ours.
+- **The resident** (cold start, version 1, priority 0) is initialised by the system after that. Its init
+  routine is **the loader**:
+  - it takes the **low word of the serial number**: if it is 1 or `$0100`, the ROM is read at **odd**
+    addresses, otherwise at even ones; the word's upper four bits, times `$1000`, are added to every ROM
+    offset (zero for us);
+  - **only if the board is 128 KB**: it reads four bytes at `$1FFF8`; unless they are `LIDE` it tries to load
+    a second program (the CD file system) from `$10000`; for product 9 of the same manufacturer it also
+    switches ROM banks through a register at `$8000`. **None of this happens with 64 KB**;
+  - it loads **an AmigaDOS load file from board offset `$2000`**, one byte from every second address
+    (`$2001`, `$2003`, ... with serial number 1): it allocates the hunks, copies, relocates, links them as a
+    segment list, looks through the code for a resident structure and hands it to exec's `InitResident`. A
+    failure flashes the screen's background and returns;
+  - it uses `AllocMem`, `FreeMem` and `InitResident`, nothing else, and **writes nothing to the board**.
+- **The boot routine** (called later, at boot time) looks up the resident `dos.library` and calls its init:
+  the usual hand-over to AmigaDOS.
+- **The driver's own init** opens expansion.library and takes its board from the **current binding** (the
+  ConfigDev the system is configuring), not from a search by numbers. For each such board it starts one task
+  per channel; a task sets up two drives, then serves requests. The partition mounter and the boot nodes
+  come after that (not read).
+
+### 8.2 The three unknowns of section 1.7
+
+**1. How the ROM and the registers share the addresses.** As far as this ROM goes, **by the kind of access**:
+
+| Who | Reads | How |
+|---|---|---|
+| expansion.library | the boot image, offsets `$0008` to `$0FA6` | bytes at even addresses, the upper nibble used |
+| The loader | the driver, offsets `$2001` to `$E527` | **bytes at odd addresses** (serial number 1) |
+| The driver | the registers, `$1000` to `$1FFF` and `$2000` to `$2FFF` | bytes at **even** addresses; words and long words for the data register; long word reads of the status register as a delay |
+
+The loader has finished before the driver touches a register, and it never writes. The driver never reads the
+ROM. So a board that gives **the ROM to every byte read at an odd address, and the registers to everything
+else inside `$1000` to `$2FFF`**, satisfies both with no switch. That is the rule of `docs/IDE_SPEC.md`
+section 2, and `tb/ide/lide_run.c` runs the loader and the driver's routines on it. What RIPPLE's CPLD really
+does was not found out and need not be: with another serial number the loader would read at even addresses
+from `$2000` on, where the second channel's registers are, and a real switch would be needed; we choose the
+number.
+
+**2. Whether the driver checks the autoconfig numbers.** It does not look for its board by them, but it
+**reads them in three places**:
+
+- manufacturer 5194 with **product 7: two channels, taken without a probe**. Every other board is probed: the
+  driver compares the status register with the byte at `$2C00` four times, 250 ms apart, and takes one channel
+  if they always agree (which is what a control block's alternate status would give);
+- the loader's use of the **serial number** and of the **board's size**, above;
+- two other manufacturers' numbers and product 9, which are not ours.
+
+So with RIPPLE's numbers there is **no control block at all**: the second channel's command block is at
+`$2000`, and the driver never reads an alternate status or writes a device control register. Nothing in the
+code read sets a software reset.
+
+**3. The commands, the registers, the polling, the time-outs.**
+
+*Setting up a drive* (twice a channel: drive 0, then drive 1):
+
+1. Write `$E0` (drive 0) or `$F0` (drive 1) to the device register.
+2. **Is anything there?** Read one byte from each of the other seven registers, the data register among
+   them. If **all seven have bits 7 and 6 set**, there is no drive: done, no wait.
+3. Wait for BSY to clear: 100 reads, then a 1 ms timer wait, up to 10,000 times (10 s).
+4. IDENTIFY DEVICE: zero into sector count, the three LBA bytes and features; the device register; command
+   `$EC`. If the status then shows ERR or DF: failed. Otherwise wait for DRQ (the DRQ bit alone, **BSY is not
+   looked at**; 100 reads then 1 ms, 500 times). Then 256 **word** reads of the data register, each swapped.
+5. From the 256 words: LBA if word 49 has bit 9; cylinders, heads, sectors from words 1, 3, 6; the size from
+   words 60 and 61; if word 83 has bit 10 **and** the size is above `$0FFFFFFE`, the 48-bit commands and the
+   size from words 100 to 102; the block size from the low byte of word 47. Geometry for the system: above
+   267,382,799 sectors 64 heads and 256 sectors a track; above 16,514,063 sectors 16 and 255; below that the
+   drive's own words. **A drive whose heads, cylinders, size or sector size come out as zero is dropped.**
+6. If word 47 gave a block size: SET MULTIPLE MODE (`$C6`) with exactly that count. If it fails, block mode
+   is off and the block size is 1.
+7. If IDENTIFY DEVICE failed, the drive is tried as an ATAPI drive: DEVICE RESET (`$08`), a 10 ms wait, then
+   the LBA bytes must read `$14` and `$EB`, or the drive is given up.
+
+*A read or a write* (one routine each; the caller gives a buffer, a 64-bit sector number and a count):
+
+1. Select: `$E0` or `$F0` (LBA), `$A0` or `$B0` (no LBA), written only if it differs from the last value
+   written. If the **drive** changes, the driver first waits for BSY to clear **with the old drive still
+   selected**, writes, waits 5 microseconds, and waits for BSY again.
+2. Wait for ready: four long word reads of the status register (a delay), then `status & $C0 = $40`, 1,000
+   reads then 1 ms, up to 3,000 times (3 s).
+3. At most 256 sectors a command. The registers are written in this order. 28 bits: device (with LBA 27 to
+   24), sector count, LBA low, mid, high, features (zero), command. 48 bits: the upper byte of the count, the
+   three upper LBA bytes, the lower byte of the count, the three lower LBA bytes, features, command; **the
+   device register is not written again**.
+4. The command: `$C4` or `$C5` with a block size; `$20` or `$30` without; **`$29` or `$39` whenever the 48-bit
+   commands are on**.
+5. For each block: poll the status, 1,000 reads then 1 ms, up to 5,000 times (5 s): DRQ starts the transfer,
+   ERR or DF ends the command with an error (the six registers are read and kept for the error report).
+   Then the block's sectors are moved **back to back with no status read between them**.
+6. **After the last block the status is not read**: not after a read, not after a write.
+
+*Moving a sector.* By default one `MOVEM.L` of 13 long words, repeated: reads at the data register's offsets
+`$1CC` to `$1FC`, writes at `$000` to `$030` (this is why a register fills 512 bytes). A device command of the
+driver's own (`$1001`) switches to a loop of 128 plain long word moves at the register's first address. For a
+buffer at an odd address: the same long word accesses, with the bytes moved one at a time on the memory side.
+(Section 1.3 says the driver chooses long word moves by itself on a 68020; in this release's code the choice
+is made only by that command.)
+
+*Everything the driver's own code can write into the command register*: `$EC`, `$C6`, the read and write
+opcodes above, `$EF` (SET FEATURES with features 3 and a PIO mode, only on the device command `$1002`), `$08`,
+`$A1` and `$A0` (ATAPI only), and **any opcode a program passes through** the SCSI command with opcode `$A1` (ATA PASS-THROUGH (12), by its layout), with or without one direction of PIO data. There is no FLUSH CACHE, no READ or WRITE SECTORS EXT, no
+cylinder-head-sector command to an LBA disk, no DMA.
+
+*What it never does*: use an interrupt; read alternate status; write device control; set a PIO mode by
+itself; retry a failed command (not seen in the code read).
+
+### 8.3 What follows for the hardware
+
+- The static address rule, serial number 1, 64 KB: no ROM switch.
+- No control block. The second channel reads `$FF`.
+- **With BSY set, DRQ, ERR and DF must read 0.**
+- **Status changes in the clock of the access that causes them.**
+- "No card" must read as an empty bus (`$FF` everywhere). "No drive 1" must **not**: the driver leaves drive
+  1 selected and later waits there for BSY to clear, 10 s on an empty bus. Status `$01` for drive 1 costs 10 ms
+  once (measured on the model).
+- The data register must give two different words to a long word read, anywhere in its 512 bytes, and must
+  ignore the byte read that looks for a drive.
+- IDENTIFY DEVICE's words 1, 3 and 6 must not be zero; word 47's count is taken as it is.
+- A write must be safely on the card when BSY ends, because nothing reads a status after the last block.
+- The commands that must work: `$EC`, `$C6`, `$C4`, `$C5`, `$20`, `$30`, and `$29`, `$39` for cards of 128 GB
+  and more. The rest is for tools.
+
+The specification is `docs/IDE_SPEC.md`; the model that fixes it is `tb/ide/ide_model.c`.
