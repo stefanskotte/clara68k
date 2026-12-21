@@ -113,4 +113,9 @@ m "predictor: the hidden words keep their slots"          pred "& ~bbad & ~bv[nr
 m "predictor: a jump into a named range does not train the table" link "wire        trw = trw_r & ~pxc(spc[31:16]);" "wire        trw = trw_r;"
 m "predictor: a return address in a named range is not used"       link "rstk[rsp + 2'd1] <= {pxc(rpc[31:16]), rpc};" "rstk[rsp + 2'd1] <= {1'b0, rpc};"
 m "predictor: a long word fetched from a named range finds no entry" link "& rstk_t[31]) & ~pxc(fpc[31:16]);" "& rstk_t[31]);"
+# ---- the timing round of 20 December 2026: the stream's copy of the stall logic (`sgo_s`) is in the build without the
+# FPU too ("pred": the directed program and the four loads with the core's own checks, which compare `sgo_s` with `sgo`)
+m "timing round: the stream's copy of the divider's busy flag" pred "always @(posedge clk) un_bsy_s <= dv_busy_nx;" "always @(posedge clk) un_bsy_s <= 1'b0;"
+m "timing round: the stream's copy of the multiplier's busy flag" pred "always @(posedge clk) busy_rs <= ~rst & (start_mul | start_sh | ((st != 3'd0) & (st != 3'd1) & ~sh_pen));" "always @(posedge clk) busy_rs <= ~rst & (start_mul | start_sh);"
+m "timing round: the stream's copy of the word's needs"   pred '`ST(need_s <= fneed(xq);)' "\`ST(need_s <= 6'd0;)"
 [ $miss = 0 ] && echo "mutants: all noticed" || { echo "mutants: SOME NOT NOTICED"; exit 1; }
