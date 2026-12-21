@@ -356,6 +356,12 @@ card at hand, ideally one of 2 GB or less, one of 4 to 32 GB and one of 64 GB or
 that writes the card's last sector and puts the old contents back) **is not built**: it would need the guard
 opened, and it is a second step, for a card the tester does not mind, if the owner wants it.
 
+**The owner's answers to O-71 to O-74** (21 December 2026; the log has the words): no licence is stated for
+this project's own parts for now, the testing is private (O-71); the owner sends the tester one combined
+package, which the coordinator assembles from the bitstream folders (O-72); **the write test is wanted** (O-73:
+"do write test"): it is bench test 0e, below; 0c's result on the board is waited for before another way to
+load the flash is chosen (O-74).
+
 
 ### Step 1: pins only (`a7_1_pins.bit`)
 

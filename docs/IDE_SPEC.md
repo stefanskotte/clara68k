@@ -340,6 +340,8 @@ What this project does about it:
   Release-40.12, unopened** (`lide.device-Release-40.12.tar.gz`, SHA-256
   `5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf`; this project does not extract or read
   it). The owner's own board needs none of this.
+- **This project's own parts carry no licence statement for now** (the owner, 21 December 2026, O-71: "leave
+  license for now, we test in a private"). The notices for `lide.rom` above are not affected by that.
 
 ## 11. What was checked, and how
 

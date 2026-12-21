@@ -244,6 +244,19 @@ written from documentation and from jbilander's own Base64 gateware
   - The **ATA standard** (T13's public drafts) and the CompactFlash specification; the **SD Association's
     simplified physical layer specification**. Save them under `~/Devel/m68k-docs/` and log what was
     used. Example HDL in any of them is not used.
+  - **The SD specification is on disk** (supplied by the owner on 21 December 2026: "its in m68k-docs now"):
+    `~/Devel/m68k-docs/Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf`, the SD
+    Association's Physical Layer Simplified Specification, version 9.10 (409 pages). Under the same rules
+    as the Motorola manuals: read it with page ranges; **never copy its text, tables or figures into this
+    repository**; if its text is extracted, that is done in the gitignored `build/` and the extract is
+    deleted at the end of the session. Its SPI chapter has no timing diagrams (they are left out of the
+    simplified edition), so the numbers of bytes between a command, its answer and a block stay general
+    knowledge and are for the board to show.
+  - **No licence is stated for this project's own parts for now** (the owner, 21 December 2026, O-71: "leave
+    license for now, we test in a private"): the testing is private. The third-party notices in the
+    hand-over folders stay as they are.
+  - **The owner sends the tester one combined package**, assembled by the coordinator from the bitstream
+    folders (O-72: "yep, I will send him a combined build"). No session sends anything.
   - The **RIPPLE board of the owner's WinUAE port** (`~/Devel/winuae-alice/build-cosim/winuae`), run as a
     black box; its source is not read.
   - Lasting RTL for it comes after step 3 of A7 has passed on the board (O-65). SPI mode first, four

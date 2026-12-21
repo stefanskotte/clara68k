@@ -1,5 +1,28 @@
 # Log (newest first)
 
+## 21 December 2026: the owner's answers to O-71 to O-74; the SD specification; bench test 0e, the card write test (row A12; a throw-away test bitstream, nothing in the core or the adapter)
+
+**Goal (the owner's task of 21 December 2026).** Record the owner's answers to O-71 to O-74; record the SD
+Association's specification as an allowed source and check everything SD-side that was built from general
+knowledge against it (step 1b); build bench test 0e, the SD card write test, safe for a card that holds data
+(step 2). In a worktree (`../cr-a7e`, branch `a7-0e`, from `main` at 41e6b6d). Another session builds row A19 on
+branch `a19-ide` in `../cr-ide3` at the same time.
+
+**The owner's answers**, 21 December 2026, in these words:
+
+| # | The owner's words | What follows |
+|---|---|---|
+| O-71 | "leave license for now, we test in a private" | **No licence is stated for this project's own parts for now**; the testing is private. The READMEs keep saying "handed to you for testing" for our part and keep the third-party notices as they are: `lide.rom`'s GPL notice, `COPYING` and the unopened source archive wherever the ROM is in an image. The question of law in `docs/IDE_SPEC.md` section 10 stays unanswered |
+| O-72 | "yep, I will send him a combined build" | **The owner sends the tester one combined package**; the coordinator assembles it from the bitstream folders. No session sends anything, and this one did not |
+| O-73 | "do write test" | **The SD card write test is built**: bench test 0e (below) |
+| O-74 | "go with recommendations" | **Wait for 0c's result on the board** before another way to load the flash is chosen. Nothing is built for it |
+
+**A new allowed source** (the owner, 21 December 2026: "grab the sd specification from chrome if that helps",
+then "its in m68k-docs now"): the SD Association's **Physical Layer Simplified Specification, version 9.10**
+(1 December 2023, 409 pages), `~/Devel/m68k-docs/Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf`
+(6,130,804 bytes). Under the same rules as Motorola's manuals: read with page ranges, nothing of its text, tables
+or figures is copied into this repository. Written into `CLAUDE.md`'s sources for row A12.
+
 ## 21 December 2026: after the merge of the bench tests 0c and 0d (b70bda6), on main
 
 `main` had not moved, so the merge was a fast-forward and no log entries had to be put in order. On `main` after
