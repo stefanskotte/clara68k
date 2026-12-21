@@ -1,5 +1,204 @@
 # Log (newest first)
 
+## 21 December 2026: O-79 built: the IDE board reads the card's status after every write; the four bitstreams built again as revision 4 (rows A12 and A19; nothing in the core)
+
+**Goal (the owner's task of 21 December 2026), steps 2 and 3.** Build the owner's "yes" to O-79: the IDE
+board's SD path reads the card's status (command 13) after every write, and a write the card reports as failed
+is reported to the driver as the board reports other failed writes. Bench first (the card models must be able
+to report a programming error), tests, and mutants for: the status not read, an error ignored, an error
+reported on a good write. Then the four IDE bitstreams again, and the folder `a19_ide` replaced. In the worktree
+`../cr-o79`, branch `o79-status`. Step 1 (the answers and the tester's results) is the entry below.
+
+**Read.**
+- This repository: `rtl/adapter/b64_sdspi.v` and `b64_ide.v` (whole), the parts of `b64_top.v` that hold them;
+  `tb/ide/` (all of it); the IDE parts of `tb/adapter/tb_adapter.cpp`; `tb/ide/fw/idetest.c`; `syn/a19/build.sh`
+  and `deliver.sh`; `docs/IDE_SPEC.md`.
+- **The SD specification** (Physical Layer Simplified Specification 9.10, an allowed source), as text taken from
+  the PDF into this worktree's `build/sdspec/` (not in git; **deleted before the end of the session**): 7.2.4
+  (writes: the host should read the status when the programming is over; some errors show only there), 7.3.2.3
+  (the status's two bytes and what each bit of the second means), 7.3.3.1 (the card's answer to a block; command
+  12 after a refused block). Nothing of it is copied.
+- No oracle was compared against. Musashi ran `lide.rom`'s code as before (`tb/ide/lide_run.c`, through its
+  public calls); its source was not read. `lide.rom` was run, not disassembled further. Nothing of the
+  forbidden sources was opened; `lide.device`'s source archive was copied by `deliver.sh` as a file, its
+  SHA-256 checked, **not extracted, listed or read**.
+
+**None of the A7 bench tests uses `b64_sdspi.v`** (checked first, as the task asked: the file is named only by
+`b64_top.v`, `tb/ide`, `tb/Makefile`'s IDE part and `syn/a19/build.sh`; the A7 tests have their own SPI master,
+`rtl/a7/a7_spi.v`). Nothing under `rtl/a7/`, `fw/a7b/`, `tb/a7/`, `syn/a7/` was changed, no folder under
+`~/Devel/cleanroom-68020-bitstreams/a7/` was touched, and `a10_1_main` was not touched.
+
+**What was built.**
+
+- **The card's side** (`rtl/adapter/b64_sdspi.v`). When a write stream has been closed (the stop byte, or
+  command 12 after a refused sector) and the card is no longer busy, the card is let go for a byte and asked for
+  its status: command 13, two answer bytes. Both zero: good. Anything else, or no answer in 16 bytes: the
+  request to close the stream is acknowledged with `err`, and the debug channel's count of write errors goes up
+  (not twice for a sector the card had refused). **Also new, because the status read needs it:** a card that is
+  still busy 1 s after the stop byte is not asked (a busy card sends zeros, which would read as a clean status);
+  the write is reported as failed and a time-out is counted. Before, that time-out ended the write as good. One
+  state more (`S_CLS`), one command constant, three fault bits.
+- **The disk** (`rtl/adapter/b64_ide.v`). The acknowledge of the closed stream carries the error into the task
+  file when it ends a write command (`fin_bsy`): `erf`, `df`, error `$04`, in the clock before BSY ends. Not
+  after a RESET and not for a command that has already ended with its error.
+- **What the Amiga side sees, exactly** (`docs/IDE_SPEC.md` section 4, written from the RTL and checked by the
+  tests):
+  - *The card refuses a sector* (unchanged): the command ends at that block with status `$71` (DRDY, DF, DSC,
+    ERR), error `$04`, no further DRQ.
+  - *The card takes every sector and its status then shows an error* (new): every block is asked for and taken
+    as in a good write, status `$58` between blocks; after the last block the status is `$80` until the card
+    has answered, and then **`$71` with error `$04`**; `$50` is not shown in between. The other registers do
+    not change; nothing says which sector failed (the card's status has no address). The sectors the card did
+    store are stored. The next command that is taken clears status and error. A RESET during the command drops
+    the command and the error; the card's status is still read, and so cleared, when the stream is closed.
+  - The debug channel's line shows `sdc=40` afterwards (a write failed), as it does for a refused sector.
+- **The debug channel's revision is 4** for a build with the board (`b=40` without the FPU, `b=41` with it):
+  `b64_top.v`, the bench's expectation, `syn/a19/build.sh` and `deliver.sh`, `docs/ADAPTER_SPEC.md` 15.1. The
+  channel's lines did not change.
+
+**The bench first.**
+- `tb/ide/sdcard_model.h`: the card has a status (two bytes, the second kept until command 13 reads it), and
+  the function that writes a sector can answer four ways: stored; refused at once (as before); **taken, and the
+  programming fails** (only the status says so; one of four error bits, by chance); **taken, and the card
+  stays busy after the stream's end**. A new rule: the first command after a write stream is command 13 (and
+  command 13 not before the start-up is over). It counts the status reads and those that showed an error.
+- `tb/ide/ide_model.c`, `ide_model.h` (the reference model): a sector the card took and then failed makes the
+  write command end with `$71` and `$04` after its last block. Two mutants: 21 (that error not reported) and 22
+  (an error after every write).
+- `tb/ide/test_model.c`: a group of tests with such a card (79 checks more on the first seed): one sector of a block of four; the next
+  command clears it; a good write after it is good; the second of three blocks (the command goes on, no error
+  between the blocks); WRITE SECTORS alone; the 48-bit commands; a card that stays busy; RESET inside the
+  command after the failed sector (no error left, the next write good); the card's contents after each.
+  **A latent fault of the test was found and fixed on the way:** its 256 GB part chose eight places by chance
+  and could choose two next to each other (one in a thousand), whose sectors then overlapped; the new checks
+  moved the random sequence onto such a pair with seed 77. The places are now apart by construction.
+- `tb/ide/lide_run.c` (`lide.rom`'s own code, part 4b): the driver's write routine over a sector that the card
+  fails afterwards, in the command's last block and in the first of the two commands of a write of 300
+  sectors. The task file is checked; **what the routine returns is printed and not judged**.
+- `tb/ide/fw/idetest.c` (the acceptance program on the core, part 4b) and `tb/adapter/tb_adapter.cpp`
+  (`cardlate=`, default sector 8,128; `cardslow=`): the same by hand and by the driver's routine on the whole
+  design; the bench requires the debug channel's count of write errors to be the number of status reads that
+  showed one, and `sdc=40` on the debug line.
+- **Against the RTL as it was** (revision 3, the four RTL files put back for one run): the model's own tests
+  pass, and the RTL beside the model **fails**: 13 mismatches (the first: the error register reads 0 where the
+  model has `$04`) and 223 broken rules ("the status was not read after a write").
+
+**Fault bits** (`tb/ide/README.md`): 20 the status is not read; 21 it is read and not looked at; 22 an error
+after every write. `b64_sdspi.v`'s fault input has seven bits now (14 to 17 and 20 to 22 of the bench's
+register; 18 and 19 stay the flash loader's).
+
+**What `lide.rom` 40.12 makes of it: nothing, and that is written down as it is.** With a card that fails a
+sector after taking it, the task file shows `$71` and `$04`, and **the driver's write routine returns 0
+("good")**, in both cases run on the model, on the RTL beside the model, and on the core in the whole design.
+This is what `docs/STUDY_IDE.md` and `docs/IDE_SPEC.md` section 4 already said from the disassembly: the
+driver does not read the status after a command's last block. So the owner's "yes" is built as asked (the
+board reports the failed write the way it reports other failed writes), and **the Amiga's user is still not
+told**: the error is in the task file for a host that looks, and on the debug line. The same holds for a
+sector the card refuses in a command's last block, and held before this change. See O-82.
+
+**Results.**
+
+| Check | Result |
+|---|---|
+| `make -C tb ide` | **passes**: the model's tests 32,987 and 25,493 checks; `lide.rom`'s code on the model 76 checks; the RTL beside the model on three kinds of card: 2,776,620, 2,198,120 and 2,126,927 accesses, 0 mismatches, 0 rules broken, the card's status read 226, 233 and 229 times (6 each with an error); `lide.rom`'s code on the RTL, two kinds of card, 330,648 accesses and 76 checks each; **27 of 27 runs of the whole design** |
+| `make -C tb ide-mutants` | **14 of 14** mutants found by the model's tests (were 12); **20 of 20** fault bits found on the RTL (were 17); **9 of 9** runs of the whole design with fault bits as they must be (were 5): bit 20 by the card's rule and check 564, bit 21 by check 564 (`$50` where `$71` must be), bit 22 by check 574 (`$71` where `$50` must be), and the build with no fault bit passes without and with a card |
+| `make -C tb adapter` | **238 of 238 runs pass** |
+| `make -C tb a7` | **15 of 15 runs pass and 76 of 76 runs pass** |
+
+**The cost in clocks.** The status is asked for once a write stream, which is once an ATA write command (the
+driver sends up to 256 sectors a command); it cannot be asked for inside a stream. Counted from the state
+machine: 10 bytes more than the one byte that ended a write before, plus the bytes the card lets pass before
+its answer: **352 clocks (4.1 microseconds at 12x) with a card that answers in the first byte, 32 more for each
+byte it waits**; BSY stays set for that long. **The write speed in the bench, as `docs/IDE_SPEC.md` section 12
+measures it** (the driver's own routine on the core, 258 sectors, the bench's card): **before 11,138,331 clocks,
+986 KB/s; after 11,137,034 clocks, 986 KB/s.** The count went down, not up, because the acceptance program is
+another binary now (the first read, which the change does not touch, moved from 10,542,997 to 10,539,800
+clocks). To separate the two, the new program was run on one build with the status read and with fault bit 20
+(no status read), on a card whose answers always take the same time (`cardslow=1`): **11,137,040 clocks in
+both.** Not even the 352 clocks show there; why was not looked into (likely the driver takes longer than that
+before it looks at the disk again, and the last command's status read falls behind the routine's return). On a
+real card, which is busy for milliseconds after a write, the 352 clocks come once a command: about 0.003 % of
+a command of 256 sectors. Reads are not changed.
+
+**Step 3: the four bitstreams, revision 4** (`syn/a19/build.sh`, 12x, 11.75 ns, eight seeds each; the pins of
+all four are right in the bitstream):
+
+| Bitstream | Cells | Left of 24,288 | Flip-flops | Worst path of the eight seeds | Used | Margin of the file | Smallest margin of the eight |
+|---|---|---|---|---|---|---|---|
+| `a19_1_nofpu_fall` | 13,442 | 10,846 | 5,918 | 9.58 to 10.15 ns | seed 4, 9.58 | 2.17 ns | 1.60 ns |
+| `a19_1_nofpu_rise` | 13,656 | 10,632 | 5,902 | 9.43 to 9.91 ns | seed 2, 9.43 | 2.32 ns | 1.84 ns |
+| `a19_1_fpu_fall` | 18,940 | 5,348 | 8,020 | 9.78 to 10.96 ns | seed 1, 9.78 | 1.97 ns | 0.79 ns |
+| `a19_1_fpu_rise` | 19,120 | 5,168 | 8,004 | 9.81 to 10.81 ns | seed 5, 9.81 | 1.94 ns | 0.94 ns |
+
+**All 32 placements meet the limit, the slowest with 0.79 ns to spare. The rule (all eight seeds, about 0.5 ns)
+is kept by all four builds, and the exception of O-81 is not used.** 48 of 56 block RAMs and 8 of 28
+multipliers with the FPU, 33 and 4 without. No seed beyond the eight was tried and nothing was restructured:
+no path of the new logic was near the limit. The worst path of `a19_1_fpu_fall`'s file runs from the core's
+`d_size` through the disk's access decoding to its BSY flag (9.78 ns; logic that was there before); the worst
+paths of the three other files, and of the slowest placement of all (seed 7 of `a19_1_fpu_fall`, 10.96 ns, in
+the branch predictor), are inside the core. Said
+plainly about `a19_1_fpu_rise`, which had one placement at 12.01 ns in revision 3: its eight now lie between
+9.81 and 10.81 ns, and that is the same spread of placements seen from its good side, not something this
+change improved. The chip is as full as it was (79 % with the FPU). **Size of the change:** synthesised alone,
+`b64_sdspi.v` has 921 lookup tables and 306 flip-flops (912 and 305 before); in the whole design the cell
+count moved by -155 to +108 against revision 3, which is the mapper's spread and not the change.
+
+**The folder `~/Devel/cleanroom-68020-bitstreams/a19_ide/` was replaced** by `syn/a19/deliver.sh` (from commit
+787ed8d, which holds the RTL the files were built from): the four complete packages as before, now revision 4.
+**The files of revision 3 are no longer there** (they can be built again from 8a6f5a3). Each folder: the
+bitstream, the flash image as `.bit` and `.bin`, the 64 KB for `$100000`, `LIDE_NOTICE.txt`, `COPYING`, the
+unopened source archive and a `README.txt` for a tester who is not the owner (Windows and Mac). The READMEs say
+what is new: after every write the card is asked whether the write went well; `sdc=40` on the serial line means
+a write failed at the card **and the Amiga may show no error for it**, so the line is to be looked at after
+every writing test; `b=40` and `b=41`. They no longer say that the card's protocol was written without the SD
+Association's text (it was checked against it in revision 3). SHA-256:
+
+```
+5676e1bbbe4ea5e4b8ef48f597dac28520a5ccf6ee123a9c1c9cfc4c2951b679  a19_1_fpu_fall/a19_1_fpu_fall.bit
+bcc47497a1871395afe689f11d20a5ffe8a5a1d13e706517058b5b83565491a7  a19_1_fpu_rise/a19_1_fpu_rise.bit
+199b53c4d560785e1b3af16a0429b1bf7ce1e84f870246ba99205b021c4ab2f4  a19_1_nofpu_fall/a19_1_nofpu_fall.bit
+177f6c785fd282561d65cae93b8175ac737681f426b959cb3e95f6afc1474b5a  a19_1_nofpu_rise/a19_1_nofpu_rise.bit
+6d4497a7bc770a4725fb9f5d8d26b912d00a200242f428c75cff582e3cfb3f68  a19_1_fpu_fall/a19_1_fpu_fall_flash.bin (and _flash.bit)
+0485c0412150e18b7733f05385cb23df8802f438b22ad09e0947c1b64f9cdc1c  a19_1_fpu_rise/a19_1_fpu_rise_flash.bin (and _flash.bit)
+6ad3a93c5fef736ad4c0f3ec70e0b8bd1fe15db7f7b311b7a689941f5ef322e7  a19_1_nofpu_fall/a19_1_nofpu_fall_flash.bin (and _flash.bit)
+77dced16d73b5cc52ee9ab72b68907d0c27dfd5aab25fcfa0a1558fb66ee1046  a19_1_nofpu_rise/a19_1_nofpu_rise_flash.bin (and _flash.bit)
+64ed2835969f53e8369cd8886445aa9d641c99c08215788113b55085cfdfacfb  lide_slot_100000.bin (the same in each folder)
+8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643  COPYING
+0460dd8acea0596599ee75b2006dc2b30fd441163f4b83c7eea49e7723b90682  LIDE_NOTICE.txt
+5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf  lide.device-Release-40.12.tar.gz (unopened)
+```
+
+**Not shown.** Nothing of this ran on a module or met a real card. The card model's status was written by
+this session from the same specification as the RTL, so a misreading would be in both. Which errors real cards
+report in the status after a write, and how often, is not known; nor whether some card answers command 13
+later than 16 bytes (the RTL would call that a failed write). The 352 clocks are counted, not measured. The
+Windows commands in the READMEs are untried, as before.
+
+**Choices made here** (not the owner's; say if another is wanted): the status is read once a write command,
+after the stream is closed, not once a block (inside a stream it cannot be read; closing the stream after
+every block of four sectors would cost a real card its busy time after the stop byte, milliseconds, for each
+block); any bit set in either status byte is a failed write, also "the card is locked"; the status is read
+after a refused sector too (it clears the card's status; the error was reported already); a card still busy
+after 1 s at the end of a write is a failed write; the failed write is not counted in the IDE board's refused
+commands (`ab=`), only in the card's write errors (`sdc=40`).
+
+**Open, for the owner.**
+- **O-82. The driver does not see a write error that comes with the end of a command. Should the board do
+  more?** Measured above: lide.device 40.12 returns "good" from a write whose last status is `$71`. With O-79
+  built, the board knows that a write failed and can only say so where the driver does not look. Three ways:
+  **(a) leave it** as built: the error is in the task file and on the debug line (`sdc=40`); the README tells
+  the tester to look there. **(b) Hold the error over:** the board remembers a write that failed at its end
+  and refuses the next read or write command with an error the driver does see (in its wait for DRQ), once.
+  The user then gets an error, on the wrong command, in place of none; about 20 cells; it is a step away from
+  the ATA standard and from the reference model as they are (the model, the specification and the tests
+  change with it). **(c) Ask the driver's author** whether lide.device can read the status after the last
+  block; the owner knows him. *Recommended:* (a) for the first runs on the board, with the README's note, and
+  (c) in parallel, because the right place for this is the driver; (b) only if real cards turn out to report
+  such errors and the driver stays as it is. Nothing of (b) is built.
+- The IDE board's O-76 to O-78 stand.
+
+**At the end:** the extract of the SD specification in `build/sdspec/` was deleted. Not pushed.
+
 ## 21 December 2026: the owner's answers to O-79, O-80 and O-81; the tester's first hardware results: steps 0a, 0b and 1 passed (documents only)
 
 **Goal (the owner's task of 21 December 2026), step 1 of three.** Record the owner's answers to the three open
