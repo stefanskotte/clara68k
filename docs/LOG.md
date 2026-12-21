@@ -1,5 +1,150 @@
 # Log (newest first)
 
+## 21 December 2026: the timing round (row A16): 12x by the rule for both builds, 14x measured, the debug channel's build number
+
+**Goal (the owner's task, after "Do that please" of 20 December 2026).** The timing round owed before any work on a 68030,
+in a worktree (`../cr-tround`, branch `timing-round`, from `main` at c465a6a), merged into `main` when every check passed:
+(1) the build without the FPU at 12x by the rule (it missed on 3 of 16 placements, the path from `rv` to `ird`); (2) the
+build with the FPU kept by the rule (one seed of step 4's set had 11.74 ns); (3) P-4's "one round for both": 14x measured
+for both, fixed only if it falls out; (4) a build number in the debug channel. No change of behaviour; structure, not seeds.
+
+**Read.** `CLAUDE.md`; `docs/PLAN.md`; `docs/ADAPTER_ARCH.md` sections 9.13 to 9.18; this log's entries on P-4, O-28 and
+of 19 December 2026; `docs/ADAPTER_SPEC.md` 15.1; this repository's RTL, test benches and build scripts; the README files
+of `~/Devel/cleanroom-68020-bitstreams/a10_1_main/` (read only, as the form for the new ones). **No manual was opened, the
+web was not used, Musashi's source was not read, nothing under `~/Devel/base64_gateware020/` was touched.** Oracles as
+black boxes: the Musashi reference records (`make -C tb ref`, `fpu-int`), WinUAE's cputest data (eight integer sets from
+`~/Devel/m68k-ref/cputest-data`, five FPU sets from the data made in the FPU-speed round), the recorded answers of the
+real 68882 (`tb/fpu/chip.sh`).
+
+**Result in one paragraph.** 12x meets the rule for both builds: all 32 placements of the four bitstreams (8 seeds, two
+SDRAM edges, with and without the FPU) meet 11.75 ns, the worst at 10.93 ns (0.82 ns of margin); over seeds 1 to 16 the
+worst is 10.33 ns without the FPU (1.42 ns) and 11.15 ns with it (0.60 ns). No clock was spent. **14x: without the FPU 16
+of 16 seeds but with only 0.11 ns on the worst; with the FPU not reached, 7 of 16 seeds, the worst 0.63 ns over.** The
+debug channel's lines are version 2 and say which file is loaded.
+
+**What closed 12x, said plainly.** Two changes were made (`docs/ADAPTER_ARCH.md` 9.19 has the path, the tables and the
+trials):
+
+1. *RTL.* The stream's own copy of the stall logic (`sgo_s`, A10's cut) is now in the build without the FPU too: the
+   queue takes its words with it. 9 flip-flops. With nextpnr's own placer weight this took the misses away but left 0.51 ns
+   (and 0.34 ns in a second build of the same RTL): on the edge of the rule.
+2. *Flow.* Place and route runs with `--placer-heap-timingweight 30` (nextpnr's own value is 10): `PNR_OPT` in
+   `syn/synth.sh`. **This is the change that closes the timing.** The control run shows it: `main`'s RTL, without change
+   1, placed with weight 30 gives 9.90 10.09 10.16 9.36 10.11 9.72 9.74 9.71 ns, as good as with change 1. Change 1 is
+   kept as the right structure (the queue does not wait for the logic that holds the operand registers; both builds are
+   alike there), but it is not what the result rests on.
+
+   Is a placer setting "structure, not seeds"? It is not a seed: one setting, the same for every build and every seed,
+   and all 16 seeds of both builds meet with it. But it is a property of the flow and not of the RTL, and the owner
+   should know that the margin rests on it (item 2 below).
+
+**Tried and not kept:** `sgo_s` as hand-made lookup tables (worst seed 11.34 ns); copies of `rv[1]` and `ird_v` for the
+stall logic (12.04 and 11.46 ns: the copy of `ird_v` needs the predictor's verdict, which became the longest path); the
+frequency asked of nextpnr and `--placer-heap-critexp` (the placements do not change at all).
+
+**The weights measured** (8 seeds each, worst and mean in ns; after 30 had been chosen, to know where it stands; no seed
+or file was chosen from these runs):
+
+| Weight | 12x without the FPU | 12x with the FPU | 14x with the FPU (limit 10.07) |
+|---|---|---|---|
+| 10 | 11.41, 10.51 | step 4's file: 11.74 | not placed |
+| 20 | 10.88, 10.18 | not placed | not placed |
+| 30 (the flow) | 10.33, 9.86 | 10.57, 10.26 | 10.70, 10.14; 4 of 8 |
+| 50 | 9.92, 9.44 | 10.37, 10.03 | 10.33, 9.94; 6 of 8 |
+| 100 | 9.74, 9.35 | 10.78, 10.11 | 10.65, 10.06; 4 of 8 |
+
+50 measures a little better than 30 everywhere; the flow stays at 30, because the rule is met with room, 8 seeds do not
+tell the two apart with certainty, and trying weights until a number comes out is seed hunting by another name.
+
+**12x, the numbers** (limit 11.75 ns; cells of the chip's 24,288):
+
+| Build | Cells (left) | Flip-flops | Block RAMs of 56 | Multipliers of 28 | Seeds 1 to 8 (ns) | Worst, margin |
+|---|---|---|---|---|---|---|
+| without the FPU, falling edge | 10,698 (13,590) | 4,963 | 32 | 4 | 10.19 9.90 10.33 9.96 9.48 9.83 9.73 9.48 | 10.33, 1.42 |
+| without the FPU, rising edge | 10,817 (13,471) | 4,947 | 32 | 4 | 9.73 9.70 9.96 9.86 10.04 9.69 10.20 9.68 | 10.20, 1.55 |
+| with the FPU, falling edge | 16,386 (7,902) | 7,065 | 47 | 8 | 9.85 10.57 10.25 9.91 9.95 10.57 10.48 10.48 | 10.57, 1.18 |
+| with the FPU, rising edge | 16,363 (7,925) | 7,049 | 47 | 8 | 10.68 10.93 9.89 9.53 9.97 10.52 10.19 10.36 | 10.93, 0.82 |
+
+Seeds 9 to 16, falling edge: without the FPU 9.51 9.62 9.66 10.10 9.56 9.47 9.57 10.02; with it 10.16 9.97 10.77 11.15
+10.08 10.12 10.15 10.61. Before (step 4's files, weight 10): worst 12.00 and 12.02 ns without the FPU, 11.74 and 10.62
+with it. Cells against step 4: 44 and 59 more without the FPU, 44 and 28 more with it.
+
+**14x, measured and not worked on** (`MUL=14`, limit 10.07 ns, seeds 1 to 16, weight 30):
+
+- Without the FPU (10,991 cells): 9.69 9.80 9.71 9.60 9.96 9.81 9.69 9.33 9.78 9.71 9.65 9.78 9.65 9.30 9.50 9.46.
+  16 of 16, worst 9.96 (0.11 ns), mean 9.65. It closes, but not with the rule's 0.5 ns.
+- With the FPU (16,449 cells): 9.77 9.74 10.53 9.77 10.32 10.70 10.02 10.23 9.93 10.04 10.27 10.02 10.27 10.66 10.45
+  10.12. **7 of 16, worst 10.70 (0.63 ns over), mean 10.18.** The paths over the limit have nothing in common (the fetch
+  address into the predictor, inside the FPU, the supervisor bit into the dispatch, the multiplier, CMPM's flag). No cut
+  was tried, as the task said; the weight does not reach it either (6 of 8 at best). It would take stages in the core's
+  long paths, which cost clocks, or fewer cells. `main` with the FPU at 14x was not placed in this round for comparison.
+
+**The debug channel (item 3 of the 19 December entry).** Version 2 of its lines: `id` ends in 4 (12x), 5 (14x) or 6, and
+a new item `b=hh` follows it in the status line and in the heading: the design's revision (1 for this round; a later
+session raises it when it builds files for the board) and 1 with the FPU. `b=10` without the FPU, `b=11` with it. What
+the files of `a7/` and `a10_1_main/` print is unchanged (version 1, `id` ending in 1 or 2, no `b`); the rest of the lines
+is unchanged in meaning and order. `docs/ADAPTER_SPEC.md` 15.1. A parameter of `b64_dbg.v` (a constant in the status
+word, no logic).
+
+**Checks, on the final RTL (8e24524 to b0c7ca0).**
+
+| Check | Result |
+|---|---|
+| `make -C tb ref` (Musashi's records) | 33,936 of 33,936 at waits 0 and at waits 0 to 3 |
+| directed tests (berr, exc, exc2, pred), `opmap` | equal; 131,072 words, 0 differences |
+| the `CR_CHECK` build (`sgo_s` against the stall signal in every clock) | silent on pred at waits 0, 3 and 12, on four loads and on the exception tests |
+| `make -C tb prof` | bench c 32,659 clocks (4.425 per instruction), cc 86,708 (5.157), copy 33,851 (6.812), os 129,940 (5.639), fp 60,413 (11.989): **the same as `main`'s RTL run beside it, to the clock** |
+| `make -C tb adapter` | 238 of 238: the 235, and three new must-fail runs (the `id` of version 1; `b` of the other build, on each build) |
+| `make -C tb a7` | 15 of 15 |
+| `sh tb/fpu/chip.sh` | 1,233 vectors 0 fail; the core 73 values, 0 differ, at waits 0 and 3 |
+| `make -C tb fpu-int`; `make -C tb fpu` | 33,934 of 33,934 and the map 0 differences; 200,000 cases 0 wrong, the core bench 984,550 values all as the model |
+| WinUAE, integer: AE, BASIC, EXTDST, EXTSRC, IRQ, ODDEXC, ODDIRQ, ODDSTK | 759,920; 20,643,656; 30,136; 17,722; 293,711; 643,712; 1,024; 14,560 rounds, **fail 0 in every set, at waits 0 and at waits 0 to 3** |
+| WinUAE, FPU: FBASIC, FINT, FCPX, FPACK, FILLG (waits 0) | 1,408; 960; 71,821; 1,284; 126 rounds differ: the same counts as before the round |
+| mutants (`tb/mutants.sh`, "timing round") | 3 of 3 noticed: `un_bsy_s` held at 0; the multiplier's `busy_rs` without its start term; `need_s` never loaded |
+
+Notes on the checks, so that nobody is surprised: the mutants are of the kind that runs the `CR_CHECK` build, because the
+reference records keep the queue full and do not notice a wrong copy by themselves. The profiler's figures in the log
+of 19 December for copy, os and fp (6.814, 5.640, 11.991) are not what `main` gives today (6.812, 5.639, 11.989); `main`
+and this branch agree with each other, which is what was asked. `make -C tb fpu` runs longer than ten minutes and was run
+detached. The adapter was not run "to the clock" against `main` as the core was: its RTL changed only by the constant in
+the debug channel, and the core's change is shown equal in every clock by the check above.
+
+**Bitstreams.** `~/Devel/cleanroom-68020-bitstreams/a16_timing/` (new; `a7/` and `a10_1_main/` not touched): a README
+and four directories, each with the file, a README and the SHA-256. **Marked not for the board until steps 3 and 4 of
+A7 have passed with their own files.** Built with `syn/a16/build.sh` from commit b0c7ca0, best of eight placements,
+pins checked (118 each):
+
+| File | Seed, worst path | `id`, `b` | SHA-256 |
+|---|---|---|---|
+| `a16_1_fpu_fall` | 1, 9.85 ns | 33C4, 11 | a1cfb9dccfbea892ae7b77649b7e5610e637732e252fd01e5501cd4a3e2f478a |
+| `a16_1_fpu_rise` | 4, 9.53 ns | 33E4, 11 | 4741740007dbc678616d2e434fbb84fdb1ed4f1685f2755c3c5edaaab82fa2c3 |
+| `a16_1_nofpu_fall` | 8, 9.48 ns | 33C4, 10 | f39cdc53c26b76bbafc68b4260c86688b4b099807cbeeb1bb9e4578c79367613 |
+| `a16_1_nofpu_rise` | 8, 9.68 ns | 33E4, 10 | 981b4bef5936e619b9b6252d00cf9cca31f23ad0264de377810748b354bd8f74 |
+
+**Produced.** `rtl/cr68020.v` (change 1), `tb/mutants.sh`; `syn/synth.sh`, `syn/adapter/run.sh` (the weight);
+`rtl/adapter/b64_dbg.v`, `b64_top.v`, `fw/dbgtext.py` and `.hex`, `tb/adapter/` (the bench knows version 2, three runs
+more); `syn/a16/build.sh`, `syn/a7/pincheck.py`; `docs/ADAPTER_ARCH.md` 9.19, `docs/ADAPTER_SPEC.md` 15.1,
+`docs/PLAN.md` (the budget, the timing today, row A16, the files after step 4), this entry. Commits 8e24524, 06f2d04,
+526815b, b0c7ca0 and the documents' commit, merged into `main`.
+
+**For the owner.**
+
+1. **14x with the FPU is not reached** (7 of 16 seeds, 0.63 ns over on the worst). It is not required now. A round of
+   its own would mean stages in the core (clocks) or a smaller design; it is not started without the owner's word.
+   Recommendation: leave it; 12x is the requirement and the 68030 needs the cells and the clocks more.
+2. **The 12x margin rests on the placer's weight in the flow**, not on a change of the RTL. It holds on all 16 seeds of
+   both builds, and weights from 20 to 100 all meet the limit without the FPU, so it is not a knife's edge; but a later
+   nextpnr could treat the option differently, and then this section is where to look first. Weight 50 measured a little
+   better than 30 on 8 seeds; recommendation: keep 30 now, and measure both on 16 seeds the next time the RTL changes.
+3. **Version 2 of the serial lines** has one item more (`b=`). If the owner keeps a script that reads the lines, it must
+   allow for it. The files for steps 3 and 4 are unchanged.
+4. **The files of `a16_timing/` wait** for steps 3 and 4. After step 4 they replace `a10_1_*`, with step 4's points
+   repeated once.
+5. Nothing new is asked about the 68030. The timing round its sequencing waited for is done; A7's step 3 on the board
+   is still before any lasting RTL for it (O-36 stays open).
+
+**After the merge, on `main`:** see the note below this entry's last line, added with the merge.
+
 ## 20 December 2026: the owner's answer to O-46, O-48 and O-49 ("I will go with your suggestions"; row A15; documents only, no RTL)
 
 **Goal (the owner's task of 20 December 2026).** Record the owner's answer to O-46, O-48 and O-49 in this log, in the study

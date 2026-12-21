@@ -1595,6 +1595,121 @@ Simulation and placement only. Seeds 1 to 16; the limit is 11.75 ns at 12x and 1
   all 16, by 0.01 ns: which seeds pass is luck of the placement. O-28's answer holds: 12x with the FPU, 14x without it.
 - Without the FPU the cells and flip-flops are those of 9.15, to the cell. The worst path differs by the placement only (a wire in `b64_top` has a second name, and the tools' order follows the names).
 
+### 9.19 The timing round of 20 December 2026: 12x by the rule for both builds, and where 14x stands
+
+Simulation and placement only. Asked for by the owner ("Do that please", 20 December 2026) before any work on a 68030.
+The rule (`docs/PLAN.md`): 12x, limit 11.75 ns, on all 8 seeds with about 0.5 ns of margin. Before: the build without the
+FPU missed on 3 of 16 placements (8 seeds on each SDRAM edge: 12.00, 11.77, 12.02 ns), the build with it had one placement
+at 11.74 ns. **After: all 32 placements of the four bitstreams meet, the worst at 10.93 ns (0.82 ns of margin); on seeds 1
+to 16 the worst is 10.33 ns without the FPU and 11.15 ns with it.** No clock was spent: the five profiler loads take the
+same number of clocks as on `main`, to the clock.
+
+**What the path was.** From the queue's valid bits (`rv`, `ird_v`) through the stall logic to `take`, and from `take` into
+the queue's registers (`ird`, `rv`, `spn`, `jh`, `bv`): 6 levels, 0.5 ns of flip-flop, 1.5 ns of lookup tables and 9 ns
+of wire. The queue stands at the instruction port, the stall logic beside the micro-word, about 3 ns of wire apart (35
+columns and 15 rows of the device). The placer put the tables of this path beside the micro-word, so the path crossed
+the device twice in one clock: there and back.
+
+**Two changes. The second is the one that closes the timing; the first alone does not.**
+
+1. **RTL: the stream's copy of the stall logic (`sgo_s`, A10's cut in section 9.17) is in the build without the FPU
+   too.** The queue takes its words with `sgo_s`, worked out from copies of the micro-word's flip-flops (`need_s`,
+   `opi_s`, `kill_s`, the multiplier's `busy_rs`, and `un_bsy_s`, which without the FPU is the divider's flag alone), not
+   with the stall signal that also holds the operand registers. 9 flip-flops. With the placer as it was, the falling
+   edge went from 12.00 11.42 10.08 11.19 10.45 10.02 10.57 11.77 ns (step 4's file) to 11.24 10.10 10.11 10.51 11.06
+   10.75 10.75 10.79: the two misses are gone, but the same path is still the worst on three seeds and the margin is
+   0.51 ns, on the edge of the rule. A second build of the same RTL (with the debug channel's new item) had 11.41 ns on
+   one seed.
+2. **Flow: the placer's timing weight is 30** (`--placer-heap-timingweight 30`; nextpnr has 10), in `syn/synth.sh` as
+   `PNR_OPT`, used by `syn/adapter/run.sh` and `syn/a16/build.sh`. It is the weight the placer gives the timing of a
+   net against its length. With 30 it puts the tables of such a path on the right side. The same netlist, the same
+   seeds, falling edge without the FPU: 10.12 10.03 11.41 10.56 10.37 10.11 10.99 10.45 ns with weight 10, **10.19
+   9.90 10.33 9.96 9.48 9.83 9.73 9.48** with weight 30.
+
+**The control run, plainly.** `main`'s RTL (without change 1) placed with weight 30, falling edge without the FPU: 9.90
+10.09 10.16 9.36 10.11 9.72 9.74 9.71 ns. That is as good as with change 1 (mean 9.85 against 9.86). So with weight 30
+change 1 is not what closes the timing. It is kept because it is the right structure whatever the placer does (the queue
+does not wait for the logic that holds the operand registers), it makes the two builds alike in this path, and it took the
+two misses away with the old weight. It costs 9 flip-flops and no clock.
+
+**Why 30, and what other weights give** (measured after the choice, 8 seeds each, the worst and the mean in ns; no seed
+was chosen from these runs):
+
+| Weight | 12x without the FPU, falling edge | 12x with the FPU, falling edge | 14x with the FPU (limit 10.07) |
+|---|---|---|---|
+| 10 (nextpnr's own) | 11.41, 10.51 | step 4's file: 11.74 | not placed |
+| 20 | 10.88, 10.18 | not placed | not placed |
+| **30 (the flow)** | **10.33, 9.86** | **10.57, 10.26** | 10.70, 10.14; 4 of 8 meet |
+| 50 | 9.92, 9.44 | 10.37, 10.03 | 10.33, 9.94; 6 of 8 meet |
+| 100 | 9.74, 9.35 | 10.78, 10.11 | 10.65, 10.06; 4 of 8 meet |
+
+The eight seeds: weight 20 without the FPU 10.32 9.89 9.80 10.88 10.06 10.61 9.95 9.91; weight 50 without the FPU 9.92
+9.32 8.93 9.41 9.48 9.46 9.46 9.50, with it 9.90 9.73 9.92 10.11 9.70 10.23 10.37 10.25, at 14x with it 10.09 9.89 10.33
+10.00 9.51 9.92 10.05 9.70; weight 100 without the FPU 9.49 9.28 9.48 8.96 9.16 9.37 9.30 9.74, with it 10.06 10.78 9.82
+10.09 10.15 9.56 10.11 10.27, at 14x with it 9.89 9.99 10.14 10.65 9.71 10.50 9.46 10.15. 30 was the first weight tried
+and it met the rule, and the bitstreams of this round are built with it. 50 is a little better in all three columns (0.2
+to 0.4 ns on the worst seed), 100 is better than 50 only without the FPU. **The flow stays at 30 in this round**: the rule is met
+with room, 8 seeds do not tell 30 from 50 with certainty, and trying weights until a number comes out is seed hunting by
+another name. No weight brings 14x with the FPU to all seeds. If a round for 14x is made, 50 is where to start.
+
+**Tried and taken out** (all on the build without the FPU, falling edge, weight 10, 8 seeds):
+
+| Trial | Result |
+|---|---|
+| `sgo_s` as four lookup tables by hand, the queue's two terms in a table of their own (so that the mapper cannot mix them with the rest) | 11.34 ns on the worst seed, no better: the placer put that table beside the micro-word too |
+| Copies of `rv[1]` and `ird_v` for the stall logic, each loaded through tables of its own that `take` chooses | worse: 12.04 and 11.46 ns on two seeds. The copy of `ird_v` needs the predictor's "the guess was right" (`jxo`), which comes from the ALU's compare, and that path became the longest |
+| The frequency asked of place and route, 99.31 MHz for the 12x build | nothing: the placements are the same to the cell. nextpnr's placer works on the slack relative to the worst path, not to the limit |
+| `--placer-heap-critexp 4` | nothing: the same placements |
+
+**What follows for later rounds.** Where the worst path is three quarters wire between two groups of registers that
+stand far apart, look at where its tables were placed (`syn/worst.py DIR seed` prints the places) before cutting logic.
+Hand-made tables do not tell the placer where to put them.
+
+**12x, the four bitstreams' netlists** (`syn/a16/build.sh`; limit 11.75 ns), seeds 1 to 8:
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | The eight seeds (ns) | Worst | Margin | Before (step 4, worst) |
+|---|---|---|---|---|---|---|---|---|
+| without the FPU, falling edge | 10,698 | 4,963 | 32 | 4 | 10.19 9.90 10.33 9.96 9.48 9.83 9.73 9.48 | 10.33 | 1.42 | 12.00 |
+| without the FPU, rising edge | 10,817 | 4,947 | 32 | 4 | 9.73 9.70 9.96 9.86 10.04 9.69 10.20 9.68 | 10.20 | 1.55 | 12.02 |
+| with the FPU, falling edge | 16,386 | 7,065 | 47 | 8 | 9.85 10.57 10.25 9.91 9.95 10.57 10.48 10.48 | 10.57 | 1.18 | 11.74 |
+| with the FPU, rising edge | 16,363 | 7,049 | 47 | 8 | 10.68 10.93 9.89 9.53 9.97 10.52 10.19 10.36 | 10.93 | 0.82 | 10.62 |
+
+Seeds 9 to 16, falling edge: without the FPU 9.51 9.62 9.66 10.10 9.56 9.47 9.57 10.02; with it 10.16 9.97 10.77 11.15
+10.08 10.12 10.15 10.61. **Over 16 seeds: without the FPU worst 10.33 ns (1.42 ns), mean 9.78; with the FPU worst 11.15 ns
+(0.60 ns), mean 10.32.** The worst paths are spread again: the constant register behind the flow ROM (`r` to `cq_r`), the
+early decode (`spn` to `pd`), the register file's address to `rdq`, and with the FPU the multiplier's sum and paths inside
+the FPU.
+
+Cells against step 4's files: 44 and 59 more without the FPU (10,654 and 10,758 then), 44 and 28 more with it (16,342 and
+16,335). Change 1 is 9 flip-flops and a handful of tables in the build without the FPU and nothing in the other; the
+debug channel's item is a constant. The rest is the mapper's answer to a changed netlist, which moves by that much
+between any two builds. **With the FPU 7,902 cells are left of the chip's 24,288, 9 block RAMs of 56 and 20 multipliers of
+28; without it 13,590 cells, 24 block RAMs and 24 multipliers.**
+
+**14x, measured after the two changes and not worked on** (P-4: "one round for both"; `MUL=14 syn/adapter/run.sh`, the
+PLL's clock asked for at 99.31 MHz, limit 10.07 ns; seeds 1 to 16):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Seeds 1 to 16 (ns) | Mean | Worst | Meet | Margin |
+|---|---|---|---|---|---|---|---|---|---|
+| 14x, without the FPU | 10,991 | 5,006 | 32 | 4 | 9.69 9.80 9.71 9.60 9.96 9.81 9.69 9.33 9.78 9.71 9.65 9.78 9.65 9.30 9.50 9.46 | 9.65 | 9.96 | 16 of 16 | 0.11 |
+| 14x, with the FPU | 16,449 | 7,108 | 47 | 8 | 9.77 9.74 10.53 9.77 10.32 10.70 10.02 10.23 9.93 10.04 10.27 10.02 10.27 10.66 10.45 10.12 | 10.18 | 10.70 | **7 of 16** | **-0.63** |
+
+- **Without the FPU 14x closes on every seed, as it did, but with 0.11 ns on the worst seed**, which is not the rule's
+  0.5 ns (9 of the 16 seeds have 0.3 ns or more; none has 0.8). O-28's answer still describes it: a 14x build without
+  the FPU can be made, from a seed with margin, and the PLL's own jitter (R-22) is of the size of the worst seed's margin.
+- **With the FPU 14x is not reached: 9 of 16 seeds miss, the worst by 0.63 ns, the mean is 0.11 ns over the limit.**
+  It did not fall out of this round's changes. The paths over the limit have nothing in common, as in 9.16 to 9.18:
+  the fetch address into the predictor's target (`i_addr` to `ptg`, 10.70), inside the FPU from its write strobe to
+  its micro-program counter (`wo` to `mpc`, 10.66, 10.27, 10.04), the supervisor bit and the RESET output through the
+  predictor's "a guess is void" into the dispatch (`sr_s` to `dgo`, 10.53 and 10.45; `reset_out` to `jp`, 10.32), the
+  multiplier (10.23), CMPM's flag into the ALU's function (10.27). Each is 7 or 8 levels with three quarters of wire,
+  or a carry chain. **No cut was tried for it in this round** (the task: no seed hunt, and 14x only if it comes out
+  of the same changes), and the placer's weight does not reach it either: 6 of 8 seeds at best, with 50 (the table of
+  weights above). What it would take is what 9.17 said: stages in the core's long paths, which cost clocks, or
+  fewer cells. `main` at 14x with the FPU and the old weight was not placed in this round, so how much of the 0.63 ns
+  the weight gave or took here is not known; for the finished FPU of 17 December (15,777 cells, before the predictor and
+  the chip's changes) the worst of 16 was 10.25 ns.
+
 ## 10. Risks
 
 | # | Risk | What is done about it |
