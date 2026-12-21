@@ -12,6 +12,7 @@
 #   DETAIL=1 ...                      write the arrival of every register into the reports, and rank the
 #                                     registers over all seeds (syn/arrivals.py)
 #   MUL=14 ...                        the 14x build: the PLL, its clock asked for at 99.31 MHz, clk_12x at 85.13
+#   NPNR='...' ...                    the placer's options in place of syn/synth.sh's PNR_OPT (NPNR='' for nextpnr's own, as before 20 December 2026)
 #   PLAINMAP=1 ...                    Yosys' own mapper settings, as before session A9 (syn/synth.sh has today's)
 set -e
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
@@ -20,11 +21,12 @@ SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_
 DEF=""; [ -z "$FPU" ] || { SRC="$SRC rtl/cr_fpu.v"; DEF="-DCR68020_FPU"; }
 DEF="$DEF $XDEF"                                 # XDEF="-DNAME ...": more defines (trials of the pipeline study)
 mkdir -p $OUT
+. syn/synth.sh; NPNR=${NPNR-$PNR_OPT}
 MUL=${MUL:-12}; [ $MUL = 12 ] || PAR="chparam -set MUL $MUL $TOP; $PAR"
 if [ -n "$PLAINMAP" ]; then
   yowasp-yosys -q -l $OUT/skel.log -p "read_verilog $DEF -Irtl $SRC; $PAR synth_ecp5 -abc9 -top $TOP -json $OUT/skel.json"
 else
-  . syn/synth.sh; synth $OUT/skel $TOP "$PAR" $DEF $SRC
+  synth $OUT/skel $TOP "$PAR" $DEF $SRC
 fi
 grep -E '^ +[0-9]+ +[A-Z]' $OUT/skel.log | tail -30 > $OUT/cells.txt
 SEEDS=${@:-1 2 3 4}
@@ -38,7 +40,7 @@ for s in $SEEDS; do rm -f $OUT/report_$s.json; done      # (no stale numbers if 
 for s in $SEEDS; do
   (yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json $OUT/skel.json \
     --lpf $OUT/pins.lpf --freq $FREQ --seed $s --report $OUT/report_$s.json ${DETAIL:+--detailed-timing-report} \
-    --textcfg $OUT/skel_$s.config > $OUT/nextpnr_$s.log 2>&1 || true) &
+    --textcfg $OUT/skel_$s.config $NPNR > $OUT/nextpnr_$s.log 2>&1 || true) &
 done
 wait
 for s in $SEEDS; do

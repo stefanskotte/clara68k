@@ -5,6 +5,12 @@
 #            level costs about 1.2 ns, of which 0.24 is the lookup table.
 #   no &dc2  the step that saves area before the mapping.  It shares logic between cones and so makes the
 #            deepest ones deeper: without it the core has 5 levels where it had 6, for about 50 cells.
+# PNR_OPT: what place and route is asked for besides the device, the pins and the seed, since the timing round of
+# 20 December 2026 (docs/ADAPTER_ARCH.md section 9.19):
+#   --placer-heap-timingweight 30   the weight the placer gives the timing of a net against its length (nextpnr
+#            has 10).  With 10 the cells between two far groups of registers were put on the wrong side, and a
+#            path crossed the device twice; with 30 the same netlists place 0.6 to 1.4 ns shorter on the worst seed.
+PNR_OPT="--placer-heap-timingweight 30"
 synth() {
   local out=$1 top=$2 par=$3; shift 3
   yowasp-yosys -q -l "$out.log" -p "read_verilog -Irtl $*; $par synth_ecp5 -abc9 -top $top -run begin:map_luts; \
