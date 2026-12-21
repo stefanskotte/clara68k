@@ -1,5 +1,87 @@
 # Log (newest first)
 
+## 21 December 2026: study of a deeper FPU pipeline, a faster FPU clock, overlap and two pipelines (row A17; documents only, no RTL)
+
+**Goal (the owner's task of 21 December 2026).** "Perfom an analysis to determine If the 882 was extended to a deeper
+pipeline with a matching increased clockspeed, would it be possible to increase throughput ? Potentially even introducing
+2 pipelines in a superscallar setup - run some numbers to determine the max performance". A study with measured numbers,
+in a worktree (`../cr-fpupipe`, branch `fpu-pipe-study`, from `main` at 90faf5b), documents only, merged into `main`.
+Compatibility first: to software the FPU stays a 68882.
+
+**Read.** `CLAUDE.md`; `docs/PLAN.md` (the budget, rows A9, A10, A14, A15, A16); `docs/FPU_ARCH.md` sections 7 to 10.7;
+`docs/PIPELINE_STUDY.md` sections 0 and 9; this log's entry of 21 December 2026 and O-49; `docs/FPU_SPEC.md`, the decisions
+F-6, F-10 and F-25 to F-34; this repository's own files: `rtl/cr_fpu.v` whole, `rtl/cr68020.v` (the border to the FPU),
+`tb/adapter/prof.h` and `tb_adapter.cpp`, `tb/Makefile`, `tb/fpu/chiptime.sh`, `bench/loads/load_fp.c`, `syn/fpu.sh`,
+`syn/synth.sh`, `syn/adapter/run.sh`, `syn/report.py`, `syn/arrivals.py`, `rtl/adapter/b64_clk.v` (its PLL's outputs).
+**No manual was opened** in this session (the 68882's rules were taken from `FPU_SPEC.md` and `FPU_ARCH.md`). No web
+search, no oracle run, no source of Musashi or WinUAE read, no other HDL, nothing under `~/Devel/base64_gateware020/`.
+The branch `a10-div2` was not opened: its figures are those `FPU_ARCH.md` 10.7 records.
+
+**Runs (all with `main`'s RTL, unchanged).**
+
+| Run | Result |
+|---|---|
+| `make -C tb prof` in the worktree | fp load 5,039 instructions, 60,413 clocks, 11.989 an instruction, as `main`; line F 3,144 instructions; the core waits for the FPU in 19,950 clocks (33.0 %) |
+| A trace of every clock of the fp load and of the probe's timing ROM (`fputime`), by a throw-away change to `tb/adapter/tb_adapter.cpp` (an `FPT=` trace file) | the trace's totals equal the profiler's; the loops equal `FPU_ARCH.md` 10.7 (FMOVE 14.01, FADD 20.01, FMUL 23.01, FDIV 85.01, FSIN 270.01, the packed store 2,588) |
+| A model that replays the trace under each option (`build/fpmodel.py`, thrown away) | the tables of the study's sections 3.3, 4.2, 5.3, 6 and 7 |
+| `syn/fpu.sh`, the FPU alone, seeds 1 to 4 (weight 10: this script does not pass `PNR_OPT`) | 5,206 cells, 2,154 flip-flops, 11 block RAMs, 4 multipliers; 9.53 9.49 9.39 9.20 ns. Targets of 85, 113, 142 and 170 MHz give the same placements |
+| `syn/adapter/run.sh` with the FPU at 12x, weight 30, path details, seeds 1 to 4 | 16,353 cells, 7,065 flip-flops, 47 block RAMs, 8 multipliers; 10.03 10.18 9.85 9.83 ns; the FPU's registers ranked by arrival (the study's 3.1) |
+| Fifteen circuits of the FPU's parts alone and three with the block RAMs' output registers (`build/trial/`, thrown away), weight 30, 3 seeds each, target 200 MHz | the study's 3.2: adder 7.03 ns (5.27 split), shifter 7.02 (5.84 in 4 clocks), rounding 6.74 (6.21), multiplier row 6.02, register file 6.82 (5.16), the microcode loop 8.63 (7.89 at best), the divider 8.23 |
+
+`tb/fpu/chiptime.sh` itself was not run: its ROM was traced directly. `syn/arrivals.py` fails on the design with the FPU
+(it looks for a module called `cr68020`, and the name carries its parameters now); a throw-away script did its work, and
+the script in the repository was left as it is (documents only).
+
+**Results (`docs/STUDY_FPU_PIPE.md`).**
+
+- **Where the time goes** (fp load): the core waits for the FPU 33.0 %; the core's own clocks in line-F instructions
+  56.7 %; integer instructions 10.4 %. A register-to-register FP instruction costs the core 8 clocks of its own whatever
+  the FPU does (FMOVE is 9 clocks, FADD 15, FMUL 18); a double from memory costs 12 to 16 clocks before the FPU starts.
+  71.2 % of neighbouring line-F instructions depend on each other.
+- **A faster FPU clock with deeper steps: no gain** (0.95 to 1.03 times, modelled). The FPU is one shared unit, not a
+  pipeline, so more stages are more clocks for each operation. Its clock is limited on a broad front (of 415 groups of
+  registers, 24 arrive later than 16x less 0.5 ns allows, 70 at 1.5 times, 150 at 2 times), and two parts are loops that
+  registers cannot split: the microcode's jump loop (7.9 to 8.6 ns alone) and the divider's recurrence (8.2 ns). The
+  block RAM's clock-to-output alone is 5.6 ns.
+- **Overlap** (the core goes on while the FPU works): 1.13 times with the hand-over as built, **1.19** with the word in
+  which the core waits gone, 1.27 without the flow ROM steps of line F. Five rules keep it invisible to software
+  (the study's 4.1): the FPU takes the next operation only when idle; everything that reads or reports state waits for
+  idle; with any exception enabled in FPCR the core waits as today; FSAVE waits as today (no busy frame, O-34 as it
+  is); FMOD and FREM as today. An estimated 200 to 400 cells.
+- **Two pipelines:** a second unit for the short operations 1.37, a true pipeline for them 1.37 (no better: the core
+  cannot deliver faster, and the dependent pairs wait anyway); an estimated 3,000 to 3,500 cells and 4 multipliers; a
+  second whole FPU does not fit the block RAMs (11 where 9 are free).
+- **Latency instead:** with overlap, taking 4 clocks out of add, subtract, multiply and compare gives 1.35, what the
+  second unit gives. Not designed; an estimated 500 to 1,200 cells.
+- **The maximum:** buildable best about **1.49 times** (8.04 clocks an instruction: overlap, shorter short operations,
+  the divider of `a10-div2`, no flow ROM steps in line F). **The bound 2.54 times** (4.72 clocks an instruction): an FPU
+  that takes no time and FP instructions as cheap for the core as integer ones; it is the core's own rate.
+- Against the owner's 68882 at 50 MHz: the probe's loops are 1.9 to 4.6 times the chip today (the packed store 0.91);
+  with the buildable best FADD 7.3, FMUL 8.1, FDIV 3.5; the functions and the packed store do not change by any option
+  here. For the fp load an estimate only (about 3.9 times today), because it has not run on the chip.
+
+**Limits, plainly.** The fp load is a small synthetic program, 89.6 % floating-point by clocks; no real Amiga program
+was measured, so every gain is for floating-point-dense code. The model is a replay of a trace, not a build: its clocks
+for "today" are exact, the others follow the rules written in the study. The cells of options not built are estimates.
+The parts placed alone are faster than in the whole design (a factor of 1.08 to 1.40 was measured and used). Nothing ran
+on the board. No cell, block RAM or multiplier was taken from the budget: 16,386 cells with the FPU, 7,902 left of
+24,288, 47 of 56 block RAMs, 8 of 28 multipliers, as before.
+
+**Produced.** `docs/STUDY_FPU_PIPE.md` (new), `docs/PLAN.md` (row A17), this entry. **Nothing in `rtl/`, `tb/`, `syn/`
+or `fw/` changed**: the change to `tb/adapter/tb_adapter.cpp` was reverted before the commit. The trace, the model, the
+trial circuits and the reports are in `../cr-fpupipe/build/` (ignored by git) and are not kept.
+
+**Open questions for the owner** (each with a recommendation; nothing is built before the answers):
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-50 | **Shall the overlap be built** (the core goes on while the FPU works, and the waiting word goes; the study's step 1, row A10's point (c) "later")? | **Yes, as the next work on the FPU, in a row of its own**, behind a build parameter, with a trial build on 8 seeds first and the FPU's whole regression after. When: after step 3 of A7 has passed on the board, like all lasting RTL now |
+| O-51 | **With an exception enabled in FPCR: wait as today, or go the 68882's whole way** (report through the next instruction while one runs, busy frames from FSAVE)? | **Wait as today.** Amiga programs normally leave the enables at zero, so it costs nothing there; the other way is new behaviour that software can see, and O-34 would have to be opened again |
+| O-52 | **Shorter add, subtract, multiply and compare** (step 2: 1.19 to as much as 1.35 with the overlap; 500 to 1,200 cells estimated): a throw-away trial to measure cells and timing? | **Yes, a trial only, after the overlap is in**; decide on the build from its numbers |
+| O-53 | **A clock of its own for the FPU with deeper steps, a second unit, a pipeline for the short operations, a second FPU**: build any of them? | **No.** The first loses (0.95 to 1.03); the second and third give 1.37 where O-52 gives 1.35, for three times the cells, 4 multipliers and the hardest proof of compatibility; the last does not fit |
+| O-54 | **`a10-div2` and the packed store**: where do they go? | `a10-div2` **stays unmerged until its two faults are mended** (the FATANH last bit; the seed at 11.79 ns), then it is step 3: worth it if software that divides matters (FDIV's turn 85 to 52 clocks; the fp load 1.01). **The packed store: leave it**, as the owner said; if it ever matters, a routine of its own (three to four times), not the taking apart of its loops |
+| O-55 | **Which real Amiga programs shall stand for floating-point code?** The fp load is synthetic, and the gain in a real program is the gain here times the share of its time in FP instructions, which nobody has measured | **The owner names two or three** (a ray tracer, a fractal program, a benchmark that reports its FP score), to be run on the board with the files of step 4 and again after the overlap; no simulation load can replace them |
+
 ## 21 December 2026: the timing round (row A16): 12x by the rule for both builds, 14x measured, the debug channel's build number
 
 **Goal (the owner's task, after "Do that please" of 20 December 2026).** The timing round owed before any work on a 68030,
