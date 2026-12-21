@@ -143,7 +143,7 @@ more); `syn/a16/build.sh`, `syn/a7/pincheck.py`; `docs/ADAPTER_ARCH.md` 9.19, `d
 5. Nothing new is asked about the 68030. The timing round its sequencing waited for is done; A7's step 3 on the board
    is still before any lasting RTL for it (O-36 stays open).
 
-**After the merge, on `main`:** see the note below this entry's last line, added with the merge.
+**After the merge, on `main`** (fast-forward to d1490d4): `make -C tb adapter` 238 of 238 runs pass; `make -C tb a7` 15 of 15 runs pass.
 
 ## 20 December 2026: the owner's answer to O-46, O-48 and O-49 ("I will go with your suggestions"; row A15; documents only, no RTL)
 
