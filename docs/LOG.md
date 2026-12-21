@@ -1,5 +1,96 @@
 # Log (newest first)
 
+## 22 December 2026: the owner's answer to O-82; what was observed of lide.rom 40.12 and what ATA asks of the host, for the owner's report to the driver's author (documents only)
+
+**Goal (the owner's task).** Record the owner's answer to O-82 of the entry of 21 December 2026 ("O-79
+built"), and write down briefly what was observed of `lide.rom` 40.12 and what the ATA documents among this
+project's allowed sources say about the host reading the status after the last block of a PIO write command,
+so the owner's report to the driver's author can rest on it. On `main`; documents only.
+
+**The owner's answer**, 21 December 2026, in these words: **"go with the recommendation on O-82"**. The owner
+also asked whether the behaviour is a bug in lide.device that could be reported to its author. What follows:
+
+| Way | Decision |
+|---|---|
+| (a) leave the board as built | **Yes.** The error of a write that fails at its end stays where it is: status `$71` and error `$04` in the task file, `sdc=40` on the debug line, and the README's note that the Amiga may show no error. Revision 4 is not rebuilt |
+| (b) hold the error over to the next command | **Not built.** It stays an option only if real cards turn out to report such errors and the driver stays as it is; it would need a new decision |
+| (c) ask the driver's author | **Yes: the owner reports it.** No session sends anything |
+
+**Is it a bug in the driver? By the ATA standard, yes: the host is asked to read the status after the last
+block, and release 40.12 does not.** The two halves of that, each with where it comes from:
+
+**1. What was observed of `lide.rom` 40.12** (Release-40.12, SHA-256 `e151f10b...3b37`; never its source).
+- *From the disassembly* that `CLAUDE.md` allows (`docs/STUDY_IDE.md` section 8.2, items 5 and 6, written on
+  21 December 2026): the read routine and the write routine poll the status before each block (up to 5 s) until
+  DRQ, and end the command with an error if ERR or DF shows there. Then they move the block's sectors. **After
+  the last block of a command the status register is not read again**: the routine returns. The driver uses
+  no interrupt, does not read alternate status and does not write device control.
+- *As a black box* (the ROM's own code run on Musashi against this project's model of the disk and against
+  the RTL, `tb/ide/lide_run.c` part 4b; and on this project's core in the whole design, `tb/ide/fw/idetest.c`
+  part 4b; the entry of 21 December 2026): a disk that takes every sector of a write command and ends the
+  command with status `$71` (DRDY, DF, DSC, ERR) and error `$04` (ABRT). **The driver's write routine returns 0
+  ("good")** in both cases run: the failure at the end of a single command, and at the end of the first of the
+  two commands of a write of 300 sectors. An error that shows **before** a block (in the wait for DRQ) is
+  seen and reported by the driver: the bench shows it for a read over the end of the card, which the disk
+  refuses and the driver's routine returns as an error (`lide_run.c`, the reads and writes of part 4); for a write that fails between
+  two blocks it follows from the disassembly and was not run through the driver's code. So what is lost is
+  an error that comes with the end of the command, and that is where a device reports a failure of the
+  command's last block.
+- *The limits of what was observed:* one release (40.12); the ROM's code run in simulation, not on an Amiga;
+  the write routine called directly, as the bench calls it, so what the layers above it (the device's
+  command handling, the file system) would do with a returned error was not the question. Later releases were
+  not looked at. Whether the source has a reason for it is not known, because the source is not read.
+
+**2. What the ATA documents say** (ATA/ATAPI-6, T13/1410D revision 3a, the draft under
+`~/Devel/m68k-docs/ide/ata-t13/`, an allowed source; read for this entry: 7.15.6.1, 7.15.6.3, 8.60.3 to 8.60.8,
+8.62.3 to 8.62.8, 9.6 with its figures 27 and 28; described in this project's words, nothing copied):
+- **9.6, the PIO data-out protocol, host side (figure 27).** WRITE SECTOR(S), WRITE MULTIPLE and their EXT
+  forms are in this class (8.60.3, 8.62.3 and the list at the head of 9.6). The host has a state for looking
+  at the status, **HPIOO0 (Check_Status)**, in which it **shall read the Status register**. It enters that
+  state after writing the command **and again after every block it has transferred** (transition
+  HPIOO1:HPIOO0 directly when interrupts are off, or HPIOO1:HPIOO2 and HPIOO2:HPIOO0 through the wait for the
+  interrupt when they are on). There is no way from the transfer state back to idle that does not pass
+  through HPIOO0: the only exit to idle is **HPIOO0:HI0**, taken when the host has read BSY = 0 and DRQ = 0,
+  and that transition says that the host shall do its error recovery if an error is reported. The last block
+  is not an exception: after it, the status read is what tells the host that the command has ended, and how.
+- **9.6, device side (figure 28).** After each block the device is busy (state DPIOO0; 7.15.6.1 item 4 says
+  the same of BSY), checks for errors, and when all the data has been taken or an error ends the command it
+  sets the error bits and clears BSY (transitions **DPIOO0:DI0** and **DPIOO0:DI1**). So the standard has the
+  device report the fate of the last block exactly there, in the status at the end of the command.
+- **8.62.5 and 8.62.6 (WRITE SECTOR(S)), 8.60.5 and 8.60.6 (WRITE MULTIPLE).** The outputs of the command, good
+  and bad, are defined as the registers at the command's completion (BSY cleared): good is DF = 0 and ERR = 0;
+  on an error ERR is set if an Error register bit is set, DF if the device has a fault. 8.60.8 adds for WRITE
+  MULTIPLE that the device's errors are reported after the write of the block that was transferred has been
+  tried. For the command's last block, "after" is the end of the command.
+- **7.15.6.3**: a device fault (DF) is something that stops the device completing a command and is not one of
+  the Error register's cases. This board sets DF and ERR with ABRT for a card that fails a write.
+- **Where this board is not the standard's device** (said so that the report is fair): it has no control
+  block, so no nIEN bit and no interrupt line (`docs/IDE_SPEC.md` section 3), and after an error it does not
+  put the failing sector's address in the LBA registers (section 5 there, the comparison with ATA-6). Neither
+  changes the point: with or without interrupts the host's state after a block is HPIOO0.
+- The CompactFlash specification was not read for this entry.
+
+**For the report, in short.** In Release-40.12 the PIO write path does not read the Status register after it
+has transferred the last DRQ block of a command, so an error the device posts at command completion (ERR or
+DF with BSY and DRQ cleared) is never seen and the write returns success. ATA/ATAPI-6 9.6 (host state HPIOO0
+and transition HPIOO0:HI0) asks for that read after every block. A fix on the driver's side would be to wait
+for BSY to clear after the last block of a write and to treat ERR or DF there as it does before a block. How
+often real cards and disks report an error only there is not known to this project; a device with a write
+cache may report nothing at all at that point, which is a separate matter (the driver sends no FLUSH CACHE,
+`docs/STUDY_IDE.md` 8.2).
+
+**Read.** `CLAUDE.md`; the two newest log entries; `docs/IDE_SPEC.md` section 4; `docs/STUDY_IDE.md` section 8;
+row A12 of `docs/PLAN.md`; the sections of ATA/ATAPI-6 named above, from the text extract that lies beside the
+PDF outside this repository. No oracle was run and nothing was run again: the observations are those of
+21 December 2026. `lide.rom` was not disassembled further; lide.device's source was not read and its archive
+not opened. Nothing of the forbidden sources was opened.
+
+**Produced.** Documents only: this entry; O-82 in the entry below marked as answered; `docs/IDE_SPEC.md`
+section 4 (the answer where the open point stood); row A12 of `docs/PLAN.md`. No RTL, no test, no bitstream;
+no folder outside the repository was touched; nothing was sent to anyone. Not pushed.
+
+**Still open for the owner:** the IDE board's O-76 to O-78. **Next on the board:** step 2 of A7.
+
 ## 21 and 22 December 2026: after the merge of the status read and the IDE board's revision 4 (o79-status, eacd1a9), on main
 
 Main had not moved while the branch was worked on (it stood at 8a6f5a3), so the merge into `main` was a
@@ -210,6 +301,8 @@ commands (`ab=`), only in the card's write errors (`sdc=40`).
   block; the owner knows him. *Recommended:* (a) for the first runs on the board, with the README's note, and
   (c) in parallel, because the right place for this is the driver; (b) only if real cards turn out to report
   such errors and the driver stays as it is. Nothing of (b) is built.
+  **Answered by the owner on 21 December 2026: "go with the recommendation on O-82"** (the entry of
+  22 December 2026): (a) and (c); (b) is not built.
 - The IDE board's O-76 to O-78 stand.
 
 **At the end:** the extract of the SD specification in `build/sdspec/` was deleted. Not pushed.

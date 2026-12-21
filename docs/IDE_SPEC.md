@@ -218,8 +218,14 @@ hosts [M].
     `tb/ide/lide_run.c`, and on the core in `tb/ide/fw/idetest.c`). The error is in the task file for a
     host that looks, and in the debug channel; the Amiga's user is not told. This is the same as for a
     refused sector in a command's last block, and is the driver's behaviour, not the board's. Whether the
-    board should do more (hold the error over to the next command, which the driver would see) is a
-    question for the owner (the log, 21 December 2026, O-82).
+    board should do more (hold the error over to the next command, which the driver would see) was a
+    question for the owner (the log, 21 December 2026, O-82). **Answered on 21 December 2026: "go with
+    the recommendation on O-82".** The board stays as built: the error is in the task file and on the
+    debug line (`sdc=40`), and the README tells the tester to look there. The owner reports the
+    behaviour to the driver's author. Holding the error over is **not built**. ATA/ATAPI-6 asks the host
+    to read the status after every block of a PIO write, the last one too (its 9.6, state HPIOO0; the
+    log, 22 December 2026), so the board does what the standard asks of a device here (its 9.6,
+    transitions DPIOO0:DI0 and DI1; 8.60.6 and 8.62.6).
 
 **The time the driver allows** [L]: 10 s for BSY to go away when it first looks at a drive and before it
 selects another; 3 s for "ready" (`status & $C0 = $40`) before every command; 0.5 s for IDENTIFY DEVICE's DRQ;
