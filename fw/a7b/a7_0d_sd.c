@@ -237,6 +237,10 @@ static int run(void) {
     put(e ? "   refused, as it must be\n" : "   IT WAS READ: the size above is too small\n");
     if (e == -1 || e == -3) { spi_cs(1); spi_skip(600); sd_off(); }
     if (!e) { fail("the size is not the card's"); return 2; }
+    /* "out of range" stays in the card's status until the status is read (the specification, 4.10.1): it is
+       read here, so that the status at the end speaks of what comes after this */
+    r = sd_one(13, 0, st, 1);
+    put("   status after it: "); hex2(r); putch(' '); hex2(st[0]); put("   (the refusal may show here; reading it clears it)\n");
 
     /* ---- times: single reads spread over the card, then one long read */
     nsingle = (CFG >> 8) & 0xFF ? (CFG >> 8) & 0xFF : 64;

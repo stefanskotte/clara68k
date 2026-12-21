@@ -21,7 +21,7 @@ for l in open('syn/adapter/base64_revc.lpf'):
 table['clk_25m'] = 'P6'
 if name.startswith('a7_0c'):                     # the configuration flash's pins (Lattice's pin list; syn/a7/a7_0c_flash.lpf)
     table.update({'flash_cs_n': 'N8', 'flash_mosi': 'T8', 'flash_miso': 'T7'})
-if name.startswith('a7_0d'):                     # the card's data lines have names of their own in this design
+if name.startswith(('a7_0d', 'a7_0e')):          # the card's data lines have names of their own in this design
     for i in range(4): table['sd_d%d' % i] = table.pop('sd_d[%d]' % i)
 port_of = {b: p for p, b in table.items()}
 
@@ -80,12 +80,12 @@ for p, d in sorted(want.items()):
 for b, d in sorted(used.items()):
     if port_of.get(b) not in want: bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), d))
 
-own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d')) else ())
+own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e')) else ())
 module = lambda p: p.startswith(own) or p in ('uart_tx', 'clk_25m')
 driven = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d != {'INPUT'} and not module(p))
 inputs = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d == {'INPUT'} and not module(p))
 if name.startswith('a7_0') and (driven or inputs): bad.append('carrier pins in use')
-if name.startswith('a7_0d'):                     # the card: clock, data in and chip select are outputs, the other three lines inputs
+if name.startswith(('a7_0d', 'a7_0e')):          # the card: clock, data in and chip select are outputs, the other three lines inputs
     for p, d in (('sd_clk', 'OUTPUT'), ('sd_cmd', 'OUTPUT'), ('sd_d3', 'OUTPUT'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT')):
         if want.get(p) != d: bad.append('%s is not an %s' % (p, d.lower()))
 if name.startswith('a7_0c') and (want.get('flash_miso') != 'INPUT' or want.get('flash_cs_n') != 'BIDIR' or want.get('flash_mosi') != 'BIDIR'):

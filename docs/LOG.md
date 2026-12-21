@@ -23,6 +23,161 @@ then "its in m68k-docs now"): the SD Association's **Physical Layer Simplified S
 (6,130,804 bytes). Under the same rules as Motorola's manuals: read with page ranges, nothing of its text, tables
 or figures is copied into this repository. Written into `CLAUDE.md`'s sources for row A12.
 
+**Two sessions had the same task for a while.** When this session began, a second session with the same task
+(without step 1b) was running in the main directory. This session made the worktree and told the other one; it
+answered that it stops, commits nothing more and leaves `../cr-a7e`, the branch and the folder to this session.
+It had left uncommitted edits to `rtl/a7/a7_spi.v` and `rtl/a7/a7_bench.v` in the worktree; they were discarded
+(`git checkout`; its own copies are in `build/a7e-superseded/` of the main directory, which is not in git, and
+its one commit 0efdc51 is on no branch). One idea of it was taken over: the guard lets a data token out only
+after the card itself has answered the write command with `$00`.
+
+**Read.**
+- This repository: `CLAUDE.md`; rows A12 and A19 and "A7, step by step" of `docs/PLAN.md`; `docs/IDE_SPEC.md`
+  (whole); the newest log entries; `rtl/a7/a7_spi.v`, `a7_bench.v`, `a7_0d_sd.v`; `fw/a7b/` (all);
+  `tb/a7/tb_bench.cpp`, `a7.mk`, `run_b.sh`; `syn/a7/build.sh`, `pincheck.py`. The READMEs of
+  `a7/a7_0c_flash` and `a7/a7_0d_sd` in the bitstream folder.
+- Of branch `a19-ide`, read-only in `../cr-ide3` (nothing there was changed): `rtl/adapter/b64_sdspi.v` (whole)
+  and `tb/ide/sdcard_model.h`.
+- **The SD specification** (above), as text taken from the PDF into this worktree's `build/sdspec/` (not in git;
+  **deleted at the end of the session**): chapter 7 whole (SPI mode: 7.1, 7.2.1 to 7.2.15, 7.3.1 to 7.3.4; its
+  7.5, the timing diagrams, is left out of the simplified edition), 4.2.3 (start-up and the time-out of command
+  41), 4.3.3, 4.3.4 and 4.3.14 (reads, writes, block lengths, command 8), 4.4 (clocks), 4.5 (the two check
+  sums), 4.6.2 (time-outs), 4.10.1 (the card status and how its bits are cleared), 5.2 and 5.3.2, 5.3.3 (the
+  maker's register and the two layouts of the size register), 6.4.1 (power-up). Nothing of it is copied.
+- No oracle was run. No Motorola manual was needed. Nothing of the forbidden sources was opened;
+  `lide.device`'s source archive and RIPPLE's CPLD source were not opened.
+
+**Step 1b: what was built from general knowledge, against the specification.** Each line: what was found, the
+specification's section, and what was done.
+
+| # | Where | What differs | Section | Done |
+|---|---|---|---|---|
+| 1 | `fw/a7b/a7_0d_sd.c` (0d) and this session's 0e | **Material.** Both read the sector behind the card's last one on purpose (to prove the size) and later require a clean status (command 13). A card keeps "out of range" in its status **until the status is read once**, so a good card would likely have been called faulty: 0d at its last line ("the card reports an error at the end"), 0e before its first write (it would have refused every card) | 4.10.1 (the bit is cleared by reading), 7.3.2.3, 7.3.4 | The card model now keeps the bit until command 13 (both programs then failed in the bench, as a card would make them). **Both programs read the status once right after the refused read and print it.** 0d's bitstream is rebuilt and its folder replaced (below) |
+| 2 | `rtl/adapter/b64_sdspi.v` (row A19, branch `a19-ide`) | **Material.** The start-up gives a card up 1,000 ms after command 8's answer. A card may take up to one second, and the host's limit has to be **more** than one second | 4.2.3 (the note on the time-out of command 41), 6.4.1.1 | **Fixed** after `a19-ide` had merged into `main`: see "The fix of `b64_sdspi.v`" at the end of this entry |
+| 3 | `b64_sdspi.v` | It does not read the status after a write. The data answer `$E5` says the block arrived; an error while the card programs it (write protection, an ECC failure, a general error) shows in command 13 only. The specification says the host should read it | 7.2.4, 7.3.3.1 | **Not built: for the owner (O-75).** It changes what the disk reports to the driver, not only this module |
+| 4 | `b64_sdspi.v` | It leaves the check sums off (the default in SPI mode) and sends `$FF` for them; the specification says a host should switch them on before command 41. A known choice of that module, written in `docs/IDE_SPEC.md` section 7 | 7.2.2 | Nothing: no fault. 0d counts the wrong CRC-16s of a real card at the pins; that result says whether the choice holds |
+| 5 | 0d's program | It sends command 59 (check sums on) after command 41 and 58, not before command 41 | 7.2.2 ("should"), 7.2.7 (59 is valid in the idle state and after it) | Left as it is: every card must take it in either place. 0e sends it before command 41 |
+| 6 | the card model of `tb/a7` | It answered command 13 in the idle state as if that were allowed; it had no write side; it refused a read behind the end only in the command's answer | 7.2.7 (in the idle state only 8, 41, 58 and 59 are valid), 7.3.3, 7.3.3.3 | The model now complains of command 13 in the idle state, can refuse by an error token instead (`oor=1`), and has the whole write side (below) |
+| 7 | the card model of `tb/ide` (`sdcard_model.h`) | Its tokens, its data answers and its rules for command 12 and the stop token agree. It has no card that needs longer than the host's limit for command 41 | 4.2.3 | Added with the fix of line 2 (the end of this entry) |
+
+**What agrees** (checked line by line; nothing changed): the start-up's order (80 clocks with the card not
+selected after 1 ms or more, 6.4.1.1; command 0 with a right check sum, 7.2.2; command 8 with `$1AA` and its
+echo, a refusal meaning a card of version 1, 7.2.1 and 4.3.14; command 41 with HCS for version 2 and without
+for version 1; command 58 after it, bit 30 saying whether the card counts in sectors, 7.2.1; command 16 with
+512 for a card that counts in bytes, 4.3.2); **the six command check sums of `b64_sdspi.v`, recomputed here**
+(`$95`, `$87`, `$65`, `$77`, `$E5`, `$FD`: all right) and the polynomials of CRC-7 and CRC-16 (4.5); the
+answers R1, R1b (busy as zero bytes until a byte that is not zero, 7.3.2.2), R2 (two bytes, 7.3.2.3), R3 and R7;
+the tokens `$FE`, `$FC` and `$FD` and the data answer's three values (7.3.3.1, 7.3.3.2); command 12 and not the
+stop token after a refused block of a stream (7.3.3.1); the error token of a read (7.3.3.3); the clock of 100 to
+400 kHz during start-up (332 kHz in both designs, 4.4) and 25 MHz at most after it (21.25 and 21.28 MHz); the
+read time-out of 100 ms or more (200 and 300 ms, 4.6.2.1) and the write time-out of 250 ms, 500 ms for SDXC
+(1 s in both, 4.6.2.2); the two layouts of the size register and a 2 GB card's blocks of 1,024 bytes (5.3.2,
+5.3.3); the maker's register (5.2). **The simplified edition has no SPI timing diagrams** (its 7.5 is left
+out), so three things stay general knowledge: how many bytes a card may wait before its answer, the byte
+before a data token of a write, and the byte to skip after command 12.
+
+**Produced: bench test 0e, the SD card write test** (`a7_0e_sdwrite`; a throw-away test bitstream; **nothing
+in `rtl/cr68020.v`, `rtl/cr_fpu.v` or `rtl/adapter/` changed**).
+- `rtl/a7/a7_spi.v`: a third mode of the guard (`MODE 2`). Besides what 0d's guard lets through, it lets the
+  two write commands through, **and builds them itself**: the program gives a register the block's first
+  sector (refused below sector 65,536, refused unless a multiple of 8, refused before the hardware has itself
+  seen in the card's answer to command 58 whether the card counts in sectors or bytes) and then asks for
+  "command 24 or 25 at place 0 to 3"; the hardware sends the command with its own address. A data token goes
+  out only after the hardware has seen the card answer `$00`; it counts the sectors of a stream and lets no
+  token through that would be a fifth sector; inside a stream only the stop token and command 12 pass. Commands
+  24 and 25 as bytes, and every erase, lock and register-write command, are refused as in 0d, and a refused
+  command is refused whole (its five other bytes too). In this mode a bus write is taken one clock later
+  (see timing). **Modes 0 and 1 (0c and 0d) are proved unchanged** by Yosys (`equiv_make`, `equiv_simple`,
+  `equiv_induct`, `equiv_status -assert`: 181 and 186 points, all proven) against `main`'s file, so 0c's
+  bitstream stands as built.
+- `rtl/a7/a7_0e_sdwrite.v`, `syn/a7/a7_0e_sdwrite.lpf` (0d's pins), `syn/a7/build.sh` and `pincheck.py` (the
+  name), `fw/a7b/a7_0e_sdwrite.c` and `fw/a7_0e_sdwrite.hex` (12,021 bytes of program of 12,288).
+- **What the program does**, and why it is safe for a card with data: it writes in the run after the one that
+  first saw the card; it writes nothing unless the last sector reads, the one behind it is refused, the card is
+  not write-protected (the two bits of its size register), has 256 MB or more, and its status is clean. **The
+  block** is four sectors from a multiple of 8 at 45/64 of the card (16 GB: 21,878,640 to 21,878,643), refused
+  if it is in the first eighth, within a 64th of the middle or in the last 64th of a partition of sector 0's
+  table, or within 65,536 sectors of the card's start or end; then 43, 39, 37, 51, 53 64ths are tried. Why:
+  a card's start has the partition table, a partition's start its file system's tables, its middle an Amiga
+  file system's root block, the card's end a second GPT. Four sectors because the program's RAM (4 KB) holds
+  four old sectors and no more. It reads the block twice and keeps it, and sums the four sectors on each side.
+  Five write steps (command 24 four times with each sector's own old contents; command 24 four times with a
+  pattern; command 25 with one sector; with four; with two), each followed by command 13 and by reading all
+  four sectors back. Then the old contents go back in one stream, are read back, and a sector that differs is
+  written alone up to three times. A failed step ends the patterns and goes to the writing back. If a sector
+  cannot be put back, the run says so, prints the four old sectors as text, and every later run tries again
+  for as long as the same card (its maker's register) is there; another card is told apart and not written
+  to. The old contents and what is owed survive a trap and a restart of the program (they are not cleared at
+  start), not a loss of power.
+- `tb/a7/tb_bench.cpp`: the card model's write side (blocks with their CRC-16 when check sums are on, the three
+  data answers, busy times, command 12 against the stop token, command 13 after a write) with rule checks (a
+  command to a busy card, a command inside a stream, a card let go inside a write, a write outside the block the
+  run names, a card that is not as it was at the end) and card faults (a block taken and not stored, stored one
+  sector higher, a write error, a wrong check sum reported, a card that takes no more writes for a while or for
+  good, a card that stays busy, an error in the status, write protection, a card taken out and another put in).
+  `tb/a7/a7.mk`, `tb/a7/run_b.sh`: the runs.
+- The folders (below), `docs/PLAN.md`, `docs/IDE_SPEC.md`, this entry.
+
+**Results.**
+- `make -C tb a7`: **15 of 15 runs pass and 76 of 76 runs pass** (were 37): 0c 17 as before; 0d 21 (one new:
+  the refusal by an error token); **0e 38: 14 good runs** (16 GB tested once in four runs; a card of version
+  1; 2 GB with blocks of 1,024 bytes; 64 GB; the card's output 1 and 3 clocks late; long busy times; one
+  partition over the whole card; a GPT's protective entry; the first place refused twice over, so place 2; no
+  card; a card taken out and put back), **16 faults that the test says** (a lost write, alone and in a stream;
+  a write to the wrong sector inside the block, and outside it, which the test reports as a changed neighbour
+  it has no copy of; write error; check sum error; an error in the status; a card that stays busy; a card that
+  takes no more writes, NOT RESTORED with the dump; the same card taking writes again, restored two runs
+  later; another card put in; write protection; a card too small; a card that reads behind its end; a card
+  stuck in start-up; and the program built to write outside its block: **the guard refuses, 1 block reaches
+  the card, inside the block, 0 outside**) and **8 mutants noticed** (the SPI master's faults 2 to 6 and a new
+  one, 7, the write address one sector too high; the same program with the guard off, where the model sees
+  writes to sector 0 and to the sector behind the block; the program built not to put the old contents back).
+- **Timing** (85.00 MHz, limit 11.76 ns as 0c and 0d; 8 seeds each, **all meet**):
+
+| File | Seed | Worst path | Margin | Worst of 8 (ns) | Cells | Left of 24,288 | SHA-256 |
+|---|---|---|---|---|---|---|---|
+| `a7_0e_sdwrite.bit` | 2 | 9.91 ns | 1.85 ns | 10.72 | 7,417 | 16,871 | `243397c3c240d1a2e26f032d26fa305c0af6b540cc54bf573de1c29028705d59` |
+| `a7_0d_sd.bit` (second build) | 7 | 9.69 ns | 2.07 ns | 10.62 | 7,051 | 17,237 | `2e1fd73ec6e41d0fd177a4005f7e0ed688c896809ea1ea3739875bcdd16bd239` |
+
+  The smallest margin of the 16 is 1.04 ns. 25 block RAMs and 4 multipliers each. **The first build of 0e
+  missed on all 8 seeds** (12.12 to 13.78 ns): the path ran from the core's address through the bus decoding
+  into the guard's decision and on to its counters. It was closed by structure, not by seeds: in mode 2 the
+  write is registered once before the guard looks at it (the status reads "busy" in that clock). 0d has 58
+  cells more than its first build (6,993) though its logic is proved the same: the file is written
+  differently and maps differently.
+- **The folders**, outside the repository:
+  - **new** `~/Devel/cleanroom-68020-bitstreams/a7/a7_0e_sdwrite/`: `a7_0e_sdwrite.bit` (275,691 bytes, SHA-256
+    above) and `README.txt` for a tester who is not the owner (Windows and Mac): **back the card up first or
+    use a spare card**, in a box at the top; what the test does and where it writes and why; load without a
+    card; leave card and lead in while the LED is blue alone; every RESULT line and LED; what to do if it says
+    NOT RESTORED. Nothing of anyone else's is in it.
+  - **replaced** `.../a7/a7_0d_sd/`: `a7_0d_sd.bit` is the second build (270,881 bytes, SHA-256 above; the
+    first was `41e9149d...2c35`, 268,603 bytes, and is no longer there; it can be built again from b70bda6).
+    Its README says so, with the new line of the example and the new sum.
+  - No other folder there was touched. `a19_ide`: see the end of this entry.
+
+**Not shown.** Nothing ran on a module or on a real card: 0e is checked against a model that this session
+wrote from the same specification as the program, so a misreading of the specification would be in both.
+Real cards' busy times, and whether a card keeps or clears "out of range" as the specification says, are not
+known. The Windows commands are untried. A card with a GPT is only seen through sector 0's protective entry
+(the block is at 70 % all the same). A loss of power in the second or two of the write test loses the old
+contents of up to four sectors; the README says so. Three points of SPI timing stay general knowledge (above).
+
+**Choices made here** (not the owner's; say if another is wanted): four sectors and no more (the RAM); 70 % of
+the card and the rules for refusing a place; cards below 256 MB refused; a card is written to once and again
+only after it was taken out; check sums on in 0e (the card then checks every block and every command, so a
+wrong address from the guard's hardware is refused by the card: mutant 7 shows it).
+
+**Open, for the owner.**
+- **O-75. Should the disk read the card's status after every write?** (`b64_sdspi.v`, line 3 of the table.)
+  Today a write that the card accepts and then fails to program is reported to the Amiga as done.
+  *Recommended: yes*: command 13 after each write command's busy time, a status that is not zero reported to
+  the driver as a failed write. A few states and one command (about 0.1 ms) per write command. It belongs to
+  row A19's module and its error path to the task file, so it is not built here.
+- **O-76. Which cards does the owner want the tester to write to first?** 0e is built to leave a card as it
+  was, and has never met a real card. *Recommended:* the tester's spare or backed-up cards only (the README
+  says so); the owner's own cards after a first pass.
+
 ## 21 December 2026: after the merge of the bench tests 0c and 0d (b70bda6), on main
 
 `main` had not moved, so the merge was a fast-forward and no log entries had to be put in order. On `main` after

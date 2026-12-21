@@ -59,7 +59,7 @@ BCC   := m68k-elf-gcc -m68020 -Os -fomit-frame-pointer -ffreestanding -fno-built
 CFG0C := 32'h10000001
 CFG0D := 32'h00080401
 .PHONY: a7b a7b-fw
-a7b-fw: $(ROOT)/fw/a7_0c_flash.hex $(ROOT)/fw/a7_0d_sd.hex
+a7b-fw: $(ROOT)/fw/a7_0c_flash.hex $(ROOT)/fw/a7_0d_sd.hex $(ROOT)/fw/a7_0e_sdwrite.hex
 # $(1): the program's name; $(2): where the hex file goes; $(3): more compiler flags
 define a7b_prog
 	mkdir -p $(A7)/fw
@@ -105,9 +105,30 @@ $(A7)/tb_0d_wr: $(B0D) $(A7)/fw/a7_0d_wr.hex
 	$(call a7b_sim,tb_0d_wr,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/a7/fw/a7_0d_wr.hex"')
 $(A7)/tb_0d_wr1: $(B0D) $(A7)/fw/a7_0d_wr.hex
 	$(call a7b_sim,tb_0d_wr1,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/a7/fw/a7_0d_wr.hex"' -GSPI_FAULT=1)
+# ---- bench test 0e, the card write test (rtl/a7/a7_0e_sdwrite.v, fw/a7b/a7_0e_sdwrite.c)
+$(ROOT)/fw/a7_0e_sdwrite.hex: $(ROOT)/fw/a7b/a7_0e_sdwrite.c $(BFW)
+	$(call a7b_prog,a7_0e_sdwrite,$@,)
+# the program's deliberate faults: it tries to write outside its block; it does not put the old contents back
+$(A7)/fw/a7_0e_out.hex: $(ROOT)/fw/a7b/a7_0e_sdwrite.c $(BFW)
+	$(call a7b_prog,a7_0e_sdwrite,$@,-DTRY_OUTSIDE)
+$(A7)/fw/a7_0e_nor.hex: $(ROOT)/fw/a7b/a7_0e_sdwrite.c $(BFW)
+	$(call a7b_prog,a7_0e_sdwrite,$@,-DMUT_NO_RESTORE)
+CFG0E := 32'h00000001
+B0E := $(BDEP) $(ROOT)/rtl/a7/a7_0e_sdwrite.v $(ROOT)/fw/a7_0e_sdwrite.hex
+$(A7)/tb_0e: $(B0E)
+	$(call a7b_sim,tb_0e,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)")
+$(A7)/tb_0e_f%: $(B0E)
+	$(call a7b_sim,tb_0e_f$*,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GSPI_FAULT=$*)
+$(A7)/tb_0e_out: $(B0E) $(A7)/fw/a7_0e_out.hex
+	$(call a7b_sim,tb_0e_out,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/a7/fw/a7_0e_out.hex"')
+$(A7)/tb_0e_out1: $(B0E) $(A7)/fw/a7_0e_out.hex
+	$(call a7b_sim,tb_0e_out1,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/a7/fw/a7_0e_out.hex"' -GSPI_FAULT=1)
+$(A7)/tb_0e_nor: $(B0E) $(A7)/fw/a7_0e_nor.hex
+	$(call a7b_sim,tb_0e_nor,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/a7/fw/a7_0e_nor.hex"')
 # (faults 3 and 6, the CRC and the burst's length, cannot show in the flash test: it compares two CRCs of its own)
 A7B := $(A7)/tb_0c $(A7)/tb_0d $(foreach f,2 4 5,$(A7)/tb_0c_f$(f)) $(foreach f,2 3 4 5 6,$(A7)/tb_0d_f$(f)) \
-       $(A7)/tb_0c_wr $(A7)/tb_0c_wr1 $(A7)/tb_0d_wr $(A7)/tb_0d_wr1
+       $(A7)/tb_0c_wr $(A7)/tb_0c_wr1 $(A7)/tb_0d_wr $(A7)/tb_0d_wr1 \
+       $(A7)/tb_0e $(foreach f,2 3 4 5 6 7,$(A7)/tb_0e_f$(f)) $(A7)/tb_0e_out $(A7)/tb_0e_out1 $(A7)/tb_0e_nor
 a7b: $(A7B)
 	cd $(ROOT) && sh tb/a7/run_b.sh
 
