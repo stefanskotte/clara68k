@@ -413,8 +413,9 @@ module b64_top #(
     // DBG_REV is raised here, by hand, each time bitstreams of changed RTL are built for the board
     // (the list is in specification 15.1).  1: the timing round of 20 December 2026.
     // 2: the IDE board (a build with B64_IDE), 21 December 2026; the builds without it stay 1.
+    // 3: the IDE board with the card's start-up limit at 1.5 s (b64_sdspi.v), the same day.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd2;
+    localparam [3:0] DBG_REV = 4'd3;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif

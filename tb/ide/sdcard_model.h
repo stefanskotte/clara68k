@@ -1,8 +1,9 @@
 // sdcard_model.h: a model of an SD card in SPI mode, for the benches of the IDE board (tb/ide, tb/adapter).
 // Original work for the clean-room 68020 project.  Written from general knowledge of the SD card's SPI
-// mode, as docs/IDE_SPEC.md section 7 describes it; the SD Association's text was not at hand (docs/LOG.md,
-// 21 December 2026), so this model and the RTL share that knowledge and its possible errors.  The board is
-// the test of both (bench test 0d).
+// mode, as docs/IDE_SPEC.md section 7 describes it, and then checked against the SD Association's Physical
+// Layer Simplified Specification 9.10 (docs/LOG.md, 21 December 2026): its tokens, answers and rules agree;
+// a card that needs up to a second after its first ACMD41 was added (ready_ns).  The board is the next test
+// of this model and of the RTL (bench test 0d).
 //
 // The bench calls pins() once a system clock with the levels of chip select, clock and data in, and the
 // time; miso() is the card's data out (1 when the card does not drive: the pull-up).
@@ -35,6 +36,7 @@ struct SdCard {
     uint64_t sectors = 0;
     std::function<int(uint64_t, uint8_t *, int)> io;     // (sector, 512 bytes, write)
     int ready_after = 3;        // ACMD41 answers "not yet" this often
+    double ready_ns = 0;        // and for this long after the first ACMD41 (the specification, 4.2.3: up to one second)
     int slow = 2;               // the most bytes the card lets pass before an answer, a block or the end of busy
     uint32_t rs = 12345;
     bool dead_after_init = false;   // answers nothing more once the start-up is over (a card that fails)
@@ -48,6 +50,7 @@ struct SdCard {
     int pc = 1, pclk = 0;       // the last levels
     long hi_clocks = 0;         // clocks seen with the card not selected and data in high
     double t_rise = -1e18;
+    double t41_first = -1, t41_last = -1;      // when the first and the last ACMD41 came
     int nbit = 0; uint8_t sh = 0, out = 0xff;
     std::deque<int> fifo;       // bytes to send; -1: a busy byte (the card must be left alone)
     uint8_t cmd[6]; int ncmd = 0;
@@ -124,7 +127,9 @@ struct SdCard {
         case 55: app = true; answer({inited ? 0x00 : 0x01}); break;
         case 141:
             if (ver >= 2 && ccs && !(cmd[1] & 0x40)) { answer({0x01}); break; }      // a big card waits for the host to say it knows them
-            if (ready_after-- > 0) { answer({0x01}); break; }
+            if (t41_first < 0) t41_first = t_rise;
+            t41_last = t_rise;
+            if (ready_after-- > 0 || t_rise - t41_first < ready_ns) { answer({0x01}); break; }
             inited = true; idle = false; answer({0x00});
             break;
         case 41: bad("ACMD41 without CMD55 before it"); answer({0x05}); break;

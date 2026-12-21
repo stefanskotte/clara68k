@@ -35,11 +35,15 @@ for N in a19_1_fpu_fall a19_1_fpu_rise a19_1_nofpu_fall a19_1_nofpu_rise; do
   python3 -I -c 'import sys; b = open(sys.argv[1], "rb").read()[0x108000:]; open(sys.argv[2], "wb").write(b[:b.index(b"\xff")])' "$O/${N}_flash.bin" "$P/LIDE_NOTICE.txt"
   cp "$GPL2" "$P/COPYING"
   cp "$SRC" "$P/lide.device-Release-40.12.tar.gz"
-  case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=21; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=20; OTHER=${N/_nofpu_/_fpu_} ;; esac
+  case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=31; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=30; OTHER=${N/_nofpu_/_fpu_} ;; esac
   case $N in *_fall) E="falling"; ID=33C4 ;; *) E="rising"; ID=33E4 ;; esac
   S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
   BEST=$(grep "^seed $S:" "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/')
   WORST=$(grep '^seed' "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/' | sort -n | tail -1)
+  MISS=$(grep -c 'MISSES ITS CLOCK' "$O/seeds.txt" || true)       # placements that do not meet the limit (never the one used)
+  if [ "$MISS" = 0 ]; then ALL="all eight meet
+the limit."; else ALL="$MISS of the eight
+DOES NOT MEET THE LIMIT (not the one in this file, which meets it)."; fi
   CELLS=$(grep "^seed $S:" "$O/seeds.txt" | sed 's/.*cells \([0-9]*\), flip-flops \([0-9]*\), block RAMs \([0-9]*\), DSPs \([0-9]*\).*/\1 cells of 24288, \2 flip-flops, \3 of 56 block RAMs, \4 of 28 multipliers/')
   cat > "$P/README.txt" <<EOF
 $N: the Amiga accelerator's design with an IDE disk on the SD card,
@@ -161,7 +165,7 @@ WHAT YOU SHOULD SEE
   The serial port: a heading, then two lines every second, as in step 4.  The
   first begins
       S t=0012 id=$ID b=$B lock=1 slip=0 run=1 halt=0 ...
-  b=$B says: this design (the 2), $F.  Good is lock=1 slip=0 run=1
+  b=$B says: this design (the 3), $F.  Good is lock=1 slip=0 run=1
   halt=0 late=0 sd=1, as before.  New are four items at the line's end:
       ... ide=E:EA cmd=C4 sdc=00 ab=0
   ide=f:bb  f is a sum: 8 the ROM was found in the flash; 4 Kickstart has
@@ -260,8 +264,7 @@ SIMULATED
 
 BUILT $DAY from commit $C of the clean-room 68020 project
 (syn/a19/build.sh $N), the best of eight placements: seed $S,
-worst path $BEST ns of 11.75 ns; the slowest of the eight $WORST ns; all eight meet
-the limit.  $CELLS.
+worst path $BEST ns of 11.75 ns; the slowest of the eight $WORST ns; $ALL  $CELLS.
 
 LICENCE
   ${N}_flash.bit, ${N}_flash.bin and lide_slot_100000.bin
@@ -319,7 +322,7 @@ flash image with lide.rom behind the bitstream (as .bit and as .bin), the
 is, what you need, how to load it (Windows and Mac; which of two ways works
 is not known before test a7_0c_flash has run), how to test the disk with your
 SD card (MAKE A BACKUP IMAGE OF THE CARD FIRST), what you should see and what
-to report.  The serial line says b=21 (with the FPU) or b=20 (without).
+to report.  The serial line says b=31 (with the FPU) or b=30 (without).
 
 The IDE disk: a third autoconfig board (the numbers of LIV2's RIPPLE) with
 one ATA disk, which is the micro SD card in the module's socket, driven by

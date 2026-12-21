@@ -22,7 +22,11 @@ difference is a fault to report.
 **Checked on 21 December 2026, by the session that wrote the RTL:** the ATA items against the T13 draft of
 ATA/ATAPI-6 (T13/1410D revision 3a; the result is at the end of section 5); the flash against Winbond's
 W25Q256JV datasheet (revision K) and the pins and `USRMCLK` against Lattice's sysCONFIG guide (FPGA-TN-02039)
-(section 9). **Not checked: the SD card** (section 7): the SD Association's text could not be fetched.
+(section 9). The SD card (section 7) was not checked then: the SD Association's text could not be fetched.
+
+**Checked later on 21 December 2026, by the session that built bench test 0e:** the SD card (section 7, the
+RTL `b64_sdspi.v` and the card models) against the SD Association's Physical Layer Simplified Specification,
+version 9.10, which the owner supplied. The result is at the end of section 7.
 
 ## 1. The board in the autoconfig chain
 
@@ -264,7 +268,7 @@ blocks' overhead.
 3. CMD8 with `$000001AA`. An "illegal command" answer: a card of the first version; otherwise the four bytes
    must come back.
 4. CMD55 and ACMD41 (with the high-capacity bit for a card of the second version), repeated until the answer
-   is `$00`; given up after 1 s.
+   is `$00`; given up after 1.5 s (a card may take a second, and the host's limit has to be more than that).
 5. CMD58: bit 30 of the answer says whether the card counts in blocks (SDHC, SDXC) or in bytes (2 GB and less:
    the sector number is shifted left by 9, and CMD16 sets blocks of 512 bytes).
 6. CMD9: the card's size from its CSD register (two layouts). A third layout (cards above 2 TB) is "no card".
@@ -306,8 +310,9 @@ it:
 - **CMD25 is sent when the first block is complete**, not when the ATA command is taken: a write that the
   host never fills then opens nothing on the card.
 - **A write keeps BSY** until the stop byte is sent and the card has left its busy state.
-- **Time-outs**: 200 ms for a read's start byte, 1 s for a write's busy state and for ACMD41. The start-up
-  waits 2 ms before its first clock.
+- **Time-outs**: 200 ms for a read's start byte, 1 s for a write's busy state, **1.5 s for ACMD41** (it was
+  1 s in the first build; changed after the check against the specification, below). The start-up waits 2 ms
+  before its first clock.
 - A card whose size does not fit 32 bits of sectors, or is zero, is "no card".
 
 A simpler first form is allowed if the trial build wants it: one CMD17 or CMD24 a sector. It costs speed, not
@@ -315,6 +320,30 @@ correctness, and the model does not see the difference.
 
 **Card errors** become the ATA errors of section 4 and are counted for the debug channel (reads, writes,
 time-outs, the last answer byte).
+
+**Checked against the SD Association's specification** (Physical Layer Simplified Specification, version 9.10;
+21 December 2026, the log of that day has the whole list; section numbers are the specification's):
+
+- **Agrees:** the start-up's order and its commands (6.4.1.1, 7.2.1, 4.3.14); which commands need a check sum
+  and the six constants of the RTL (7.2.2, 4.5); the answers and how busy looks (7.3.2); the start bytes `$FE`
+  and `$FC`, the stop byte `$FD`, the card's answer to a block and CMD12 after a refused block (7.3.3); the
+  clock limits (4.4); the time-outs of a read and of a write (4.6.2: 100 ms and 250 ms, 500 ms for SDXC, are
+  the least a host must wait); the two layouts of the size register (5.3.2, 5.3.3).
+- **Changed: the limit for ACMD41 is 1.5 s**, not 1 s. A card may take up to a second from the first ACMD41,
+  and the host's limit has to be more than a second (4.2.3, 6.4.1.1). The RTL counts from CMD8's answer, a few
+  milliseconds earlier. In the bench a card that is ready 1.2 s after its first ACMD41 is taken, and one that
+  never is, is given up after 1.46 s of ACMD41; the first build gave both up after 0.98 s.
+- **Not done, a question for the owner (O-79 in the log):** the status is not read after a write (CMD13). The
+  card's answer `$E5` to a block says that the block arrived; an error while the card programs it (write
+  protection, a failed ECC, a general error) shows only in the status, which the specification says a host
+  should read (7.2.4).
+- **A choice that stands:** the check sums stay off (7.2.2 says a host should switch them on; a card must
+  work either way). Bench test 0d counts wrong check sums of a real card at these pins.
+- **Still general knowledge:** the simplified edition leaves the SPI timing diagrams out (its 7.5), so the
+  three extra bytes named under "The source" above, and how many bytes a card may wait before an answer (the
+  RTL waits for up to 16), are not in the text that was read.
+- **To know for any program on these pins:** a card keeps "out of range" in its status until the status is
+  read (4.10.1). Bench tests 0d and 0e read behind the card's end on purpose and read the status right after.
 
 ## 8. The ROM in the SDRAM
 
@@ -450,6 +479,26 @@ shown either:** anything on hardware; the card's protocol against the SD Associa
 
 **Left of the chip, with the FPU: 5,131 cells of 24,288 (21 %), 8 of 56 block RAMs, 20 of 28 multipliers.**
 The slowest of the 32 placements has 0.63 ns of margin.
+
+**Measured again the same day, revision 3** (the card's start-up limit at 1.5 s in `b64_sdspi.v`, and the
+geometry's counting in `b64_ide.v` with its addition and its comparison side by side):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, the eight seeds |
+|---|---|---|---|---|---|
+| Without the FPU, falling edge | 13,570 of 24,288 | 5,917 | 33 of 56 | 4 of 28 | 9.39 to 10.39 ns |
+| Without the FPU, rising edge | 13,548 | 5,901 | 33 | 4 | 9.42 to 10.36 ns |
+| With the FPU, falling edge | 19,095 | 8,019 | 48 | 8 | 10.02 to 10.46 ns |
+| With the FPU, rising edge | 19,166 | 8,003 | 48 | 8 | 10.07 to **12.01 ns: one of the eight misses** (seed 1), and seed 4 has 11.60 ns; the other six 10.07 to 10.55 |
+
+**Left of the chip, with the FPU: 5,122 cells of 24,288 (21 %).** **The rule (all eight seeds, about 0.5 ns to
+spare) is kept by three of the four builds and not by the fourth.** Both slow placements of that build have
+their worst path inside the processor core, with single connections of 3 to 3.5 ns: nothing of the IDE board is
+on them. A first rebuild, with the start-up limit alone, had a placement at 11.72 ns whose worst path was the
+board's own: the geometry's adder followed by its comparison. That path was restructured (the next value is
+kept in a register), and the falling-edge build then closed between 10.02 and 10.46 ns. What this says: with
+the FPU and the board the chip is 79 % full, and about one placement in eight comes out with a long connection
+in the core. The files that are handed over are placements that meet the limit with 1.29 ns or more to spare.
+It is the owner's to say whether that is enough (the log, 21 December 2026, O-81).
 
 **The board costs about 2,700 cells and 1 block RAM, not the 1,100 estimated below.** Synthesised alone: the
 disk (`b64_ide.v`) about 1,390 (1,057 lookup tables and 166 carry cells), the SD card's side (`b64_sdspi.v`)

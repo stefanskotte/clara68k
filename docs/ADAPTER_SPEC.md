@@ -1424,7 +1424,8 @@ bitstreams with the same settings can be told apart on the serial line.
 |---|---|
 | (no `b`, version 1) | everything up to step 4's files: `a7_*` (from commit 2247d61) and `a10_1_*` (from 1d7cdaa). Those two sets cannot be told apart by what they print; the file's name must be noted |
 | 1 | the timing round of 20 December 2026 (`a16_*`): `b=10` without the FPU, `b=11` with it |
-| 2 | the IDE board, 21 December 2026 (`a19_*`, a build with `B64_IDE`): `b=20` without the FPU, `b=21` with it. The builds without `B64_IDE` are unchanged and stay revision 1 |
+| 2 | the IDE board, 21 December 2026 (`a19_*`, a build with `B64_IDE`): `b=20` without the FPU, `b=21` with it. The builds without `B64_IDE` are unchanged and stay revision 1. These files were replaced the same day by revision 3 and were not handed over |
+| 3 | the IDE board with one change in `b64_sdspi.v`: a card is given 1.5 s for its start-up, not 1 s (the SD specification asks for more than a second; `docs/IDE_SPEC.md` section 7), 21 December 2026 (`a19_*`): `b=30` without the FPU, `b=31` with it |
 
 **The `S` line of revision 2** (a build with `B64_IDE`; the text table is `fw/dbgtext_ide.hex`, made by
 `fw/dbgtext.py ide`) has four more items at its end. Everything before them is as in revision 1.

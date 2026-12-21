@@ -1,6 +1,6 @@
 # Log (newest first)
 
-## 21 December 2026: the owner's answers to O-71 to O-74; the SD specification; bench test 0e, the card write test (row A12; a throw-away test bitstream, nothing in the core or the adapter)
+## 21 December 2026: the owner's answers to O-71 to O-74; the SD side checked against the SD specification; bench test 0e, the card write test; the IDE board's bitstreams built again as revision 3 (rows A12 and A19; nothing in the core)
 
 **Goal (the owner's task of 21 December 2026).** Record the owner's answers to O-71 to O-74; record the SD
 Association's specification as an allowed source and check everything SD-side that was built from general
@@ -76,8 +76,9 @@ read time-out of 100 ms or more (200 and 300 ms, 4.6.2.1) and the write time-out
 out), so three things stay general knowledge: how many bytes a card may wait before its answer, the byte
 before a data token of a write, and the byte to skip after command 12.
 
-**Produced: bench test 0e, the SD card write test** (`a7_0e_sdwrite`; a throw-away test bitstream; **nothing
-in `rtl/cr68020.v`, `rtl/cr_fpu.v` or `rtl/adapter/` changed**).
+**Produced: bench test 0e, the SD card write test** (`a7_0e_sdwrite`; a throw-away test bitstream; nothing
+in `rtl/cr68020.v`, `rtl/cr_fpu.v` or `rtl/adapter/` changed for it. **What changed in `rtl/adapter/`, for the
+IDE board, is at the end of this entry; `rtl/cr68020.v` and `rtl/cr_fpu.v` did not change at all**).
 - `rtl/a7/a7_spi.v`: a third mode of the guard (`MODE 2`). Besides what 0d's guard lets through, it lets the
   two write commands through, **and builds them itself**: the program gives a register the block's first
   sector (refused below sector 65,536, refused unless a multiple of 8, refused before the hardware has itself
@@ -178,6 +179,95 @@ board's entry below has its own O-75 to O-78, so they were renumbered O-79 and O
 - **O-80. Which cards does the owner want the tester to write to first?** 0e is built to leave a card as it
   was, and has never met a real card. *Recommended:* the tester's spare or backed-up cards only (the README
   says so); the owner's own cards after a first pass.
+
+**The fix of `b64_sdspi.v`, after `a19-ide` had merged into `main`** (lines 2 and 7 of the table; `main` at
+bbe02bb was merged into this branch, cf64d6d: both log entries kept, this one first; `syn/a7/pincheck.py` kept
+both names).
+
+- **The bench first.** `tb/ide/sdcard_model.h`: a card can now need a given time after its first ACMD41
+  (`ready_ns`). `tb/ide/tb_ide.cpp`: before the tests, a card that is ready 1.2 s after its first ACMD41 must
+  be taken, and one that never is must be given up after more than 1 s and less than 2 s of ACMD41. **Against
+  the RTL as it was, both failed**: each card was given up after 979 ms of ACMD41.
+- **The fix.** `rtl/adapter/b64_sdspi.v`: `T_INIT` is 1,500 ms (was 1,000), and the time-out counter has 28
+  bits (1,500 ms are 127,695,000 clocks at 12x, which 27 bits hold, but not at 14x). Bench: the first card
+  taken after 1,221 ms, the second given up after 1,456 ms.
+- **A second change, which the rebuild asked for.** The first rebuild of `a19_1_fpu_fall` closed on all eight
+  seeds but with one at **11.72 ns** of 11.75, and its worst path was the board's own, in `rtl/adapter/b64_ide.v`:
+  the geometry's counting, an adder of 25 bits followed by a comparison of 25 bits in one clock. That is too
+  thin for the rule, so it was restructured and not left to the seeds: the next value (`chs_nx`) is kept in a
+  register, so the comparison and the addition stand side by side. The values and the number of clocks are the
+  same (the sum never reaches bit 24: 16,384 times 1,008 is below 2^24); the bench's runs take exactly the same
+  number of clocks as before (37,363,441 in the run of `lide.rom`'s code). That build then closed between 10.02
+  and 10.46 ns. The running builds were stopped for this (this session's own processes) and all four built
+  again from the same source.
+- **The debug channel's revision is 3** for a build with the board (`b=30` without the FPU, `b=31` with it), by
+  the rule in `b64_top.v` that it is raised when bitstreams of changed RTL are built: `rtl/adapter/b64_top.v`,
+  `tb/adapter/tb_adapter.cpp` (the bench's expectation), `syn/a19/build.sh` and `deliver.sh`,
+  `docs/ADAPTER_SPEC.md` 15.1. Revision 2's files were not handed over.
+- Comments only: the headers of `b64_sdspi.v` and `sdcard_model.h` now say that they were checked against the
+  specification. `docs/IDE_SPEC.md`: the head, section 7 (1.5 s; the check's result at its end), section 12
+  (the second measurement). `docs/PLAN.md`: 0e, 0d's second build.
+
+**Checks after these changes, on the branch.**
+
+| Check | Result |
+|---|---|
+| `make -C tb a7` | 15 of 15 and 76 of 76 runs pass |
+| `make -C tb adapter` | 238 of 238 runs pass |
+| `make -C tb ide` | passes: the model's tests, the RTL beside the model on three kinds of card (0 mismatches, 0 rules broken), `lide.rom`'s code (70 checks), **27 of 27 runs of the whole design** with the board |
+| `make -C tb ide-mutants` | 12 of 12 mutants found by the model's tests; **17 of 17 fault bits** found on the RTL; 5 of 5 runs of the whole design with fault bits as they must be |
+
+**Timing of the four bitstreams, revision 3** (`syn/a19/build.sh`, 12x, 11.75 ns, eight seeds each; the pins
+of all four are right in the bitstream, 121 pins):
+
+| Bitstream | Cells | Left of 24,288 | Flip-flops | Worst path of the eight seeds | Used | Margin of the file |
+|---|---|---|---|---|---|---|
+| `a19_1_nofpu_fall` | 13,570 | 10,718 | 5,917 | 9.39 to 10.39 ns | seed 4, 9.39 | 2.36 ns |
+| `a19_1_nofpu_rise` | 13,548 | 10,740 | 5,901 | 9.42 to 10.36 ns | seed 6, 9.42 | 2.33 ns |
+| `a19_1_fpu_fall` | 19,095 | 5,193 | 8,019 | 10.02 to 10.46 ns | seed 7, 10.02 | 1.73 ns |
+| `a19_1_fpu_rise` | 19,166 | 5,122 | 8,003 | 10.07 to **12.01 ns** | seed 5, 10.07 | 1.68 ns |
+
+**Said plainly: the rule is not kept by `a19_1_fpu_rise`.** Of its eight placements **one misses the clock**
+(seed 1, 12.01 ns) and one has 0.15 ns (seed 4, 11.60 ns); the other six lie between 10.07 and 10.55 ns. The
+other three builds keep the rule (24 placements, the slowest 10.46 ns, 1.29 ns to spare). Both slow placements
+have their worst path **inside the processor core** (from the register `u_fn` of the microcode word to the
+register `dgo`, and from `reset_out` to `dgo`), each with single connections of 3 to 3.5 ns; nothing of the
+IDE board and nothing this session changed is on them. The first build of the board (the entry below) had
+32 placements within 11.12 ns. What this session can say: with the FPU and the board the chip is 79 % full,
+and of the 24 placements with the FPU that it made (8 of the first rebuild, 16 of the second) three were
+slower than 11.5 ns: one by the board's path that is now restructured, two by these paths in the core. No seed was tried beyond the eight, and nothing in the core was
+changed to hide it. **The file that is in the folder is seed 5, which meets the limit with 1.68 ns to spare**;
+its README says that one of the eight placements does not meet the limit. Whether a build in that state goes
+to the tester is the owner's to say (O-81).
+
+**The folder `~/Devel/cleanroom-68020-bitstreams/a19_ide/` was replaced** (after the other session had stopped
+and `main` had its after-merge line, a080b3b), by `syn/a19/deliver.sh`: the four complete packages as before,
+now revision 3. **The files of revision 2 are no longer there** (they can be built again from bbe02bb). SHA-256:
+
+```
+12a01464f73a0ef1bc5b7affe093408466eae49a9fcdce4b5feb5c207e0d4713  a19_1_fpu_fall/a19_1_fpu_fall.bit
+bbd256bb563b308717cb9fbd13253cec8a26b76c8ec3b2b20823f171bb6bd2af  a19_1_fpu_rise/a19_1_fpu_rise.bit
+854d2b81d94bd5880d6406f9eadf093adce83cc8468f7c870d545ba19d783b1e  a19_1_nofpu_fall/a19_1_nofpu_fall.bit
+6cfe321969b59d2f7f6643f51414aa159d225a1ff09e03f9df9270990a8ae76c  a19_1_nofpu_rise/a19_1_nofpu_rise.bit
+116f411b927369c000b6e0aa1395b9cf0787562a66d00ae5703db3fa2182cfda  a19_1_fpu_fall/a19_1_fpu_fall_flash.bin (and _flash.bit)
+96189ddac62830d31983e4eac7655093397d0ac4ac1e28bd248827fdf2397ca3  a19_1_fpu_rise/a19_1_fpu_rise_flash.bin (and _flash.bit)
+6e678c3a775a4773d097cfe9fb92214216a69ba388f1491ef64451e3ac769aa0  a19_1_nofpu_fall/a19_1_nofpu_fall_flash.bin (and _flash.bit)
+ba9e895c7597eaec6636b318506297485993209f45524ca9111b3ed4f0b21380  a19_1_nofpu_rise/a19_1_nofpu_rise_flash.bin (and _flash.bit)
+```
+
+`lide.rom` (by path, its SHA-256 checked by the scripts), `COPYING`, the notice and the unopened source
+archive (copied as a file, its SHA-256 checked, **not extracted, listed or read**) are in each folder as
+before. The IDE board's question O-75 (the specification's licence page) is settled in effect: the owner put
+the PDF under `~/Devel/m68k-docs/`, and the check it asked for is step 1b above.
+
+- **O-81. Does a build go to the tester when one of its eight placements misses?** (`a19_1_fpu_rise`, above.)
+  The file itself is a placement with 1.68 ns to spare; the rule asks more, for all eight. *Recommended:* let
+  the four files go as they are, since each is a good placement, and **take O-78 up before anything more is
+  added to the build with the FPU**: slimming the board's two state machines gives 500 to 900 cells back, and
+  the fill is what makes a placement in eight come out badly. If the owner wants the rule kept strictly first,
+  the three other files can go and `a19_1_fpu_rise` waits.
+
+**At the end:** the extract of the SD specification in `build/sdspec/` was deleted. Not pushed.
 
 ## 21 December 2026: the IDE board built (rows A12 and A19; RTL behind `B64_IDE`; four bitstreams; nothing on a board)
 

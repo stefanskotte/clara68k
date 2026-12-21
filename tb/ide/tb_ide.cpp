@@ -98,10 +98,34 @@ static void report()
     if (mism || sd_err) { fprintf(stderr, "RTL FAIL\n"); _exit(1); }
 }
 
+// The time the start-up gives a card (the SD specification, 4.2.3 and 6.4.1.1: a card may take up to one second
+// from the first ACMD41, and the host's limit has to be MORE than a second).  Once, before the first power-up of
+// the tests: a card that is ready 1.2 s after its first ACMD41 must be found; a card that never is must be given
+// up, and not before more than a second of ACMD41s.  (A millisecond is 1,000 clocks here: ide_unit's MS.)
+static void start_limit(const uint8_t *rom)
+{
+    const double ms = 1000 * 11.75;
+    for (int never = 0; never < 2; never++) {
+        g_rom = rom; top = new Vide_unit; xcnt = -1; top->fault = 0;
+        sd = new SdCard; sd->present = true; sd->sectors = 1u << 21; sd->ready_after = 0; sd->ready_ns = never ? 1e30 : 1200 * ms;
+        sd->io = [](uint64_t, uint8_t *, int) { return 0; };
+        top->amiga_rst = 1; top->core_rst = 1; idle(20); top->amiga_rst = 0; top->core_rst = 0;
+        t_start = now;
+        while (top->starting) { tick(); if (now - t_start > 20000000) { fprintf(stderr, "RTL: the card's start-up does not end\n"); _exit(1); } }
+        double span = (sd->t41_last - sd->t41_first) / ms;
+        if ((int)top->present != !never) bad(never ? "a card that never gets ready was taken" : "a card that is ready after 1.2 s was given up", 0, top->present, !never);
+        if (never && !(span > 1000 && span < 2000)) bad("ACMD41 was tried for (ms), which must be more than 1000 and less than 2000", 0, (unsigned long)span, 1000);
+        if (sd->errors) bad("the card's rules were broken in the start-up", 0, sd->errors, 0);
+        fprintf(stderr, "RTL: the start-up's limit: a card %s: %s after %.0f ms of ACMD41\n", never ? "that never gets ready" : "ready after 1200 ms",
+                top->present ? "taken" : "given up", span);
+        top->final(); delete top; top = nullptr; delete sd; sd = nullptr;
+    }
+}
+
 void rt_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
 {
     static bool first = true;
-    if (first) { first = false; rs = (uint32_t)envi("IDE_SEED", 4711); atexit(report); }
+    if (first) { first = false; rs = (uint32_t)envi("IDE_SEED", 4711); atexit(report); start_limit(rom); }
     ide_init(m, rom, disk, sectors);
     cur = m; g_rom = rom; powerups++;
     card_gone(); if (top) { top->final(); delete top; }

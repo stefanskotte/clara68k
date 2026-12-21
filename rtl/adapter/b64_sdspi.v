@@ -2,10 +2,11 @@
 // 512-byte sectors for the emulated ATA disk (b64_ide.v).
 //
 // Written from scratch for this project (clean-room rule in CLAUDE.md), from
-// docs/IDE_SPEC.md section 7.  The card's commands, answers and tokens are
-// general knowledge of the SD card's SPI mode; the SD Association's text was
-// not at hand when this was written (docs/LOG.md, 21 December 2026), so every
-// number here is to be checked against it and on the board (bench test 0d).
+// docs/IDE_SPEC.md section 7.  The card's commands, answers and tokens were
+// written from general knowledge of the SD card's SPI mode and then checked
+// against the SD Association's Physical Layer Simplified Specification 9.10
+// (docs/LOG.md, 21 December 2026; the result is at the end of that section):
+// one number changed, T_INIT.  The board is the next check (bench test 0d).
 //
 // Pins: `sd_clk`; `sd_mosi` (the socket's CMD line); `sd_miso` (DAT0);
 // `sd_cs_n` (DAT3).  All four have a register at the pad.  The clock idles
@@ -46,7 +47,8 @@
 module b64_sdspi #(
     parameter integer MS     = 85130,            // system clocks in a millisecond
     parameter integer PWR    = 2 * MS,           // before the first clock
-    parameter integer T_INIT = 1000 * MS,        // ACMD41 is given up
+    parameter integer T_INIT = 1500 * MS,        // ACMD41 is given up: a card may take a second, and the limit
+                                                 // has to be more than that (the SD specification, 4.2.3, 6.4.1.1)
     parameter integer T_RD   = 200 * MS,         // a block's start token does not come
     parameter integer T_WR   = 1000 * MS         // the card stays busy
 ) (
@@ -96,7 +98,7 @@ module b64_sdspi #(
     reg  [7:0]  txs = 8'hFF, rxs = 8'hFF;
     reg  [7:0]  brd_q;                   // the buffer's byte, registered: the block RAM's output is slow
     (* syn_useioff *) reg miso_q;
-    reg  [26:0] tmo = PWR[26:0];               // counts down to zero
+    reg  [27:0] tmo = PWR[27:0];               // counts down to zero
     reg  [47:0] cmd;
     reg  [2:0]  cc;
     reg  [3:0]  rc;
@@ -132,7 +134,7 @@ module b64_sdspi #(
         sd_mosi <= txs[7];                                        // the bit that is moving, one clock after the bit's start
         pre <= pre + 6'd1;
         ack <= 1'b0; bw <= 1'b0;
-        if (tmo != 27'd0) tmo <= tmo - 27'd1;
+        if (tmo != 28'd0) tmo <= tmo - 28'd1;
         if (tick) sd_clk <= ba && (p == 2'd1 || p == 2'd2);       // high in the bit's last two quarters
         if (!ba) begin p <= 2'd0; bn <= 3'd0; end
         else if (tick) begin
@@ -145,7 +147,7 @@ module b64_sdspi #(
 
         if (!ba) begin
             case (st)
-            S_PWR: if (tmo == 27'd0) begin send(8'hFF); cnt <= 4'd9; st <= S_DUMMY; end
+            S_PWR: if (tmo == 28'd0) begin send(8'hFF); cnt <= 4'd9; st <= S_DUMMY; end
             // the card's size: (C_SIZE + 1) shifted
             S_SZ1: begin
                 if (csdv == 2'd0 && bl >= 4'd9) begin sz <= {20'd0, cs1}; sh <= {1'b0, mu} + bl - 4'd7; st <= S_SZ2; end
@@ -161,17 +163,17 @@ module b64_sdspi #(
                 err <= 1'b0; bi <= 10'd0; slot_q <= slot;
                 case (kind)
                 2'd0: begin
-                    tmo <= T_RD[26:0];
+                    tmo <= T_RD[27:0];
                     if (sess == 2'd0) call({8'h52, arg, 8'hFF}, 1'b1, 1'b0, S_RDR);
                     else begin send(8'hFF); st <= S_RDT; end
                 end
                 2'd1: begin
-                    tmo <= T_WR[26:0];
+                    tmo <= T_WR[27:0];
                     if (sess == 2'd0) call({8'h59, arg, 8'hFF}, 1'b1, 1'b0, S_WRR);
                     else begin send(8'hFC); st <= S_WRD; end
                 end
                 default: begin
-                    tmo <= T_WR[26:0];
+                    tmo <= T_WR[27:0];
                     if (sess == 2'd0) ack <= 1'b1;
                     else if (fault[3]) begin sd_cs_n <= 1'b1; sess <= 2'd0; wfail <= 1'b0; ack <= 1'b1; end
                     else if (sess == 2'd1 || wfail) call(CMD12, 1'b0, 1'b1, S_CLB);
@@ -211,7 +213,7 @@ module b64_sdspi #(
                 else call(CMD0, 1'b1, 1'b0, S_C0);
             end
             S_C8: begin
-                tmo <= T_INIT[26:0];
+                tmo <= T_INIT[27:0];
                 if (r1[7]) dead;
                 else if (r1[2]) begin v2 <= 1'b0; call(CMD55, 1'b1, 1'b0, S_A55R); end       // a card of the first version
                 else begin v2 <= 1'b1; cnt <= 4'd2; send(8'hFF); st <= S_C8B; end
@@ -226,7 +228,7 @@ module b64_sdspi #(
             S_A55R: if (r1[7:1] != 7'd0) dead; else call(v2 ? ACMD41H : ACMD41, 1'b1, 1'b0, S_A41);
             S_A41: begin
                 if (r1 == 8'h00) call(CMD58, 1'b1, 1'b0, S_C58);
-                else if (r1 != 8'h01 || tmo == 27'd0) dead;
+                else if (r1 != 8'h01 || tmo == 28'd0) dead;
                 else call(CMD55, 1'b1, 1'b0, S_A55R);
             end
             S_C58: begin                                             // rx: the first byte of the OCR register
@@ -241,14 +243,14 @@ module b64_sdspi #(
             end
             S_C16: if (r1 != 8'h00) dead; else call(CMD9, 1'b1, 1'b0, S_C9);
             S_C9: begin
-                tmo <= T_RD[26:0]; cnt <= 4'd0;
+                tmo <= T_RD[27:0]; cnt <= 4'd0;
                 if (r1 != 8'h00) dead;
                 else begin send(8'hFF); st <= rx == 8'hFE ? S_C9D : S_C9T; end
             end
             S_C9T: begin
                 cnt <= 4'd0;
                 if (rx == 8'hFE) begin send(8'hFF); st <= S_C9D; end
-                else if (rx != 8'hFF || tmo == 27'd0) dead;
+                else if (rx != 8'hFF || tmo == 28'd0) dead;
                 else send(8'hFF);
             end
             S_C9D: begin                                             // the register's 16 bytes
@@ -300,7 +302,7 @@ module b64_sdspi #(
             end
             S_WRB: begin                                             // the card holds its output low while it is busy
                 if (rx != 8'h00 || fault[2]) begin ack <= 1'b1; st <= S_IDLE; end
-                else if (tmo == 27'd0) begin wfail <= 1'b1; err <= 1'b1; n_to <= n_to + {3'd0, n_to != 4'd15}; ack <= 1'b1; st <= S_IDLE; end
+                else if (tmo == 28'd0) begin wfail <= 1'b1; err <= 1'b1; n_to <= n_to + {3'd0, n_to != 4'd15}; ack <= 1'b1; st <= S_IDLE; end
                 else send(8'hFF);
             end
             // ------------------------------------------------ the end of a stream
@@ -309,7 +311,7 @@ module b64_sdspi #(
             S_CLG: begin send(8'hFF); st <= S_CLW; end
             S_CLW: begin
                 send(8'hFF);
-                if (rx != 8'h00 || tmo == 27'd0) begin sd_cs_n <= 1'b1; st <= S_CLE; end
+                if (rx != 8'h00 || tmo == 28'd0) begin sd_cs_n <= 1'b1; st <= S_CLE; end
             end
             S_CLE: begin sess <= 2'd0; wfail <= 1'b0; ack <= 1'b1; st <= S_IDLE; end
             default: ;
@@ -333,7 +335,7 @@ module b64_sdspi #(
     // waiting for a block: $FF means not yet, $FE is its start, anything else is the card's error
     task token; begin
         if (rx == 8'hFE) begin send(8'hFF); st <= S_RDD; end
-        else if (rx != 8'hFF || tmo == 27'd0) begin
+        else if (rx != 8'hFF || tmo == 28'd0) begin
             if (rx == 8'hFF) n_to <= n_to + {3'd0, n_to != 4'd15}; else n_rd <= n_rd + {3'd0, n_rd != 4'd15};
             err <= 1'b1; ack <= 1'b1; st <= S_IDLE;
         end else begin send(8'hFF); st <= S_RDT; end

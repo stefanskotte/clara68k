@@ -100,7 +100,11 @@ module b64_ide (
     reg  [23:0] chs = 24'd0;
     wire        starting = sd_starting || !geo;
     wire        present  = sd_present;
-    wire [24:0] chs_nx   = {1'b0, chs} + 25'd1008;
+    // chs_nx is chs + 1008, kept in a register of its own: the comparison with the card's size and the
+    // addition for the step after it then stand side by side and not one behind the other (as one path,
+    // adder then comparison, this was the design's slowest in one placement: 11.72 ns of 11.75).  The values
+    // and the number of clocks are as before.
+    reg  [24:0] chs_nx   = 25'd1008;
     wire        chs_fits = sd_sectors[31:25] != 7'd0 || chs_nx <= sd_sectors[24:0];
     wire [31:0] l28      = sd_sectors[31:28] != 4'd0 ? 32'h0FFF_FFFF : sd_sectors;
 
@@ -227,7 +231,7 @@ module b64_ide (
             geo_run <= 1'b1;
             if (!present) geo <= 1'b1;
             else if (geo_run) begin
-                if (cyl != 14'd16383 && chs_fits) begin cyl <= cyl + 14'd1; chs <= chs_nx[23:0]; end
+                if (cyl != 14'd16383 && chs_fits) begin cyl <= cyl + 14'd1; chs <= chs_nx[23:0]; chs_nx <= chs_nx + 25'd1008; end
                 else begin
                     geo <= 1'b1;
                     if (cyl == 14'd0) begin cyl <= 14'd1; chs <= 24'd1008; end
