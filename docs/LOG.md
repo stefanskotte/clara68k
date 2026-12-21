@@ -1,5 +1,23 @@
 # Log (newest first)
 
+## 21 December 2026: after the merge of bench test 0e and the IDE board's revision 3 (a7-0e, 881ba6e), on main
+
+Main had moved twice while the branch was worked on (the IDE board, bbe02bb, and its after-merge line, a080b3b);
+both were merged into the branch first (cf64d6d and 881ba6e; the log's entries kept on both sides, the plan
+merged without a conflict), so the merge into `main` was a fast-forward. The second of the two brought a log
+entry only, so the branch's checks (the entry below) were not run again on the branch; they were run on `main`
+after the merge: `make -C tb adapter`: **238 of 238 runs pass**; `make -C tb a7`: **15 of 15 runs pass and 76
+of 76 runs pass**. (`make -C tb ide` and `make -C tb ide-mutants` ran on the branch with the same RTL: the
+entry below.) Nothing was read and nothing was produced beyond this entry. Not pushed. The worktree
+`../cr-a7e` and the branch `a7-0e` are left in place; `../cr-ide3` and `a19-ide` were not touched. Outside the
+repository this session wrote to three folders of `~/Devel/cleanroom-68020-bitstreams/` and to no other:
+`a7/a7_0e_sdwrite` (new), `a7/a7_0d_sd` (the second build) and `a19_ide` (revision 3, after that session had
+stopped). Nothing was sent to anyone. Open for the owner: **O-79** (read the card's status after a write?),
+**O-80** (which cards the write test meets first) and **O-81** (one of the eight placements of
+`a19_1_fpu_rise` misses the clock; the file handed over is another placement), all in the entry below; the IDE
+board's O-76 to O-78 stand, and its O-75 is settled by the specification the owner supplied. The session stops
+here.
+
 ## 21 December 2026: the owner's answers to O-71 to O-74; the SD side checked against the SD specification; bench test 0e, the card write test; the IDE board's bitstreams built again as revision 3 (rows A12 and A19; nothing in the core)
 
 **Goal (the owner's task of 21 December 2026).** Record the owner's answers to O-71 to O-74; record the SD
