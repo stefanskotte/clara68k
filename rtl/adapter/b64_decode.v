@@ -9,7 +9,8 @@
 //
 //   sel_bus    a cycle on the Amiga bus (chipq: a Chip RAM write, which may be queued)
 //   sel_sdram  fast RAM or the MapROM image; sd_addr is the long word's address in the SDRAM
-//   sel_own    the adapter's control board (its configured 64 KB)
+//   sel_own    the adapter's control board (its configured 64 KB); in a build with B64_IDE also
+//              the IDE board's 64 KB (b64_top.v tells the two apart)
 //   sel_acfg   the autoconfig registers of an adapter board that waits to be configured
 //   sel_iack   the interrupt acknowledge
 //   sel_none   nothing: reads give zero, writes are dropped
@@ -28,6 +29,10 @@ module b64_decode #(
     input  wire        acfg_on,          // an adapter board is waiting at $E80000
     input  wire        io_on,            // the control board is configured
     input  wire [7:0]  io_base,          // its base, address bits 23-16
+`ifdef B64_IDE
+    input  wire        ide_on,           // the IDE board is configured
+    input  wire [7:0]  ide_base,         // its base, address bits 23-16
+`endif
     input  wire        maprom_load,      // writes to $F80000-$FFFFFF go to the image
     input  wire        maprom_on,        // reads of $F80000-$FFFFFF come from the image
     input  wire        vec,              // reads of $000000-$000007 come from the image (the reset vectors)
@@ -51,7 +56,11 @@ module b64_decode #(
     // (A9) The acknowledge's address is outside both the 24-bit space and the 16 MB, so only sel_none
     // has to ask whether it is one: the others do not wait for the compare of 28 address bits.
     assign sel_acfg  = a24 && acfg_on && addr[23:16] == 8'hE8;
+`ifdef B64_IDE
+    wire        own_m = (io_on && addr[23:16] == io_base) || (ide_on && addr[23:16] == ide_base);
+`else
     wire        own_m = io_on && addr[23:16] == io_base;
+`endif
     assign ami       = a24 && !own_m;
     assign sel_own   = a24 && own_m && !sel_acfg;
     // (A9: none of the three is ever at $E80000, so sel_acfg is not asked; nor the board for the 16 MB.)

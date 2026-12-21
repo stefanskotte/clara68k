@@ -233,8 +233,21 @@ int main(int argc, char **argv)
     setup28(9, 1, 0x30); EQ(rb(7), 0x58, "a write waits for data"); ide_reset(&M);
     EQ(rb(7), 0x50, "RESET ends a command"); EQ(rb(3), 1, "the signature"); EQ(M.mult, 0, "the block size is forgotten");
     CK(memcmp(disk + 9 * 512, copy + 9 * 512, 512) == 0, "nothing was written");
+    /* RESET inside a command of several blocks: the card's stream is open then, and must be closed */
+    setup28(20, 3, 0x20); wait_idle(); block_in(a, 1, 0); ide_reset(&M);
+    EQ(rb(7), 0x50, "RESET inside a read of several blocks");
+    s = xfer(0, 0, 0, 30, 2, a, 0); EQ(s, 0x50, "a read after it"); CK(memcmp(a, copy + 30 * 512, 1024) == 0, "its data");
+    for (i = 0; i < 1024; i++) b[i] = (uint8_t)rnd();
+    setup28(40, 3, 0x30); wait_idle(); block_out(b, 1, 0); wait_idle(); ide_reset(&M);
+    EQ(rb(7), 0x50, "RESET inside a write of several blocks");
+    CK(memcmp(disk + 40 * 512, b, 512) == 0, "the block before it is on the card");
+    CK(memcmp(disk + 41 * 512, copy + 41 * 512, 512) == 0, "the next one is not");
+    s = xfer(1, 0, 0, 41, 1, b + 512, 0); EQ(s, 0x50, "a write after it"); CK(memcmp(disk + 40 * 512, b, 1024) == 0, "its data");
+    memcpy(copy + 40 * 512, b, 1024);
+#ifndef IDE_RTL                        /* (the RTL's card starts in its own time: tb_ide.cpp checks this at every power-up) */
     M.init_left = 3; wb(7, 0xEC);
     EQ(rb(7), 0x80, "BSY while the card starts"); EQ(rb(2), 1, "the signature meanwhile"); rb(7); rb(7); EQ(rb(7), 0x50, "then ready, the command was ignored");
+#endif
     ide_init(&M, rom, NULL, 0);
     for (i = 0; i < 8; i++) { wb(6, (uint8_t)(i & 1 ? 0xF0 : 0xE0)); EQ(rb((int)i), 0xff, "no card: every register reads $FF"); }
     wb(7, 0xEC); EQ(rb(7), 0xff, "no card: a command changes nothing"); EQ(ide_read(&M, REG(0), 4), 0xffffffffu, "no card: data");
@@ -254,7 +267,9 @@ int main(int argc, char **argv)
         big_pattern(lba - 1, a); CK(memcmp(b, a, 512) == 0, "the sector before it");
     }
     s = xfer(0, 0, 0, 0x0ffffff0, 1, a, 0); EQ(s, 0x50, "a 28-bit read near its limit");
+#ifndef IDE_RTL                        /* (a switch of the model alone) */
     M.lba48 = 0; s = xfer(0, 1, 0, 0, 1, a, 0); EQ(s, 0x51, "without the 48-bit commands they are refused");
+#endif
 
     if (fails) { printf("FAIL: %d of %d checks\n", fails, checks); return 1; }
     printf("PASS %d checks\n", checks);

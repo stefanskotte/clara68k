@@ -11,7 +11,10 @@
 // (16 MB at $08000000 and the Zorro II board found by autoconfig), and the
 // instruction and data caches in front of the SDRAM.  Session A6: the control
 // board with the boot ROM, the MapROM bits and the mode bit (b64_ctl.v).  Session
-// A7: the debug channel (b64_dbg.v) and the PLAIN build.
+// A7: the debug channel (b64_dbg.v) and the PLAIN build.  Row A12 (a build with
+// B64_IDE defined, and nothing of it in any other build): the IDE board, an ATA
+// disk on the module's SD card (b64_ide.v, b64_sdspi.v), with its ROM fetched
+// from the configuration flash into the SDRAM (b64_flash.v); docs/IDE_SPEC.md.
 `default_nettype none
 
 module b64_top #(
@@ -34,6 +37,9 @@ module b64_top #(
     parameter         DEBUG = 1,         // the debug channel on the serial pins (b64_dbg.v)
     parameter integer DBG_BAUD = (MUL == 12) ? 739 : (MUL == 14) ? 862 : 985,    // ... clocks per bit (115,200 baud)
     parameter integer DBG_SEC = (85130000 / 12) * MUL + 85130000 % 12, // ... clocks per second
+`ifdef B64_IDE
+    parameter integer SDC_MS = (85130 * MUL) / 12,          // b64_sdspi.v: system clocks in a millisecond
+`endif
     parameter integer DBG_WD = 26        // ... its watchdog: 2^26 clocks without a bus cycle
 ) (
     input  wire        clk_12x, clk_7m,
@@ -54,10 +60,20 @@ module b64_top #(
     inout  wire [15:0] sdram_dq,
     output wire [1:0]  sdram_dqm,
     output wire        sdram_clk, sdram_cke, sdram_cs_n, sdram_ras_n, sdram_cas_n, sdram_we_n,
+`ifdef B64_IDE
+    // the SD socket in SPI mode: the clock, the data to the card (the socket's CMD), the card's data
+    // (DAT0; DAT1 and DAT2 are not used) and the chip select (DAT3, ball G12)
+    output wire        sd_clk, sd_cmd, sd_cs_n,
+    input  wire [2:0]  sd_d,
+    // the configuration flash after configuration; its clock leaves through USRMCLK
+    output wire        flash_cs_n, flash_mosi,
+    input  wire        flash_miso,
+`else
     output wire        sd_clk,
     input  wire        sd_cmd,           // inputs until the SD stage: an inout that is only ever 1'bz
                                          // comes out of the synthesis as an output that is constantly low
     input  wire [3:0]  sd_d,
+`endif
     output wire        led_r, led_g, led_b,
     output wire        uart_tx,
     input  wire        uart_rx
@@ -82,9 +98,19 @@ module b64_top #(
 `else
     wire [31:0] tb_fault = 32'd0;
 `endif
+`ifdef B64_IDE
+    // the same for the IDE board (tb/ide/README.md): [13:1] b64_ide.v, [17:14] b64_sdspi.v, [19:18] b64_flash.v
+`ifdef B64_FAULTS
+    reg  [31:0] tb_fault2 = 32'd0;
+`else
+    wire [31:0] tb_fault2 = 32'd0;
+`endif
+`endif
 
+`ifndef B64_IDE
     // ------------------------------------------------------ not used yet
     assign sd_clk = 1'b0;
+`endif
 
     // ---------------------------------------------------------------- SDRAM
     // the SDRAM's clock is the system clock inverted (specification 12.4)
@@ -94,6 +120,17 @@ module b64_top #(
     wire [1:0]  sd_rd_n, sd_rd_idx;
     wire [31:0] sd_rd_data;
     wire [58:0] wb_din;
+`ifdef B64_IDE
+    // (the write buffer is the loader's until it is done; the core is in reset for that long)
+    wire        p_wb_push, fl_done, fl_ok, fl_push, fl_sck, fl_ts;
+    wire [58:0] p_wb_din, fl_din;
+    assign wb_push = p_wb_push | fl_push;
+    assign wb_din  = fl_push ? fl_din : p_wb_din;
+    b64_flash u_flash (
+        .clk(clk), .sd_ready(sd_ready), .done(fl_done), .ok(fl_ok), .wb_push(fl_push), .wb_din(fl_din),
+        .cs_n(flash_cs_n), .mosi(flash_mosi), .sck(fl_sck), .sck_ts(fl_ts), .miso(flash_miso), .fault(tb_fault2[19:18]));
+    USRMCLK u_mclk (.USRMCLKI(fl_sck), .USRMCLKTS(fl_ts));
+`endif
     wire [15:0] sd_dq_o;
     wire        dbg_ref;
     b64_sdram #(.INIT_CLKS(SD_INIT), .REF_CLKS(SD_REF), .CL(SD_CL), .RD_EDGE(SD_RD_EDGE)) u_sdram (
@@ -126,6 +163,9 @@ module b64_top #(
 `endif
     b64_reset #(.PWRUP_BIT(PWRUP_BIT), .PWRUP_FROM(PWRUP_FROM)) u_reset (
         .clk(clk), .tick_r(tick_r), .reset_n_i(cpu_reset_n), .halt_n_i(cpu_halt_n),
+`ifdef B64_IDE
+        .ld_done(fl_done),
+`endif
         .reset_drv(reset_drv), .halt_drv(halt_drv), .core_reset_out(reset_out), .core_halted(halted),
         .bus_idle(bus_idle && q_quiet), .pwr_ok(pwr_ok), .core_rst(core_rst),
 `ifdef CR68020_FPU
@@ -173,10 +213,18 @@ module b64_top #(
     wire [7:0]  ac_wr_byte, io_base;
     wire        io_on;
     wire [15:0] ac_rd_w;
+`ifdef B64_IDE
+    wire        ide_on, ide_hit, ide_ld;
+    wire [7:0]  ide_base;
+    wire [31:0] ide_ld_data;
+`endif
     b64_zorro u_zorro (
         .clk(clk), .amiga_rst(amiga_rst), .cfgin_n(cfgin_n | (PLAIN != 0)), .cfgout_n(cfgout_n),
         .rd_a(d_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(d_addr[7:1]), .wr_byte(ac_wr_byte),
         .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .z2_map(z2_map),
+`ifdef B64_IDE
+        .rom_ok(fl_ok), .ide_on(ide_on), .ide_base(ide_base),
+`endif
         .io_on(io_on), .io_base(io_base));
 
     // the control board: boot ROM, MapROM bits, the mode bit
@@ -184,7 +232,12 @@ module b64_top #(
     wire [31:0] ctl_ld_data;
     b64_ctl u_ctl (
         .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
-        .start(ctl_start), .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata[15:0]),
+`ifdef B64_IDE
+        .start(ctl_start && !ide_hit),
+`else
+        .start(ctl_start),
+`endif
+        .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata[15:0]),
         .d_done(d_ack | d_berr), .ld(ctl_ld), .ld_data(ctl_ld_data),
         .maprom_load(maprom_load), .maprom_on(maprom_on), .strict(mode_strict), .vec(rst_vec), .chg(ctl_chg),
         .fault(tb_fault[25:20]));
@@ -198,6 +251,9 @@ module b64_top #(
     b64_decode #(.PLAIN(PLAIN)) u_idec (
         .addr({i_addr, 2'b00}), .we(1'b0), .fc({i_super, 2'b10}),
         .z2_map(z2_map), .z2_base(z2_base), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+`ifdef B64_IDE
+        .ide_on(1'b0), .ide_base(8'd0),
+`endif
         .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
         .sel_bus(i_bus), .sel_sdram(i_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .sdw(), .chipq(), .ami(), .sd_addr(i_sda));
     // (A10) The data decoder has the boards' places in registers of its own: those of b64_zorro.v stand where
@@ -208,9 +264,19 @@ module b64_top #(
     (* keep *) reg [7:0]  dz_io = 8'd0;
     (* keep *) reg        dz_acfg = 1'b0, dz_ion = 1'b0;
     always @(posedge clk) begin dz_map <= z2_map; dz_base <= z2_base; dz_io <= io_base; dz_acfg <= acfg_on; dz_ion <= io_on; end
+`ifdef B64_IDE
+    (* keep *) reg [7:0]  dz_ide = 8'd0;
+    (* keep *) reg        dz_ideon = 1'b0;
+    always @(posedge clk) begin dz_ide <= ide_base; dz_ideon <= ide_on; end
+    // an access to the adapter's own 64 KB (sel_own) is the IDE board's if its address is that board's
+    assign ide_hit = dz_ideon && d_addr[23:16] == dz_ide;
+`endif
     b64_decode #(.PLAIN(PLAIN)) u_ddec (
         .addr(d_addr), .we(d_we), .fc(d_fc),
         .z2_map(dz_map), .z2_base(dz_base), .acfg_on(dz_acfg), .io_on(dz_ion), .io_base(dz_io),
+`ifdef B64_IDE
+        .ide_on(dz_ideon), .ide_base(dz_ide),
+`endif
         .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
         .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(d_none), .sdw(d_sdw), .chipq(d_chipq), .ami(d_ami), .sd_addr(d_sda));
 
@@ -231,6 +297,38 @@ module b64_top #(
     wire [2:0]  ab_fc;
     wire        dbg_qf;
     wire [31:2] dbg_fa;
+`ifdef B64_IDE
+    // ------------------------------------------- the IDE board and its disk
+    wire        ide_xw, ide_xb;
+    wire [13:0] ide_xa;
+    wire        sdc_starting, sdc_present, sdc_req, sdc_ack, sdc_err, sdc_bw;
+    wire [31:0] sdc_sectors, sdc_lba;
+    wire [1:0]  sdc_kind, sdc_slot, sdc_sess;
+    wire [10:0] sdc_ba;
+    wire [7:0]  sdc_bwd, sdc_brd;
+    wire [24:0] sdc_dbg;
+    wire [19:0] ide_dbg;
+    b64_ide u_ide (
+        .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
+        .start(ctl_start && ide_hit), .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata),
+        .ld(ide_ld), .ld_data(ide_ld_data),
+        .x_want(ide_xw), .x_addr(ide_xa), .x_beat(ide_xb), .x_data(sd_rd_data),
+        .sd_starting(sdc_starting), .sd_present(sdc_present), .sd_sectors(sdc_sectors),
+        .sd_req(sdc_req), .sd_kind(sdc_kind), .sd_lba(sdc_lba), .sd_slot(sdc_slot), .sd_ack(sdc_ack), .sd_err(sdc_err),
+        .sd_sess(sdc_sess), .cb_we(sdc_bw), .cb_addr(sdc_ba), .cb_wd(sdc_bwd), .cb_rd(sdc_brd),
+        .dbg(ide_dbg), .fault(tb_fault2[13:1]));
+    b64_sdspi #(.MS(SDC_MS)) u_sdc (
+        .clk(clk), .starting(sdc_starting), .present(sdc_present), .sectors(sdc_sectors),
+        .req(sdc_req), .kind(sdc_kind), .lba(sdc_lba), .slot(sdc_slot), .ack(sdc_ack), .err(sdc_err), .sess(sdc_sess),
+        .bw(sdc_bw), .baddr(sdc_ba), .bwd(sdc_bwd), .brd(sdc_brd),
+        .sd_clk(sd_clk), .sd_mosi(sd_cmd), .sd_cs_n(sd_cs_n), .sd_miso(sd_d[0]),
+        .dbg(sdc_dbg), .fault(tb_fault2[17:14]));
+    // the debug channel's item `ide` (specification 15.1): the ROM is there, the board is configured, a card is
+    // there, the card is still starting; the board's base; the last command; where the card's start-up stopped,
+    // under three bits that say whether a read, a write or a wait has failed; commands refused
+    wire [31:0] dbg_ide = {fl_ok, ide_on, sdc_present, sdc_starting, ide_base, ide_dbg[7:0],
+                           sdc_dbg[11:8] != 4'd0, sdc_dbg[7:4] != 4'd0, sdc_dbg[3:0] != 4'd0, sdc_dbg[24:20], ide_dbg[19:16]};
+`endif
     b64_ports u_ports (
         .clk(clk), .rst(core_rst),
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
@@ -242,9 +340,16 @@ module b64_top #(
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
+`ifdef B64_IDE
+        .cache_caar(cache_caar), .map_chg(map_chg), .wb_push(p_wb_push), .wb_din(p_wb_din), .wb_room(wb_room),
+        .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),
+        .d_own(d_own), .ctl_start(ctl_start), .ctl_ld(ctl_ld | ide_ld), .ctl_ld_data(ide_ld ? ide_ld_data : ctl_ld_data),
+        .x_rd_want(ide_xw), .x_rd_addr(ide_xa), .x_rd_beat(ide_xb),
+`else
         .cache_caar(cache_caar), .map_chg(map_chg), .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
         .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),
         .d_own(d_own), .ctl_start(ctl_start), .ctl_ld(ctl_ld), .ctl_ld_data(ctl_ld_data),
+`endif
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_ok_nx(ab_ok_nx), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 
@@ -307,7 +412,12 @@ module b64_top #(
     // The item `b` (version 2 of the lines): first digit DBG_REV, the design's revision; second digit 1 with the FPU.
     // DBG_REV is raised here, by hand, each time bitstreams of changed RTL are built for the board
     // (the list is in specification 15.1).  1: the timing round of 20 December 2026.
+    // 2: the IDE board (a build with B64_IDE), 21 December 2026; the builds without it stay 1.
+`ifdef B64_IDE
+    localparam [3:0] DBG_REV = 4'd2;
+`else
     localparam [3:0] DBG_REV = 4'd1;
+`endif
 `ifdef CR68020_FPU
     localparam       DBG_FPU = 1'b1;
 `else
@@ -325,11 +435,19 @@ module b64_top #(
             .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .io_on(io_on), .io_base(io_base), .acfg_on(acfg_on),
             .map({mode_strict, maprom_on, maprom_load}),
             .sd_ready(sd_ready), .ref_due(dbg_ref), .sd_rd_req(sd_rd_req), .q_full(dbg_qf), .fa(dbg_fa),
+`ifdef B64_IDE
+            .ide(dbg_ide),
+`endif
             .rx(uart_rx), .tx(uart_tx));
     end else begin : g_nodbg
         assign uart_tx = 1'b1;
     end endgenerate
 
-    wire _unused = &{1'b0, sd_cmd, sd_d, cache_ev, dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
+`ifdef B64_IDE
+    wire _unused2 = &{1'b0, sd_d[2:1], sdc_dbg, ide_dbg, tb_fault2, 1'b0};
+    wire _unused = &{1'b0, cache_ev,
+`else
+    wire _unused = &{1'b0, sd_cmd, sd_d, cache_ev,
+`endif dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire

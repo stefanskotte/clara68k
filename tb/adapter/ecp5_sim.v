@@ -9,3 +9,9 @@ module ODDRX1F (input wire D0, input wire D1, input wire SCLK, input wire RST, o
     assign Q = SCLK ? q0 : q1n;
 endmodule
 `default_nettype wire
+
+// (row A12) The cell through which a design drives the configuration flash's clock after configuration.
+// The bench looks at `mclk`.
+module USRMCLK (input wire USRMCLKI, input wire USRMCLKTS);
+    wire mclk /* verilator public_flat_rd */ = USRMCLKTS ? 1'b1 : USRMCLKI;
+endmodule

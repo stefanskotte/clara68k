@@ -61,7 +61,11 @@ struct DbgCheck {
         if (l.empty()) return;
         if (l.compare(0, 2, "S ") == 0) {
             s = fields(l); n_status++;
+#ifdef TB_IDE
+            if (s.size() != 31) err("an S line with " + std::to_string(s.size()) + " items: " + l);     // (the IDE board's four at its end)
+#else
             if (s.size() != 27) err("an S line with " + std::to_string(s.size()) + " items: " + l);
+#endif
         } else if (l.compare(0, 2, "C ") == 0) {
             c = fields(l);
             if (c.size() != 16) err("a C line with " + std::to_string(c.size()) + " items: " + l);

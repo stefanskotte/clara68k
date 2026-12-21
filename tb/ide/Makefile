@@ -49,4 +49,45 @@ mutants: $(B)/test_model $(B)/lide_run
 	  [ $$a = found ] && k=$$((k+1)); \
 	done; echo "$$k of $(words $(MUTANTS)) mutants found by the model's tests"; [ $$k = $(words $(MUTANTS)) ]
 
-.PHONY: all model lide mutants
+# ---- the RTL beside the model
+#   make rtl          the RTL of the disk (b64_ide.v, b64_sdspi.v) beside the model, on a simulated SD card: the
+#                     model's tests on three kinds of card, and lide.rom's code (tb_ide.cpp)
+#   make rtl-mutants  each of the RTL's fault bits (README.md) must be found by the runs of `make rtl`
+VF      := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17 -I$(abspath .)"
+RTLV    := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v tb/ide/ide_unit.v
+REN     := -DIDE_RTL -Dide_init=rt_init -Dide_reset=rt_reset -Dide_read=rt_read -Dide_write=rt_write
+BA      := $(abspath $(B))
+OBA     := $(abspath $(OB))
+$(B)/rtl_test: tb_ide.cpp sdcard_model.h ide_unit.v test_model.c ide_model.c ide_model.h $(addprefix $(ROOT)/,$(RTLV))
+	mkdir -p $(B)/obj_t
+	$(CC) -O2 -w -c $(REN) -o $(B)/test_rtl.o test_model.c
+	$(CC) -O2 -w -c -o $(B)/ide_model.o ide_model.c
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
+	  $(BA)/test_rtl.o $(BA)/ide_model.o --Mdir build/ide/obj_t -o ../rtl_test >/dev/null
+$(B)/rtl_lide: $(B)/rtl_test lide_run.c $(OB)/m68kops.c
+	mkdir -p $(B)/obj_l $(B)/mus
+	$(CC) $(MFLAGS) -c $(REN) -o $(B)/lide_rtl.o lide_run.c
+	cd $(B)/mus && $(CC) $(MFLAGS) -I$(OBA) -c $(MUSASHI)/m68kcpu.c $(OBA)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
+	  $(BA)/lide_rtl.o $(BA)/ide_model.o $(BA)/mus/m68kcpu.o $(BA)/mus/m68kops.o $(BA)/mus/m68kdasm.o $(BA)/mus/softfloat.o \
+	  --Mdir build/ide/obj_l -o ../rtl_lide >/dev/null
+
+rtl: $(B)/rtl_test $(B)/rtl_lide
+	IDE_CARD=0 $(B)/rtl_test
+	IDE_CARD=1 IDE_SEED=5 $(B)/rtl_test 77
+	IDE_CARD=2 IDE_SEED=9 $(B)/rtl_test 3
+	@if [ ! -f "$(LIDE_ROM)" ]; then echo "rtl_lide: SKIPPED, no file $(LIDE_ROM)"; \
+	elif [ "$$(shasum -a 256 < "$(LIDE_ROM)" | cut -d' ' -f1)" != "$(LIDE_SHA)" ]; then echo "rtl_lide: FAIL, $(LIDE_ROM) is not Release-40.12"; exit 1; \
+	else $(B)/rtl_lide "$(LIDE_ROM)" && IDE_CARD=1 $(B)/rtl_lide "$(LIDE_ROM)"; fi
+
+# bits 1 to 13 are b64_ide.v's (1 to 12 are the model's mutants), 14 to 17 b64_sdspi.v's
+RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17
+rtl-mutants: $(B)/rtl_test $(B)/rtl_lide
+	@k=0; for n in $(RMUT); do \
+	  a=missed; for c in 0 1; do IDE_FAULT=$$n IDE_CARD=$$c $(B)/rtl_test > /dev/null 2>&1 || a=found; done; \
+	  b=skipped; if [ -f "$(LIDE_ROM)" ]; then b=missed; IDE_FAULT=$$n IDE_CARD=1 $(B)/rtl_lide "$(LIDE_ROM)" > /dev/null 2>&1 || b=found; fi; \
+	  echo "fault bit $$n: the model's tests $$a it, lide.rom's code $$b it"; \
+	  [ $$a = found ] && k=$$((k+1)); \
+	done; echo "$$k of $(words $(RMUT)) fault bits found by the model's tests on the RTL"; [ $$k = $(words $(RMUT)) ]
+
+.PHONY: all model lide mutants rtl rtl-mutants

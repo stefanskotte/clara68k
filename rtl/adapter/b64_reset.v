@@ -6,7 +6,9 @@
 // system clocks) and the 132 clocks of 7M for the RESET instruction.
 //
 //  - After configuration RESET and HALT are driven low for 2^PWRUP_BIT
-//    clocks.  Then both are let go, and the core leaves reset 16 clocks of
+//    clocks.  (A build with B64_IDE: and for as long as the IDE board's ROM is
+//    on its way from the flash into the SDRAM.  The count stops at its half
+//    until `ld_done`; the loader takes 13 ms, so on the board it never stops.)  Then both are let go, and the core leaves reset 16 clocks of
 //    7M after both are seen high.
 //  - RESET low from outside: the core is in reset for as long as the line is
 //    low and 16 clocks of 7M more.
@@ -26,6 +28,9 @@ module b64_reset #(
 ) (
     input  wire clk,
     input  wire tick_r,
+`ifdef B64_IDE
+    input  wire ld_done,                 // b64_flash.v has finished
+`endif
     input  wire reset_n_i, halt_n_i,     // pins
     output reg  reset_drv, halt_drv,     // 1: drive the pin low
     input  wire core_reset_out,
@@ -43,7 +48,11 @@ module b64_reset #(
 );
     reg [PWRUP_BIT:0] pwrup = PWRUP_FROM;
     assign pwr_ok = pwrup[PWRUP_BIT];
+`ifdef B64_IDE
+    always @(posedge clk) if (!pwr_ok && (ld_done || !pwrup[PWRUP_BIT-1])) pwrup <= pwrup + 1'b1;
+`else
     always @(posedge clk) if (!pwr_ok) pwrup <= pwrup + 1'b1;
+`endif
 
     reg [1:0] s_rst = 2'b00, s_halt = 2'b00;
     always @(posedge clk) begin s_rst <= {s_rst[0], reset_n_i}; s_halt <= {s_halt[0], halt_n_i}; end

@@ -1,0 +1,117 @@
+#!/bin/sh
+# The whole design with the IDE board (row A12), from the repository root: make -C tb ide-top
+#   sh tb/ide/top.sh            the runs below; "N of N runs pass" and status 0 if all do
+#   sh tb/ide/top.sh mutants    runs with one fault bit each (the build with B64_FAULTS): every one must fail
+#
+# 1. Compatibility.  The build with the board, its flash empty and its socket empty, runs the adapter's test ROM
+#    and the profiler's loads; the console must be tb/adapter/rom/rom.exp and the clocks (of the whole run and
+#    of the timed pass) must be those of the build without the board, to the clock.  The loads run once more
+#    with the ROM in the flash and a card in the socket: the board is then in the chain and nobody uses it.
+#    The power-up hold is then longer (the ROM is fetched), and the program starts 1,056,288 clocks later.  The
+#    SDRAM's refresh timer runs free from power-up with a period of 640 clocks, so the refreshes fall 288 clocks
+#    (1,056,288 mod 640) differently against the program, and an access that meets one waits differently: the
+#    FP load's timed pass takes 60,411 clocks and not 60,413.  The reference is therefore the build without
+#    the board with its refresh timer started at 288 (the bench's refph=288): against that run the timed pass
+#    must be the same to the clock, and the whole run exactly 1,056,288 clocks longer.
+# 2. The acceptance program (tb/ide/fw/idetest.c) with lide.rom in the flash model and a card of 8,192 sectors:
+#    three kinds of card, the card's and the flash's data 0, 1 and 2 clocks late, with and without the FPU,
+#    with waits on the Amiga bus; once from a whole flash image as tools/ide/mkflash.py makes it.  Then no
+#    card, and no ROM in the flash.
+# lide.rom is not in this repository (docs/IDE_SPEC.md section 10): without the file the runs that need it are
+# skipped and the script says so.
+A=build/adapter
+O=build/ide/top
+LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
+SHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
+mkdir -p $O
+have=1
+if [ ! -f "$LIDE" ]; then have=0; echo "SKIPPED: no file $LIDE; the runs with lide.rom are left out";
+elif [ "$(shasum -a 256 < "$LIDE" | cut -d' ' -f1)" != "$SHA" ]; then echo "FAIL: $LIDE is not Release-40.12"; exit 1; fi
+: > $O/results.txt
+
+# run NAME BINARY ROM ARGS...: the bench's output to $O/NAME.err, the console to $O/NAME.out
+run() { n=$1; b=$2; r=$3; shift 3; $A/$b $A/$r "$@" > $O/$n.out 2> $O/$n.err; echo $? > $O/$n.rc; }
+# the clocks of a run: the whole run's, and the timed pass's
+clk() { grep -E '^bench c from|^phase [0-9]+, waits' $O/$1.err | sed -e 's/; cycles.*//' ; }
+res() { echo "$1  $2" >> $O/results.txt; }
+whole() { grep -E '^phase [0-9]+, waits' $O/$1.err | sed -e 's/; cycles.*//' -e 's/.*: \([0-9]*\) clocks$/\1/'; }
+
+if [ "$1" = mutants ]; then
+  # fault2: bit 18 the board is offered without the ROM's marks, 19 one half of each word of the ROM,
+  # 1 the data bytes swapped, 16 the card's busy time not waited for
+  run m18 tb_adapter_ideflt ide_2.bin fault2=262144 &
+  if [ $have = 1 ]; then
+    run m19 tb_adapter_ideflt ide_1.bin lide=$LIDE fault2=524288 &
+    run m1  tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=2 max=60e6 &
+    run m16 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=65536 max=120e6 &
+    run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
+  fi
+  wait
+  k=0; t=0
+  for n in m18 m19 m1 m16; do
+    [ -f $O/$n.rc ] || continue
+    t=$((t + 1))
+    if [ "$(cat $O/$n.rc)" != 0 ]; then k=$((k + 1)); echo "fault bit ${n#m}: found ($(grep -m1 -E '^FAIL|CHECK' $O/$n.err $O/$n.out | cut -d: -f2- | cut -c1-90))"; else echo "fault bit ${n#m}: MISSED"; fi
+  done
+  # (and the same build with no fault set must pass)
+  if [ -f $O/m0.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit: passes"; else echo "no fault bit: FAILS"; fi; fi
+  echo "$k of $t runs of the whole design with fault bits as they must be"
+  [ $k = $t ]; exit
+fi
+
+# ---- 1. compatibility
+run c_rom_ref tb_adapter     rom.bin &
+run c_rom_ide tb_adapter_ide rom.bin &
+run c_rom_ref7 tb_adapter     rom.bin phase=7 waits=3 seed=9 &
+run c_rom_ide7 tb_adapter_ide rom.bin phase=7 waits=3 seed=9 &
+for l in bench_c cc copy os; do
+  run p_${l}_ref tb_adapter     prof_$l.bin &
+  run p_${l}_ide tb_adapter_ide prof_$l.bin &
+  [ $have = 1 ] && run p_${l}_brd tb_adapter_ide prof_$l.bin lide=$LIDE card=8192 &
+  [ $have = 1 ] && run p_${l}_r288 tb_adapter    prof_$l.bin refph=288 &
+done
+run p_fp_ref tb_adapter_fpu    prof_fp.bin &
+run p_fp_ide tb_adapter_idefpu prof_fp.bin &
+[ $have = 1 ] && run p_fp_brd tb_adapter_idefpu prof_fp.bin lide=$LIDE card=8192 cardkind=1 &
+[ $have = 1 ] && run p_fp_r288 tb_adapter_fpu prof_fp.bin refph=288 &
+wait
+# ---- 2. the acceptance program
+if [ $have = 1 ]; then
+  printf 'not a bitstream: the bench does not load it\n' > $O/fake.bit
+  python3 -I tools/ide/mkflash.py --bit $O/fake.bit --rom "$LIDE" -o $O/flash.img > $O/mkflash.txt 2>&1 || { echo "FAIL: mkflash.py"; cat $O/mkflash.txt; exit 1; }
+  run a_card_blocks      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
+  run a_card_bytes_image tb_adapter_ide    ide_0.bin flashimg=$O/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 phase=5 waits=2 seed=3 max=400e6 &
+  run a_card_v1_fpu      tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 phase=9 seed=4 max=400e6 &
+  run a_no_card          tb_adapter_ide    ide_1.bin lide=$LIDE &
+fi
+run a_no_rom             tb_adapter_ide    ide_2.bin &
+run a_no_rom_card        tb_adapter_ide    ide_2.bin card=8192 &
+wait
+
+for n in c_rom_ref c_rom_ide c_rom_ref7 c_rom_ide7; do
+  if [ "$(cat $O/$n.rc)" = 0 ] && cmp -s $O/$n.out tb/adapter/rom/rom.exp; then res pass "$n: the test ROM's text is right"; else res FAIL "$n"; fi
+done
+cmpclk() {   # NAME REF OTHER WHAT
+  if [ "$(cat $O/$2.rc)" != 0 ] || [ "$(cat $O/$3.rc)" != 0 ]; then res FAIL "$1: a run failed"
+  elif [ -n "$(clk $2)" ] && [ "$(clk $2 | $4)" = "$(clk $3 | $4)" ]; then res pass "$1: the same clocks ($(clk $3 | $4 | sed -e 's/.*clocks=\([0-9]*\).*/timed pass \1/' -e 's/.*: \([0-9]* clocks\)$/whole run \1/' | tr '\n' ' '))"
+  else res FAIL "$1: the clocks differ: $(clk $2 | tr '\n' ' ') / $(clk $3 | tr '\n' ' ')"; fi
+}
+cmpclk "test ROM, board absent" c_rom_ref c_rom_ide cat
+cmpclk "test ROM with waits, board absent" c_rom_ref7 c_rom_ide7 cat
+for l in bench_c cc copy os fp; do
+  cmpclk "load $l, board absent" p_${l}_ref p_${l}_ide cat
+  if [ $have = 1 ]; then
+    cmpclk "load $l, board there and idle" p_${l}_r288 p_${l}_brd "grep ^bench"
+    d=$(( $(whole p_${l}_brd) - $(whole p_${l}_r288) ))
+    if [ $d = 1056288 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1056288 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1056288"; fi
+  fi
+done
+for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_no_card a_no_rom a_no_rom_card; do
+  [ -f $O/$n.rc ] || continue
+  if [ "$(cat $O/$n.rc)" = 0 ] && grep -q '^PASS$' $O/$n.out; then res pass "$n: $(grep -E '^IDE: ' $O/$n.err | sed -e 's/^IDE: //' -e 's/ by the driver//' | tr '\n' ';' | cut -c1-160)"
+  else res FAIL "$n: $(grep -m1 -E '^FAIL' $O/$n.out $O/$n.err | cut -c1-120)"; fi
+done
+cat $O/results.txt
+n=$(grep -c '^pass' $O/results.txt); t=$(wc -l < $O/results.txt | tr -d ' ')
+echo "$n of $t runs of the whole design with the IDE board pass"
+[ "$n" = "$t" ]

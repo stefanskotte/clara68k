@@ -45,6 +45,14 @@
 //                   address how often it ran, its clocks, and of those (in a build with the FPU) the clocks before the
 //                   FPU was first busy, while it was busy, and after.  Printed and cleared at each write to $09000028
 //     trace=1       print every instruction's address;  v=1  model messages
+//   Only in a build with the IDE board (B64_IDE, the bench with TB_IDE; docs/IDE_SPEC.md):
+//     lide=FILE     the configuration flash has this file at $100000 (lide.rom); without it the flash is empty ($FF)
+//     flashimg=FILE the configuration flash's contents from address 0 (what tools/ide/mkflash.py makes)
+//     card=N        an SD card of N sectors is in the socket (sdcard_model.h); without it the socket is empty
+//     cardkind=K    0 a card that counts in blocks, 1 one of the second version that counts in bytes, 2 the first version
+//     cardcheck=1   at the end the card must hold what tb/ide/fw/idetest.c leaves on it
+//     spid=N        the flash's and the card's data arrive N system clocks late (default 1; 0 to 2 must work)
+//     fault2=N      (only with B64_FAULTS) the IDE board's fault bits, tb/ide/README.md
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
 // Timing model: the system clock's edge k is at k * P at the FPGA's clock pin.
@@ -83,6 +91,10 @@
 #include "sdram_model.h"
 #include "dbg_check.h"
 #include "link_check.h"
+#ifdef TB_IDE
+#include "../ide/flash_model.h"
+#include "../ide/sdcard_model.h"
+#endif
 #include <memory>
 #include <algorithm>
 #include <deque>
@@ -162,6 +174,33 @@ int main(int argc, char **argv) {
 #else
     if (kv.count("fault")) { fprintf(stderr, "fault= needs the build with B64_FAULTS\n"); return 2; }
 #endif
+#ifdef TB_IDE
+    SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem, lide_rom;
+    const int spid = (int)num("spid", 1);
+    std::deque<int> fl_q(spid, 1), cd_q(spid, 1);
+    auto slurp = [&](const std::string &fn) {
+        std::vector<uint8_t> d; FILE *f = fopen(fn.c_str(), "rb");
+        if (!f) { perror(fn.c_str()); exit(2); }
+        for (int c; (c = fgetc(f)) != EOF; ) d.push_back((uint8_t)c);
+        fclose(f); return d;
+    };
+    if (kv.count("flashimg")) { auto d = slurp(kv["flashimg"]); flash.put(0, d.data(), d.size()); if (d.size() >= 0x108000) lide_rom.assign(d.begin() + 0x100000, d.begin() + 0x108000); }
+    if (kv.count("lide")) { lide_rom = slurp(kv["lide"]); flash.put(0x100000, lide_rom.data(), lide_rom.size()); }
+    const bool has_rom = lide_rom.size() == 32768 && !memcmp(lide_rom.data(), "LIV2", 4);
+    const uint64_t card_n = (uint64_t)num("card", 0);
+    auto card_byte = [](uint32_t i) { return i < 4 ? (uint8_t)"RDSK"[i] : (uint8_t)((i * 2654435761u) >> 13); };
+    card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
+    { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
+    card_mem.resize(card_n * 512); for (size_t i = 0; i < card_mem.size(); i++) card_mem[i] = card_byte((uint32_t)i);
+    card.io = [&](uint64_t lba, uint8_t *sct, int w) { if (lba >= card_n) return 1; if (w) memcpy(&card_mem[lba * 512], sct, 512); else memcpy(sct, &card_mem[lba * 512], 512); return 0; };
+    top->flash_miso = 1; top->sd_d = 7;
+#ifdef B64_FAULTS
+    top->rootp->b64_top__DOT__tb_fault2 = (uint32_t)num("fault2", 0); top->eval();
+#endif
+#endif
+    // refph=N: the SDRAM's refresh timer starts at N and not at 0 (it runs free from power-up, so a longer hold
+    // moves the refreshes against the program; with this a run can be given another run's refresh phase)
+    if (num("refph", 0)) top->rootp->b64_top__DOT__u_sdram__DOT__ref_cnt = (uint32_t)num("refph", 0);
     m.power_up(read_pins(top));
     long k = 0, hold_clk = -1, sdclk_bad = 0;
     bool blue = false;
@@ -216,6 +255,14 @@ int main(int argc, char **argv) {
 #else
         PLL(tb_clk) = 1; top->eval();
 #endif
+#ifdef TB_IDE
+        // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
+        flash.pins(top->flash_cs_n, top->rootp->b64_top__DOT__u_mclk__DOT__mclk, top->flash_mosi, te + TCO);
+        card.pins(top->sd_cs_n, top->sd_clk, top->sd_cmd, te + TCO);
+        fl_q.push_back(flash.miso()); cd_q.push_back(card.miso());
+        top->flash_miso = fl_q.front(); fl_q.pop_front();
+        top->sd_d = 6 | cd_q.front(); cd_q.pop_front();
+#endif
         dbg.rx(top->uart_tx);
         if (DBG(stop_now)) dbg.stopped(k);
         dbg.clock();
@@ -235,6 +282,10 @@ int main(int argc, char **argv) {
                 if (n == 5) { q_clk = k - mark[4]; if (q_clk > 150 && !m.br_rand) m.bench_err(te, "eight Chip RAM writes from fast RAM held the core (more than 150 clocks)"); }
                 if (n == 7) q_clk2 = k - mark[6];
                 if (n == 8 && m.bus_away()) m.n_away++;
+#ifdef TB_IDE
+                if (n == 13) fprintf(stderr, "IDE: 300 sectors read by the driver in %ld clocks: %.0f KB/s at 85.13 MHz\n", k - mark[12], 150.0 * 85130000.0 / (k - mark[12]));
+                if (n == 15) fprintf(stderr, "IDE: 258 sectors written by the driver in %ld clocks: %.0f KB/s at 85.13 MHz\n", k - mark[14], 129.0 * 85130000.0 / (k - mark[14]));
+#endif
                 if (n == 10 && iprof) {
                     if (pf_any) {
                         for (int i = 0; i < 256; i++) if (pf_n[i])
@@ -357,7 +408,37 @@ int main(int argc, char **argv) {
     if (!m.finished) { fprintf(stderr, "FAIL: the test ROM did not finish in %ld clocks\n", k); bad = 1; }
     else if (m.exit_code != 0) { fprintf(stderr, "FAIL: the test ROM reports code %d\n", m.exit_code); bad = 1; }
     hold_clk -= k_cfg;
+#ifdef TB_IDE
+    // with the ROM in the flash the hold lasts until the loader is done (b64_reset.v); without it, as in every other build
+    if (has_rom) { fprintf(stderr, "power-up hold of %ld clocks (the ROM was fetched from the flash)\n", hold_clk); if (hold_clk < 1048576) { fprintf(stderr, "FAIL: the hold ended before the ROM could be there\n"); bad = 1; } hold_clk = pwrup; }
+#endif
     if (hold_clk < pwrup || hold_clk > pwrup + 4) { fprintf(stderr, "FAIL: power-up hold of %ld clocks (expected %ld)\n", hold_clk, pwrup); bad = 1; }
+#ifdef TB_IDE
+    {
+        auto *r = top->rootp;
+        long rom_bad = 0, card_bad = 0;
+        if (has_rom && !reload) for (uint32_t i = 0; i < 32768; i += 2) {             // the ROM in the SDRAM: each byte in both halves of a word
+            if (sd.word(0x900000 + 2 * i) != lide_rom[i] * 0x101u || sd.word(0x900000 + 2 * i + 2) != lide_rom[i + 1] * 0x101u) rom_bad++;
+        }
+        if (rom_bad) { fprintf(stderr, "FAIL: the ROM in the SDRAM differs from the flash's in %ld places\n", rom_bad); bad = 1; }
+        if ((bool)r->b64_top__DOT__fl_ok != has_rom) { fprintf(stderr, "FAIL: the loader says %d, the flash has %s ROM\n", (int)r->b64_top__DOT__fl_ok, has_rom ? "the" : "no"); bad = 1; }
+        if (num("cardcheck", 0) != 0) {                                               // what tb/ide/fw/idetest.c leaves on the card
+            std::vector<uint8_t> want(card_mem.size());
+            for (size_t i = 0; i < want.size(); i++) want[i] = card_byte((uint32_t)i);
+            auto pat = [&](uint32_t lba, uint32_t n, uint32_t seed) { for (uint32_t i = 0; i < n * 512; i++) { seed = seed * 1103515245u + 12345u; want[lba * 512 + i] = (uint8_t)(seed >> 16); } };
+            pat(1000, 7, 0x1001); pat(2000, 258, 0x2001); pat(61, 1, 0x3000);
+            for (size_t i = 0; i < want.size(); i++) if (want[i] != card_mem[i]) card_bad++;
+            if (card_bad) { fprintf(stderr, "FAIL: the card differs from what the program must have left in %ld bytes\n", card_bad); bad = 1; }
+        }
+        if (card.stream && card.stream != 3) { card.errors++; fprintf(stderr, "CHECK [SD card]: a stream was left open at the end\n"); }
+        fprintf(stderr, "IDE board: the flash %ld commands, %ld bytes read, %ld rules broken; the SD card %s: %ld commands, %ld sectors read, %ld written, %ld rules broken; "
+                "ROM %s, board %s at $%02X0000, card %s, last command $%02X, refused %d\n",
+                flash.n_cmd, flash.n_bytes, flash.errors, card.present ? "in" : "absent", card.n_cmd, card.n_rd, card.n_wr, card.errors,
+                r->b64_top__DOT__fl_ok ? "there" : "absent", r->b64_top__DOT__ide_on ? "configured" : "not configured", (int)r->b64_top__DOT__ide_base,
+                r->b64_top__DOT__sdc_present ? "found" : "not found", (int)(r->b64_top__DOT__ide_dbg & 0xFF), (int)(r->b64_top__DOT__ide_dbg >> 16));
+        m.errors += flash.errors + card.errors;
+    }
+#endif
     if (sdclk_bad) { fprintf(stderr, "FAIL: the SDRAM clock is not the inverted system clock (%ld samples)\n", sdclk_bad); bad = 1; }
     // E never stops: one edge every 5 clocks of 7M on average
     if (std::labs(m.n_e - k / (5 * MUL)) > 2) { fprintf(stderr, "FAIL: E made %ld edges in %ld clocks\n", m.n_e, k); bad = 1; }
@@ -429,10 +510,25 @@ int main(int argc, char **argv) {
         auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
         want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C4" : "83E5");
-#ifdef TB_FPU
-        want("b", kv.count("b") ? kv["b"] : "11");
+#ifdef TB_IDE
+#define B_REV "2"
 #else
-        want("b", kv.count("b") ? kv["b"] : "10");
+#define B_REV "1"
+#endif
+#ifdef TB_FPU
+        want("b", kv.count("b") ? kv["b"] : B_REV "1");
+#else
+        want("b", kv.count("b") ? kv["b"] : B_REV "0");
+#endif
+#ifdef TB_IDE
+        {   // the IDE board's items at the end of the S line
+            auto *q = top->rootp;
+            int fl = (q->b64_top__DOT__fl_ok << 3) | (q->b64_top__DOT__ide_on << 2) | (q->b64_top__DOT__sdc_present << 1) | q->b64_top__DOT__sdc_starting;
+            want("ide", hx(fl, 1) + ":" + hx(q->b64_top__DOT__ide_base, 2));
+            want("cmd", hx(q->b64_top__DOT__ide_dbg & 0xFF, 2));
+            want("ab", hx(q->b64_top__DOT__ide_dbg >> 16, 1));
+            if (card.present && !num("fault2", 0)) want("sdc", "00");      // the card's start-up did not stop, nothing failed
+        }
 #endif
         want("lock", "1"); want("slip", "0"); want("run", "1"); want("halt", "0"); want("rst", "1"); want("hlt", "1"); want("cfg", "0");
         want("sd", "1"); want("late", "0"); want("tr", "R");
