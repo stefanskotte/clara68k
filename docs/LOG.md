@@ -95,6 +95,8 @@ The scripts and the emulator's files are in `../cr-ide/build/` (ignored by git) 
 | O-65 | **When?** | **Lasting RTL after step 3 of A7 has passed on the board**, like row A18. The black-box runs and the bench tests on the module alone (no Amiga) may run before, if the owner wants them |
 | O-66 | **SPI mode first, SD mode with four lines later?** SPI is about 2.5 MB/s for about 1,200 cells; four lines about 10 MB/s for about 500 cells more. A host in SD mode may come under the SD Association's licence terms, which is for the owner to check | **SPI first**; four lines as a second step when the first works on the board |
 
+**After the merge, on `main`** (fast-forward to fac5919): `make -C tb adapter` 238 of 238 runs pass; `make -C tb a7` 15 of 15 runs pass.
+
 ## 21 December 2026: O-56 answered; AIBB 6.5 fetched, its manual read, run in an emulator, a disk for the owner (step 4 of A7; documents and tools only, no RTL)
 
 **Goal (the owner's task of 21 December 2026).** Record the answer to O-56; read AIBB's own documentation and check
