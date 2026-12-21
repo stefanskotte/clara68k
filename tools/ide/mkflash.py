@@ -10,18 +10,25 @@ The image of the module's configuration flash:
   $100000  lide.rom, 32,768 bytes, unchanged
   $108000  a notice in plain text: what the 32,768 bytes are, their licence, where their source is
   ...      $FF up to $110000
+  $110000  only with --pattern, for bench test 0c (docs/PLAN.md, "A7, step by step"): a test pattern of
+           64 KB.  32 bytes of header: "B64PAT01", the number of bytes behind the header, a tag that names
+           the image, the CRC-32 of those bytes, the CRC-32 of the header's first 20 bytes, 8 bytes of
+           zero (the numbers with their most significant byte first); then pseudo-random bytes.
 
 usage:
   mkflash.py --bit design.bit --rom lide.rom -o flash.bin     the whole image, from address 0
   mkflash.py --rom lide.rom --slot -o lide_slot.bin           the 64 KB at $100000 alone (icesprog -o 0x100000)
+  mkflash.py --bit design.bit [--rom lide.rom] --pattern 0C0D0001 -o flash.bin   with the test pattern
   mkflash.py --check flash.bin                                says what an image holds
   mkflash.py --self-test
 """
-import argparse, hashlib, sys, zlib
+import argparse, hashlib, struct, sys, zlib
 
 ROM_AT = 0x100000
 ROM_LEN = 0x8000
 SLOT_LEN = 0x10000
+PAT_AT = 0x110000
+PAT_MAX = SLOT_LEN - 32
 KNOWN = {"e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37": "Release-40.12"}
 NOTICE = """lide.rom, {release}: the ROM of lide.device, an IDE driver for the Amiga,
 by Matt Harlum (LIV2) and its contributors; its source holds the copyright notices.
@@ -48,13 +55,47 @@ def slot(rom, any_rom=False):
     return out + b"\xff" * (SLOT_LEN - len(out))
 
 
-def image(bit, rom, any_rom=False):
+def pattern(tag, nbytes=PAT_MAX):
+    """The 64 KB of the test pattern: the header, nbytes pseudo-random bytes (xorshift, started by the tag)."""
+    if not 1 <= nbytes <= PAT_MAX:
+        raise ValueError("the pattern has 1 to %d bytes" % PAT_MAX)
+    x, body = (tag ^ 0x9E3779B9) & 0xFFFFFFFF or 1, bytearray()
+    while len(body) < nbytes:
+        x ^= (x << 13) & 0xFFFFFFFF
+        x ^= x >> 17
+        x ^= (x << 5) & 0xFFFFFFFF
+        body += struct.pack(">I", x)
+    body = bytes(body[:nbytes])
+    head = b"B64PAT01" + struct.pack(">III", nbytes, tag & 0xFFFFFFFF, zlib.crc32(body))
+    out = head + struct.pack(">I", zlib.crc32(head)) + bytes(8) + body
+    return out + b"\xff" * (SLOT_LEN - len(out))
+
+
+def image(bit, rom, any_rom=False, tag=None, nbytes=PAT_MAX):
     if len(bit) > ROM_AT:
         raise ValueError("the bitstream has %d bytes and reaches the ROM's place at $%X" % (len(bit), ROM_AT))
-    return bit + b"\xff" * (ROM_AT - len(bit)) + slot(rom, any_rom)
+    out = bit + b"\xff" * (ROM_AT - len(bit)) + (slot(rom, any_rom) if rom is not None else b"")
+    if tag is not None:
+        out += b"\xff" * (PAT_AT - len(out)) + pattern(tag, nbytes)
+    return out
+
+
+def check_pattern(img):
+    p = img[PAT_AT:PAT_AT + SLOT_LEN]
+    if p[:8] != b"B64PAT01":
+        return "no pattern"
+    n, tag, crc, hcrc = struct.unpack(">IIII", p[8:24])
+    if hcrc != zlib.crc32(p[:20]) or not 1 <= n <= PAT_MAX or len(p) < 32 + n:
+        return "pattern at $%X with a WRONG header" % PAT_AT
+    return "pattern at $%X, tag %08X, %d bytes, CRC-32 $%08X%s" % (
+        PAT_AT, tag, n, crc, "" if zlib.crc32(p[32:32 + n]) == crc else " (WRONG)")
 
 
 def check(img):
+    return check_rom(img) + "; " + check_pattern(img)
+
+
+def check_rom(img):
     if len(img) < ROM_AT + SLOT_LEN:
         return "no ROM: the image ends at $%X" % len(img)
     rom = img[ROM_AT:ROM_AT + ROM_LEN]
@@ -106,6 +147,21 @@ def self_test():
         ok(False, "a bitstream that is too long is refused")
     except ValueError:
         ok(True, "long")
+    ok(check(img).endswith("no pattern"), "an image without the pattern is seen")
+    pimg = image(bit, rom, any_rom=True, tag=0x0C0D0001)
+    ok(pimg[:len(img)] == img and len(pimg) == PAT_AT + SLOT_LEN, "the pattern comes behind the ROM's 64 KB")
+    ok("tag 0C0D0001, 65504 bytes" in check(pimg) and "WRONG" not in check(pimg), "the check reads the pattern back")
+    ok(pimg[PAT_AT + 32:PAT_AT + 36] != pimg[PAT_AT + 36:PAT_AT + 40], "the pattern's bytes change")
+    ok(pattern(1) != pattern(2) and pattern(7) == pattern(7), "another tag is another pattern")
+    hurt = bytearray(pimg)
+    hurt[PAT_AT + 5000] ^= 0x10
+    ok(check(bytes(hurt)).endswith("(WRONG)"), "one wrong bit in the pattern is seen")
+    hurt = bytearray(pimg)
+    hurt[PAT_AT + 9] ^= 1
+    ok("WRONG header" in check(bytes(hurt)), "a wrong header is seen")
+    only = image(bit, None, tag=5, nbytes=100)
+    ok(check(only).startswith("no ROM at") and "tag 00000005, 100 bytes" in check(only), "a pattern without the ROM")
+    ok(set(only[len(bit):PAT_AT]) == {0xFF} and set(only[PAT_AT + 132:]) == {0xFF}, "and $FF around it")
     print("mkflash self-test: PASS %d checks" % n)
 
 
@@ -114,21 +170,27 @@ def main():
     ap.add_argument("--bit"), ap.add_argument("--rom"), ap.add_argument("-o", "--out")
     ap.add_argument("--slot", action="store_true"), ap.add_argument("--any-rom", action="store_true")
     ap.add_argument("--check"), ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--pattern", metavar="TAG", help="add the test pattern of bench test 0c; TAG: 8 hex digits")
+    ap.add_argument("--pattern-bytes", type=int, default=PAT_MAX)
     a = ap.parse_args()
     if a.self_test:
         return self_test()
     if a.check:
         print(check(open(a.check, "rb").read()))
         return
-    if not a.rom or not a.out or (not a.slot and not a.bit):
-        ap.error("--rom and -o are needed, and --bit or --slot")
+    if not a.out or (not a.rom and not a.pattern) or (not a.slot and not a.bit):
+        ap.error("-o is needed, --rom or --pattern, and --bit or --slot")
     try:
-        rom = open(a.rom, "rb").read()
-        out = slot(rom, a.any_rom) if a.slot else image(open(a.bit, "rb").read(), rom, a.any_rom)
+        rom = open(a.rom, "rb").read() if a.rom else None
+        tag = int(a.pattern, 16) if a.pattern else None
+        out = image(b"" if a.slot else open(a.bit, "rb").read(), rom, a.any_rom, tag, a.pattern_bytes)
     except ValueError as e:
         sys.exit("mkflash: " + str(e))
+    what = check(out)
+    if a.slot:                                   # what lies from $100000 on, alone
+        out = out[ROM_AT:]
     open(a.out, "wb").write(out)
-    print("mkflash: %s, %d bytes; %s" % (a.out, len(out), "the slot for $%X" % ROM_AT if a.slot else check(out)))
+    print("mkflash: %s, %d bytes; %s%s" % (a.out, len(out), "for $%X: " % ROM_AT if a.slot else "", what))
 
 
 if __name__ == "__main__":

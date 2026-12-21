@@ -1,0 +1,23 @@
+# a7_0c_flash: bench test 0c, the module alone on USB: the configuration flash is read.
+# The oscillator, the LEDs and the serial output are the lines of syn/adapter/base64_revc.lpf.  The flash's
+# three pins are from Lattice's pin list of the package (their names after configuration: CSSPIN, MOSI,
+# MISO); the flash's clock is not a pin of the design, it is reached through the USRMCLK block.
+BLOCK RESETPATHS ;
+BLOCK ASYNCPATHS ;
+LOCATE COMP "clk_25m" SITE "P6" ;
+IOBUF PORT "clk_25m" IO_TYPE=LVCMOS33 PULLMODE=NONE ;
+FREQUENCY PORT "clk_25m" 25 MHz ;
+LOCATE COMP "flash_cs_n" SITE "N8" ;
+IOBUF PORT "flash_cs_n" IO_TYPE=LVCMOS33 PULLMODE=UP ;
+LOCATE COMP "flash_mosi" SITE "T8" ;
+IOBUF PORT "flash_mosi" IO_TYPE=LVCMOS33 PULLMODE=UP ;
+LOCATE COMP "flash_miso" SITE "T7" ;
+IOBUF PORT "flash_miso" IO_TYPE=LVCMOS33 PULLMODE=UP ;
+LOCATE COMP "led_r" SITE "B11" ;
+IOBUF PORT "led_r" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "led_g" SITE "A11" ;
+IOBUF PORT "led_g" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "led_b" SITE "A12" ;
+IOBUF PORT "led_b" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "uart_tx" SITE "B9" ;
+IOBUF PORT "uart_tx" IO_TYPE=LVCMOS33 ;

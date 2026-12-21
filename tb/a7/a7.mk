@@ -46,7 +46,72 @@ $(A7)/mt_full: $(MTDEP)
 	mkdir -p $(A7)
 	cd $(ROOT) && verilator $(A7VF) -O3 -GSD_RD_EDGE=1 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/a7/obj_full -o ../mt_full >/dev/null
 
-a7: $(A7)/tb_hello $(A7)/tb_pins $(A7)/mt_fall $(A7)/mt_rise $(A7)/mt_s2 $(A7)/mt_wd
-	cd $(ROOT) && sh tb/a7/run.sh
+# ---- bench tests 0c (the configuration flash) and 0d (an SD card in SPI mode): rtl/a7/a7_bench.v with a
+# program in C (fw/a7b/), and models of the flash and of a card (tb/a7/tb_bench.cpp).
+#   make a7b-fw      the two programs into fw/a7_0c_flash.hex and fw/a7_0d_sd.hex (which are checked in)
+#   make a7b         the runs of both tests and their must-fail runs (tb/a7/run_b.sh); part of `make a7`
+BRTL  := rtl/cr68020.v rtl/a7/a7_uart_tx.v rtl/a7/a7_spi.v rtl/a7/a7_bench.v rtl/a7/a7_clk85.v tb/a7/ecp5_pll_sim.v
+BQ    := -GLOCK_BIT=6 -GRST_BIT=6 -GBAUD=8
+BDEP  := a7/a7.mk a7/tb_bench.cpp $(addprefix $(ROOT)/,$(BRTL))
+BCC   := m68k-elf-gcc -m68020 -Os -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pie \
+         -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables -Wall -Wextra
+# CFG: bit 0 short waits; flash: bits 31-16 the bytes of a speed trial; card: bits 15-8 single reads, 31-16 sectors of the long read
+CFG0C := 32'h10000001
+CFG0D := 32'h00080401
+.PHONY: a7b a7b-fw
+a7b-fw: $(ROOT)/fw/a7_0c_flash.hex $(ROOT)/fw/a7_0d_sd.hex
+# $(1): the program's name; $(2): where the hex file goes; $(3): more compiler flags
+define a7b_prog
+	mkdir -p $(A7)/fw
+	m68k-elf-as -m68020 $(ROOT)/fw/a7b/crt0.s -o $(A7)/fw/crt0.o
+	$(BCC) $(3) -c $(ROOT)/fw/a7b/$(1).c -o $(A7)/fw/$(notdir $(basename $(2))).o
+	m68k-elf-ld -T $(ROOT)/fw/a7b/a7b.ld $(A7)/fw/crt0.o $(A7)/fw/$(notdir $(basename $(2))).o -o $(A7)/fw/$(notdir $(basename $(2))).elf
+	m68k-elf-objcopy -O binary $(A7)/fw/$(notdir $(basename $(2))).elf $(A7)/fw/$(notdir $(basename $(2))).bin
+	python3 $(ROOT)/fw/mkhex.py $(A7)/fw/$(notdir $(basename $(2))).bin $(2) 16384
+endef
+BFW := $(ROOT)/fw/a7b/a7b.h $(ROOT)/fw/a7b/crt0.s $(ROOT)/fw/a7b/a7b.ld $(ROOT)/fw/mkhex.py
+$(ROOT)/fw/a7_0c_flash.hex: $(ROOT)/fw/a7b/a7_0c_flash.c $(BFW)
+	$(call a7b_prog,a7_0c_flash,$@,)
+$(ROOT)/fw/a7_0d_sd.hex: $(ROOT)/fw/a7b/a7_0d_sd.c $(BFW)
+	$(call a7b_prog,a7_0d_sd,$@,)
+# the programs with a deliberate attempt to write (must-fail runs: the guard has to refuse it)
+$(A7)/fw/a7_0c_wr.hex: $(ROOT)/fw/a7b/a7_0c_flash.c $(BFW)
+	$(call a7b_prog,a7_0c_flash,$@,-DTRY_WRITE)
+$(A7)/fw/a7_0d_wr.hex: $(ROOT)/fw/a7b/a7_0d_sd.c $(BFW)
+	$(call a7b_prog,a7_0d_sd,$@,-DTRY_WRITE)
+
+# $(1): the binary's name; $(2): FLASH or SD; $(3): the top; $(4): more settings
+define a7b_sim
+	mkdir -p $(A7)
+	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-D$(2)" $(BQ) $(4) --top-module $(3) $(BRTL) rtl/a7/$(3).v \
+	  $(if $(filter FLASH,$(2)),tb/a7/usrmclk_sim.v) tb/a7/tb_bench.cpp --Mdir build/a7/obj_$(1) -o ../$(1) >/dev/null
+endef
+B0C := $(BDEP) $(ROOT)/rtl/a7/a7_0c_flash.v $(ROOT)/tb/a7/usrmclk_sim.v $(ROOT)/fw/a7_0c_flash.hex
+B0D := $(BDEP) $(ROOT)/rtl/a7/a7_0d_sd.v $(ROOT)/fw/a7_0d_sd.hex
+$(A7)/tb_0c: $(B0C)
+	$(call a7b_sim,tb_0c,FLASH,a7_0c_flash,-GCFG="$(CFG0C)")
+$(A7)/tb_0d: $(B0D)
+	$(call a7b_sim,tb_0d,SD,a7_0d_sd,-GCFG="$(CFG0D)")
+# the SPI master's six deliberate faults (rtl/a7/a7_spi.v), and the programs that try to write
+$(A7)/tb_0c_f%: $(B0C)
+	$(call a7b_sim,tb_0c_f$*,FLASH,a7_0c_flash,-GCFG="$(CFG0C)" -GSPI_FAULT=$*)
+$(A7)/tb_0d_f%: $(B0D)
+	$(call a7b_sim,tb_0d_f$*,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GSPI_FAULT=$*)
+$(A7)/tb_0c_wr: $(B0C) $(A7)/fw/a7_0c_wr.hex
+	$(call a7b_sim,tb_0c_wr,FLASH,a7_0c_flash,-GCFG="$(CFG0C)" -GFW='"build/a7/fw/a7_0c_wr.hex"')
+$(A7)/tb_0c_wr1: $(B0C) $(A7)/fw/a7_0c_wr.hex
+	$(call a7b_sim,tb_0c_wr1,FLASH,a7_0c_flash,-GCFG="$(CFG0C)" -GFW='"build/a7/fw/a7_0c_wr.hex"' -GSPI_FAULT=1)
+$(A7)/tb_0d_wr: $(B0D) $(A7)/fw/a7_0d_wr.hex
+	$(call a7b_sim,tb_0d_wr,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/a7/fw/a7_0d_wr.hex"')
+$(A7)/tb_0d_wr1: $(B0D) $(A7)/fw/a7_0d_wr.hex
+	$(call a7b_sim,tb_0d_wr1,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/a7/fw/a7_0d_wr.hex"' -GSPI_FAULT=1)
+# (faults 3 and 6, the CRC and the burst's length, cannot show in the flash test: it compares two CRCs of its own)
+A7B := $(A7)/tb_0c $(A7)/tb_0d $(foreach f,2 4 5,$(A7)/tb_0c_f$(f)) $(foreach f,2 3 4 5 6,$(A7)/tb_0d_f$(f)) \
+       $(A7)/tb_0c_wr $(A7)/tb_0c_wr1 $(A7)/tb_0d_wr $(A7)/tb_0d_wr1
+a7b: $(A7B)
+	cd $(ROOT) && sh tb/a7/run_b.sh
+
+a7: $(A7)/tb_hello $(A7)/tb_pins $(A7)/mt_fall $(A7)/mt_rise $(A7)/mt_s2 $(A7)/mt_wd $(A7B)
+	cd $(ROOT) && sh tb/a7/run.sh && sh tb/a7/run_b.sh
 a7full: $(A7)/mt_full
 	cd $(ROOT) && $(A7)/mt_full passes=1 sdd=5 baud=738
