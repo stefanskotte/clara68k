@@ -309,7 +309,13 @@ written from documentation and from jbilander's own Base64 gateware
   owner's decision, 20 December 2026): anything that adds cells must
   still close at 12x (11.75 ns) on all 8 seeds with about 0.5 ns of
   margin, and every session reports the cell count and what is left of
-  the 24,288, without stopping at a number. Two older figures are no
+  the 24,288, without stopping at a number. **One exception for handing a
+  build to the tester** (the owner, 21 December 2026, O-81: "yes its
+  fine"): a build of which one of the eight placements misses may be
+  handed over when the file that is shipped is a placement that meets
+  the limit with margin, and its README says that one placement missed.
+  A path in new logic that misses is still fixed by structure, not by
+  seeds. Two older figures are no
   longer limits: "routing gets hard above about 18,000 cells" came from
   the experience of the owner's existing (incumbent) build, which uses
   about 15,500 cells, and not from this design; and the 17,500 cells of

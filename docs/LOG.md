@@ -1,5 +1,48 @@
 # Log (newest first)
 
+## 21 December 2026: the owner's answers to O-79, O-80 and O-81; the tester's first hardware results: steps 0a, 0b and 1 passed (documents only)
+
+**Goal (the owner's task of 21 December 2026), step 1 of three.** Record the owner's answers to the three open
+points of the entry below and the hardware results the tester reported. In a worktree (`../cr-o79`, branch
+`o79-status`, from `main` at 8a6f5a3). Steps 2 and 3 (the status read built, the four bitstreams built again)
+have the entry above this one.
+
+**The owner's answers**, 21 December 2026, in these words:
+
+| # | The question | The owner's words | What follows |
+|---|---|---|---|
+| O-79 | Should the disk read the card's status after every write? | "yes" | **It is built** (the entry above): command 13 after every write, and a write the card reports as failed is reported to the driver as a failed write |
+| O-80 | Which cards does the write test 0e meet first: the tester's spare or backed-up cards, then the owner's? | "agreed" | The recommendation stands: **the tester's spare or backed-up cards first, the owner's own cards after a first pass.** 0e's README already says "back the card up first or use a spare card"; nothing is rebuilt for it |
+| O-81 | Does a build go to the tester although one of its eight placements misses, when the shipped file is a good placement? | "yes its fine" | **Yes.** A build may be handed over with one missed placement among its eight when the file that is shipped meets the limit with margin and its README says that one placement missed. Written into `CLAUDE.md` beside the timing rule. The rule itself (all eight seeds, about 0.5 ns) stays what every build is measured against and reported by, and a path in new logic that misses is fixed by structure, not by seeds |
+
+**Hardware results, reported by the tester** (Glen, "CRG", with his own iCESugar-Pro) on 21 December 2026, on an
+**A500+ with Kickstart 3.1**. These are the first results from a module other than the owner's and the first
+from a module in an Amiga. They are recorded as reported; no serial text or measurement came with them.
+
+| Step | Result | As reported |
+|---|---|---|
+| 0a (`a7_0_leds`, the module alone) | **pass** | LEDs and serial as the README says |
+| 0b (`a7_0_sdram_fall`, `a7_0_sdram_rise`, the module alone) | **pass on both edges** | `fall` 56 passes, `rise` 52 passes, 0 errors, 14.2 s a pass (the simulated time of a pass; the owner's module gave 46 and 48 passes on 15 December 2026) |
+| 1 (`a7_1_pins`, in the Amiga) | **pass** | green blinks with the clock; red off; blue in groups of flashes with J2 open and steady with J2 on pins 2-3; blue off during reset and back on release |
+| 2 (`a7_2_sdram_fall`, `a7_2_sdram_rise`) | **not run yet** | |
+
+What step 1's result says (`docs/PLAN.md`, "Step 1"): the pin file is right for what the later steps read, the
+Amiga's clock reaches the FPGA and the grid locks to it and does not slip (green blinks, red stays off), the
+power-up hold ends and RESET is released and seen in both directions (blue), and every line of the idle bus
+looks idle with the jumper in place (steady blue; without the jumper the groups of flashes are the expected
+answer, `cfgin_n` high). **Not in the report:** how many flashes the groups had, the serial lines, the logic
+analyser's and the oscilloscope's views (E at pin 20, RESET's timing, AS not driven), currents. Step 2 is the
+next to load; step 3 waits for it.
+
+**Read.** `CLAUDE.md`; the two newest log entries; `docs/IDE_SPEC.md` (whole); rows A7, A12 and A19 and "A7,
+step by step" of `docs/PLAN.md`. No manual, no specification, no oracle; nothing of the forbidden sources.
+
+**Produced.** Documents only: this entry; the three questions in the entry below marked as answered;
+`docs/PLAN.md` (the state table of "A7, step by step": 0a, 0b, step 1 passed, step 2 next; rows A7 and A12);
+`docs/IDE_SPEC.md` (sections 7 and 12: the answers to O-79 and O-81); `CLAUDE.md` (the exception of O-81 beside
+the timing rule). No RTL, no test, no bitstream; no folder outside the repository was touched. **Still open for
+the owner:** the IDE board's O-76 to O-78.
+
 ## 21 December 2026: after the merge of bench test 0e and the IDE board's revision 3 (a7-0e, 881ba6e), on main
 
 Main had moved twice while the branch was worked on (the IDE board, bbe02bb, and its after-merge line, a080b3b);
@@ -190,11 +233,13 @@ wrong address from the guard's hardware is refused by the card: mutant 7 shows i
 **Open, for the owner.** (These two were first numbered O-75 and O-76, also in the commit 88ce34a; the IDE
 board's entry below has its own O-75 to O-78, so they were renumbered O-79 and O-80 when `main` was merged in.)
 - **O-79. Should the disk read the card's status after every write?** (`b64_sdspi.v`, line 3 of the table.)
+  **(Answered by the owner on 21 December 2026: "yes". The entry of that answer is above.)**
   Today a write that the card accepts and then fails to program is reported to the Amiga as done.
   *Recommended: yes*: command 13 after each write command's busy time, a status that is not zero reported to
   the driver as a failed write. A few states and one command (about 0.1 ms) per write command. It belongs to
   row A19's module and its error path to the task file, so it is not built here.
-- **O-80. Which cards does the owner want the tester to write to first?** 0e is built to leave a card as it
+- **O-80. Which cards does the owner want the tester to write to first?** **(Answered on 21 December 2026:
+  "agreed", to the recommendation below.)** 0e is built to leave a card as it
   was, and has never met a real card. *Recommended:* the tester's spare or backed-up cards only (the README
   says so); the owner's own cards after a first pass.
 
@@ -279,6 +324,7 @@ before. The IDE board's question O-75 (the specification's licence page) is sett
 the PDF under `~/Devel/m68k-docs/`, and the check it asked for is step 1b above.
 
 - **O-81. Does a build go to the tester when one of its eight placements misses?** (`a19_1_fpu_rise`, above.)
+  **(Answered by the owner on 21 December 2026: "yes its fine".)**
   The file itself is a placement with 1.68 ns to spare; the rule asks more, for all eight. *Recommended:* let
   the four files go as they are, since each is a good placement, and **take O-78 up before anything more is
   added to the build with the FPU**: slimming the board's two state machines gives 500 to 900 cells back, and

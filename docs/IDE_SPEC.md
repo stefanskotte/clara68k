@@ -333,7 +333,7 @@ time-outs, the last answer byte).
   and the host's limit has to be more than a second (4.2.3, 6.4.1.1). The RTL counts from CMD8's answer, a few
   milliseconds earlier. In the bench a card that is ready 1.2 s after its first ACMD41 is taken, and one that
   never is, is given up after 1.46 s of ACMD41; the first build gave both up after 0.98 s.
-- **Not done, a question for the owner (O-79 in the log):** the status is not read after a write (CMD13). The
+- **Not done in revision 3; the owner's answer to O-79 on 21 December 2026 is "yes", so it is to be built:** the status is not read after a write (CMD13). The
   card's answer `$E5` to a block says that the block arrived; an error while the card programs it (write
   protection, a failed ECC, a general error) shows only in the status, which the specification says a host
   should read (7.2.4).
@@ -498,7 +498,9 @@ board's own: the geometry's adder followed by its comparison. That path was rest
 kept in a register), and the falling-edge build then closed between 10.02 and 10.46 ns. What this says: with
 the FPU and the board the chip is 79 % full, and about one placement in eight comes out with a long connection
 in the core. The files that are handed over are placements that meet the limit with 1.29 ns or more to spare.
-It is the owner's to say whether that is enough (the log, 21 December 2026, O-81).
+It was the owner's to say whether that is enough (the log, 21 December 2026, O-81). **The owner's answer, 21 December
+2026: "yes its fine"**: a build may be handed over with one missed placement among its eight when the file that
+is shipped is a good placement and its README says so.
 
 **The board costs about 2,700 cells and 1 block RAM, not the 1,100 estimated below.** Synthesised alone: the
 disk (`b64_ide.v`) about 1,390 (1,057 lookup tables and 166 carry cells), the SD card's side (`b64_sdspi.v`)
