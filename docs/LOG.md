@@ -1,5 +1,13 @@
 # Log (newest first)
 
+## 21 December 2026: after the merge of the IDE board (a19-ide, bbe02bb), on main
+
+Main had been merged into the branch first (76aeb08), so the merge into `main` was a fast-forward. On `main`
+after the merge: `make -C tb adapter`: 238 of 238 runs pass; `make -C tb a7`: 15 of 15 runs pass and 37 of 37
+runs pass. Nothing was read and nothing was produced beyond this entry. Not pushed. The worktree `../cr-ide3`
+and the branch `a19-ide` are left in place. Open for the owner: O-71 to O-74 (the bench tests' entry) and
+O-75 to O-78 (the entry below). The session stops here.
+
 ## 21 December 2026: the IDE board built (rows A12 and A19; RTL behind `B64_IDE`; four bitstreams; nothing on a board)
 
 **Goal (the owner's task of 21 December 2026).** Build the IDE board as `docs/IDE_SPEC.md` specifies it. The
