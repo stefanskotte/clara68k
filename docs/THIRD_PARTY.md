@@ -117,6 +117,14 @@ behind the bitstream, unchanged. **No byte of it and no listing of it is in this
 image that is passed on: `docs/IDE_SPEC.md` section 10. lide.device's source code and RIPPLE-IDE's CPLD source
 were not read.
 
+Decided by the owner on 21 December 2026 (O-67 to O-69): the file stays out of this repository; and an image
+with it in it is passed on together with the licence's text (`COPYING`), the notice, and **the complete source
+of that release as its author's archive, unopened**: `lide.device-Release-40.12.tar.gz`, 121,583 bytes, SHA-256
+`5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf`, kept under
+`~/Devel/m68k-docs/ide/lide-src-40.12/`. This project copies that archive as a file and checks its digest;
+**it is not extracted, listed or read.** The first folder made so is `a7/a7_0c_flash` of the bitstream folders
+(bench test 0c).
+
 ## 5. Not opened
 
 These were in the copy although they should not have been (open point

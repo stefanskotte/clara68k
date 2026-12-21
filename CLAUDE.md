@@ -226,8 +226,19 @@ written from documentation and from jbilander's own Base64 gateware
     data. Disassembly notes are written in our own words (`docs/STUDY_IDE.md` section 8); **no listing
     of it, and no part of the file, is copied into this repository**. It is GPL-2.0-only and is built
     into the flash image unchanged by `tools/ide/mkflash.py`, by path (`docs/IDE_SPEC.md` sections 9
-    and 10 say what goes with it when an image is passed on).
+    and 10 say what goes with it when an image is passed on). **It stays out of this repository** and
+    its SHA-256 is checked wherever it is taken (the owner, 21 December 2026, O-67). **"In the
+    bitstream" means: in the image of the configuration flash, behind the bitstream, copied to the
+    SDRAM at start** (confirmed by the owner, O-68).
   - **lide.device's source code is not read.**
+  - **The source archive of Release-40.12 is shipped, unopened** (the owner, 21 December 2026, O-69):
+    when an image with `lide.rom` in it goes to anyone, the complete corresponding source goes with it
+    as a copy of `~/Devel/m68k-docs/ide/lide-src-40.12/lide.device-Release-40.12.tar.gz` (121,583
+    bytes, SHA-256 `5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf`, fetched by the
+    coordinator from `https://github.com/LIV2/lide.device/archive/refs/tags/Release-40.12.tar.gz`),
+    with the licence's text (`COPYING`) and the notice. **Do not extract it, list it or read it**: the
+    driver is a black-box binary to this project (disassembly allowed, source not read). It is copied
+    as a file and its SHA-256 is checked; nothing else is done with it.
   - **RIPPLE-IDE's documentation and schematic** (github.com/LIV2/RIPPLE-IDE). **Its CPLD source (`RTL/`)
     is not read**: the owner did not release it for reading, and the disassembly made it unnecessary.
   - The **ATA standard** (T13's public drafts) and the CompactFlash specification; the **SD Association's
@@ -321,6 +332,22 @@ written from documentation and from jbilander's own Base64 gateware
   done by the owner on a real board; a build is not done until the owner
   has run it. Bitstreams are loaded by copying the `.bit` file onto the
   iCELink USB drive. `ecppack` is at `/opt/homebrew/bin/ecppack`.
+- **Every hand-over folder is a complete package** (a standing rule from the
+  owner's words of 21 December 2026: "Go with recommendations, glen needs
+  to be able to test a full package from us directly"). A tester (Glen,
+  "CRG" on Discord, who has an iCESugar-Pro and is running the A7 steps)
+  must be able to test from the folder alone, without the owner and
+  without this repository. So every folder under
+  `~/Devel/cleanroom-68020-bitstreams/` that is handed over holds: the
+  bitstreams, the flash images and the disks the step needs (also a file
+  of an earlier step, if the step uses one); a `README.txt` written for
+  someone who is not the owner (what it is, what is needed, how to load
+  it, what should be seen, what to report, the SHA-256 of every file),
+  with the commands for **Windows as well as Mac** for copying a file and
+  for the serial port; the licence notices of everything in it that is
+  someone else's; and, where `lide.rom` is inside an image, `COPYING`, the
+  notice and the unopened source archive (the sources for row A12,
+  above).
 - A Kickstart ROM image is not in this repository and must never be
   committed. For simulation, write a small test ROM of your own; if a
   real Kickstart is needed later, the owner will provide a path outside

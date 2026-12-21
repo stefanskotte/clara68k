@@ -338,6 +338,7 @@ The module's flash is a W25Q256JV (32 MB). Its image:
 | up to `$0FFFFF` | `$FF` |
 | `$100000` - `$107FFF` | **`lide.rom`, 32,768 bytes, unchanged** |
 | `$108000` - `$10FFFF` | A notice in plain text (section 10), then `$FF` |
+| `$110000` - `$11FFFF` | **Only in the images of bench test 0c** (`mkflash.py --pattern TAG`): a test pattern. 32 bytes of header (`B64PAT01`, the number of bytes that follow, a tag that names the image, their CRC-32, the CRC-32 of the header's first 20 bytes, 8 bytes of zero), then up to 65,504 pseudo-random bytes. The board's loader does not look at it |
 
 **The build step** is `tools/ide/mkflash.py`: `--bit design.bit --rom lide.rom -o flash.bin` writes the whole
 image; `--slot` writes the 64 KB at `$100000` alone; `--check` says what an image holds. It refuses a file that
@@ -371,7 +372,13 @@ is not known**: nothing in the module's documents says whether a dropped file is
 
 **How the image reaches the flash** is not known yet and is the bench test 0c (`docs/PLAN.md`, "A7, step by
 step"): whether the iCELink drive writes a padded file as it is, whether a later plain `.bit` erases what lies
-at `$100000`, or whether `icesprog -o 0x100000` is needed once.
+at `$100000`, or whether `icesprog -o 0x100000` is needed once. **The test is built** (21 December 2026:
+`rtl/a7/a7_0c_flash.v`, the folder `a7/a7_0c_flash` of the bitstream folders) **and not run yet.** It also
+reports at which sample points the flash is read rightly at the system clock divided by 4 and by 2, with the
+clock going out through `USRMCLK`: the loader's sample point is to be chosen from that table, not assumed.
+Two facts from the documents, used by the test: `USRMCLK`'s tristate input must be a signal and not a constant
+(Lattice's sysCONFIG guide); the flash powers up with addresses of 3 bytes unless a bit of its third status
+register says otherwise (Winbond's data sheet; the test prints the register).
 
 ## 10. The licence of lide.rom, as facts
 
@@ -396,7 +403,10 @@ What this project does about it:
   its commit as `a387f65`).
 - **For whatever ships it** (a bitstream folder handed to anyone but the owner): the licence's text as a file
   `COPYING` beside the image, the notice as a read-me, and the source or the offer of it in the form the owner
-  chooses (question O-69 in the log). The owner's own board needs none of this.
+  chooses. **Chosen on 21 December 2026 (O-69): the source itself, as a copy of the author's archive of
+  Release-40.12, unopened** (`lide.device-Release-40.12.tar.gz`, SHA-256
+  `5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf`; this project does not extract or read
+  it). The owner's own board needs none of this.
 
 ## 11. What was checked, and how
 

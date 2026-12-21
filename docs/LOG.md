@@ -204,6 +204,190 @@ otherwise (O-72).
 | O-72 | **IDENTIFY DEVICE is as the specification says, which is not ATA-6 in four places**: word 50 (`$4000` asked), the flush bits of words 83 and 86, the PIO mode words 53 and 64 to 68, and the failing sector's address after an error (`docs/IDE_SPEC.md` section 5). lide.rom reads none of them. Change the specification, the model and the RTL together? | **Yes, after the board has run once as it is**: they cost a few cells and matter only to other software (a disk tool that reads the words) |
 | O-73 | **How does the image reach the flash?** Not answerable without the module: way 1 or way 2 of the read-me, or test 0c built first (O-70) | **Build 0c and 0d** (a short session) before these files are tried; they also give the card's first real answer without an Amiga in the way |
 | O-74 | **The board took 2,700 cells where 1,100 were estimated.** 5,131 are left with the FPU and timing holds with 0.6 ns or more. Shall a session slim the two state machines (an estimated 500 to 900 cells back, by a byte sequencer with a small table in place of the card's and the disk's long state machines), or is it left until cells are needed? | **Leave it** until the board has run: a rewrite now would change RTL that the tests have just covered |
+## 21 December 2026: after the merge of the bench tests 0c and 0d (b70bda6), on main
+
+`main` had not moved, so the merge was a fast-forward and no log entries had to be put in order. On `main` after
+the merge: `make -C tb a7`: 15 of 15 runs pass and 37 of 37 runs pass; `make -C tb adapter`: 238 of 238 runs pass.
+Nothing was read and nothing was produced beyond this entry. Not pushed. The branch `a19-ide` and `../cr-ide3` were
+not touched. Open for the owner: O-71 to O-74 in the entry below.
+
+## 21 December 2026: the bench tests 0c and 0d built (row A12, step 2; O-67 to O-70 answered; the complete-package rule; throw-away test bitstreams, nothing in the core or the adapter)
+
+**Goal (the owner's task of 21 December 2026).** Record the owner's answers to O-67 to O-70 and a new standing
+rule; build steps 0c (the configuration flash read after configuration) and 0d (an SD card in SPI mode, read only)
+of "A7, step by step" as throw-away test bitstreams for the module alone on USB, with benches, must-fail runs and
+timing by the rule; make the two folders a tester copies from. In a worktree (`../cr-a7c`, branch `a7-0cd`, from
+`main` at 8801d5f), merged into `main`. Another session builds row A19 on branch `a19-ide` in `../cr-ide3` at the
+same time: nothing of that branch was read or touched. **Nothing in `rtl/cr68020.v`, `rtl/cr_fpu.v` or
+`rtl/adapter/` changed.**
+
+**The owner's answer**, 21 December 2026, in these words: **"Go with recommendations, glen needs to be able to test a
+full package from us directly"**.
+
+| # | Answer |
+|---|---|
+| O-67 | As recommended: `lide.rom` stays out of this repository; it is taken by path and its SHA-256 is checked |
+| O-68 | Confirmed: "in the bitstream" means in the image of the configuration flash, behind the bitstream, copied to the SDRAM at start |
+| O-69 | The source goes along as itself: when an image with `lide.rom` goes to anyone, the complete corresponding source goes with it as a copy of the author's source archive. The coordinator fetched it: `~/Devel/m68k-docs/ide/lide-src-40.12/lide.device-Release-40.12.tar.gz`, 121,583 bytes, SHA-256 `5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf` (checked in this session), from `https://github.com/LIV2/lide.device/archive/refs/tags/Release-40.12.tar.gz`. **It is shipped unopened; this project does not read it** |
+| O-70 | Yes: steps 0c and 0d are built now |
+| new | **A standing rule:** a tester (Glen, "CRG" on Discord, who has an iCESugar-Pro and is running the A7 steps) must be able to test a complete package from us directly. Every hand-over folder is self-contained: bitstreams, flash images, disks, a README written for someone who is not the owner (Windows as well as Mac commands for the serial port and for copying), licence notices, and the lide.device source archive where `lide.rom` is inside. Written into `CLAUDE.md` |
+
+**Read.**
+- This repository: `CLAUDE.md`; `docs/IDE_SPEC.md` (whole); rows A7, A12 and A19 and "A7, step by step" of
+  `docs/PLAN.md`; the newest log entries (O-67 to O-70); `docs/INTERFACE.md` (the two ports and their timing);
+  `rtl/a7/a7_hello.v`, `a7_uart_tx.v`, `a7_memtest.v`, the head of `a7_0_sdram.v`; `syn/a7/build.sh`, `pick.py`,
+  `pincheck.py`, the two pin files of step 0; `tb/a7/a7.mk`, `run.sh`, `tb_text.cpp`, `ecp5_pll_sim.v`; the head of
+  `tb/mutants.sh` and of `tb/ide/Makefile`; `tools/ide/mkflash.py`; `fw/mkhex.py`, the head of `fw/memtest.s`;
+  `syn/adapter/base64_revc.lpf` (the SD pins, by search); section 4a of `docs/THIRD_PARTY.md`; of `rtl/cr68020.v`
+  only its parameter list and, by search, the lines that set `halted`.
+- Outside the repository: the two READMEs of `a7/a7_0_hello` and `a7/a7_0_sdram_fall` in the bitstream folders (the
+  form to follow). **Winbond's W25Q256JV data sheet** (`~/Devel/m68k-docs/ide/winbond-w25q256jv/w25q.txt`, already
+  on disk; by search: the instruction table, the third status register with its address-mode bits, the clock rates
+  and the output's valid and hold times). **Lattice's sysCONFIG guide** (`~/Devel/m68k-docs/ide/lattice-sysconfig/
+  sysconfig.txt`, already on disk; section 6.1.2 on the SPI pins in user mode and `USRMCLK`, and the lines on port
+  persistence, by search). Lattice's pin list (`LFE5U-25F-5BG256-Pinout.csv`: the flash's three pins and the clock
+  pin, by search). The module's README (the flash's type, the iCELink drive, `icesprog`'s options, by search).
+- **Tried and not got:** the SD Association's simplified physical layer specification. Two requests to sdcard.org's
+  download address were answered with HTTP 403 (a licence page stands before the file); I did not look for a way
+  round it and fetched no copy from elsewhere. **So everything about the SD card in this session is general
+  knowledge**, in the test program and in the card model alike. That is a weakness of the simulation (below) and one
+  reason for the test: real cards are the check.
+- `lide.rom`: used by path by `tools/ide/mkflash.py` (digest checked) for the tester's image and for one bench run;
+  not disassembled and not read in this session. The test prints 16 bytes of the flash at `$100000`; with the ROM
+  there those are the ROM's first 16 bytes. They appear in simulation output under `build/` (ignored by git) and
+  would appear on a tester's serial port; **no byte of the file is in this repository, in the READMEs or in this
+  log** beyond `LIV2` and `LIDE`.
+- **The lide.device source archive: copied as a file into the tester's folder, its SHA-256 checked. Not extracted,
+  not listed, not read.**
+- The licence's text for the tester's folder is the file `COPYING.GPLv2` of a Homebrew package on this machine
+  (18,092 bytes, SHA-256 `8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643`; its first lines read
+  "GNU GENERAL PUBLIC LICENSE, Version 2, June 1991"). It is in the folder, not in this repository.
+- **Not read, not opened, not fetched:** lide.device's source; RIPPLE-IDE's CPLD source; the reference gateware
+  (`~/Devel/m68k-ref/base64_gateware-adapter`: not opened at all, its SD and flash files among them); any 68k HDL
+  core; anything under `~/Devel/base64_gateware020/`; any example HDL of a data sheet. No web search was made. No
+  manual of Motorola's was opened. Musashi and WinUAE were not run.
+
+**Produced.**
+- `rtl/a7/a7_spi.v`: an SPI master (mode 0) for both tests, **with a guard in its logic**: for the flash it lets
+  through the instructions `$9F`, `$03`, `$05`, `$35`, `$15` only; for a card the commands 0, 8, 9, 10, 12, 13, 16, 17,
+  18, 55, 58, 59 and, directly after 55, 13, 41 and 51 only. A byte it refuses is not sent and a flag stays set (red
+  LED, a line of text). The clock rate (system clock divided by 2H) and the sample point (the input is taken S
+  system clocks after the SPI clock's rising edge) are set by the program; a burst of n bytes and a CRC-16 over what
+  is received are done by the hardware. Six switchable faults for the bench.
+- `rtl/a7/a7_bench.v`: the core (unchanged, instantiated as `a7_memtest.v` does), a block RAM of 16 KB with the
+  program (write-protected below `$3000`), the serial transmitter, a clock counter, the LEDs, the SPI master.
+  `rtl/a7/a7_clk85.v`: the 85.00 MHz PLL and gate of step 0b as a module. `rtl/a7/a7_0c_flash.v` (the flash's three
+  pins, two of them let go between readings, and the clock through `USRMCLK`), `rtl/a7/a7_0d_sd.v`.
+- `fw/a7b/`: the two test programs in C (`a7_0c_flash.c`, `a7_0d_sd.c`), `a7b.h`, `crt0.s`, `a7b.ld`; their images
+  `fw/a7_0c_flash.hex` and `fw/a7_0d_sd.hex` (checked in, like `fw/memtest.hex`; 4.8 KB and 8.0 KB of the 12 KB).
+- `tb/a7/tb_bench.cpp` (the bench: a flash model and an SD card model in SPI mode at the pins, with a settable
+  output delay; both record any instruction or command that is not a read), `tb/a7/usrmclk_sim.v`,
+  `tb/a7/run_b.sh`, the rules in `tb/a7/a7.mk` (`make -C tb a7b`, `a7b-fw`; `make -C tb a7` runs both halves).
+- `tools/ide/mkflash.py`: `--pattern TAG` puts a test pattern with a header and a CRC-32 at `$110000`; `--rom` is
+  no longer needed when a pattern is asked for; `--check` reports the pattern; the self-test has 22 checks (was 13).
+- `syn/a7/a7_0c_flash.lpf`, `syn/a7/a7_0d_sd.lpf`; `syn/a7/build.sh` (the two names); `syn/a7/pincheck.py` (the
+  flash's pins and the card's pins, for these two names only).
+- Outside the repository, `~/Devel/cleanroom-68020-bitstreams/a7/` (no other folder there was touched):
+  - `a7_0c_flash/`: `a7_0c_flash.bit`; `a7_0c_flash_rom.bit` and the same bytes as `.bin` (the bitstream, `lide.rom`
+    at `$100000`, the pattern with tag `A70C0001` at `$110000`); `a7_0c_slot_100000.bin`; `LIDE_NOTICE.txt`;
+    `COPYING`; `lide.device-Release-40.12.tar.gz`; `README.txt`.
+  - `a7_0d_sd/`: `a7_0d_sd.bit`; `README.txt`.
+  Both READMEs: what it is, the files, what is needed, how to load (Windows and Mac), how to see the serial text
+  (Windows: PuTTY, and a PowerShell way; Mac: `screen`), what should be seen, what to do and report, SHA-256.
+- `CLAUDE.md` (O-67 to O-69 with the archive's path and digest and "do not extract"; the complete-package rule),
+  `docs/PLAN.md` (row A12's step 2; the state table; the section on 0c and 0d rewritten for what was built),
+  `docs/IDE_SPEC.md` (section 9: the pattern's place and what 0c reports; section 10: O-69's answer),
+  `docs/THIRD_PARTY.md` (section 4a), this entry.
+
+**The files** (limit 11.76 ns: both run at 85.00 MHz from the module's oscillator, as step 0b does; 8 seeds each,
+all 16 meet it; the smallest margin of the 16 is 0.65 ns, which is inside the rule's "about 0.5 ns"):
+
+| File | Bytes | Seed | Worst path | Margin | Worst of 8 (ns) | Cells | SHA-256 |
+|---|---|---|---|---|---|---|---|
+| `a7_0c_flash.bit` | 266,109 | 3 | 10.06 ns | 1.70 ns | 11.11 | 6982 | `44114b5c68ad713522640569431d4d36556536c3f225c9b49b9e7bd0d71681ad` |
+| `a7_0d_sd.bit` | 268,603 | 5 | 9.99 ns | 1.77 ns | 10.80 | 6993 | `41e9149dc6d08f9f70b8a3d53cdc6d3521f9b6e1dbcce88d64232b02aa182c35` |
+| `a7_0c_flash_rom.bit` (= `.bin`) | 1,179,648 | | | | | | `775d9023f06e45c299a007fa5cc02bd79521f93949ac74c178ab9d45f6527d53` |
+| `a7_0c_slot_100000.bin` | 131,072 | | | | | | `11d56dbfef112dd942fb9bb725dbacf2e1016f602d6f6f8a7c036a5133cd64a1` |
+
+Each test design: 25 block RAMs (the core's and 8 for the program) and 4 multipliers. The pin check
+(`syn/a7/pincheck.py`, on the router's file and on the unpacked bitstream) says "pins ok" for both: 8 and 11 pins
+of the module, none of the carrier. **The cell count of the adapter's design is unchanged** (nothing of it was
+touched): 16,386 with the FPU, 7,902 left of 24,288; 47 of 56 block RAMs; 8 of 28 multipliers.
+
+**Runs** (`make -C tb a7`, in the worktree before the merge).
+
+| Run | Result |
+|---|---|
+| the first half, as before (hello, pins, the memory test) | 15 of 15 runs pass |
+| the second half, `tb/a7/run_b.sh`: both tests, whole top levels, with the models | **37 of 37 runs pass** |
+| of them, **15 good runs**: the flash with the bitstream alone, with the pattern alone, with a stand-in ROM and the pattern (read twice), with the real `lide.rom` and the whole pattern (FOUND, Release-40.12, CRC-32 `$36BA8AAB`; skipped if the file is not there), with the flash's output 1 and 3 clocks late; a card of version 1 (1 GB), of standard capacity (2 GB, block length 1,024 in its register), SDHC (16 GB, two runs), SDXC (64 GB), the card's output 1 and 3 clocks late, a slow card, command 0 answered at the second try, no card | Every expected text is there and the models saw nothing wrong. The sample-point tables move with the model's delay exactly as counted by hand (delay 0: points 0 to 2 at the clock divided by 4; delay 1: 0 to 3; delay 3: 2 to 5) |
+| **12 faults of the device, which the test must say**: the flash does not answer; one wrong bit in the pattern, in its header, in the ROM's first byte, in the real ROM's middle; the flash in its 4-byte address mode; a card that stays in start-up; a wrong CRC-16 in one sector of the long read; a sector that never comes (and the next run tells the card to stop first); a card that reads behind its end; and **a program built to write** (flash: write enable, page program, sector erase; card: command 24 with a data block, 32, 33, 38) with the guard in place | All said. With the writing programs the models saw **no** instruction or command that is not a read, and the text says "THE GUARD HAS REFUSED" |
+| **10 mutants, which must be noticed**: the SPI master's faults 2 (input one bit late), 4 (least significant bit first), 5 (chip select never low) in the flash test; 2, 3 (CRC polynomial), 4, 5, 6 (a burst one byte short) in the card test; and the writing programs with the guard switched off (fault 1), in both | 10 of 10 noticed. With the guard off the models report "WRITE SEEN" (instruction `$06`; command 24): so the models do see a write when one is sent |
+| `python3 -I tools/ide/mkflash.py --self-test`; `make -C tb ide` | 22 checks pass; the model's tests and lide.rom's run as before |
+| the tester's own image `a7_0c_flash_rom.bit` in the bench (not part of `make`) | FOUND, Release-40.12; pattern RIGHT, tag `A70C0001`, CRC-32 `$CF844831` |
+
+In simulation a card with a 5 us answer gives 2,326 KB/s for the long read at 21.25 MHz; `docs/IDE_SPEC.md`
+section 12 calculated "about 2.5 MB/s". That is the model's speed, not a card's.
+
+**What is not shown, plainly.**
+- **Nothing ran on a module.** Both bitstreams are built, pin-checked and simulated; neither was loaded. The
+  questions 0c exists for (does the FPGA read its flash after configuration; does one file with data behind the
+  bitstream load from the iCELink drive; does the data survive a later bitstream) are **all still open**.
+- **The card model and the card program come from the same general knowledge**, not from the SD Association's
+  text (not got, above). A misunderstanding of mine would be in both and the bench would not see it. What the
+  bench does show: the program and the hardware agree with a card as I understand cards, in four kinds; the clock
+  stays at 400 kHz or below until the card has left start-up (the model measures 332 kHz) and at 25 MHz or below
+  afterwards; 74 clocks come before command 0; the commands' CRC-7 is right (0 and 8 against the known constants).
+- **The flash test's speed table compares the hardware's CRC-16 with itself**, so the SPI master's faults 3 and 6
+  cannot show there; they are shown in the card test only. The pattern's and the ROM's CRC-32 are computed by the
+  program, byte by byte, and compared with what `mkflash.py` wrote: that part is independent.
+- **Whether the module's programmer minds the FPGA driving the flash's pins** is not known. The design lets the
+  pins go except for about a second in every 30; a copy that starts in that second may fail and is to be repeated.
+- **The READMEs' Windows commands were not tried** (no Windows machine here): PuTTY's settings are the usual ones,
+  the PowerShell lines are marked as untried in the text, and so is the `icesprog` line of the optional step 5
+  (its options are from the module's README).
+- The SD card's clock register goes into the pad's flip-flop; **the flash's clock has no pad register** (it leaves
+  through `USRMCLK`), so its delay is the fabric's and the block's. The sample-point table measures the whole loop
+  as it is in this test design; the lasting RTL must keep the same registers at the pins for the table to carry over,
+  or measure again.
+- The test switches the card's check sums **on** (command 59) so that a wrong bit is counted;
+  `docs/IDE_SPEC.md` section 7 plans the first build without them. The count from real cards is what that choice
+  should be looked at again with.
+- A write test for the card is not built.
+
+**Found on the way.**
+- The compiler tests one bit of a register with a **byte** read (`TXD & 1` became a read of `$F00003`); the test
+  system first refused anything but long words there and the core halted on a double bus fault before its first
+  character. Registers may now be read in any size.
+- nextpnr refuses a register marked for a pad when its output goes to `USRMCLK`: the mark is on the card test's
+  top-level port instead, and the flash's clock has none.
+- A new worktree has no `.venv`: `syn/a7/build.sh` wants one at the root. A link to the main checkout's was made
+  (ignored by git).
+- A bench setting of mine (a card that waits 300 bytes before a block) ran into the shortened time-outs of the
+  simulation at the start-up clock: a fault of the setting, not of the program; the run uses 40 now.
+- The test program's first form wrote "flash read 1 times".
+
+**Design choices made in this session, for the owner to overrule.**
+- **The test tops are in `rtl/a7/`**, beside `a7_hello.v` and `a7_memtest.v`, although the plan's note said
+  "nothing of them goes into `rtl/`": that is where the test tops of A7 are, and the build script and the bench
+  look there. Nothing is in `rtl/adapter/`.
+- **The files are named `a7_0c_*` and `a7_0d_*`** (the task's folder names), not `a12_0c_*` as the plan had named
+  them.
+- **A small computer with a program, not two state machines**: the reports are long and the questions may change
+  after the first results; the price is 7,000 cells in a throw-away bitstream. The lasting RTL will be a state
+  machine and is not derived from this.
+- **One data image, not two**: the image with the pattern also holds `lide.rom`, so the tester's folder carries
+  the licence files. A pattern without the ROM can be made with the same tool.
+- **The pattern lies at `$110000`**, behind the ROM's 64 KB, and is in the test images only.
+
+**Open questions for the owner.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-71 | **Under which terms do this project's own test bitstreams go to a tester?** The READMEs say "handed to you for testing" and state no licence for our part; for `lide.rom` they state GPL-2.0-only and carry the licence, the notice and the source archive. `docs/IDE_SPEC.md` section 10's question whether a bitstream and a ROM in one flash image are separate works is a question of law and is still not answered here | The owner's decision; one sentence in the READMEs is enough |
+| O-72 | **The folders were not sent to anyone.** Who passes `a7/a7_0c_flash` and `a7/a7_0d_sd` to the tester, and as what (a zip of each folder keeps the source archive unopened inside it)? | The owner sends them; 0c first, it decides how every later image is loaded |
+| O-73 | **A write test for the card** (the last sector written and put back) needs the guard opened for commands 24 and 13. Is it wanted before row A12's RTL, and on which card? | Not before 0d's read results; then as a file of its own with a plain warning in its name |
+| O-74 | If 0c shows that the drive does **not** write the data behind the bitstream, the only way named so far is `icesprog` with an offset, which the README of the module lists for Linux and Mac. Is a tester on Windows then to be given another way (the ROM written by a design in the FPGA itself would need the flash's write commands, which no design of this project sends so far)? | Wait for 0c's result |
 
 ## 21 December 2026: the IDE board made ready to build (row A12; O-58 to O-66 answered; documents, tools and test benches only, no RTL)
 

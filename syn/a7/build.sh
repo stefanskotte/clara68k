@@ -2,7 +2,8 @@
 # Build one bitstream of session A7 (docs/PLAN.md, "A7, step by step") from the repository root:
 #   syn/a7/build.sh NAME [seeds...]      NAME: a7_0_hello, a7_0_sdram_fall, a7_0_sdram_rise, a7_1_pins,
 #                                        a7_2_sdram_fall, a7_2_sdram_rise,
-#                                        a7_3_plain, a7_3_X_fall, a7_3_X_rise with X = full, ofs2, ofs4, lat2, lat4
+#                                        a7_3_plain, a7_3_X_fall, a7_3_X_rise with X = full, ofs2, ofs4, lat2, lat4,
+#                                        a7_0c_flash, a7_0d_sd (the bench tests for the disk of row A12)
 # Every seed is placed; the one with the shortest worst path is packed into build/a7/NAME/NAME.bit and
 # its pins are checked in the bitstream itself (syn/a7/pincheck.py).
 set -e -o pipefail
@@ -17,6 +18,8 @@ case $N in
   a7_0_hello)      TOP=a7_hello;   LPF=a7_0_hello; FREQ=25;    SRC="rtl/a7/a7_uart_tx.v rtl/a7/a7_hello.v" ;;
   a7_0_sdram_fall) TOP=a7_0_sdram; LPF=a7_0_sdram; FREQ=85.13; SRC=$MT; PAR="chparam -set SD_RD_EDGE 0 a7_0_sdram;" ;;
   a7_0_sdram_rise) TOP=a7_0_sdram; LPF=a7_0_sdram; FREQ=85.13; SRC=$MT; PAR="chparam -set SD_RD_EDGE 1 a7_0_sdram;" ;;
+  a7_0c_flash|a7_0d_sd) TOP=$N; LPF=$N; FREQ=85.13
+                   SRC="rtl/cr68020.v rtl/a7/a7_uart_tx.v rtl/a7/a7_spi.v rtl/a7/a7_bench.v rtl/a7/a7_clk85.v rtl/a7/$N.v" ;;
   a7_1_pins)       TOP=a7_pins;    LPF=a7_1_pins;  FREQ=85.13; SRC="rtl/a7/a7_uart_tx.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/a7/a7_pins.v" ;;
   a7_2_sdram_fall) TOP=a7_2_sdram; LPF=a7_2_sdram; FREQ=85.13; SRC="${MT/a7_0_sdram/a7_2_sdram}"; PAR="chparam -set SD_RD_EDGE 0 a7_2_sdram;" ;;
   a7_2_sdram_rise) TOP=a7_2_sdram; LPF=a7_2_sdram; FREQ=85.13; SRC="${MT/a7_0_sdram/a7_2_sdram}"; PAR="chparam -set SD_RD_EDGE 1 a7_2_sdram;" ;;
