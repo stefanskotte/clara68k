@@ -28,6 +28,11 @@ W25Q256JV datasheet (revision K) and the pins and `USRMCLK` against Lattice's sy
 RTL `b64_sdspi.v` and the card models) against the SD Association's Physical Layer Simplified Specification,
 version 9.10, which the owner supplied. The result is at the end of section 7.
 
+**Revision 4, 21 December 2026** (the owner's answer to O-79: "yes"): the disk reads the card's status after
+every write (CMD13) and reports a write that the card says failed as a failed write. Sections 4 (what the
+Amiga side sees) and 7 (what goes to the card), the checks in section 11, size, timing and speed in section
+12. The specification's 7.2.4, 7.3.2.3 and 7.3.3.1 were read again for it.
+
 ## 1. The board in the autoconfig chain
 
 | | Board 3: IDE |
@@ -106,7 +111,7 @@ back.
 | `$50` | Ready, no command running |
 | `$58` | A block of data is wanted or waiting |
 | `$51` | The last command ended with an error; the error register says which |
-| `$71` | A write failed at the card (DF and ERR) |
+| `$71` | A write failed at the card (DF and ERR): the card refused a sector, or its status after the write says that one failed (section 4) |
 
 **A status change is there in the clock of the access that causes it** [L]: the read after a command write
 shows BSY or the result, never the old `$50`; the read after the last word of a block shows BSY or the next
@@ -189,6 +194,32 @@ hosts [M].
   write error there is seen by nobody (the next command clears it), so the debug channel counts write errors.
 - **A card error**: in a read, status `$51`, error `$40` (UNC), no DRQ; in a write, status `$71`, error `$04`.
   The command ends there.
+- **A write that the card takes and then fails** (since revision 4; the owner's answer to O-79, 21 December
+  2026). A card answers each sector with "taken" or "refused"; what becomes of a sector it took, while it
+  programs it, is only in the card's status, which the disk reads once after the command's last block
+  (section 7). **What the Amiga side sees:**
+  - *The card refuses a sector* (as before): the command ends at that block. Status `$71` (DRDY, DF, DSC,
+    ERR), error `$04`, no DRQ for a further block.
+  - *The card took every sector and its status then shows an error* (or the card does not answer the
+    question, or is still busy a second after the write's end): every block of the command is asked for and
+    taken as in a good write, with status `$58` between blocks and no error shown; after the last block BSY
+    (`$80`) stays set until the card has answered; then, in the clock in which BSY ends, **status `$71`,
+    error `$04`**, the same two values as for a refused sector. `$50` is never shown in between.
+  - The other registers do not change and do not say which sector failed. The sectors the card did store
+    are stored; which one failed is not known to the disk (the card's status has no address).
+  - The next command that is taken clears status and error, as after every error. The card's status is
+    cleared by being read, so the error of one write is not reported for the next. A RESET during the
+    command drops the command and its error; the card's status is still read (and so cleared) when the
+    stream is closed.
+  - The debug channel's line shows `sdc=40` from then on (a write failed), until the FPGA is loaded again.
+  - **What lide.device 40.12 makes of it: nothing.** Its write routine returns "good" in both cases that
+    were run (the failed sector in the command's last block; in the first of the two commands of a write
+    of 300 sectors), because it does not read the status after a command's last block [L] (measured:
+    `tb/ide/lide_run.c`, and on the core in `tb/ide/fw/idetest.c`). The error is in the task file for a
+    host that looks, and in the debug channel; the Amiga's user is not told. This is the same as for a
+    refused sector in a command's last block, and is the driver's behaviour, not the board's. Whether the
+    board should do more (hold the error over to the next command, which the driver would see) is a
+    question for the owner (the log, 21 December 2026, O-82).
 
 **The time the driver allows** [L]: 10 s for BSY to go away when it first looks at a drive and before it
 selects another; 3 s for "ready" (`status & $C0 = $40`) before every command; 0.5 s for IDENTIFY DEVICE's DRQ;
@@ -291,6 +322,19 @@ then the wait while the card holds its output low (given up after 1 s: card erro
 at RESET: the stop byte `$FD` and the wait again. BSY stays set until the card is no longer busy, so "ready"
 means the data is on the card.
 
+**The card's status after a write** (since revision 4; the owner's answer to O-79). When a write stream has
+been closed (by the stop byte, or by CMD12 after a refused sector) and the card is no longer busy, the card is
+let go for a byte and asked for its status: **CMD13**, whose answer is two bytes. The first is the answer
+byte of every command; the second holds the errors of the programming (a general error, an error of the
+card's controller, its error correction failed, a write to a protected area, out of range). **Both bytes zero:
+the write is good. Anything else, or no answer within 16 bytes: the write failed** (section 4 says what the
+host sees), and the debug channel's count of write errors goes up by one (not a second time for a write whose
+sector the card had refused: that was counted then). A card that is **still busy 1 s after the stop byte** is
+not asked (a busy card's zeros would read as "good"): the write failed, and a time-out is counted. Reading
+the status clears it in the card. It is read once a stream, which is once an ATA write command; a status
+read inside a stream is not possible (only a block, the stop byte and CMD12 are). Not after a read: a read's
+errors come in place of its data.
+
 **As built** (`rtl/adapter/b64_sdspi.v`, 21 December 2026), where it differs from the text above or adds to
 it:
 
@@ -333,7 +377,8 @@ time-outs, the last answer byte).
   and the host's limit has to be more than a second (4.2.3, 6.4.1.1). The RTL counts from CMD8's answer, a few
   milliseconds earlier. In the bench a card that is ready 1.2 s after its first ACMD41 is taken, and one that
   never is, is given up after 1.46 s of ACMD41; the first build gave both up after 0.98 s.
-- **Not done in revision 3; the owner's answer to O-79 on 21 December 2026 is "yes", so it is to be built:** the status is not read after a write (CMD13). The
+- **Not done in revision 3; built in revision 4** (the owner's answer to O-79 on 21 December 2026: "yes"; "The
+  card's status after a write" above). What revision 3 lacked: the status is not read after a write (CMD13). The
   card's answer `$E5` to a block says that the block arrived; an error while the card programs it (write
   protection, a failed ECC, a general error) shows only in the status, which the specification says a host
   should read (7.2.4).
@@ -443,9 +488,9 @@ What this project does about it:
 
 | Check | Result |
 |---|---|
-| `make -C tb ide`: the model's tests, by an ATA host written from this text (`tb/ide/test_model.c`), two seeds | 32,908 and 25,414 checks pass |
-| `make -C tb/ide mutants`: twelve deliberate faults in the model | 12 of 12 found by the tests; 12 of 12 also by lide.rom's code |
-| **lide.rom's own code on the model** (`tb/ide/lide_run.c`, Musashi as the processor): the boot image read by nibbles; its loader; the driver's set-up of a drive, its reads and writes | 70 checks pass: the loader reads 25,236 bytes at odd addresses and no register; drive 0 found (IDENTIFY, SET MULTIPLE MODE 4); drive 1 "not there" after one 10 ms wait; second channel and "no card" with no wait; reads and writes of 1 to 300 sectors by MOVEM and by long words, to even and odd addresses, with a slow card; a 256 GB card by `$29` and `$39` |
+| `make -C tb ide`: the model's tests, by an ATA host written from this text (`tb/ide/test_model.c`), two seeds | 32,987 and 25,493 checks pass (revision 4: with a card that takes a sector and fails it afterwards, by its status and by staying busy) |
+| `make -C tb/ide mutants`: fourteen deliberate faults in the model (revision 4 added 21, a late write error not reported, and 22, an error after a good write) | 14 of 14 found by the tests; 14 of 14 also by lide.rom's code |
+| **lide.rom's own code on the model** (`tb/ide/lide_run.c`, Musashi as the processor): the boot image read by nibbles; its loader; the driver's set-up of a drive, its reads and writes | 70 checks pass: the loader reads 25,236 bytes at odd addresses and no register; drive 0 found (IDENTIFY, SET MULTIPLE MODE 4); drive 1 "not there" after one 10 ms wait; second channel and "no card" with no wait; reads and writes of 1 to 300 sectors by MOVEM and by long words, to even and odd addresses, with a slow card; a 256 GB card by `$29` and `$39`. Revision 4: 76 checks; with a card that fails a sector after taking it the task file shows `$71` and `$04`, and **the driver's write routine returns "good"** (printed, not judged) |
 | The same ROM in the owner's WinUAE port, on its own RIPPLE and its own disk (a black box): a 16 MB image with a partition table and one bootable partition | The driver mounts the partition, Kickstart 3.1 boots from it and a file written by the start-up script is on the image afterwards |
 
 **Not shown on the model:** lide.rom mounting a partition. The model run has no exec and no AmigaDOS: it
@@ -455,11 +500,18 @@ calls the ROM's routines for one drive directly. The mount is shown only on the 
 
 | Check | Result |
 |---|---|
-| `make -C tb/ide rtl`: `b64_ide.v` and `b64_sdspi.v` on a simulated SD card, **beside the model**: the model's tests and lide.rom's code drive both, every access compared | No difference in 2,768,253, 2,189,735 and 2,118,550 accesses (a card that counts in blocks; in bytes; of the first version), 32,920, 25,426 and 27,793 checks; lide.rom's code on two kinds of card, 253,105 accesses and 70 checks each; no rule of the card model broken |
-| `make -C tb/ide rtl-mutants`: the RTL's fault bits 1 to 17 | **17 of 17 found** by the model's tests on the RTL; lide.rom's code alone, on a card that counts in bytes, finds 14 (not 7, the block size ignored; not 9, the upper address bytes; not 13, the RESET inside a stream) |
+| `make -C tb/ide rtl`: `b64_ide.v` and `b64_sdspi.v` on a simulated SD card, **beside the model**: the model's tests and lide.rom's code drive both, every access compared | No difference in 2,768,253, 2,189,735 and 2,118,550 accesses (a card that counts in blocks; in bytes; of the first version), 32,920, 25,426 and 27,793 checks; lide.rom's code on two kinds of card, 253,105 accesses and 70 checks each; no rule of the card model broken. **Revision 4:** no difference in 2,776,620, 2,198,120 and 2,126,927 accesses, 32,982, 25,488 and 27,855 checks; the card's status read 226, 233 and 229 times, 6 of them each with an error; lide.rom's code 330,648 accesses and 76 checks on each of two kinds of card, the status read 13 times, 2 with an error; no rule broken, among them the new one: CMD13 is the first command after a write stream. **Against the RTL of revision 3 the same bench fails**: 13 mismatches and 223 broken rules on the first card |
+| `make -C tb/ide rtl-mutants`: the RTL's fault bits 1 to 17 | **17 of 17 found** by the model's tests on the RTL; lide.rom's code alone, on a card that counts in bytes, finds 14 (not 7, the block size ignored; not 9, the upper address bytes; not 13, the RESET inside a stream). **Revision 4: 20 of 20** (new: 20 the status not read, 21 what it says ignored, 22 an error after every write; all three also found by the run of lide.rom's code, through that run's own look at the task file) |
 | `make -C tb ide-top`: the whole design with the board (`tb/ide/top.sh`) | 27 of 27 runs pass. Without the ROM in the flash the test ROM's text and every clock count of the test ROM and of the profiler's five loads are those of the build without the board. With the ROM and a card, and nobody using the board, the loads' timed passes are to the clock those of the build without the board at the same refresh phase, and the whole runs exactly 1,056,288 clocks longer (the fetch of the ROM) |
 | **The acceptance program** on the core (`tb/ide/fw/idetest.c`), `lide.rom` in the flash model, a card of 8,192 sectors | Autoconfig finds board 3 with RIPPLE's numbers at `$EA0000`; the ROM in the SDRAM equals the file; the boot image is read by nibbles; **lide.rom's loader runs on this core and loads "lide 40.12"**; the driver's own routines find drive 0 (8,192 sectors, blocks of 4), find no drive 1 after one 10 ms wait and nothing on the second channel; they read and write 1 to 300 sectors, twice over; a RESET instruction inside a read: the boards come again and the disk starts clean; at the end the card holds exactly what the program left. With three kinds of card, the pins' data 0, 1 and 2 clocks late, with and without the FPU, with waits on the Amiga bus, and from a whole flash image. No card: the board is there, the bus empty, no wait. No ROM: no board 3 |
-| `sh tb/ide/top.sh mutants`: fault bits 18, 19, 1 and 16 on the whole design | 4 of 4 found (18: check 104, the board must not be there; 19: check 200, the ROM's first byte; 1: check 501, the data; 16: the card model's rule, a command while the card is busy), and the same build with no fault bit passes |
+| `sh tb/ide/top.sh mutants`: fault bits 18, 19, 1 and 16 on the whole design | 4 of 4 found (18: check 104, the board must not be there; 19: check 200, the ROM's first byte; 1: check 501, the data; 16: the card model's rule, a command while the card is busy), and the same build with no fault bit passes. **Revision 4: 7 of 7** (20: the card model's rule, the status not read, and check 564; 21: check 564, the status must be `$71`; 22: check 574, a good write must end `$50`), and the build with no fault bit passes without and with a card: 9 of 9 runs as they must be |
+
+**The acceptance program in revision 4** has one part more (4b): the bench's card takes a write of sector 8,128
+and says in its status that it failed. By hand: status `$71` and error `$04` when BSY ends, the next command
+clears them, a good write after it ends `$50`. By the driver's own write routine over that sector: the task
+file shows `$71` and `$04` afterwards, **the routine returns 0 ("good")**, and the debug channel's line shows
+`sdc=40`. The bench also requires the debug channel's count of write errors to be the number of status reads
+that showed one (2 in each run). 27 of 27 runs of the whole design pass.
 
 **Not shown: a partition mounted.** The acceptance program has no exec: it gives the driver's routines
 stand-ins for the four exec calls they use and calls them directly. The driver's task, its mounter and
@@ -502,6 +554,26 @@ It was the owner's to say whether that is enough (the log, 21 December 2026, O-8
 2026: "yes its fine"**: a build may be handed over with one missed placement among its eight when the file that
 is shipped is a good placement and its README says so.
 
+**Measured again the same day, revision 4** (the card's status read after every write; `syn/a19/build.sh`, 12x,
+11.75 ns, eight placements each):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, the eight seeds | The file |
+|---|---|---|---|---|---|---|
+| Without the FPU, falling edge | 13,442 of 24,288 | 5,918 | 33 of 56 | 4 of 28 | 9.58 to 10.15 ns | seed 4, 9.58 ns |
+| Without the FPU, rising edge | 13,656 | 5,902 | 33 | 4 | 9.43 to 9.91 ns | seed 2, 9.43 ns |
+| With the FPU, falling edge | 18,940 | 8,020 | 48 | 8 | 9.78 to 10.96 ns | seed 1, 9.78 ns |
+| With the FPU, rising edge | 19,120 | 8,004 | 48 | 8 | 9.81 to 10.81 ns | seed 5, 9.81 ns |
+
+**Left of the chip, with the FPU: 5,168 cells of 24,288 (21 %), 8 of 56 block RAMs, 20 of 28 multipliers.**
+**All 32 placements meet the limit, the slowest with 0.79 ns to spare: the rule is kept by all four builds**,
+and the exception of O-81 is not used. Nothing was done to the seeds or to the core for it: the build with
+the FPU on the rising edge, which had one placement at 12.01 ns in revision 3, has its eight between 9.81 and
+10.81 ns now. That is the same spread of placements as before seen from its good side, not an improvement:
+the chip is as full as it was. **What the status read costs:** synthesised alone `b64_sdspi.v` has 921
+lookup tables and 306 flip-flops (912 and 305 before), one state and one command more; `b64_ide.v` has three
+assignments more. In the whole design the cell count moved by -155 to +108 against revision 3, which is the
+mapper's spread from one netlist to the next and not the size of the change.
+
 **The board costs about 2,700 cells and 1 block RAM, not the 1,100 estimated below.** Synthesised alone: the
 disk (`b64_ide.v`) about 1,390 (1,057 lookup tables and 166 carry cells), the SD card's side (`b64_sdspi.v`)
 about 1,130, the flash loader 115. The estimate counted registers and adders and not the two state machines'
@@ -529,3 +601,18 @@ time after each written block): 300 sectors read in
 10.54 million clocks, **1.21 MB/s**; 258 sectors written in 11.14 million clocks, **0.99 MB/s**. The difference to the calculation is the block of four
 sectors: the card's clock stops while the host empties the buffer, and the host waits while the card fills
 it. A larger buffer (section 6) and four data lines are the two later steps.
+
+**Speed with the status read (revision 4).** The status is asked for once an ATA write command (the driver
+sends up to 256 sectors a command), not once a block. The exchange is 10 bytes more than the single byte
+that ended a write before, plus the bytes the card lets pass before its answer: counted from the state
+machine, **352 clocks (4.1 microseconds) with a card that answers in the first byte, 32 clocks more for each
+byte it waits**; BSY stays set for that long. Simulated as above, the same run: **258 sectors written in
+11.14 million clocks, 0.99 MB/s, before and after** (11,138,331 clocks in revision 3, 11,137,034 in revision
+4; the acceptance program is another binary now, which moves such a count by a few thousand clocks either
+way: the first read, which no status read touches, went from 10,542,997 to 10,539,800). To separate the two,
+the new program was run on one build with the status read and with fault bit 20 (no status read), on a card
+whose answers always take the same time: **11,137,040 clocks in both, to the clock**. Why not even the 352
+clocks show was not looked into; the likely reason is that the driver takes longer than that before it looks
+at the disk again between its two commands, and the status read of the last command falls behind the
+routine's return. A real card is busy for milliseconds after a write, and there the 352 clocks are added
+once a command: about 0.003 % of a command of 256 sectors. Reads are not changed.

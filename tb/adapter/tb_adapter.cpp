@@ -51,6 +51,10 @@
 //     card=N        an SD card of N sectors is in the socket (sdcard_model.h); without it the socket is empty
 //     cardkind=K    0 a card that counts in blocks, 1 one of the second version that counts in bytes, 2 the first version
 //     cardcheck=1   at the end the card must hold what tb/ide/fw/idetest.c leaves on it
+//     cardslow=N    the card lets 1 to N bytes pass before an answer, a block or the end of busy (default 2; 1: always one,
+//                   so that two runs can be compared to the clock)
+//     cardlate=N    the card takes a write of sector N and its status then says that it failed; the sector is not
+//                   stored (default 8128, which idetest.c uses; 0: no such sector)
 //     spid=N        the flash's and the card's data arrive N system clocks late (default 1; 0 to 2 must work)
 //     fault2=N      (only with B64_FAULTS) the IDE board's fault bits, tb/ide/README.md
 //     from=ns to=ns print every change of the adapter's pins in this span
@@ -191,8 +195,10 @@ int main(int argc, char **argv) {
     auto card_byte = [](uint32_t i) { return i < 4 ? (uint8_t)"RDSK"[i] : (uint8_t)((i * 2654435761u) >> 13); };
     card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
     { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
+    card.slow = (int)num("cardslow", 2);
     card_mem.resize(card_n * 512); for (size_t i = 0; i < card_mem.size(); i++) card_mem[i] = card_byte((uint32_t)i);
-    card.io = [&](uint64_t lba, uint8_t *sct, int w) { if (lba >= card_n) return 1; if (w) memcpy(&card_mem[lba * 512], sct, 512); else memcpy(sct, &card_mem[lba * 512], 512); return 0; };
+    const uint64_t card_late = (uint64_t)num("cardlate", 8128);
+    card.io = [&](uint64_t lba, uint8_t *sct, int w) { if (lba >= card_n) return 1; if (w && card_late && lba == card_late) return 2; if (w) memcpy(&card_mem[lba * 512], sct, 512); else memcpy(sct, &card_mem[lba * 512], 512); return 0; };
     top->flash_miso = 1; top->sd_d = 7;
 #ifdef B64_FAULTS
     top->rootp->b64_top__DOT__tb_fault2 = (uint32_t)num("fault2", 0); top->eval();
@@ -427,10 +433,16 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < want.size(); i++) want[i] = card_byte((uint32_t)i);
             auto pat = [&](uint32_t lba, uint32_t n, uint32_t seed) { for (uint32_t i = 0; i < n * 512; i++) { seed = seed * 1103515245u + 12345u; want[lba * 512 + i] = (uint8_t)(seed >> 16); } };
             pat(1000, 7, 0x1001); pat(2000, 258, 0x2001); pat(61, 1, 0x3000);
+            if (card_late == 8128) { pat(8126, 6, 0x4000); for (uint32_t i = 8128 * 512; i < 8129 * 512; i++) want[i] = card_byte(i); }   // (the failed sector is as it was)
             for (size_t i = 0; i < want.size(); i++) if (want[i] != card_mem[i]) card_bad++;
             if (card_bad) { fprintf(stderr, "FAIL: the card differs from what the program must have left in %ld bytes\n", card_bad); bad = 1; }
         }
         if (card.stream && card.stream != 3) { card.errors++; fprintf(stderr, "CHECK [SD card]: a stream was left open at the end\n"); }
+        {   // the write errors the debug channel counts (b64_sdspi.v, up to 15) are the card's status reads that showed one
+            long got = (long)((r->b64_top__DOT__sdc_dbg >> 4) & 15), exp = card.n_13bad > 15 ? 15 : card.n_13bad;
+            if (!num("fault2", 0) && got != exp) { fprintf(stderr, "FAIL: the debug channel counts %ld write errors, the card's status showed %ld\n", got, exp); bad = 1; }
+        }
+        fprintf(stderr, "IDE board: the card's status was read %ld times after a write, %ld of them showed an error\n", card.n_13, card.n_13bad);
         fprintf(stderr, "IDE board: the flash %ld commands, %ld bytes read, %ld rules broken; the SD card %s: %ld commands, %ld sectors read, %ld written, %ld rules broken; "
                 "ROM %s, board %s at $%02X0000, card %s, last command $%02X, refused %d\n",
                 flash.n_cmd, flash.n_bytes, flash.errors, card.present ? "in" : "absent", card.n_cmd, card.n_rd, card.n_wr, card.errors,
@@ -511,7 +523,7 @@ int main(int argc, char **argv) {
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
         want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C4" : "83E5");
 #ifdef TB_IDE
-#define B_REV "3"
+#define B_REV "4"
 #else
 #define B_REV "1"
 #endif
@@ -527,7 +539,7 @@ int main(int argc, char **argv) {
             want("ide", hx(fl, 1) + ":" + hx(q->b64_top__DOT__ide_base, 2));
             want("cmd", hx(q->b64_top__DOT__ide_dbg & 0xFF, 2));
             want("ab", hx(q->b64_top__DOT__ide_dbg >> 16, 1));
-            if (card.present && !num("fault2", 0)) want("sdc", "00");      // the card's start-up did not stop, nothing failed
+            if (card.present && !num("fault2", 0)) want("sdc", card.n_13bad ? "40" : "00");   // the card's start-up did not stop; $40: a write failed (the card's status said so), nothing else did
         }
 #endif
         want("lock", "1"); want("slip", "0"); want("run", "1"); want("halt", "0"); want("rst", "1"); want("hlt", "1"); want("cfg", "0");

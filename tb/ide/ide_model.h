@@ -27,7 +27,10 @@
 #define IDE_BUF_WORDS  1024            /* one block RAM: four sectors */
 
 typedef struct ide_model ide_model;
-/* a card: reads or writes one sector; returns 0, or non-zero for a card error */
+/* a card: reads or writes one sector; returns 0, or 1 for a card error that the card reports at once.  For a
+   write it may also return 2 or 3: the card takes the sector and says so, and the write fails afterwards (2: the
+   card's status says so when it is read after the write; 3: the card stays busy after the write).  The disk
+   then goes on with the command, and reports the failed write at the command's end (specification 4 and 7). */
 typedef int (*ide_card_fn)(void *ctx, uint64_t lba, uint8_t *sector, int write);
 
 struct ide_model {
@@ -56,6 +59,7 @@ struct ide_model {
     int blk;                   /* sectors in a block of this command */
     uint64_t cur;              /* the block's first sector */
     int mult;                  /* 0: SET MULTIPLE MODE not done */
+    int late;                  /* a sector of this write was taken by the card and failed afterwards */
 
     /* counters, as the debug channel will have them */
     unsigned cmds[256], aborted[256];

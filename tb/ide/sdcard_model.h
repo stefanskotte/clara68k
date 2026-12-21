@@ -5,6 +5,15 @@
 // a card that needs up to a second after its first ACMD41 was added (ready_ns).  The board is the next test
 // of this model and of the RTL (bench test 0d).
 //
+// The card's status (CMD13, the specification's 7.2.4, 7.3.2.3 and 4.10.1), added with the owner's answer to O-79
+// (21 December 2026).  The answer is two bytes: the first as every answer's, the second the error bits (bit 2 a
+// general error, 3 the card's controller, 4 its ECC, 5 write protection, 7 out of range).  The bits stay until
+// the status is read.  The function that writes a sector says what the card does with the block:
+//   0  taken and stored;
+//   1  refused in the card's answer to the block (a write error; the stream is then to be ended with CMD12);
+//   2  taken (the answer says so), and the programming fails: only the status says it, after the stream;
+//   3  taken, and after the stream's stop token the card stays busy for as long as it is selected.
+//
 // The bench calls pins() once a system clock with the levels of chip select, clock and data in, and the
 // time; miso() is the card's data out (1 when the card does not drive: the pull-up).
 //
@@ -20,7 +29,9 @@
 //   - nothing but $FF is sent to the card while it is busy;
 //   - a read stream ends with CMD12 and a write stream with the stop token (CMD12 after a refused block):
 //     no other command inside a stream, and the card is not let go inside one;
-//   - a block's start token inside a write stream is $FC, and nothing else comes there.
+//   - a block's start token inside a write stream is $FC, and nothing else comes there;
+//   - the first command after a write stream has ended is CMD13 (the host reads what became of the write);
+//     CMD13 not before the start-up is over.
 #ifndef SDCARD_MODEL_H
 #define SDCARD_MODEL_H
 #include <cstdint>
@@ -42,7 +53,10 @@ struct SdCard {
     bool dead_after_init = false;   // answers nothing more once the start-up is over (a card that fails)
 
     // ---- state
-    long errors = 0, n_cmd = 0, n_rd = 0, n_wr = 0;
+    long errors = 0, n_cmd = 0, n_rd = 0, n_wr = 0, n_13 = 0, n_13bad = 0;   // n_13: status reads; n_13bad: those that showed an error
+    uint8_t st2 = 0;            // the status's error bits, kept until CMD13
+    bool need13 = false;        // a write stream has ended and the status was not read yet
+    bool stick = false, stuck = false;      // the card will stay busy after the stop token; it does
     bool idle = false, inited = false, app = false, c16 = false;
     int stream = 0;             // 0 none, 1 read, 2 write
     bool wfail = false;
@@ -107,13 +121,14 @@ struct SdCard {
     }
     void command() {
         int c = cmd[0] & 63; bool a = app; app = false; n_cmd++;
+        if (need13) { if (c != 13) bad("the status was not read after a write: CMD13 must be the next command"); need13 = false; }
         if (!(cmd[5] & 1)) bad("a command without its end bit");
         if ((c == 0 || c == 8) && (uint8_t)((crc7(cmd, 5) << 1) | 1) != cmd[5]) { bad("a wrong checksum on CMD0 or CMD8"); answer({0x09}); return; }
         if (c == 12) {
             if (stream == 0) { answer({0x04}); return; }
             if (stream == 2 && !wfail) bad("CMD12 inside a write stream that the card did not refuse");
             fifo.clear(); fifo.push_back(0x7f);                 // the byte that is not looked at
-            answer({0x00}); busy = gap(); stream = 0; wfail = false;
+            answer({0x00}); busy = gap(); if (stream == 2) need13 = true; stream = 0; wfail = false;
             return;
         }
         if (stream) { bad("a command inside a stream that was not stopped"); stream = 0; fifo.clear(); }
@@ -134,6 +149,11 @@ struct SdCard {
             break;
         case 41: bad("ACMD41 without CMD55 before it"); answer({0x05}); break;
         case 58: answer({inited ? 0x00 : 0x01, inited ? (ccs ? 0xC0 : 0x80) : 0x00, 0xff, 0x80, 0x00}); break;
+        case 13:
+            if (!inited) bad("CMD13 before the start-up is over");
+            n_13++; if (st2) n_13bad++;
+            answer({0x00, st2}); st2 = 0;                       // (the bits are cleared by being read)
+            break;
         case 16: if (cmd[1] || cmd[2] || cmd[3] != 2 || cmd[4]) bad("CMD16 with a length other than 512"); c16 = true; answer({0x00}); break;
         case 9: { uint8_t r[16]; if (!inited) bad("CMD9 before the start-up is over"); csd(r); answer({0x00}); data_block(r, 16); } break;
         case 18:
@@ -153,7 +173,8 @@ struct SdCard {
     uint8_t byte(uint8_t in) {
         if (ncmd == 0 && busy > 0 && fifo.empty()) {
             if (in != 0xff) bad("something was sent to the card while it was busy");
-            busy--; return 0x00;
+            if (!stuck) busy--;
+            return 0x00;
         }
         if (ncmd > 0 || ((in & 0xC0) == 0x40 && nblk < 0 && !(stream == 2 && fifo.empty() && in != 0x4C))) {
             cmd[ncmd++] = in;
@@ -164,12 +185,20 @@ struct SdCard {
                 if (nblk == 514) {
                     nblk = -1;
                     if (wfail) fifo.push_back(0xED);
-                    else if (pos >= sectors || io(pos, blk, 1)) { wfail = true; fifo.push_back(0xED); }
-                    else { n_wr++; pos++; fifo.push_back(0xE5); }
+                    else {
+                        int r = pos >= sectors ? 1 : io(pos, blk, 1);
+                        if (r == 1) { wfail = true; st2 |= pos >= sectors ? 0x80 : 0x04; fifo.push_back(0xED); }
+                        else {
+                            static const uint8_t why[4] = { 0x04, 0x08, 0x10, 0x20 };
+                            if (r == 2) st2 |= why[rnd() & 3];
+                            if (r == 3) stick = true;
+                            n_wr++; pos++; fifo.push_back(0xE5);
+                        }
+                    }
                     busy = 1 + gap();
                 }
             } else if (in == 0xFC) nblk = 0;
-            else if (in == 0xFD) { if (wfail) bad("the stop token after a refused block: CMD12 is wanted"); fifo.push_back(0xff); busy = 1 + gap(); stream = 0; }
+            else if (in == 0xFD) { if (wfail) bad("the stop token after a refused block: CMD12 is wanted"); fifo.push_back(0xff); busy = 1 + gap(); stream = 0; stuck = stick; stick = false; need13 = !stuck; }
             else if (in != 0xff) bad("a byte inside a write stream that is neither a token nor $FF");
         } else if (in != 0xff && !(stream == 1)) {
             /* stray bytes outside a command: not looked at */
@@ -184,6 +213,7 @@ struct SdCard {
         if (cs_n && !pc && stream && stream != 3) { bad("the card was let go inside a stream"); stream = 0; fifo.clear(); }
         if (cs_n && !pc) { if (stream == 3) stream = 0; }
         if (cs_n) { nbit = 0; ncmd = 0; out = 0xff; }
+        if (cs_n && stuck) { stuck = false; busy = 0; }         // (a card that hangs: let go, it is itself again)
         if (clk && !pclk) {                                     // rising edge: the card takes a bit
             double per = t_ns - t_rise; t_rise = t_ns;
             if (per < (inited ? 39.9 : 2499.0)) bad(inited ? "the clock is faster than 25 MHz" : "the clock is faster than 400 kHz before the start-up is over");

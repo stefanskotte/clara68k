@@ -12,6 +12,10 @@
  *   4. the driver's own routines for one drive, called as its task calls them: the set-up of drive 0 (probe,
  *      IDENTIFY DEVICE, SET MULTIPLE MODE), of drive 1 and of the second channel, then reads and writes of
  *      1 to 300 sectors with both of the driver's ways of moving data;
+ *   4b. a sector that the card takes and then fails (the bench's card does that with sector LATE, and says so
+ *      in its status after the write): by hand, the status must be $71 and the error $04 when BSY ends, and
+ *      the next command clears them; then the driver's own write over that sector: what the task file
+ *      shows afterwards is checked, what the driver's routine returns is printed and not judged;
  *   5. the RESET instruction inside a read of several blocks: every board is offered again, the disk shows
  *      its signature, and a read and a write by hand work.
  *
@@ -32,6 +36,7 @@ typedef unsigned long u32;
 #define CASE 0
 #endif
 #define SECT      8192ul                 /* the bench's card (tb_adapter.cpp, card=8192) */
+#define LATE      8128ul                 /* the sector the bench's card fails after taking it (cardlate=) */
 #define ACFG      0xE80000ul
 #define BOARD     0xEA0000ul
 #define EXEC      0x08100400ul
@@ -191,7 +196,7 @@ static void rw_round(u32 u, int round, int n0)
 
 __attribute__((section(".text.entry"))) int run(void)
 {
-    u32 i, a, size, init, u0, u1, args[2];
+    u32 i, a, size, init, u0, u1, args[2], r;
     u8 s;
 
     heap = HEAP; resident = 0; waits = 0; wait_us = 0; code = 0;     /* (nothing clears this program's memory before it runs) */
@@ -278,6 +283,30 @@ __attribute__((section(".text.entry"))) int run(void)
     rw_round(u0, 0, 500);
     args[0] = u0; args[1] = 1; call(code + DRV_METHOD, 2, args, 0, 0, 0, 0);
     rw_round(u0, 1, 520);
+
+    /* 4b. a sector that the card takes and then fails */
+    CK(wait_ready(), 560);
+    RB(REG(6)) = 0xE0; RB(REG(2)) = 1; RB(REG(3)) = (u8)LATE; RB(REG(4)) = (u8)(LATE >> 8); RB(REG(5)) = 0; RB(REG(7)) = 0x30;
+    CK(wait_ready(), 561); EQ(RB(REG(7)), 0x58, 562);
+    for (i = 0; i < 128; i++) RL(REG(0)) = 0x5A5A0000ul + i;
+    CK(wait_ready(), 563); EQ(RB(REG(7)), 0x71, 564); EQ(RB(REG(1)), 0x04, 565);   /* DF and ERR; ABRT */
+    RB(REG(2)) = 1; RB(REG(3)) = (u8)LATE; RB(REG(7)) = 0x20;                      /* the next command clears them */
+    CK(wait_ready(), 566); EQ(RB(REG(7)), 0x58, 567);
+    for (i = 0; i < 128; i++) RL(BUF + 4 * i) = RL(REG(0));
+    CK(same_as_card(BUF, LATE, 1), 568);                                           /* (the bench's card did not store it) */
+    CK(wait_ready(), 569); EQ(RB(REG(7)), 0x50, 570);
+    RB(REG(2)) = 1; RB(REG(3)) = (u8)(LATE + 8); RB(REG(7)) = 0x30;                /* a good write: its own old contents */
+    CK(wait_ready(), 571); EQ(RB(REG(7)), 0x58, 572);
+    for (i = 0; i < 512; i += 2) RW(REG(0)) = (u16)((card_byte((LATE + 8) * 512 + i) << 8) | card_byte((LATE + 8) * 512 + i + 1));
+    CK(wait_ready(), 573); EQ(RB(REG(7)), 0x50, 574);
+    pattern(BUF, 6 * 512, 0x4000);
+    r = io(1, u0, BUF, LATE - 2, 6);                                               /* the driver's write: two before it, it, three behind */
+    CK(wait_ready(), 575); EQ(RB(REG(7)), 0x71, 576); EQ(RB(REG(1)), 0x04, 577);
+    EQ(io(0, u0, BUF + 0x10000, LATE - 2, 6), 0, 578);
+    for (i = 0; i < 6 * 512; i++) if (i < 1024 || i >= 1536) EQ(RB(BUF + 0x10000 + i), RB(BUF + i), 579);
+    CK(same_as_card(BUF + 0x10000 + 1024, LATE, 1), 580);
+    puts_("  a sector the card takes and then fails: status $71, error $04 at the command's end; the driver's write routine returns ");
+    putdec(r); puts_("\n");
 
     /* 5. the RESET instruction inside a read of several blocks (the card's stream is open) */
     CK(wait_ready(), 600);

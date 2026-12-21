@@ -29,7 +29,7 @@ void ide_reset(ide_model *m)
 {
     signature(m);
     m->status = IDE_DRDY | IDE_DSC;
-    m->phase = 0; m->pend = 0; m->busy = 0; m->bpos = m->blen = 0; m->left = 0; m->mult = 0; m->cmd = 0;
+    m->phase = 0; m->pend = 0; m->busy = 0; m->bpos = m->blen = 0; m->left = 0; m->mult = 0; m->cmd = 0; m->late = 0;
 }
 
 void ide_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
@@ -131,12 +131,15 @@ static void finish(ide_model *m)
         n = m->blen / 256;
         for (i = 0; i < n; i++) {
             for (k = 0; k < 256; k++) { s[2 * k] = (uint8_t)(m->buf[i * 256 + k] >> 8); s[2 * k + 1] = (uint8_t)m->buf[i * 256 + k]; }
-            if (m->card(m->card_ctx, m->cur + i, s, 1)) {
+            int r = m->card(m->card_ctx, m->cur + i, s, 1);
+            if (r == 1) {
                 m->status = IDE_DRDY | IDE_DF | IDE_DSC | IDE_ERR; m->error = IDE_E_ABRT; m->left = 0; return;
             }
+            if (r) m->late = 1;                /* taken, and failed afterwards: the card says so at the end */
         }
         m->left -= n; m->cur += n;
         if (m->left) after_busy(m, 2);
+        else if ((m->late && !MUT(21)) || MUT(22)) { m->status = IDE_DRDY | IDE_DF | IDE_DSC | IDE_ERR; m->error = IDE_E_ABRT; }
         else m->status = IDE_DRDY | IDE_DSC;
         break;
     case 5:
@@ -165,7 +168,7 @@ static void rw(ide_model *m, int write, int ext, int verify, int blk)
     }
     if (lba + n > m->sectors + (MUT(10) ? 1 : 0)) { fail(m, IDE_E_IDNF); return; }
     if (verify) { ok(m); return; }
-    m->cur = lba; m->left = n; m->blk = blk;
+    m->cur = lba; m->left = n; m->blk = blk; m->late = 0;
     after_busy(m, write ? 2 : 1);
 }
 

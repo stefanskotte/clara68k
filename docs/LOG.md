@@ -21,7 +21,7 @@ from a module in an Amiga. They are recorded as reported; no serial text or meas
 
 | Step | Result | As reported |
 |---|---|---|
-| 0a (`a7_0_leds`, the module alone) | **pass** | LEDs and serial as the README says |
+| 0a (`a7_0_hello`, the module alone) | **pass** | LEDs and serial as the README says |
 | 0b (`a7_0_sdram_fall`, `a7_0_sdram_rise`, the module alone) | **pass on both edges** | `fall` 56 passes, `rise` 52 passes, 0 errors, 14.2 s a pass (the simulated time of a pass; the owner's module gave 46 and 48 passes on 15 December 2026) |
 | 1 (`a7_1_pins`, in the Amiga) | **pass** | green blinks with the clock; red off; blue in groups of flashes with J2 open and steady with J2 on pins 2-3; blue off during reset and back on release |
 | 2 (`a7_2_sdram_fall`, `a7_2_sdram_rise`) | **not run yet** | |

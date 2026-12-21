@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build one bitstream with the IDE board (row A19 of docs/PLAN.md, docs/IDE_SPEC.md): today's b64_top at 12x with
 # B64_IDE, with or without the FPU, as syn/a16/build.sh builds the files without it.  The debug channel says which
-# file it is: b=30 (no FPU) or b=31 (FPU), revision 3.
+# file it is: b=40 (no FPU) or b=41 (FPU), revision 4.
 #   syn/a19/build.sh NAME [seeds...]     NAME: a19_1_fpu_fall, a19_1_fpu_rise, a19_1_nofpu_fall, a19_1_nofpu_rise
 #   LIDE=/path/to/lide.rom syn/a19/build.sh ...     also writes NAME_flash.bin: the bitstream with lide.rom behind it
 # The pin table is the board's (syn/adapter/base64_revc.lpf) with three changes, written to build/a19/NAME/pins.lpf:

@@ -13,7 +13,7 @@ CFLAGS  := -O2 -Wall -Wextra
 MFLAGS  := -O2 -w -I$(OB) -I$(MUSASHI) -DM68K_EMULATE_TRACE=1 -DM68K_EMULATE_PMMU=0 -DM68K_EMULATE_INT_ACK=1 \
            -DM68K_INSTRUCTION_HOOK=1 -DM68K_EMULATE_RESET=1
 MSRC    := $(MUSASHI)/m68kcpu.c $(OB)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
-MUTANTS := 1 2 3 4 5 6 7 8 9 10 11 12
+MUTANTS := 1 2 3 4 5 6 7 8 9 10 11 12 21 22
 
 all: model lide
 
@@ -80,8 +80,9 @@ rtl: $(B)/rtl_test $(B)/rtl_lide
 	elif [ "$$(shasum -a 256 < "$(LIDE_ROM)" | cut -d' ' -f1)" != "$(LIDE_SHA)" ]; then echo "rtl_lide: FAIL, $(LIDE_ROM) is not Release-40.12"; exit 1; \
 	else $(B)/rtl_lide "$(LIDE_ROM)" && IDE_CARD=1 $(B)/rtl_lide "$(LIDE_ROM)"; fi
 
-# bits 1 to 13 are b64_ide.v's (1 to 12 are the model's mutants), 14 to 17 b64_sdspi.v's
-RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17
+# bits 1 to 13 are b64_ide.v's (1 to 12 are the model's mutants), 14 to 17 and 20 to 22 b64_sdspi.v's (21 and 22
+# are the model's mutants of the same numbers; 18 and 19 are b64_flash.v's and are tried by top.sh)
+RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 20 21 22
 rtl-mutants: $(B)/rtl_test $(B)/rtl_lide
 	@k=0; for n in $(RMUT); do \
 	  a=missed; for c in 0 1; do IDE_FAULT=$$n IDE_CARD=$$c $(B)/rtl_test > /dev/null 2>&1 || a=found; done; \

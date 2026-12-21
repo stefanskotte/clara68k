@@ -26,8 +26,16 @@ is 1,000 clocks here (`MS`), so its time-outs are short.
 - The card model checks the rules of SPI mode as this project knows them: the start-up order, the gap byte
   before a command, a stream opened before it is used and closed before the next, the stuff byte after
   CMD12, the busy time after a written block and after the stop byte, no clock edge while the card is not
-  selected in the middle of a byte. A broken rule fails the run. **The rules are from memory**: the SD
-  Association's text was not available to this project (the log, 21 December 2026).
+  selected in the middle of a byte, **the card's status read (CMD13) as the first command after a write
+  stream**. A broken rule fails the run. The rules were written from memory and then checked against the SD
+  Association's specification, version 9.10 (the log, 21 December 2026).
+- **A card that fails a write.** The function behind a card (the model's `card`, the card model's `io`)
+  answers a written sector with 0 (stored), 1 (the card refuses the block at once), 2 (the card takes the
+  block and its status says afterwards that the programming failed) or 3 (the card takes it and stays busy
+  after the stream's end). The reference model reports 2 and 3 at the command's end as status `$71`, error
+  `$04`; the tests of `test_model.c` ("a write the card takes and then fails") and of `lide_run.c` (part
+  4b) use such cards, and the card model counts how often its status was read and how often it showed an
+  error.
 
 ## The whole design
 
@@ -44,7 +52,8 @@ is 1,000 clocks here (`MS`), so its time-outs are short.
 2. **The acceptance program** (`fw/idetest.c`, started by `tb/adapter/rom/ide.s`), on the core: autoconfig
    finds the board, its ROM is read by nibbles as expansion.library does, lide.rom's loader runs and loads
    the driver, the driver's own routines set up the drives and read and write sectors on the simulated card,
-   then a RESET instruction in the middle of a read. Three kinds of card; the card's and the flash's data 0,
+   a sector that the card takes and then fails (by hand: status `$71`, error `$04`; then by the driver's own
+   write, whose return value is printed and not judged), then a RESET instruction in the middle of a read. Three kinds of card; the card's and the flash's data 0,
    1 and 2 clocks late; with and without the FPU; with waits on the Amiga bus; once from a whole flash image
    made by `tools/ide/mkflash.py`. Then no card, and no ROM in the flash (no board 3, with and without a
    card).
@@ -53,12 +62,12 @@ What it does not have: exec, the driver's task, the mounter and AmigaDOS. The dr
 directly with stand-ins for the four exec calls they use, so **no partition is mounted** in this simulation.
 
 Bench options: the comment at the top of `tb/adapter/tb_adapter.cpp` (`lide=`, `flashimg=`, `card=`,
-`cardkind=`, `cardcheck=`, `spid=`, `fault2=`, `refph=`).
+`cardkind=`, `cardcheck=`, `cardlate=`, `cardslow=`, `spid=`, `fault2=`, `refph=`).
 
 ## Fault bits
 
 `b64_top`'s second fault register (`tb_fault2`, only in a build with `B64_FAULTS`; `fault2=` in the bench,
-`IDE_FAULT=` in `make rtl`). Bits 1 to 12 are the model's mutants of the same numbers.
+`IDE_FAULT=` in `make rtl`). Bits 1 to 12, 21 and 22 are the model's mutants of the same numbers.
 
 | Bit | In | The rule that is broken |
 |---|---|---|
@@ -81,6 +90,9 @@ Bench options: the comment at the top of `tb/adapter/tb_adapter.cpp` (`lide=`, `
 | 17 | | A stream is ended by the chip select alone: no CMD12, no stop byte |
 | 18 | `b64_flash.v` | The board is offered although the flash does not hold the ROM's marks |
 | 19 | | The ROM's bytes reach only one half of each SDRAM word |
+| 20 | `b64_sdspi.v` | The card's status is not read after a write (no CMD13) |
+| 21 | | The status is read and what it says is not looked at: a write the card reports as failed ends good |
+| 22 | | An error is reported after every write, also a good one |
 
-`make -C tb/ide rtl-mutants` tries 1 to 17 on the RTL beside the model; `sh tb/ide/top.sh mutants` tries 18,
-19, 1 and 16 on the whole design.
+`make -C tb/ide rtl-mutants` tries 1 to 17 and 20 to 22 on the RTL beside the model; `sh tb/ide/top.sh mutants`
+tries 18, 19, 1, 16, 20, 21 and 22 on the whole design.

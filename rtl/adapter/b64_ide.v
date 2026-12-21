@@ -33,6 +33,11 @@
 // they are read.  The command state machine asks the card's side for one
 // sector at a time (`sd_req`), and for the end of a stream.
 //
+// A write that fails.  The card refuses a sector: the command ends there, status
+// $71 (DF, ERR), error $04.  The card takes every sector and its status, read
+// when the stream is closed after the command's last block (b64_sdspi.v), says
+// that one failed: the same $71 and $04, in the clock in which BSY ends.
+//
 // RESET (`amiga_rst`): the signature, no command, SET MULTIPLE MODE forgotten.
 // A sector that is on its way to or from the card is finished; then the card's
 // stream is closed.  A command that comes before that is done waits (BSY).
@@ -321,7 +326,13 @@ module b64_ide (
                 cs <= C_IDLE;
             end else begin sd_req <= 1'b1; sd_kind <= 2'd2; cs <= C_CLW; end
         end
-        C_CLW: if (sd_ack) begin sd_req <= 1'b0; cs <= C_CLOSE; end
+        // (the card's status after a write, read when its stream is closed: a write that failed there ends the
+        // command as a write the card refused does, DF and ERR, while BSY is still set.  Not after RESET and
+        // not for a command that has ended with its error already: fin_bsy is clear then)
+        C_CLW: if (sd_ack) begin
+            sd_req <= 1'b0; cs <= C_CLOSE;
+            if (sd_err && fin_bsy) begin erf <= 1'b1; df <= 1'b1; error <= 8'h04; end
+        end
         // after RESET: a sector on its way is finished first
         C_RSTW: if (sd_ack || !sd_req) begin sd_req <= 1'b0; cs <= C_CLOSE; end
         default: cs <= C_IDLE;

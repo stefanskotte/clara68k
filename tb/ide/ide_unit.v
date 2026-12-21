@@ -19,7 +19,7 @@ module ide_unit #(parameter integer MS = 1000) (
     output wire [1:0]  sess,
     output wire [24:0] sdc_dbg,
     output wire [19:0] ide_dbg,
-    input  wire [17:1] fault             // [13:1] b64_ide.v, [17:14] b64_sdspi.v
+    input  wire [22:1] fault             // [13:1] b64_ide.v, [17:14] and [22:20] b64_sdspi.v ([19:18] are b64_flash.v's)
 );
     wire        req, ack, err, bw;
     wire [1:0]  kind, slot;
@@ -38,6 +38,7 @@ module ide_unit #(parameter integer MS = 1000) (
         .req(req), .kind(kind), .lba(lba), .slot(slot), .ack(ack), .err(err), .sess(sess),
         .bw(bw), .baddr(ba), .bwd(bwd), .brd(brd),
         .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .sd_miso(sd_miso),
-        .dbg(sdc_dbg), .fault(fault[17:14]));
+        .dbg(sdc_dbg), .fault({fault[22:20], fault[17:14]}));
+    wire _unused = &{1'b0, fault[19:18], 1'b0};
 endmodule
 `default_nettype wire

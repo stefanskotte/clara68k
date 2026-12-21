@@ -111,6 +111,15 @@ static int fail_card(void *ctx, uint64_t lba, uint8_t *s, int write)
     return 0;
 }
 
+/* a card that takes a written sector and fails afterwards: sector 90 by its status, sector 95 by staying busy.
+   Neither is stored. */
+static int late_card(void *ctx, uint64_t lba, uint8_t *s, int write)
+{
+    if (write && lba == 90) return 2;
+    if (write && lba == 95) return 3;
+    return fail_card(ctx, lba, s, write);
+}
+
 /* a card too large to hold in memory: a sector's contents follow from its number, the written ones are kept */
 #define BIGN 64
 static struct { uint64_t lba; uint8_t d[512]; } big[BIGN];
@@ -223,6 +232,32 @@ int main(int argc, char **argv)
     s = xfer(1, 0, 1, 76, 4, a, 0); EQ(s & (IDE_ERR | IDE_DF), IDE_ERR | IDE_DF, "a card error in a write");
     setup28(1, 1, 0x20); wait_idle(); EQ(rb(7), 0x58, "the next command clears the error"); block_in(a, 1, 0);
 
+    group = "a write the card takes and then fails";      /* (specification 4 and 7: the card's status after a write) */
+    M.card = late_card;
+    memcpy(copy, disk, sizeof disk);                      /* (the group before left sector 76 written) */
+    for (i = 0; i < 12 * 512; i++) a[i] = (uint8_t)rnd();
+    s = xfer(1, 0, 1, 88, 4, a, 0); EQ(s, 0x71, "one sector of a block of four: DF and ERR when the command ends"); EQ(rb(1), IDE_E_ABRT, "ABRT");
+    memcpy(copy + 88 * 512, a, 2 * 512); memcpy(copy + 91 * 512, a + 3 * 512, 512);
+    CK(memcmp(disk, copy, sizeof disk) == 0, "the sectors around it are on the card");
+    setup28(1, 1, 0x20); wait_idle(); EQ(rb(7), 0x58, "the next command clears it"); block_in(b, 1, 0);
+    CK(wait_idle(), "BSY ends"); EQ(rb(7), 0x50, "and ends good");
+    s = xfer(1, 0, 1, 100, 4, a, 2); EQ(s, 0x50, "a good write after it is good"); memcpy(copy + 100 * 512, a, 4 * 512);
+    s = xfer(1, 0, 1, 83, 12, a, 2); EQ(s, 0x71, "in the second of three blocks: the command goes on, the error comes at its end"); EQ(rb(1), IDE_E_ABRT, "ABRT");
+    memcpy(copy + 83 * 512, a, 7 * 512); memcpy(copy + 91 * 512, a + 8 * 512, 4 * 512);
+    CK(memcmp(disk, copy, sizeof disk) == 0, "all its other sectors are on the card");
+    s = xfer(1, 0, 0, 90, 1, a, 0); EQ(s, 0x71, "WRITE SECTORS of that sector alone");
+    s = xfer(1, 1, 0, 89, 3, a, 1); EQ(s, 0x71, "the middle one of three blocks of one sector");
+    memcpy(copy + 89 * 512, a, 512); memcpy(copy + 91 * 512, a + 2 * 512, 512);
+    s = xfer(1, 1, 1, 94, 3, a, 0); EQ(s, 0x71, "a card that stays busy after the write"); EQ(rb(1), IDE_E_ABRT, "ABRT");
+    memcpy(copy + 94 * 512, a, 512); memcpy(copy + 96 * 512, a + 2 * 512, 512);
+    s = xfer(1, 0, 1, 96, 5, a, 0); EQ(s, 0x50, "and the write after that is good"); memcpy(copy + 96 * 512, a, 5 * 512);
+    setup28(90, 8, 0xC5); wait_idle(); block_out(a, 4, 0); CK(wait_idle(), "BSY ends");
+    EQ(rb(7), 0x58, "the second block is asked for: no error is shown yet");
+    ide_reset(&M); EQ(rb(7), 0x50, "RESET drops the command and its error");
+    memcpy(copy + 91 * 512, a + 512, 3 * 512);
+    s = xfer(1, 0, 0, 60, 2, a, 0); EQ(s, 0x50, "a write after the RESET is good"); memcpy(copy + 60 * 512, a, 2 * 512);
+    CK(memcmp(disk, copy, sizeof disk) == 0, "the card after these writes");
+
     group = "drive 1, the RESET line, no card";
     ide_init(&M, rom, disk, SECT);
     wb(6, 0xF0);
@@ -259,7 +294,7 @@ int main(int argc, char **argv)
     EQ(id[60] | ((uint32_t)id[61] << 16), 0x0fffffff, "words 60, 61 at their limit"); EQ(id[101], 0x2000, "word 101"); EQ(id[1], 16383, "word 1");
     wb(6, 0xE0); wb(2, 4); wb(7, 0xC6); wait_idle();
     for (i = 0; i < 8; i++) {
-        uint64_t lba = ((uint64_t)1 << 28) + (uint64_t)(rnd() % 1000) * 100000 + i;
+        uint64_t lba = ((uint64_t)1 << 28) + (uint64_t)(rnd() % 100 + 100 * i) * 100000 + i;    /* (no two rounds near each other) */
         unsigned k; for (k = 0; k < 6 * 512; k++) a[k] = (uint8_t)rnd();
         s = xfer(1, 1, 1, lba, 6, a, 2); EQ(s, 0x50, "a write above 128 GB");
         s = xfer(0, 1, 1, lba - 1, 8, b, 2); EQ(s, 0x50, "a read above 128 GB");

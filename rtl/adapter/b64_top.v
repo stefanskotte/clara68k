@@ -322,7 +322,7 @@ module b64_top #(
         .req(sdc_req), .kind(sdc_kind), .lba(sdc_lba), .slot(sdc_slot), .ack(sdc_ack), .err(sdc_err), .sess(sdc_sess),
         .bw(sdc_bw), .baddr(sdc_ba), .bwd(sdc_bwd), .brd(sdc_brd),
         .sd_clk(sd_clk), .sd_mosi(sd_cmd), .sd_cs_n(sd_cs_n), .sd_miso(sd_d[0]),
-        .dbg(sdc_dbg), .fault(tb_fault2[17:14]));
+        .dbg(sdc_dbg), .fault({tb_fault2[22:20], tb_fault2[17:14]}));
     // the debug channel's item `ide` (specification 15.1): the ROM is there, the board is configured, a card is
     // there, the card is still starting; the board's base; the last command; where the card's start-up stopped,
     // under three bits that say whether a read, a write or a wait has failed; commands refused
@@ -414,8 +414,9 @@ module b64_top #(
     // (the list is in specification 15.1).  1: the timing round of 20 December 2026.
     // 2: the IDE board (a build with B64_IDE), 21 December 2026; the builds without it stay 1.
     // 3: the IDE board with the card's start-up limit at 1.5 s (b64_sdspi.v), the same day.
+    // 4: the IDE board reads the card's status after every write (b64_sdspi.v, b64_ide.v), the same day.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd3;
+    localparam [3:0] DBG_REV = 4'd4;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif

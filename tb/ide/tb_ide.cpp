@@ -32,7 +32,7 @@ static SdCard *sd;
 static ide_model *cur;
 static const uint8_t *g_rom;
 static unsigned long long now, t_start;
-static long mism, nacc, sd_err, sd_rd, sd_wr, sd_cmd, powerups, waits, wait_max;
+static long mism, nacc, sd_err, sd_rd, sd_wr, sd_cmd, sd_13, sd_13bad, powerups, waits, wait_max;
 static int xcnt = -1; static uint32_t xaddr;
 static uint32_t rs = 4711;
 static uint32_t rnd() { rs = rs * 1664525u + 1013904223u; return rs >> 9; }
@@ -86,7 +86,7 @@ static void card_gone()
 {
     if (!sd) return;
     for (long n = 0; top && top->sess && n < 3000000; n++) tick();       // (a stream is closed behind the last command)
-    sd_err += sd->errors; sd_rd += sd->n_rd; sd_wr += sd->n_wr; sd_cmd += sd->n_cmd;
+    sd_err += sd->errors; sd_rd += sd->n_rd; sd_wr += sd->n_wr; sd_cmd += sd->n_cmd; sd_13 += sd->n_13; sd_13bad += sd->n_13bad;
     if (sd->stream && sd->stream != 3) { sd_err++; fprintf(stderr, "CHECK [SD card]: a stream was left open\n"); }
     delete sd; sd = 0;
 }
@@ -94,7 +94,8 @@ static void report()
 {
     card_gone();
     fprintf(stderr, "RTL: %ld accesses compared, %ld mismatches; %ld power-ups; the SD card: %ld commands, %ld sectors read, %ld written, "
-            "%ld rules broken; %ld waits for BSY, the longest %ld clocks; %llu clocks\n", nacc, mism, powerups, sd_cmd, sd_rd, sd_wr, sd_err, waits, wait_max, now);
+            "its status read %ld times, %ld of them with an error; %ld rules broken; %ld waits for BSY, the longest %ld clocks; %llu clocks\n",
+            nacc, mism, powerups, sd_cmd, sd_rd, sd_wr, sd_13, sd_13bad, sd_err, waits, wait_max, now);
     if (mism || sd_err) { fprintf(stderr, "RTL FAIL\n"); _exit(1); }
 }
 

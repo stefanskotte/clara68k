@@ -151,6 +151,15 @@ static int big_card(void *ctx, uint64_t lba, uint8_t *s, int write)
     return 0;
 }
 
+/* a card that takes sector 3000 when it is written and fails afterwards: only its status says so, after the write */
+static int late_card(void *ctx, uint64_t lba, uint8_t *s, int write)
+{
+    (void)ctx;
+    if (write && lba == 3000) return 2;
+    if (write) memcpy(disk + lba * 512, s, 512); else memcpy(s, disk + lba * 512, 512);
+    return 0;
+}
+
 static unsigned code;                            /* where the loader put the driver */
 static unsigned io(int write, unsigned unit, unsigned buf, uint64_t lba, unsigned n)
 {
@@ -255,6 +264,23 @@ int main(int argc, char **argv)
     rw_round(u0, "long word moves, a slow card");
     M.busy_reads = 0;
     EQ(M.odd_access, 0, "no misaligned access to the board");
+
+    /* 4b. a write that the card takes and fails afterwards (its status, read after the write: specification 7).
+       The board shows it in the task file when the command ends.  What the driver's routine returns is printed:
+       it is the driver's business and is not judged here. */
+    { unsigned st, er, r2;
+      M.card = late_card;
+      pattern(BUF, 300 * 512, 777);
+      r = io(1, u0, BUF, 2997, 4); settle(); st = rd(BOARD + 0x1E00, 1); er = rd(BOARD + 0x1200, 1);
+      EQ(st, 0x71, "a failed write in the command's last block: the status afterwards"); EQ(er, 0x04, "and the error register");
+      r2 = io(1, u0, BUF, 2990, 300); settle();
+      EQ(rd(BOARD + 0x1E00, 1), 0x50, "a failed write in the first of two commands: the second command ends good");
+      printf("  a card that fails a sector after taking it: the task file shows $%02X, error $%02X; the driver's write routine returns %u\n"
+             "    (and %u when the sector is in the first of the two commands of a write of 300 sectors)\n", st, er, r, r2);
+      r = io(0, u0, BUF + 0x40000, 2990, 300); EQ(r, 0, "the read after it");
+      CK(memcmp(ram + BUF + 0x40000, ram + BUF, 10 * 512) == 0 && memcmp(ram + BUF + 0x40000 + 11 * 512, ram + BUF + 11 * 512, 289 * 512) == 0,
+         "every other sector of the write is on the card");
+      CK(memcmp(ram + BUF + 0x40000 + 10 * 512, copy + 3000 * 512, 512) == 0, "the failed sector is as it was"); }
 
     printf("  commands the driver sent:");
     for (i = 0; i < 256; i++) if (M.cmds[i]) printf(" $%02X x%u", i, M.cmds[i]);

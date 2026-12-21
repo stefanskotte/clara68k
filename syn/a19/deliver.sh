@@ -35,7 +35,7 @@ for N in a19_1_fpu_fall a19_1_fpu_rise a19_1_nofpu_fall a19_1_nofpu_rise; do
   python3 -I -c 'import sys; b = open(sys.argv[1], "rb").read()[0x108000:]; open(sys.argv[2], "wb").write(b[:b.index(b"\xff")])' "$O/${N}_flash.bin" "$P/LIDE_NOTICE.txt"
   cp "$GPL2" "$P/COPYING"
   cp "$SRC" "$P/lide.device-Release-40.12.tar.gz"
-  case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=31; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=30; OTHER=${N/_nofpu_/_fpu_} ;; esac
+  case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=41; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=40; OTHER=${N/_nofpu_/_fpu_} ;; esac
   case $N in *_fall) E="falling"; ID=33C4 ;; *) E="rising"; ID=33E4 ;; esac
   S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
   BEST=$(grep "^seed $S:" "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/')
@@ -165,7 +165,7 @@ WHAT YOU SHOULD SEE
   The serial port: a heading, then two lines every second, as in step 4.  The
   first begins
       S t=0012 id=$ID b=$B lock=1 slip=0 run=1 halt=0 ...
-  b=$B says: this design (the 3), $F.  Good is lock=1 slip=0 run=1
+  b=$B says: this design (the 4), $F.  Good is lock=1 slip=0 run=1
   halt=0 late=0 sd=1, as before.  New are four items at the line's end:
       ... ide=E:EA cmd=C4 sdc=00 ab=0
   ide=f:bb  f is a sum: 8 the ROM was found in the flash; 4 Kickstart has
@@ -177,7 +177,12 @@ WHAT YOU SHOULD SEE
   cmd=      the last command the driver gave the disk (EC identify, C4 read,
             C5 write, C6 set the block size, 20 and 30 single sectors).
   sdc=      00 is good.  With 80, 40 or 20 added: a read, a write, a wait for
-            the card has failed at some time.  A low part other than 00 says
+            the card has failed at some time since power-up.  40 (a write):
+            the card refused a block, or said afterwards that it could not
+            store one (the design asks the card after every write).  THE
+            AMIGA MAY SHOW NO ERROR FOR THAT: lide.device 40.12 does not
+            look at the disk's status after the last block of a write.  So
+            look at sdc= after every writing test.  A low part other than 00 says
             where the card's start stopped: 02 the card did not answer at
             all, 03 or 04 its second command, 05 or 06 it never became ready,
             07 to 0F its registers.
@@ -193,7 +198,9 @@ THE SD CARD: MAKE A BACKUP IMAGE FIRST
   BEFORE THE CARD GOES INTO THE MODULE, MAKE AN IMAGE OF THE WHOLE CARD ON A
   COMPUTER AND CHECK THAT THE IMAGE FILE HAS THE CARD'S SIZE.  This design
   writes to the card whenever the Amiga writes to the disk, it has never run
-  on hardware, and it does not check the card's check sums.
+  on hardware, and it does not check the card's check sums.  (It does ask
+  the card after every write whether the write went well; a "no" shows as
+  sdc=40 on the serial line and perhaps nowhere on the Amiga.)
     Windows:  an imaging program, for example Win32 Disk Imager: choose a
               file name, choose the card's drive letter, "Read".
     Mac:      diskutil list          (find the card: its size tells; say it
@@ -226,7 +233,10 @@ WHAT TO DO AND REPORT
       copy whose check sum you know.  Any read error or requester: report it.
    5. Writing (only with the backup made): copy a file of some megabytes
       onto the card, reset, read it back and compare.  Copy a drawer with
-      many small files.  Delete them.
+      many small files.  Delete them.  Then send the S line: sdc= must
+      still be 00.  If it shows 40 (or 60), a write failed at the card even
+      if the Amiga said nothing: say which card (make, size) and what you
+      had copied.
    6. Speed: a disk speed program of your choice (or SysInfo's drive test),
       the numbers as shown.  For comparison, from simulation only: the driver
       read at about 1.2 MB/s and wrote at about 1.0 MB/s with a card that
@@ -250,9 +260,11 @@ LIMITS OF THIS FIRST BUILD
   check sum on the data between card and FPGA.  Cards up to 2 TB; a card of
   2 GB or less is addressed in bytes, which was simulated but is the least
   tried path.  No changing of cards while the Amiga is on.  The card's
-  protocol was written from general knowledge, without the SD Association's
-  text at hand; test a7_0d_sd, or this file, is its first meeting with a
-  real card.
+  protocol was checked against the SD Association's specification, but it
+  has met no real card: test a7_0d_sd, or this file, is its first.  A write
+  that the card reports as failed after it took the data is shown in the
+  disk's status and on the serial line (sdc=40); lide.device 40.12 does not
+  pass that on to the Amiga.
 
 SIMULATED
   The disk beside its reference model, access by access (three kinds of card,
@@ -322,7 +334,11 @@ flash image with lide.rom behind the bitstream (as .bit and as .bin), the
 is, what you need, how to load it (Windows and Mac; which of two ways works
 is not known before test a7_0c_flash has run), how to test the disk with your
 SD card (MAKE A BACKUP IMAGE OF THE CARD FIRST), what you should see and what
-to report.  The serial line says b=31 (with the FPU) or b=30 (without).
+to report.  The serial line says b=41 (with the FPU) or b=40 (without).
+
+New in this revision (4): after every write the design asks the card whether
+the write went well (the card's status), and a "no" is a failed write: in the
+disk's status and as sdc=40 on the serial line.
 
 The IDE disk: a third autoconfig board (the numbers of LIV2's RIPPLE) with
 one ATA disk, which is the micro SD card in the module's socket, driven by

@@ -7,6 +7,8 @@
 // against the SD Association's Physical Layer Simplified Specification 9.10
 // (docs/LOG.md, 21 December 2026; the result is at the end of that section):
 // one number changed, T_INIT.  The board is the next check (bench test 0d).
+// The card's status is read after every write stream (CMD13; the specification's 7.2.4 and 7.3.2.3; the
+// owner's answer to O-79, 21 December 2026).
 //
 // Pins: `sd_clk`; `sd_mosi` (the socket's CMD line); `sd_miso` (DAT0);
 // `sd_cs_n` (DAT3).  All four have a register at the pad.  The clock idles
@@ -38,7 +40,15 @@
 //           block and is no longer busy.
 //   kind 2  close the stream: CMD12 for a read (and for a write the card has
 //           refused), the stop token for a write, then the wait while the card
-//           is busy, and the card is let go.
+//           is busy, and the card is let go.  After a write stream the card's
+//           status is read (CMD13, two answer bytes): the card's answer to a
+//           block only says that the block arrived, and what became of it
+//           while the card programmed it is in the status alone.  `err` comes
+//           with the `ack` when either byte is not zero, when the card does
+//           not answer, or when the card was still busy after T_WR (the status
+//           is not asked for then: a busy card's zeros would read as "good").
+//           Reading the status also clears it in the card, so an error of one
+//           write is not found by the next.
 // `sess` says which stream is open (0 none, 1 read, 2 write).  The disk closes
 // a stream before it opens another.  There is no checksum: the 16 bits behind
 // a block are skipped on a read and sent as $FFFF on a write (specification 7).
@@ -75,8 +85,10 @@ module b64_sdspi #(
     input  wire        sd_miso,
     // debug channel: {where the start-up stopped (5), last answer byte (8), read errors (4), write errors (4), time-outs (4)}
     output wire [24:0] dbg,
-    input  wire [3:0]  fault             // test bench only: [0] no shift for a byte-addressed card, [1] the two
-                                         // checksum bytes not skipped, [2] busy not waited for, [3] no stop
+    input  wire [6:0]  fault             // test bench only: [0] no shift for a byte-addressed card, [1] the two
+                                         // checksum bytes not skipped, [2] busy not waited for, [3] no stop,
+                                         // [4] the status is not read after a write, [5] what it says is not
+                                         // looked at, [6] an error is reported after every write
 );
     localparam [5:0] S_PWR = 6'd0, S_DUMMY = 6'd1, S_C0 = 6'd2, S_C8 = 6'd3, S_C8B = 6'd4, S_A55R = 6'd5, S_A41 = 6'd6,
                      S_C58 = 6'd7, S_C58B = 6'd8, S_C16 = 6'd9, S_C9 = 6'd10, S_C9T = 6'd11, S_C9D = 6'd12, S_C9C = 6'd13,
@@ -84,10 +96,11 @@ module b64_sdspi #(
                      S_RDR = 6'd19, S_RDT = 6'd20, S_RDD = 6'd21, S_RDC = 6'd22,
                      S_WRR = 6'd23, S_WRD = 6'd24, S_WRC1 = 6'd25, S_WRC2 = 6'd26, S_WRP = 6'd27, S_WRB = 6'd28,
                      S_CLB = 6'd29, S_CLF = 6'd30, S_CLG = 6'd31, S_CLW = 6'd32, S_CLE = 6'd33,
-                     X_GAP1 = 6'd34, X_GAP2 = 6'd35, X_CMD = 6'd36, X_STUFF = 6'd37, X_R1 = 6'd38;
+                     X_GAP1 = 6'd34, X_GAP2 = 6'd35, X_CMD = 6'd36, X_STUFF = 6'd37, X_R1 = 6'd38, S_CLS = 6'd39;
     localparam [47:0] CMD0 = 48'h40_00000000_95, CMD8 = 48'h48_000001AA_87, CMD55 = 48'h77_00000000_65,
                       ACMD41H = 48'h69_40000000_77, ACMD41 = 48'h69_00000000_E5, CMD58 = 48'h7A_00000000_FD,
-                      CMD16 = 48'h50_00000200_FF, CMD9 = 48'h49_00000000_FF, CMD12 = 48'h4C_00000000_FF;
+                      CMD16 = 48'h50_00000200_FF, CMD9 = 48'h49_00000000_FF, CMD12 = 48'h4C_00000000_FF,
+                      CMD13 = 48'h4D_00000000_FF;
 
     reg  [5:0]  st = S_PWR, ret = S_PWR, stop_at = S_PWR;
     reg         fast = 1'b0;             // the start-up is over: a quarter is one clock
@@ -309,9 +322,24 @@ module b64_sdspi #(
             S_CLB: begin send(8'hFF); st <= S_CLW; end
             S_CLF: begin send(8'hFF); st <= S_CLG; end
             S_CLG: begin send(8'hFF); st <= S_CLW; end
+            // the card is no longer busy.  After a write stream: its status (the gap lets the card go first)
             S_CLW: begin
-                send(8'hFF);
-                if (rx != 8'h00 || tmo == 28'd0) begin sd_cs_n <= 1'b1; st <= S_CLE; end
+                if (rx != 8'h00) begin
+                    if (sess == 2'd2 && !fault[4]) call(CMD13, 1'b1, 1'b0, S_CLS);
+                    else begin send(8'hFF); sd_cs_n <= 1'b1; st <= S_CLE; end
+                end else if (tmo == 28'd0) begin                     // still busy: the write did not end
+                    send(8'hFF); sd_cs_n <= 1'b1; st <= S_CLE;
+                    if (sess == 2'd2) begin err <= 1'b1; n_to <= n_to + {3'd0, n_to != 4'd15}; end
+                end else send(8'hFF);
+            end
+            // r1 and rx: the two bytes of the status.  Anything but zeros: the write failed (counted once: a
+            // write the card refused was counted when it refused)
+            S_CLS: begin
+                send(8'hFF); sd_cs_n <= 1'b1; st <= S_CLE;
+                if (((r1 != 8'h00 || rx != 8'h00) && !fault[5]) || fault[6]) begin
+                    err <= 1'b1;
+                    if (!wfail) begin if (r1[7]) n_to <= n_to + {3'd0, n_to != 4'd15}; else n_wr <= n_wr + {3'd0, n_wr != 4'd15}; end
+                end
             end
             S_CLE: begin sess <= 2'd0; wfail <= 1'b0; ack <= 1'b1; st <= S_IDLE; end
             default: ;
