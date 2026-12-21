@@ -1,5 +1,90 @@
 # Log (newest first)
 
+## 21 December 2026: the owner's answers to O-50 to O-55; the floating-point benchmark is AIBB 6.5 (rows A17 and A18; documents only, no RTL)
+
+**Goal (the owner's task of 21 December 2026).** Record the owner's answer to the six questions of the FPU pipeline study
+(the entry below) in this log, in the study and in the plan; write down what can be known of AIBB 6.5 from allowed
+sources (its own documentation; the program as a black box; no source code), how the owner runs it and what to report;
+run it in an emulator if it is already on this machine; say how the study's estimates relate to its tests. On `main`.
+Nothing is built.
+
+**The owner's answer**, 21 December 2026, in these words: **"I will go with recommendations on 0-50 to 0-54, lets do aibb
+6.5 for benchmarking the fpu"**. "0-50 to 0-54" is read as O-50 to O-54. So:
+
+| # | Answered (21 December 2026) |
+|---|---|
+| O-50 | **The overlap is built**: the core goes on while the FPU works and the waiting word goes (the study's step 1, option C2), as the next work on the FPU, in a row of its own (**row A18**), behind a build parameter, with a trial build on 8 seeds first and the FPU's whole regression after. **Not now: after step 3 of A7 has passed on the board**, like all lasting RTL. Nothing is built in this session |
+| O-51 | **With an exception enabled in FPCR the core waits as today.** The 68882's whole way (reporting through the next instruction, busy frames from FSAVE) is not built; O-34 is not opened again |
+| O-52 | **Shorter add, subtract, multiply and compare: a throw-away trial only, after the overlap is in**, to measure cells and timing. Whether it is built is the owner's decision again, from the trial's numbers |
+| O-53 | **Not built:** a clock of its own for the FPU with or without deeper steps, a second unit for the short operations, a pipeline for them, a second FPU |
+| O-54 | **`a10-div2` stays unmerged until its two faults are mended** (the FATANH last bit; the seed at 11.79 ns), then it is the study's step 3. **The packed store is left as it is**; if it ever matters, a routine of its own |
+| O-55 | **The floating-point benchmark is AIBB 6.5** (Amiga Intuition Based Benchmarks, version 6.5), run by the owner on the board. The recommendation asked for two or three programs; the owner named this one, and that is taken as the answer and not asked again |
+
+**Read.** `CLAUDE.md`; `docs/STUDY_FPU_PIPE.md` whole; row A17 and the steps 3 and 4 of A7 in `docs/PLAN.md`; this log's
+entry below with O-50 to O-55. From the web, on 21 December 2026, three pages of Aminet and nothing else:
+`https://aminet.net/search?query=aibb` (the list of packages), `https://aminet.net/package/util/moni/AIBB_65` (the
+package's page with the list of the archive's files) and `https://aminet.net/util/moni/AIBB_65.readme` (its read-me).
+**No archive was fetched, nothing was saved to disk.** No manual of Motorola's was opened, no oracle was run, no source
+of Musashi or WinUAE was read, no other HDL, nothing under `~/Devel/base64_gateware020/`. No web search was made.
+
+**AIBB 6.5 is not on this machine, so that part stopped.** Searched: the system's file index for the name; the FS-UAE
+folders (`~/Documents/FS-UAE`: its hard disk image searched for the name as text, its floppy images and archives by
+name); `~/Devel/m68k-docs`, `~/Devel/m68k-ref`, the download and desktop folders. Nothing. So:
+
+- **It was not run.** No emulator was started and no Kickstart file was opened. (WinUAE itself is not on this Mac either;
+  FS-UAE is installed and could stand in for it, with a 68020 or 68030 and a 68882, once the program is here.)
+- **Its manual was not read.** The manual is inside the program's archive (Aminet lists a manual as a text and as a guide
+  file, and notes on requirements, on the comparison systems and a licence). The archive was not fetched, as the task
+  says. This is question O-56 below.
+
+**What Aminet's pages say** (in my words): `util/moni/AIBB_65.lha`, 200,362 bytes, uploaded 4 February 1995, author
+P. LaMonte Koop. A tool with built-in tests of the processor, the FPU and the graphics; it shows comparisons with four
+machines, by default an A600, an A1200, an A3000 at 25 MHz and an A4000 with a 68040; results of other machines can be
+made into data files (modules) and loaded. Aminet's list also has modules that users uploaded, several of a Blizzard
+1230 IV with a 68882 at 50 MHz. The pages do not name the tests, the options or the requirements.
+
+**What is written down beyond that is from general knowledge and is marked unchecked** (`docs/STUDY_FPU_PIPE.md` 10.2):
+the floating-point tests as remembered (Savage, TranTest, FMath, FMatrix, Flops, FTrace, CplxTest, BeachBall), what
+each measures, and that AIBB runs its floating-point tests either with coprocessor instructions in its own code or with
+standard mathematics. **These names and descriptions have no source in this session**; the owner or the manual
+corrects them.
+
+**Produced (documents only).**
+
+- `docs/STUDY_FPU_PIPE.md`: a note at the head; O-55's mentions in sections 1 and 7.3; **section 9**, the answers;
+  **section 10**, AIBB 6.5: what was read and not (10.1), the tests that use the FPU (10.2, unchecked), the reference
+  machines (10.3), how the owner runs it and what to report (10.4), what the study's estimates say about it (10.5).
+- `docs/PLAN.md`: row A17 (answered; O-56 waits); **row A18**, the FPU's overlap, not started, waits for step 3 of A7;
+  step 3's point 7 (AIBB's integer and graphics tests with the benchmarks); step 4 (AIBB 6.5's floating-point tests:
+  how, what to report, the A1200 as the reference, again after A18).
+- `CLAUDE.md`: under the benchmarks, the floating-point benchmark with the owner's words, what of it may be used, and
+  that its archive is not fetched until O-56 is answered.
+- This entry, and a line at the questions of the entry below.
+
+**How the study's estimates relate to AIBB's tests** (the study's 10.5; nothing here is a prediction of an AIBB figure,
+because AIBB's tests were not run or traced):
+
+- The overlap should show in the tests of plain arithmetic and hardly in the tests of functions: a turn of the probe's
+  loops with the overlap against today is 1.56 for FMOVE, 1.43 for FADD, 1.35 for FMUL, 1.50 for an add from memory,
+  but 1.08 for FDIV and 1.03 for FSIN. No option of the study shortens the functions.
+- A test gains less than a loop by its share of other work: 1 / ((1 - s) + s / g). With the libraries' mathematics
+  almost nothing will show. The runs before and after row A18 measure this on real compiled code.
+- Against the owner's 68882 at 50 MHz the probe's loops are 1.9 to 4.6 times the chip today (the functions about
+  2.5); AIBB's floating-point tests with coprocessor code, run on both machines, should fall in that range, and a
+  figure far outside it is worth looking into. Derived from ten loops, not from AIBB.
+- AIBB does not give the share of floating-point time in an application: the limit of the study's section 1 stands.
+
+**Not changed, to be known.** The `README.txt` files beside the bitstreams (outside this repository) do not name
+AIBB's floating-point tests; `docs/PLAN.md`, step 4, does. No RTL, test bench, tool or build script was touched, so no
+regression was run: the last runs are those of the entry below (adapter 238 of 238, a7 15 of 15). Cells as before:
+16,386 with the FPU, 7,902 left of 24,288; 47 of 56 block RAMs; 8 of 28 multipliers.
+
+**Open question for the owner:**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-56 | **May AIBB 6.5's archive be fetched from Aminet** (`util/moni/AIBB_65.lha`), kept under `~/Devel/m68k-docs/` outside this repository, to read its manual and its notes and to run the program as a black box in FS-UAE with a 68020 or 68030 and a 68882? Or does the owner supply the copy that will run on the board? | **Yes, fetch it from Aminet, or the owner copies the one from the board's disk: either, but the same file on both.** Then section 10.2 of the study is checked against the manual, the unchecked marks go, and the run in the emulator shows which tests it offers and what it says of the FPU. Nothing depends on it before step 4 of A7 |
+
 ## 21 December 2026: study of a deeper FPU pipeline, a faster FPU clock, overlap and two pipelines (row A17; documents only, no RTL)
 
 **Goal (the owner's task of 21 December 2026).** "Perfom an analysis to determine If the 882 was extended to a deeper
@@ -71,7 +156,7 @@ on the board. No cell, block RAM or multiplier was taken from the budget: 16,386
 or `fw/` changed**: the change to `tb/adapter/tb_adapter.cpp` was reverted before the commit. The trace, the model, the
 trial circuits and the reports are in `../cr-fpupipe/build/` (ignored by git) and are not kept.
 
-**Open questions for the owner** (each with a recommendation; nothing is built before the answers):
+**Open questions for the owner** (each with a recommendation; nothing is built before the answers). **All six were answered by the owner on 21 December 2026; the entry above has the answers.**
 
 | # | Question | Recommendation |
 |---|---|---|

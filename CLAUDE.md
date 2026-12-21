@@ -263,6 +263,16 @@ written from documentation and from jbilander's own Base64 gateware
   on an A500+): SysInfo 12,608 Dhrystones, AIBB MemTest 19.08 MB/s,
   xSysInfo 22,118 Dhrystones and fast RAM 26.51 MB/s. These are numbers
   only; nothing about how it was built.
+- **The floating-point benchmark** (the owner's decision, 21 December
+  2026, O-55: "lets do aibb 6.5 for benchmarking the fpu"): **AIBB 6.5**
+  (Amiga Intuition Based Benchmarks, Aminet `util/moni/AIBB_65`), run by
+  the owner on the board with the build that has the FPU, and on the
+  owner's A1200 (68030 and 68882 at 50 MHz) as the reference. Its own
+  documentation may be read and the program may be run as a black box;
+  no source code of it is read. It is not on this machine and its
+  archive has not been fetched (O-56 in `docs/LOG.md`): until the owner
+  answers, don't fetch it. What is known of its tests and how it is run:
+  `docs/STUDY_FPU_PIPE.md` section 10.
 - Testing: simulation first, with a model of the Amiga side (the 68000
   bus as the Amiga presents it, Chip RAM, a ROM image, interrupts, DMA
   taking the bus) written from the documentation. The hardware test is

@@ -10,6 +10,11 @@ The standing priority holds: compatibility first. To software the FPU stays a 68
 bit, FPSR, FPCR, FPIAR, the exceptions and when they are taken, and the FSAVE and FRESTORE frames. Section 3.3
 says for each option what software could see.
 
+**Decided by the owner on 21 December 2026** ("I will go with recommendations on 0-50 to 0-54, lets do aibb 6.5
+for benchmarking the fpu"): O-50 to O-54 are answered with the recommendations of section 8, and the
+floating-point benchmark of O-55 is AIBB 6.5, run on the board. Section 9 has the answers, section 10 the
+benchmark. Nothing is built now: the overlap waits until step 3 of A7 has passed on the board.
+
 ## 0. The answer in short
 
 1. **A deeper pipeline with a faster FPU clock gains nothing here, and loses a little.** The FPU is not a
@@ -71,7 +76,8 @@ Everything gained is in clocks of the system clock. Nothing in this study has ru
   program has far more integer work, calls through the mathematics libraries, and data that misses the cache.
   Bench c and the other loads have no floating-point instruction at all. So every gain below is for
   floating-point-dense code, and is smaller in a real program by the share of time that program spends in FP
-  instructions. That share is not known for any real program (question O-55).
+  instructions. That share is not known for any real program (question O-55, answered on 21 December 2026:
+  AIBB 6.5 on the board, section 10; a benchmark set, so the share in an application stays unmeasured).
 - **No transcendental function, no packed decimal and almost no division in the fp load** (8 FDIV, 8 FSQRT of
   3,144 line-F instructions). They are in the probe's loops only.
 - The fp load has no oracle run; the model is a replay, not a build. Memory is the test bench's (reads hit in
@@ -498,7 +504,8 @@ a program that spends a third of its time there gains 1.12 times from the builda
 - **Can:** cells and timing of the overlap and of shorter sequences, by trial builds on 8 seeds; their clocks
   on the fp load and the probe's loops in simulation, exactly; that results and FPSR are unchanged, by the FPU
   regression and the WinUAE FPU sets.
-- **Cannot:** the gain on real Amiga programs (no such load exists here; O-55); the chip's time for the fp
+- **Cannot:** the gain on real Amiga programs (no such load exists here; O-55: AIBB 6.5 on the board, section
+  10); the chip's time for the fp
   load (it has not run there); behaviour with real interrupts while an operation is in flight, beyond what
   the test bench's cases cover.
 
@@ -529,4 +536,146 @@ option here that helps code that divides. The packed store's planned change (tak
 66 of the 69 free macro words) is overtaken by the routine of step 5 if the store matters at all; no option
 of sections 3 to 6 changes the packed store by a clock.
 
-The decisions that belong to the owner are O-50 to O-55 in `docs/LOG.md`.
+The decisions that belong to the owner are O-50 to O-55 in `docs/LOG.md`. They were answered on 21 December
+2026 (section 9).
+
+## 9. The owner's answers (21 December 2026)
+
+In the owner's words: "I will go with recommendations on 0-50 to 0-54, lets do aibb 6.5 for benchmarking the
+fpu". ("0-50 to 0-54" is read as O-50 to O-54.)
+
+| # | Answered (21 December 2026) |
+|---|---|
+| O-50 | **The overlap is built** (step 1 of section 8: C2, the core goes on while the FPU works and the waiting word goes, under the five rules of 4.1), as the next work on the FPU, in a row of its own (row A18 of `docs/PLAN.md`), behind a build parameter, with a trial build on 8 seeds first and the FPU's whole regression after. **Not now: after step 3 of A7 has passed on the board**, like all lasting RTL |
+| O-51 | **With an exception enabled in FPCR the core waits as today** (rule 4 of 4.1). The 68882's whole way (reporting through the next instruction, busy frames from FSAVE) is not built; O-34 stays as it is |
+| O-52 | **Shorter add, subtract, multiply and compare: a throw-away trial only, after the overlap is in**, to measure cells and timing. Whether it is built is decided from the trial's numbers, by the owner |
+| O-53 | **Not built:** a clock of its own for the FPU with or without deeper steps, a second unit for the short operations, a pipeline for them, a second FPU |
+| O-54 | **`a10-div2` stays unmerged until its two faults are mended** (the FATANH last bit; the seed at 11.79 ns); then it is step 3 of section 8. **The packed store is left as it is**; if it ever matters, a routine of its own, not the taking apart of its loops |
+| O-55 | **AIBB 6.5** (Amiga Intuition Based Benchmarks, version 6.5), run on the board. One program, where the recommendation asked for two or three; it is taken as the owner's choice and not asked again. Section 10 |
+
+Steps 4 and 5 of section 8 (the flow ROM steps of line F; the packed store's own routine) had no question of
+their own and stay as recommended: with the next change of the core's microcode, and only if the store matters.
+
+## 10. The floating-point benchmark: AIBB 6.5
+
+### 10.1 What was read, and what was not
+
+- **AIBB 6.5 is not on this machine** (searched on 21 December 2026: the home directory's index, the FS-UAE
+  folders with the hard disk image and the floppy images, `~/Devel/m68k-docs`, `~/Devel/m68k-ref`, the
+  download and desktop folders). So it was not run, and **its manual was not read**: the manual is inside the
+  program's archive.
+- **Read:** Aminet's two pages for it, on 21 December 2026 (`https://aminet.net/package/util/moni/AIBB_65`
+  and `https://aminet.net/util/moni/AIBB_65.readme`), and Aminet's search list for "aibb". The archive itself
+  (`util/moni/AIBB_65.lha`, 200,362 bytes, uploaded 4 February 1995, author P. LaMonte Koop) **was not
+  fetched**. Whether it may be is question O-56 in `docs/LOG.md`.
+- What those pages say: the program has built-in tests of the processor, the FPU and the graphics; it shows
+  comparisons with four machines, by default an **A600, an A1200, an A3000 at 25 MHz and an A4000 with a
+  68040**; results of other machines can be made into data files ("modules") and loaded for comparison. The
+  archive holds the program, a manual (as a text and as a guide file), notes on system requirements, on the
+  comparison systems, on the 68040, and a distribution licence. Aminet also carries modules that users made
+  on their machines, among them several of a Blizzard 1230 IV with a 68882 at 50 MHz, the board of the
+  owner's A1200.
+- **Everything in 10.2 that goes beyond those pages is from general knowledge of the program and is not
+  checked against its manual.** It is marked "(unchecked)". The names of tests, menus and options must be
+  taken from the program as it shows them, not from this section.
+
+### 10.2 Which tests use the FPU (unchecked, except where a source is named)
+
+AIBB 6.5 has about twenty tests. The floating-point ones, as remembered (unchecked):
+
+| Test | What it measures (unchecked) | Which FPU work it would be here |
+|---|---|---|
+| Savage | a chain of functions applied to one number over and over (tangent, arc tangent, exponential, logarithm, square root) | the functions: 250 to 270 clocks each here, and the square root 84 |
+| TranTest | transcendental functions (sine, cosine, and others) in a loop | the functions |
+| FMath | add, subtract, multiply and divide in a loop | the short operations and the divider |
+| FMatrix | operations on matrices of floating-point numbers | the short operations with operands from memory |
+| Flops | a mix of arithmetic that reports a rate of floating-point operations | add, multiply and divide |
+| FTrace | the arithmetic of a ray tracer, without a picture | multiply, add, divide, square root |
+| CplxTest | arithmetic on complex numbers | multiply, add, divide |
+| BeachBall | draws a shaded ball on a screen: floating-point arithmetic and pixel writes | the short operations and the square root, beside writes to Chip RAM and graphics library calls |
+
+The other tests (unchecked: a sieve, Dhrystone, a sort, an integer matrix, integer arithmetic, a memory test,
+an instruction mix, an emulator test, and graphics tests of pixels, lines, ellipses and text) do not use the
+FPU. They add to the benchmarks of `CLAUDE.md` (the incumbent's AIBB number there is the memory test's).
+
+**The setting that decides whether a test exercises the FPU at all (unchecked).** AIBB can run its tests with
+code for the plain 68000 or for the 68020 and later, and its floating-point tests with standard mathematics
+(the system's mathematics libraries, or software) or with coprocessor instructions in the test's own code.
+Only the coprocessor setting gives line-F instructions back to back, which is what this study models. With
+the libraries every operation is a call with tens of integer instructions around it, and whether the FPU is
+used at all then depends on the library (Kickstart 2.04 and later use a coprocessor in the IEEE libraries
+when one is found; unchecked). So each floating-point test is run in both settings and the setting is
+reported with the number.
+
+### 10.3 The reference machines
+
+- Built in (Aminet's read-me): A600, A1200, A3000 at 25 MHz, A4000 with a 68040. Of these the **A3000 has a
+  68030 with a 68882 at 25 MHz** (general knowledge), so it is the built-in machine to read the
+  floating-point tests against. An A600 and an A1200 have no FPU, so their floating-point figures are
+  software mathematics.
+- **The owner's A1200 with the Blizzard 1230 MkIV (68030 and 68882 at 50 MHz) is the better reference**: it
+  is the chip this FPU was compared with instruction by instruction (`FPU_ARCH.md` 10.6), so the study's
+  table 2.2 can be set beside AIBB's figures. The owner runs AIBB there with the same settings and saves the
+  result as a module; loaded on the board, AIBB then shows the ratio itself. Modules of the same board type
+  that others uploaded to Aminet are not used as the reference: their memory, settings and AIBB options are
+  not known.
+
+### 10.4 How the owner runs it, and what to report
+
+**When.** With the file of step 4 that has the FPU (`a10_1_fpu_<edge>`, later `a16_1_fpu_<edge>`), after
+step 3 of A7 has passed; and again, with the same settings, after the overlap is built (that pair is the
+measurement of O-50's gain on real compiled code).
+
+**How.** Kickstart 2.04 or later (what AIBB needs is in its own requirements file; unchecked). Started from a
+plain Workbench with nothing else running, the program and its work area in fast RAM, the caches as the
+system leaves them. Every test, not only the floating-point ones. The floating-point tests once with the
+coprocessor setting and once with standard mathematics; the code setting for the 68020 and later, and once
+the plain one if time allows. Each run twice, to see how far two runs differ.
+
+**What to report** (photographs of the screen are enough):
+
+1. The file loaded and the debug channel's line (`id`, `b`); the Kickstart; Chip RAM and fast RAM as `avail`
+   has them.
+2. What AIBB says the machine is: processor, FPU, MMU, the cache settings, the clock it estimates. This is a
+   compatibility result of its own: a 68020 and a 68882 are expected.
+3. AIBB's settings: code type, mathematics type, multitasking on or off, the screen, which machine is the
+   base of the comparison.
+4. For each test: the number as shown, with its unit, and the comparison figures against each of the four
+   machines as shown.
+5. The same from the A1200 with the Blizzard (item 2 as well), and its module file if AIBB saved one.
+6. Anything that is not a number: a test that stops, a requester, a wrong picture (BeachBall draws one: say
+   whether it looks right).
+
+Optional: the file without the FPU, floating-point tests with standard mathematics. It gives the software
+figure on the same core.
+
+### 10.5 What the study's estimates say about AIBB's tests, and what they do not
+
+**No number of this study is a prediction of an AIBB figure.** The fp load is one small compiled program and
+AIBB's tests were not traced; the code of each test is not known here and is not looked into (the program is
+a black box). What can be related:
+
+1. **The kind of work decides which option shows.** From the probe's loops (section 4.2), a turn with the
+   overlap against today: FMOVE 1.56, FADD 1.43, FMUL 1.35, an add with a double from memory 1.50, FDIV 1.08,
+   FSIN 1.03. So **the overlap should show in the tests of plain arithmetic (FMath, FMatrix, Flops, CplxTest,
+   FTrace) and hardly in the tests of functions (Savage, TranTest): there at most about 3 %**, which two runs
+   of the same build may differ by. No option of this study shortens the functions (section 7.1). The divider
+   of `a10-div2` would show where a test divides or takes square roots (FDIV's turn 85 to 52).
+2. **A test's gain is smaller than a loop's** by its share of other work: if s is the share of its time in
+   floating-point-dense code and g the gain there, the test gains 1 / ((1 - s) + s / g). With the libraries'
+   mathematics s is small and nearly nothing will show; with coprocessor code s may be near the fp load's
+   (0.9). The pair of runs before and after the overlap measures the product; s alone it does not give.
+3. **Against the owner's 68882 at 50 MHz** the probe's loops are, today, 1.9 times the chip (divide, square
+   root), 2.4 to 2.6 (the functions), 3.3 to 4.6 (move, add, multiply), and the empty loop 2.7 (table 2.2).
+   If AIBB's floating-point tests with coprocessor code are run on both machines from fast RAM with the
+   caches on, their ratios should fall in that range, about 2 to 4.6, the function tests near 2.5: **a
+   figure far outside it, in either direction, is worth looking into** (a test far below it, for example,
+   may spend its time in the packed store, 0.91, or in memory this board serves slowly). This is derived
+   from ten loops of one instruction each, not from AIBB.
+4. **Against AIBB's built-in A3000 at 25 MHz** only the direction is known: its chip runs at half the clock
+   of the owner's, so the ratios should be larger than those of item 3. How much larger was not measured.
+5. **BeachBall** is not a measure of the FPU alone: its pixels go through the graphics library to Chip RAM,
+   at the Amiga's bus speed.
+
+**What AIBB does not answer:** the share of floating-point time in an application (a ray tracer, a
+spreadsheet). AIBB's tests are loops made to measure one thing. The limit of section 1 stands in that form.
