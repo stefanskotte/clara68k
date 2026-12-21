@@ -1,5 +1,12 @@
 # Log (newest first)
 
+## 21 December 2026: after the merge of the bench tests 0c and 0d (b70bda6), on main
+
+`main` had not moved, so the merge was a fast-forward and no log entries had to be put in order. On `main` after
+the merge: `make -C tb a7`: 15 of 15 runs pass and 37 of 37 runs pass; `make -C tb adapter`: 238 of 238 runs pass.
+Nothing was read and nothing was produced beyond this entry. Not pushed. The branch `a19-ide` and `../cr-ide3` were
+not touched. Open for the owner: O-71 to O-74 in the entry below.
+
 ## 21 December 2026: the bench tests 0c and 0d built (row A12, step 2; O-67 to O-70 answered; the complete-package rule; throw-away test bitstreams, nothing in the core or the adapter)
 
 **Goal (the owner's task of 21 December 2026).** Record the owner's answers to O-67 to O-70 and a new standing
