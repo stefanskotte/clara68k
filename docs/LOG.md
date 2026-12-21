@@ -82,6 +82,8 @@ trial circuits and the reports are in `../cr-fpupipe/build/` (ignored by git) an
 | O-54 | **`a10-div2` and the packed store**: where do they go? | `a10-div2` **stays unmerged until its two faults are mended** (the FATANH last bit; the seed at 11.79 ns), then it is step 3: worth it if software that divides matters (FDIV's turn 85 to 52 clocks; the fp load 1.01). **The packed store: leave it**, as the owner said; if it ever matters, a routine of its own (three to four times), not the taking apart of its loops |
 | O-55 | **Which real Amiga programs shall stand for floating-point code?** The fp load is synthetic, and the gain in a real program is the gain here times the share of its time in FP instructions, which nobody has measured | **The owner names two or three** (a ray tracer, a fractal program, a benchmark that reports its FP score), to be run on the board with the files of step 4 and again after the overlap; no simulation load can replace them |
 
+**After the merge, on `main`** (fast-forward to 55337f6): `make -C tb adapter` 238 of 238 runs pass; `make -C tb a7` 15 of 15 runs pass.
+
 ## 21 December 2026: the timing round (row A16): 12x by the rule for both builds, 14x measured, the debug channel's build number
 
 **Goal (the owner's task, after "Do that please" of 20 December 2026).** The timing round owed before any work on a 68030,
