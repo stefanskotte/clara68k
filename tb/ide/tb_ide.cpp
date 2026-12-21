@@ -1,0 +1,154 @@
+// tb_ide: the RTL of the IDE board's disk (b64_ide.v, b64_sdspi.v) beside its reference model (ide_model.c).
+// Original work for the clean-room 68020 project.
+//
+// The programs that test the model (test_model.c, lide_run.c) are built a second time with their four calls
+// (ide_init, ide_reset, ide_read, ide_write) renamed to the ones here.  Each call goes to the model and to the
+// RTL; what the RTL answers is compared with the model's answer and handed to the program, so the program's
+// own checks judge the RTL too.  Behind the RTL is a model of an SD card in SPI mode (sdcard_model.h) on the
+// same card contents as the reference model's, with its own rules.
+//
+// Time.  The model has none: its `busy_reads` is held at 0 here, and after every access the RTL is given the
+// time it wants, by reading its status until BSY is gone; BSY must then be the only bit ($80).  The time from
+// one access to the next is therefore not tested here (the whole design's simulation, tb/adapter, does that).
+//
+// Environment: IDE_CARD (0 a card that counts in blocks, 1 a card of the second version that counts in bytes,
+// 2 a card of the first version), IDE_FAULT (the number of one fault bit, tb/ide/README.md), IDE_SEED.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+#include "Vide_unit.h"
+#include "sdcard_model.h"
+extern "C" {
+#include "ide_model.h"
+void rt_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors);
+void rt_reset(ide_model *m);
+uint32_t rt_read(ide_model *m, uint32_t offs, int size);
+void rt_write(ide_model *m, uint32_t offs, int size, uint32_t data);
+}
+
+static Vide_unit *top;
+static SdCard *sd;
+static ide_model *cur;
+static const uint8_t *g_rom;
+static unsigned long long now, t_start;
+static long mism, nacc, sd_err, sd_rd, sd_wr, sd_cmd, powerups, waits, wait_max;
+static int xcnt = -1; static uint32_t xaddr;
+static uint32_t rs = 4711;
+static uint32_t rnd() { rs = rs * 1664525u + 1013904223u; return rs >> 9; }
+static int envi(const char *n, int d) { const char *s = getenv(n); return s ? atoi(s) : d; }
+
+static void bad(const char *what, unsigned long a, unsigned long b, unsigned long c)
+{
+    mism++;
+    if (mism <= 20) fprintf(stderr, "RTL MISMATCH: %s (%lx: the RTL %lx, the model %lx) at clock %llu\n", what, a, b, c, now);
+}
+static void tick()
+{
+    top->sd_miso = sd->miso();
+    top->x_beat = 0;
+    if (xcnt > 0 && --xcnt == 0) {
+        uint8_t b0 = g_rom[(xaddr * 2) & 0x7fff], b1 = g_rom[(xaddr * 2 + 1) & 0x7fff];
+        top->x_beat = 1; top->x_data = ((uint32_t)b0 << 24) | (b0 << 16) | (b1 << 8) | b1; xcnt = -1;
+    }
+    top->clk = 0; top->eval(); top->clk = 1; top->eval();
+    now++;
+    sd->pins(top->sd_cs_n, top->sd_clk, top->sd_mosi, now * 11.75);
+    if (top->x_want && xcnt < 0) { xcnt = 2 + (int)(rnd() % 6); xaddr = top->x_addr; }
+}
+static void idle(int n) { while (n-- > 0) tick(); }
+static uint32_t acc(uint32_t offs, int size, int we, uint32_t data)
+{
+    static const uint32_t mask[5] = { 0, 0xff, 0xffff, 0, 0xffffffffu };
+    idle(1 + (int)(rnd() % 3));
+    top->d_addr = offs; top->d_size = size == 1 ? 0 : size == 2 ? 1 : 2; top->d_we = we; top->d_wdata = data & mask[size];
+    top->start = 1; tick(); top->start = 0;
+    for (int n = 0; !top->ld; n++) { tick(); if (n > 100000) { fprintf(stderr, "RTL: an access is not answered\n"); _exit(1); } }
+    uint32_t v = top->ld_data & mask[size];
+    tick();
+    return v;
+}
+// the RTL's own time: until BSY is gone
+static void settle()
+{
+    long n = 0;
+    for (;;) {
+        uint32_t s = acc(0x1E00, 1, 0, 0);
+        if (!(s & 0x80)) break;
+        if (s == 0xff) { if (cur->present) bad("the status reads $FF with a card", 0x1E00, s, 0); break; }
+        if (s != 0x80) bad("BSY with other bits", 0x1E00, s, 0x80);
+        idle(40); n += 40;
+        if (n > 6000000) { fprintf(stderr, "RTL: BSY does not end\n"); _exit(1); }
+    }
+    if (n) { waits++; if (n > wait_max) wait_max = n; }
+}
+static void card_gone()
+{
+    if (!sd) return;
+    for (long n = 0; top && top->sess && n < 3000000; n++) tick();       // (a stream is closed behind the last command)
+    sd_err += sd->errors; sd_rd += sd->n_rd; sd_wr += sd->n_wr; sd_cmd += sd->n_cmd;
+    if (sd->stream && sd->stream != 3) { sd_err++; fprintf(stderr, "CHECK [SD card]: a stream was left open\n"); }
+    delete sd; sd = 0;
+}
+static void report()
+{
+    card_gone();
+    fprintf(stderr, "RTL: %ld accesses compared, %ld mismatches; %ld power-ups; the SD card: %ld commands, %ld sectors read, %ld written, "
+            "%ld rules broken; %ld waits for BSY, the longest %ld clocks; %llu clocks\n", nacc, mism, powerups, sd_cmd, sd_rd, sd_wr, sd_err, waits, wait_max, now);
+    if (mism || sd_err) { fprintf(stderr, "RTL FAIL\n"); _exit(1); }
+}
+
+void rt_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
+{
+    static bool first = true;
+    if (first) { first = false; rs = (uint32_t)envi("IDE_SEED", 4711); atexit(report); }
+    ide_init(m, rom, disk, sectors);
+    cur = m; g_rom = rom; powerups++;
+    card_gone(); if (top) { top->final(); delete top; }
+    top = new Vide_unit; xcnt = -1;
+    int f = envi("IDE_FAULT", 0); top->fault = f ? 1u << (f - 1) : 0;
+    sd = new SdCard; sd->rs = rnd() | 1;
+    int kind = envi("IDE_CARD", 0); if (sectors > (1u << 22)) kind = 0;
+    sd->present = m->present != 0; sd->ver = kind == 2 ? 1 : 2; sd->ccs = kind == 0; sd->sectors = sectors;
+    sd->ready_after = (int)(rnd() % 5); sd->slow = 1 + (int)(rnd() % 6);
+    sd->io = [](uint64_t lba, uint8_t *s, int w) { return cur->card(cur->card_ctx, lba, s, w); };
+    top->amiga_rst = 1; top->core_rst = 1; idle(20); top->amiga_rst = 0; top->core_rst = 0;
+    // while the card starts: BSY alone, the signature, a command is not taken, the ROM is there
+    t_start = now;
+    if (top->starting) {
+        uint32_t s = acc(0x1E00, 1, 0, 0), c = acc(0x1400, 1, 0, 0), r = acc(0x0123, 1, 0, 0);
+        if (s != 0x80) bad("the status while the card starts", 0x1E00, s, 0x80);
+        if (c != 0x01) bad("the signature while the card starts", 0x1400, c, 1);
+        if (r != rom[0x91]) bad("the ROM while the card starts", 0x123, r, rom[0x91]);
+        acc(0x1E00, 1, 1, 0xEC);
+    } else bad("the card's side was not starting after power-up", 0, 0, 0);
+    while (top->starting) { tick(); if (now - t_start > 20000000) { fprintf(stderr, "RTL: the card's start-up does not end\n"); _exit(1); } }
+    idle(20000);                                              // (the geometry: up to 16,383 clocks)
+    if ((int)top->present != (m->present != 0)) bad("card found", 0, top->present, m->present);
+    uint32_t s = acc(0x1E00, 1, 0, 0), want = m->present ? 0x50 : 0xff;
+    if (s != want) bad("the status after the card's start-up (the command written meanwhile was not to be taken)", 0x1E00, s, want);
+}
+void rt_reset(ide_model *m)
+{
+    ide_reset(m);
+    idle((int)(rnd() % 4));
+    top->amiga_rst = 1; idle(2 + (int)(rnd() % 60)); top->amiga_rst = 0;
+    settle();
+}
+uint32_t rt_read(ide_model *m, uint32_t offs, int size)
+{
+    m->busy_reads = 0;
+    uint32_t want = ide_read(m, offs, size), got = acc(offs, size, 0, 0);
+    nacc++;
+    if (got != want) bad(size == 1 ? "a byte read" : size == 2 ? "a word read" : "a long word read", offs, got, want);
+    settle();
+    return got;
+}
+void rt_write(ide_model *m, uint32_t offs, int size, uint32_t data)
+{
+    m->busy_reads = 0;
+    ide_write(m, offs, size, data);
+    acc(offs, size, 1, data);
+    nacc++;
+    settle();
+}

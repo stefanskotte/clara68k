@@ -1,0 +1,199 @@
+// sdcard_model.h: a model of an SD card in SPI mode, for the benches of the IDE board (tb/ide, tb/adapter).
+// Original work for the clean-room 68020 project.  Written from general knowledge of the SD card's SPI
+// mode, as docs/IDE_SPEC.md section 7 describes it; the SD Association's text was not at hand (docs/LOG.md,
+// 21 December 2026), so this model and the RTL share that knowledge and its possible errors.  The board is
+// the test of both (bench test 0d).
+//
+// The bench calls pins() once a system clock with the levels of chip select, clock and data in, and the
+// time; miso() is the card's data out (1 when the card does not drive: the pull-up).
+//
+// What the card is: `ver` 1 or 2 (does it know CMD8), `ccs` (does it count in blocks: SDHC, SDXC),
+// `sectors`, and a function that reads or writes one sector (non-zero: the card reports an error).
+//
+// Rules it checks (each a line "CHECK [SD card]: ..." and one more in `errors`):
+//   - at least 74 clocks with the card not selected and data in high before the first command;
+//   - the clock no faster than 400 kHz until the start-up is over, and no faster than 25 MHz after it;
+//   - CMD0 and CMD8 with their checksums; the end bit of every command;
+//   - ACMD41 only after CMD55; no read or write before the start-up is over;
+//   - a card that counts in bytes is given an address that is a multiple of 512, and CMD16 with 512;
+//   - nothing but $FF is sent to the card while it is busy;
+//   - a read stream ends with CMD12 and a write stream with the stop token (CMD12 after a refused block):
+//     no other command inside a stream, and the card is not let go inside one;
+//   - a block's start token inside a write stream is $FC, and nothing else comes there.
+#ifndef SDCARD_MODEL_H
+#define SDCARD_MODEL_H
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <functional>
+
+struct SdCard {
+    // ---- what the bench sets
+    bool present = true;
+    int ver = 2;
+    bool ccs = true;
+    uint64_t sectors = 0;
+    std::function<int(uint64_t, uint8_t *, int)> io;     // (sector, 512 bytes, write)
+    int ready_after = 3;        // ACMD41 answers "not yet" this often
+    int slow = 2;               // the most bytes the card lets pass before an answer, a block or the end of busy
+    uint32_t rs = 12345;
+    bool dead_after_init = false;   // answers nothing more once the start-up is over (a card that fails)
+
+    // ---- state
+    long errors = 0, n_cmd = 0, n_rd = 0, n_wr = 0;
+    bool idle = false, inited = false, app = false, c16 = false;
+    int stream = 0;             // 0 none, 1 read, 2 write
+    bool wfail = false;
+    uint64_t pos = 0;
+    int pc = 1, pclk = 0;       // the last levels
+    long hi_clocks = 0;         // clocks seen with the card not selected and data in high
+    double t_rise = -1e18;
+    int nbit = 0; uint8_t sh = 0, out = 0xff;
+    std::deque<int> fifo;       // bytes to send; -1: a busy byte (the card must be left alone)
+    uint8_t cmd[6]; int ncmd = 0;
+    uint8_t blk[514]; int nblk = -1;       // a block from the host: -1 none
+    int busy = 0;
+    bool stopping = false;
+
+    uint32_t rnd() { rs = rs * 1664525u + 1013904223u; return rs >> 10; }
+    int gap() { return 1 + (int)(rnd() % (unsigned)(slow < 1 ? 1 : slow)); }
+    void bad(const char *s) { errors++; if (errors <= 10) fprintf(stderr, "CHECK [SD card]: %s (command %d)\n", s, cmd[0] & 63); }
+    static uint8_t crc7(const uint8_t *d, int n) {
+        uint8_t c = 0;
+        for (int i = 0; i < n; i++) for (int b = 7; b >= 0; b--) { int x = ((c >> 6) ^ (d[i] >> b)) & 1; c = (uint8_t)((c << 1) & 0x7f); if (x) c ^= 0x09; }
+        return c;
+    }
+    static uint16_t crc16(const uint8_t *d, int n) {
+        uint16_t c = 0;
+        for (int i = 0; i < n; i++) { c ^= (uint16_t)(d[i] << 8); for (int b = 0; b < 8; b++) c = (uint16_t)((c & 0x8000) ? (c << 1) ^ 0x1021 : c << 1); }
+        return c;
+    }
+    void csd(uint8_t *r) {
+        for (int i = 0; i < 16; i++) r[i] = 0;
+        if (ccs) {
+            uint32_t c = (uint32_t)(sectors / 1024 - 1);
+            r[0] = 0x40; r[5] = 0x59; r[7] = (uint8_t)(c >> 16) & 0x3f; r[8] = (uint8_t)(c >> 8); r[9] = (uint8_t)c;
+        } else {
+            int bl = 9, mult = 0; uint64_t n = sectors;       // sectors = (c + 1) << (mult + 2 + bl - 9), c + 1 <= 4096
+            while (n > 4096 * 4 && mult < 7) { n >>= 1; mult++; }
+            while (n > 4096 * 4) { n >>= 1; bl++; }
+            uint32_t c = (uint32_t)(n / 4 - 1);
+            r[5] = (uint8_t)(0x50 | bl); r[6] = (uint8_t)(c >> 10) & 3; r[7] = (uint8_t)(c >> 2); r[8] = (uint8_t)(c << 6);
+            r[9] = (uint8_t)(mult >> 1); r[10] = (uint8_t)(mult << 7);
+        }
+        r[15] = (uint8_t)((crc7(r, 15) << 1) | 1);
+    }
+    void answer(std::initializer_list<int> b) { for (int i = gap(); i > 0; i--) fifo.push_back(0xff); for (int x : b) fifo.push_back(x); }
+    void data_block(const uint8_t *d, int n) {
+        for (int i = gap(); i > 0; i--) fifo.push_back(0xff);
+        fifo.push_back(0xfe);
+        for (int i = 0; i < n; i++) fifo.push_back(d[i]);
+        uint16_t c = crc16(d, n); fifo.push_back(c >> 8); fifo.push_back(c & 0xff);
+    }
+    void next_read_block() {
+        uint8_t s[512];
+        if (pos >= sectors || io(pos, s, 0)) { for (int i = gap(); i > 0; i--) fifo.push_back(0xff); fifo.push_back(0x09); stream = 3; return; }
+        n_rd++; pos++;
+        data_block(s, 512);
+    }
+    uint64_t addr() {
+        uint32_t a = ((uint32_t)cmd[1] << 24) | (cmd[2] << 16) | (cmd[3] << 8) | cmd[4];
+        if (ccs) return a;
+        if (a & 511) bad("a card that counts in bytes got an address that is not a multiple of 512");
+        return a >> 9;
+    }
+    void command() {
+        int c = cmd[0] & 63; bool a = app; app = false; n_cmd++;
+        if (!(cmd[5] & 1)) bad("a command without its end bit");
+        if ((c == 0 || c == 8) && (uint8_t)((crc7(cmd, 5) << 1) | 1) != cmd[5]) { bad("a wrong checksum on CMD0 or CMD8"); answer({0x09}); return; }
+        if (c == 12) {
+            if (stream == 0) { answer({0x04}); return; }
+            if (stream == 2 && !wfail) bad("CMD12 inside a write stream that the card did not refuse");
+            fifo.clear(); fifo.push_back(0x7f);                 // the byte that is not looked at
+            answer({0x00}); busy = gap(); stream = 0; wfail = false;
+            return;
+        }
+        if (stream) { bad("a command inside a stream that was not stopped"); stream = 0; fifo.clear(); }
+        if (c == 0) { if (hi_clocks < 74) bad("CMD0 before 74 clocks with the card not selected"); idle = true; inited = false; c16 = false; answer({0x01}); return; }
+        if (!idle && !inited) { return; }                       // not in SPI mode yet: no answer
+        switch (a ? 100 + c : c) {
+        case 8:
+            if (ver < 2) answer({0x05});
+            else answer({0x01, 0x00, 0x00, cmd[3] & 0x0f, cmd[4]});
+            break;
+        case 55: app = true; answer({inited ? 0x00 : 0x01}); break;
+        case 141:
+            if (ver >= 2 && ccs && !(cmd[1] & 0x40)) { answer({0x01}); break; }      // a big card waits for the host to say it knows them
+            if (ready_after-- > 0) { answer({0x01}); break; }
+            inited = true; idle = false; answer({0x00});
+            break;
+        case 41: bad("ACMD41 without CMD55 before it"); answer({0x05}); break;
+        case 58: answer({inited ? 0x00 : 0x01, inited ? (ccs ? 0xC0 : 0x80) : 0x00, 0xff, 0x80, 0x00}); break;
+        case 16: if (cmd[1] || cmd[2] || cmd[3] != 2 || cmd[4]) bad("CMD16 with a length other than 512"); c16 = true; answer({0x00}); break;
+        case 9: { uint8_t r[16]; if (!inited) bad("CMD9 before the start-up is over"); csd(r); answer({0x00}); data_block(r, 16); } break;
+        case 18:
+            if (!inited) bad("a read before the start-up is over");
+            if (dead_after_init) break;
+            pos = addr(); answer({0x00}); stream = 1;
+            break;
+        case 25:
+            if (!inited) bad("a write before the start-up is over");
+            if (dead_after_init) break;
+            pos = addr(); answer({0x00}); stream = 2; wfail = false; nblk = -1;
+            break;
+        default: answer({0x04}); break;                         // not a command of this model
+        }
+    }
+    // a whole byte has come; what goes out during the next one
+    uint8_t byte(uint8_t in) {
+        if (ncmd == 0 && busy > 0 && fifo.empty()) {
+            if (in != 0xff) bad("something was sent to the card while it was busy");
+            busy--; return 0x00;
+        }
+        if (ncmd > 0 || ((in & 0xC0) == 0x40 && nblk < 0 && !(stream == 2 && fifo.empty() && in != 0x4C))) {
+            cmd[ncmd++] = in;
+            if (ncmd == 6) { ncmd = 0; command(); }
+        } else if (stream == 2) {
+            if (nblk >= 0) {
+                blk[nblk++] = in;
+                if (nblk == 514) {
+                    nblk = -1;
+                    if (wfail) fifo.push_back(0xED);
+                    else if (pos >= sectors || io(pos, blk, 1)) { wfail = true; fifo.push_back(0xED); }
+                    else { n_wr++; pos++; fifo.push_back(0xE5); }
+                    busy = 1 + gap();
+                }
+            } else if (in == 0xFC) nblk = 0;
+            else if (in == 0xFD) { if (wfail) bad("the stop token after a refused block: CMD12 is wanted"); fifo.push_back(0xff); busy = 1 + gap(); stream = 0; }
+            else if (in != 0xff) bad("a byte inside a write stream that is neither a token nor $FF");
+        } else if (in != 0xff && !(stream == 1)) {
+            /* stray bytes outside a command: not looked at */
+        }
+        if (stream == 1 && fifo.empty() && ncmd == 0) next_read_block();
+        if (fifo.empty()) return 0xff;
+        uint8_t o = (uint8_t)fifo.front(); fifo.pop_front();
+        return o;
+    }
+    void pins(int cs_n, int clk, int mosi, double t_ns) {
+        if (!present) { pc = cs_n; pclk = clk; return; }
+        if (cs_n && !pc && stream && stream != 3) { bad("the card was let go inside a stream"); stream = 0; fifo.clear(); }
+        if (cs_n && !pc) { if (stream == 3) stream = 0; }
+        if (cs_n) { nbit = 0; ncmd = 0; out = 0xff; }
+        if (clk && !pclk) {                                     // rising edge: the card takes a bit
+            double per = t_ns - t_rise; t_rise = t_ns;
+            if (per < (inited ? 39.9 : 2499.0)) bad(inited ? "the clock is faster than 25 MHz" : "the clock is faster than 400 kHz before the start-up is over");
+            if (cs_n) { if (mosi) hi_clocks++; }
+            else {
+                sh = (uint8_t)((sh << 1) | (mosi & 1));
+                if (++nbit == 8) { nbit = 0; nxt = byte(sh); have_nxt = true; }
+            }
+        }
+        if (!clk && pclk && !cs_n) {                            // falling edge: the card changes its output
+            if (have_nxt) { out = nxt; have_nxt = false; } else out = (uint8_t)((out << 1) | 1);
+        }
+        pc = cs_n; pclk = clk;
+    }
+    uint8_t nxt = 0xff; bool have_nxt = false;
+    int miso() const { return (!present || pc) ? 1 : (out >> 7) & 1; }
+};
+#endif

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""dbgtext.py OUT.hex: the text table of the debug channel (rtl/adapter/b64_dbg.v).
+"""dbgtext.py OUT.hex [ide]: the text table of the debug channel (rtl/adapter/b64_dbg.v); with `ide`, the
+table of a build with the IDE board (B64_IDE), whose S line has that board's items at its end.
 
 Written for this project.  1,024 words of 16 bits, one block RAM.  A word is
   0x0000                        the end of a piece of text
@@ -13,7 +14,8 @@ COUNTS = 'rd wr cia iack berr cut pf rst ri qf bg lost ref sdr aerr cfg'.split()
 F = {'t': (16, 0, 4), 'id': (16, 4, 4), 'col': (17, 0, 4), 'pra': (17, 4, 2), 'vec': (17, 6, 2), 'pc': (18, 0, 8),
      'last': (19, 0, 6), 'flt': (23, 0, 6), 'age': (24, 0, 3), 'gap': (24, 3, 3), 'len': (24, 6, 2),
      'addr': (25, 0, 6), 'fc': (25, 6, 1), 'lvl': (25, 7, 1), 'data': (26, 0, 4),
-     'iob': (22, 4, 2), 'b': (22, 6, 2), 'RW': (28, 0, 1), 'DS': (29, 0, 1), 'HOW': (30, 0, 1), 'TR': (31, 0, 1)}
+     'iob': (22, 4, 2), 'b': (22, 6, 2), 'idf': (27, 0, 1), 'idb': (27, 1, 2), 'idc': (27, 3, 2), 'ids': (27, 5, 2),
+     'ida': (27, 7, 1), 'RW': (28, 0, 1), 'DS': (29, 0, 1), 'HOW': (30, 0, 1), 'TR': (31, 0, 1)}
 for w, names in ((20, 'lock slip run halt rst hlt br bgk'), (21, 'cfgin ipl own ac map sd late'), (22, 'z2 z2b z2s io')):
     for i, n in enumerate(names.split()): F[n] = (w, i, 1)
 for i, n in enumerate(COUNTS): F['#' + n] = (i, 2, 6)
@@ -26,7 +28,13 @@ PIECES = {0: '\r\ncr68020 adapter id={id} b={b}  commands: s status, d last 64 c
           128: S + C, 704: 'T reason={TR} t={t}\r\n',
           768: '{age} g={gap} n={len} {RW} {DS} {addr} {data} f={fc} i={lvl} {HOW}\r\n', 896: 'T end\r\n'}
 
+# the IDE board: ide = flags (8 the ROM is there, 4 configured, 2 a card, 1 the card is starting) : base,
+# cmd = the last command, sdc = where the card's start-up stopped (b64_sdspi.v's state, 00 if it did not)
+# plus $80 a read failed, $40 a write, $20 a wait; ab = commands refused
+S_IDE = S[:-2] + ' ide={idf}:{idb} cmd={idc} sdc={ids} ab={ida}\r\n'
+
 if __name__ == '__main__':
+    if sys.argv[2:] == ['ide']: PIECES[128] = S_IDE + C
     rom = [None] * 1024
     for base, text in PIECES.items():
         w = []

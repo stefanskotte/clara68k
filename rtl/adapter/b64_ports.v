@@ -115,6 +115,12 @@ module b64_ports (
     output wire        ctl_start,        // one clock: such an access is taken
     input  wire        ctl_ld,           // one clock: its read data
     input  wire [31:0] ctl_ld_data,
+`ifdef B64_IDE
+    // the IDE board's ROM (b64_ide.v): one long word of the SDRAM, past the caches
+    input  wire        x_rd_want,        // stands until x_rd_beat
+    input  wire [13:0] x_rd_addr,        // the long word inside the ROM's 64 KB at $0900000 of the SDRAM
+    output wire        x_rd_beat,        // one clock: the long word is on sd_rd_data
+`endif
     // the bus master
     output reg         ab_req,
     output reg  [23:0] ab_addr,
@@ -199,9 +205,19 @@ module b64_ports (
     reg         sd_for_i;                 // whose read the controller has
     wire        ch_free = !sd_rd_req && !away;
     wire        d_go    = ch_free && dc_rd_want;
+`ifdef B64_IDE
+    // (the ROM's read is asked for only inside an access to the IDE board: nothing else moves)
+    reg         sd_for_x = 1'b0;
+    wire        x_go    = ch_free && !d_go && x_rd_want;
+    wire        i_go    = ch_free && !d_go && !x_go && ic_rd_want;
+    wire        d_beat  = sd_rd_beat && sd_rd_req && !sd_for_i && !sd_for_x;
+    wire        i_beat  = sd_rd_beat && sd_rd_req && sd_for_i;
+    assign      x_rd_beat = sd_rd_beat && sd_rd_req && sd_for_x;
+`else
     wire        i_go    = ch_free && !d_go && ic_rd_want;
     wire        d_beat  = sd_rd_beat && sd_rd_req && !sd_for_i;
     wire        i_beat  = sd_rd_beat && sd_rd_req && sd_for_i;
+`endif
     wire        dc_ev_fast, dc_ev_hit, dc_ev_fill, dc_ev_upd;
     wire        ic_ev_fast, ic_ev_hit, ic_ev_fill, ic_ev_one, ic_ev_inv, ic_ev_poi;
     b64_dcache u_dc (
@@ -303,6 +319,10 @@ module b64_ports (
         if (sd_rd_done) sd_rd_req <= 1'b0;
         if (d_go) begin sd_rd_req <= 1'b1; sd_for_i <= 1'b0; sd_rd_addr <= dc_rd_addr; sd_rd_n <= 2'd3; end
         if (i_go) begin sd_rd_req <= 1'b1; sd_for_i <= 1'b1; sd_rd_addr <= ic_rd_addr; sd_rd_n <= ic_rd_n; end
+`ifdef B64_IDE
+        if (d_go || i_go) sd_for_x <= 1'b0;
+        if (x_go) begin sd_rd_req <= 1'b1; sd_for_i <= 1'b0; sd_for_x <= 1'b1; sd_rd_addr <= {9'b010010000, x_rd_addr}; sd_rd_n <= 2'd0; end
+`endif
 
         // ------------------------------------------------------------ data port
         // the SDRAM: b64_dcache.v says when

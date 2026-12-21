@@ -16,6 +16,8 @@
 // The text is a table in a block RAM (fw/dbgtext.py makes it): characters,
 // and fields that stand for a value.  Fields 0 to 15 are the counts, 16 to 26
 // words of 32 bits printed as hexadecimal digits, 28 to 31 single characters.
+// A build with B64_IDE has one word more (field 27, the IDE board) and its own
+// table, fw/dbgtext_ide.hex, whose S line ends with that word's items.
 `default_nettype none
 
 module b64_dbg #(
@@ -47,6 +49,9 @@ module b64_dbg #(
     input  wire [2:0]  map,              // strict, active, load
     input  wire        sd_ready, ref_due, sd_rd_req, q_full,
     input  wire [31:2] fa,               // a recent fetch address
+`ifdef B64_IDE
+    input  wire [31:0] ide,              // the IDE board's state (b64_top.v): field 27
+`endif
     // the serial port
     input  wire        rx,
     output wire        tx
@@ -62,6 +67,10 @@ module b64_dbg #(
     reg  [20:0] x_cfg = 21'd0;           // z2_on, z2_base, z2_mbs, io_on, io_base, map
     reg         x_ac = 1'b0, x_rdy = 1'b0, x_ref = 1'b0, x_sdr = 1'b0, x_qf = 1'b0;
     reg  [31:2] x_fa = 30'd0;
+`ifdef B64_IDE
+    reg  [31:0] x_ide = 32'd0;
+    always @(posedge clk) x_ide <= ide;
+`endif
     // the values of the clock before, for edges
     reg         q_lock = 1'b0, q_crst = 1'b1, q_halt = 1'b0, q_ri = 1'b0, q_arst = 1'b1, q_ref = 1'b0, q_sdr = 1'b0, q_qf = 1'b0, q_own = 1'b0;
     reg  [20:0] q_cfg = 21'd0;
@@ -252,7 +261,11 @@ module b64_dbg #(
                     m2 <= {tq[15:0], 16'd0};
                     chr <= !tq[71] ? "." : tk == 3'd0 ? "D" : tk == 3'd1 ? "V" : tk == 3'd2 ? "B" : tk == 3'd3 ? "X" :
                            tk == 3'd4 ? "?" : tk == 3'd5 ? "r" : tk == 3'd6 ? "c" : "n"; end
+`ifdef B64_IDE
+        default: begin m0 <= {c_a, 1'b0, 8'd0};          m1 <= {c_flt, 1'b0, 8'd0};  m2 <= x_ide; chr <= why; end
+`else
         default: begin m0 <= {c_a, 1'b0, 8'd0};          m1 <= {c_flt, 1'b0, 8'd0};  m2 <= 32'd0; chr <= why; end
+`endif
         endcase
     end
 
@@ -260,7 +273,11 @@ module b64_dbg #(
     localparam [9:0] P_BAN = 10'd0, P_ST = 10'd128, P_TRG = 10'd704, P_LINE = 10'd768, P_END = 10'd896;
     localparam [2:0] E_IDLE = 3'd0, E_RD = 3'd1, E_DEC = 3'd2, E_WAIT = 3'd3, E_SKIP = 3'd4, E_DIG = 3'd5, E_PUT = 3'd6, E_RD2 = 3'd7;
     reg  [15:0] rom [0:1023];
+`ifdef B64_IDE
+    initial $readmemh("fw/dbgtext_ide.hex", rom);
+`else
     initial $readmemh("fw/dbgtext.hex", rom);
+`endif
     reg  [15:0] rq0 = 16'd0, rq = 16'd0;
     reg  [9:0]  pc = 10'd0;
     always @(posedge clk) begin rq0 <= rom[pc]; rq <= rq0; end

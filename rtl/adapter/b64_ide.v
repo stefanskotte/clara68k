@@ -1,0 +1,389 @@
+// b64_ide: the IDE board (board 3): the 64 KB the driver sees, and the ATA disk
+// behind its task file.
+//
+// Written from scratch for this project (clean-room rule in CLAUDE.md), from
+// docs/IDE_SPEC.md sections 2 to 6, and checked against the reference model
+// tb/ide/ide_model.c.  The task file's registers, the status and error bits
+// and the commands are the ATA standard's (T13/1410D); what LIV2's lide.device
+// does with them is described in docs/STUDY_IDE.md section 8.
+//
+// The data port.  `start` is high in the clock in which an access to the
+// board is taken (b64_top.v); the address, the size and the write data stand
+// until the acknowledge.  `ld` is high for one clock with the read data (also
+// for a write), and the port acknowledges in the next clock.
+//
+// An access is one or two steps (specification 2):
+//   a byte             one step: at an odd address the ROM's byte; at an even
+//                      one the ROM's byte, the upper half of a register, or $FF
+//   a word, even       one step
+//   a long word, even  two steps, at the address and at the address + 2
+//   anything else      (a word or long word at an odd address, three bytes:
+//                      nothing of the driver's) one read of the ROM, as it lies
+//                      in the SDRAM; a write does nothing
+// A step in $1000-$1FFF is the disk's task file, in $2000-$2FFF the second
+// channel, which is not there ($FFFF), elsewhere the ROM.  The ROM is in the
+// SDRAM (b64_flash.v put it there): a step that reads it asks for one long
+// word on `x_want`/`x_addr` and takes it from `x_data` at `x_beat`.
+//
+// The disk.  Status: $80 while busy and nothing else with it; otherwise $50
+// with DRQ ($08), ERR ($01) and DF ($20).  A flag changes in the clock of the
+// step that causes it.  The sector buffer is one block RAM of 1,024 words; the
+// host has it while DRQ is set, the card's side (b64_sdspi.v, by bytes)
+// otherwise.  IDENTIFY DEVICE's words are not in the buffer: they are made as
+// they are read.  The command state machine asks the card's side for one
+// sector at a time (`sd_req`), and for the end of a stream.
+//
+// RESET (`amiga_rst`): the signature, no command, SET MULTIPLE MODE forgotten.
+// A sector that is on its way to or from the card is finished; then the card's
+// stream is closed.  A command that comes before that is done waits (BSY).
+`default_nettype none
+
+module b64_ide (
+    input  wire        clk,
+    input  wire        amiga_rst,        // the RESET line is low
+    input  wire        core_rst,
+    // the data port
+    input  wire        start,
+    input  wire [15:0] d_addr,
+    input  wire [1:0]  d_size,           // 0 byte, 1 word, 2 long word, 3 three bytes
+    input  wire        d_we,
+    input  wire [31:0] d_wdata,
+    output reg         ld,
+    output reg  [31:0] ld_data,
+    // the ROM in the SDRAM
+    output reg         x_want,
+    output wire [13:0] x_addr,           // the long word, inside the ROM's 64 KB
+    input  wire        x_beat,
+    input  wire [31:0] x_data,
+    // the card (b64_sdspi.v)
+    input  wire        sd_starting,
+    input  wire        sd_present,
+    input  wire [31:0] sd_sectors,
+    output reg         sd_req,
+    output reg  [1:0]  sd_kind,
+    output wire [31:0] sd_lba,
+    output wire [1:0]  sd_slot,
+    input  wire        sd_ack,
+    input  wire        sd_err,
+    input  wire [1:0]  sd_sess,
+    input  wire        cb_we,
+    input  wire [10:0] cb_addr,
+    input  wire [7:0]  cb_wd,
+    output wire [7:0]  cb_rd,
+    // debug channel: {commands refused (4), the last one refused (8), the last command (8)}
+    output wire [19:0] dbg,
+    input  wire [13:1] fault             // test bench only (tb/ide/README.md); zero in a real build
+);
+    // ------------------------------------------------------------ the disk's state
+    reg  [7:0]  feat = 8'd0, cnt = 8'h01, cnt_p = 8'd0, dev = 8'd0, error = 8'h01, cmd = 8'd0;
+    reg  [7:0]  lba0 = 8'h01, lba1 = 8'd0, lba2 = 8'd0, lba0_p = 8'd0, lba1_p = 8'd0, lba2_p = 8'd0;
+    reg         bsy = 1'b0, drq = 1'b0, erf = 1'b0, df = 1'b0;
+    reg  [2:0]  mult = 3'd0;             // SET MULTIPLE MODE's count: 0, 1, 2 or 4
+    reg         cmd_pend = 1'b0;         // a command was written and has not started
+    reg         dir_in = 1'b0;           // DRQ: words go to the host
+    reg         ident = 1'b0;            // ... and they are IDENTIFY DEVICE's
+    reg         more = 1'b0;             // sectors are left after this block
+    reg         fin_bsy = 1'b0;          // BSY ends when the card's stream is closed
+    reg  [9:0]  bpos = 10'd0;            // the buffer's next word
+    reg  [10:0] blen = 11'd0;            // words in this block
+    reg  [16:0] left = 17'd0;            // sectors left, this block's included
+    reg  [31:0] cur = 32'd0;             // this block's first sector
+    reg  [2:0]  blk = 3'd1, nblk = 3'd0; // sectors in a block of this command; in this block
+    reg  [2:0]  si = 3'd0;               // the sector of the block that is with the card
+    reg  [3:0]  n_abrt = 4'd0;
+    reg  [7:0]  l_abrt = 8'd0;
+    assign dbg = {n_abrt, l_abrt, cmd};
+
+    // the card's size and the geometry made from it (specification 5)
+    reg         geo = 1'b0, geo_run = 1'b0;
+    reg  [13:0] cyl = 14'd0;
+    reg  [23:0] chs = 24'd0;
+    wire        starting = sd_starting || !geo;
+    wire        present  = sd_present;
+    wire [24:0] chs_nx   = {1'b0, chs} + 25'd1008;
+    wire        chs_fits = sd_sectors[31:25] != 7'd0 || chs_nx <= sd_sectors[24:0];
+    wire [31:0] l28      = sd_sectors[31:28] != 4'd0 ? 32'h0FFF_FFFF : sd_sectors;
+
+    // ------------------------------------------------------------ the sector buffer
+    reg  [15:0] ram [0:1023];
+    reg  [15:0] rq;                      // the word at bpos (DRQ) or at the card's place
+    reg  [15:0] rq2;                     // ... once more for the host: the block RAM's output is slow (5.8 ns)
+    reg  [1:0]  dv = 2'd0;               // DRQ one and two clocks ago: rq2 is the word at bpos when both are set
+    reg  [7:0]  c_hi;                    // the card's first byte of a word
+    reg         c_lo;                    // which half the card reads
+    wire        h_wr;                    // the host writes the word at bpos
+    wire [15:0] h_wd;
+    wire [9:0]  r_a = drq ? bpos : cb_addr[10:1];
+    wire        c_wr = cb_we && cb_addr[0];
+    wire [15:0] c_wd = fault[1] ? {cb_wd, c_hi} : {c_hi, cb_wd};
+    always @(posedge clk) begin
+        rq <= ram[r_a];
+        rq2 <= rq; dv <= {dv[0], drq};
+        if (h_wr || c_wr) ram[h_wr ? bpos : cb_addr[10:1]] <= h_wr ? h_wd : c_wd;
+        if (cb_we && !cb_addr[0]) c_hi <= cb_wd;
+        c_lo <= cb_addr[0];
+    end
+    assign cb_rd = c_lo ? rq[7:0] : rq[15:8];
+
+    // IDENTIFY DEVICE's word at bpos, as ATA numbers its bits
+    reg  [15:0] idv, idq;
+    always @(*) begin
+        case (bpos[7:0])
+        8'd0:   idv = 16'h0040;
+        8'd1, 8'd54: idv = {2'b00, cyl};
+        8'd3, 8'd55: idv = 16'd16;
+        8'd6, 8'd56: idv = 16'd63;
+        8'd10:  idv = "B6";  8'd11: idv = "4S";  8'd12: idv = "D0";  8'd13: idv = "01";
+        8'd23:  idv = "1.";  8'd24: idv = "0 ";
+        8'd27:  idv = "Ba";  8'd28: idv = "se";  8'd29: idv = "64";  8'd30: idv = " S";
+        8'd31:  idv = "D ";  8'd32: idv = "ca";  8'd33: idv = "rd";
+        8'd47:  idv = 16'h8004;
+        8'd49:  idv = 16'h0200;
+        8'd53:  idv = 16'h0001;
+        8'd57:  idv = chs[15:0];
+        8'd58:  idv = {8'd0, chs[23:16]};
+        8'd59:  idv = mult != 3'd0 ? {8'h01, 5'd0, mult} : 16'd0;
+        8'd60:  idv = fault[8] ? l28[31:16] : l28[15:0];
+        8'd61:  idv = fault[8] ? l28[15:0] : l28[31:16];
+        8'd80:  idv = 16'h0040;
+        8'd83:  idv = 16'h4400;
+        8'd84, 8'd87: idv = 16'h4000;
+        8'd86:  idv = 16'h0400;
+        8'd100: idv = sd_sectors[15:0];
+        8'd101: idv = sd_sectors[31:16];
+        default: idv = ((bpos[7:0] >= 8'd14 && bpos[7:0] <= 8'd19) || bpos[7:0] == 8'd25 || bpos[7:0] == 8'd26 ||
+                        (bpos[7:0] >= 8'd34 && bpos[7:0] <= 8'd46)) ? "  " : 16'd0;
+        endcase
+    end
+    always @(posedge clk) idq <= {idv[7:0], idv[15:8]};
+
+    // ------------------------------------------------------------ an access, in steps
+    localparam [2:0] H_IDLE = 3'd0, H_STEP = 3'd1, H_ROM = 3'd2, H_GAP = 3'd3, H_END = 3'd4, H_GAP2 = 3'd5;
+    reg  [2:0]  hs = H_IDLE;
+    reg  [15:0] oa;                      // the step's address
+    reg         second;                  // the second step of a long word
+    reg  [31:0] res;
+    wire        a_byte = d_size == 2'd0;
+    wire        a_raw  = (d_addr[0] && !a_byte) || d_size == 2'd3;
+    wire        lo_lane = a_byte && oa[0] && !fault[4];              // a byte at an odd address
+    wire        in_tf  = oa[15:12] == 4'h1, in_ch2 = oa[15:12] == 4'h2;
+    wire        s_rom  = a_raw || lo_lane || !(in_tf || in_ch2);     // this step reads the ROM
+    wire [2:0]  rn     = oa[11:9];
+    wire        drv1   = dev[4] && !fault[6];
+    wire [7:0]  status = (bsy || starting) ? {4'h8, fault[12], 3'd0} : {2'b01, df, 1'b1, drq, 2'b00, erf};
+    wire [15:0] dword  = ident ? idq : rq2;
+    wire        d_ok   = drq && (&dv);
+    // what the task file gives
+    reg  [15:0] tf;
+    always @(*) begin
+        if (!present && !starting) tf = 16'hFFFF;
+        else if (rn == 3'd6) tf = {dev, 8'hFF};
+        else if (drv1) tf = rn == 3'd0 ? 16'h0000 : {rn == 3'd7 ? 8'h01 : rn == 3'd1 ? 8'h04 : 8'h00, 8'hFF};
+        else case (rn)
+            3'd0: tf = (d_ok && dir_in) ? dword : 16'h0000;
+            3'd1: tf = {error, 8'hFF};
+            3'd2: tf = {cnt, 8'hFF};
+            3'd3: tf = {lba0, 8'hFF};
+            3'd4: tf = {lba1, 8'hFF};
+            3'd5: tf = {lba2, 8'hFF};
+            default: tf = {status, 8'hFF};
+        endcase
+    end
+    wire [15:0] s_word = in_ch2 ? 16'hFFFF : tf;
+    wire [15:0] w_word = a_byte ? {d_wdata[7:0], 8'hFF} : (d_size == 2'd2 && !second) ? d_wdata[31:16] : d_wdata[15:0];
+    wire        s_reg  = hs == H_STEP && !s_rom && in_tf;             // a step at the task file, in this clock
+    wire        d_step = s_reg && rn == 3'd0 && present && !drv1 && drq && !starting;
+    wire        d_rd   = d_step && !d_we && dir_in && d_ok;          // a word leaves the buffer
+    wire        d_wrw  = d_step && d_we && !dir_in;                  // a word comes
+    wire        d_last = {1'b0, bpos} + 11'd1 == blen || (fault[11] && d_wrw && bpos[7:0] == 8'hFF);
+    wire        c_wrt  = s_reg && d_we && rn == 3'd7 && present && !starting && !drv1 && !bsy && !drq;
+    assign h_wr = d_wrw;
+    assign h_wd = w_word;
+    assign x_addr = oa[15:2];
+    wire [7:0]  x_byte = oa[1:0] == 2'd0 ? x_data[31:24] : oa[1:0] == 2'd1 ? x_data[23:16] :
+                         oa[1:0] == 2'd2 ? x_data[15:8] : x_data[7:0];
+    wire [15:0] x_word = oa[1] ? x_data[15:0] : x_data[31:16];
+
+    // ------------------------------------------------------------ the command
+    localparam [3:0] C_IDLE = 4'd0, C_DEC = 4'd1, C_RW1 = 4'd2, C_RW2 = 4'd3, C_RD = 4'd4, C_RDH = 4'd5, C_WRQ = 4'd6,
+                     C_WRH = 4'd7, C_WR = 4'd8, C_CLOSE = 4'd9, C_RSTW = 4'd10, C_CLW = 4'd11;
+    reg  [3:0]  cs = C_IDLE;
+    reg         c_wr_n, c_ext, c_ver;    // the read or write command: a write, 48 bits, verify only
+    reg         hi_nz;
+    reg  [33:0] c_end;
+    wire [47:0] lba48 = c_ext ? {lba2_p, lba1_p, fault[9] ? 8'd0 : lba0_p, lba2, lba1, lba0} : {20'd0, dev[3:0], lba2, lba1, lba0};
+    wire [16:0] n_sec = c_ext ? {{cnt_p, cnt} == 16'd0, cnt_p, cnt} : {8'd0, cnt == 8'd0 && !fault[5], cnt[7:1], cnt[0] || (fault[5] && cnt == 8'd0)};
+    wire [2:0]  n_now = left < {14'd0, blk} ? left[2:0] : blk;
+    assign sd_lba  = cur + {29'd0, si};
+    assign sd_slot = si[1:0];
+
+    initial begin ld = 1'b0; x_want = 1'b0; sd_req = 1'b0; sd_kind = 2'd0; end
+
+    always @(posedge clk) begin
+        ld <= 1'b0;
+
+        // ---- the geometry, once the card's size is known
+        if (!sd_starting && !geo) begin
+            geo_run <= 1'b1;
+            if (!present) geo <= 1'b1;
+            else if (geo_run) begin
+                if (cyl != 14'd16383 && chs_fits) begin cyl <= cyl + 14'd1; chs <= chs_nx[23:0]; end
+                else begin
+                    geo <= 1'b1;
+                    if (cyl == 14'd0) begin cyl <= 14'd1; chs <= 24'd1008; end
+                end
+            end
+        end
+
+        // ---- the command's state machine
+        case (cs)
+        C_IDLE: if (cmd_pend) begin cmd_pend <= 1'b0; cs <= C_DEC; end
+        C_DEC: begin
+            c_wr_n <= 1'b0; c_ext <= 1'b0; c_ver <= 1'b0; blk <= 3'd1; cs <= C_RW1;
+            case (cmd)
+            8'hEC: begin ident <= 1'b1; dir_in <= 1'b1; more <= 1'b0; left <= 17'd0; nblk <= 3'd0; bpos <= 10'd0; blen <= 11'd256;
+                         bsy <= 1'b0; drq <= 1'b1; cs <= C_RDH; end
+            8'hC6: begin
+                if (cnt == 8'd0 || cnt == 8'd1 || cnt == 8'd2 || cnt == 8'd4) begin mult <= cnt[2:0]; good; end
+                else abort;
+            end
+            8'h20, 8'h21: ;
+            8'h30, 8'h31: c_wr_n <= 1'b1;
+            8'hC4: blk <= fault[7] ? {2'd0, mult != 3'd0} : mult;
+            8'hC5: begin c_wr_n <= 1'b1; blk <= mult; end
+            8'h24: c_ext <= 1'b1;
+            8'h34: begin c_ext <= 1'b1; c_wr_n <= 1'b1; end
+            8'h29: begin c_ext <= 1'b1; blk <= mult; end
+            8'h39: begin c_ext <= 1'b1; c_wr_n <= 1'b1; blk <= mult; end
+            8'h40, 8'h41: c_ver <= 1'b1;
+            8'h42: begin c_ver <= 1'b1; c_ext <= 1'b1; end
+            8'hEF: if (feat == 8'h03 && (cnt <= 8'h01 || (cnt >= 8'h08 && cnt <= 8'h0C))) good; else abort;
+            8'hE5: begin cnt <= 8'hFF; good; end
+            8'h90: begin signature; good; end
+            8'h10, 8'h70, 8'h91, 8'hE0, 8'hE1, 8'hE2, 8'hE3, 8'hE6, 8'hE7, 8'hEA: good;
+            default: abort;
+            endcase
+        end
+        // a read, a write or a verify: the range, once
+        C_RW1: begin
+            hi_nz <= lba48[47:33] != 15'd0;
+            c_end <= {1'b0, lba48[32:0]} + {17'd0, n_sec};
+            cur <= lba48[31:0]; left <= n_sec; si <= 3'd0;
+            if (!dev[6] || blk == 3'd0) abort; else cs <= C_RW2;
+        end
+        C_RW2: begin
+            if (hi_nz || c_end > {2'b00, sd_sectors} + {33'd0, fault[10]}) begin
+                bsy <= 1'b0; erf <= 1'b1; error <= 8'h10; cs <= C_IDLE;
+            end else if (c_ver) good;
+            else begin nblk <= n_now; cs <= c_wr_n ? C_WRQ : C_RD; end
+        end
+        // a block from the card, sector by sector; then DRQ
+        C_RD: begin
+            if (sd_ack) begin
+                sd_req <= 1'b0; si <= si + 3'd1;
+                if (sd_err) begin bsy <= 1'b0; erf <= 1'b1; error <= 8'h40; left <= 17'd0; cs <= C_CLOSE; end
+            end else if (si == nblk) begin
+                bsy <= 1'b0; drq <= 1'b1; dir_in <= 1'b1; ident <= 1'b0; bpos <= 10'd0; blen <= {nblk, 8'd0};
+                more <= left != {14'd0, nblk}; cs <= C_RDH;
+            end else if (!sd_req) begin sd_req <= 1'b1; sd_kind <= 2'd0; end
+        end
+        // the host takes the block (below: the step that takes the last word ends DRQ)
+        C_RDH: if (!drq) begin
+            left <= left - {14'd0, nblk}; cur <= cur + {29'd0, nblk}; si <= 3'd0;
+            if (more) begin nblk <= (left - {14'd0, nblk}) < {14'd0, blk} ? left[2:0] - nblk : blk; cs <= C_RD; end
+            else cs <= C_CLOSE;
+        end
+        // a block from the host
+        C_WRQ: begin
+            bsy <= 1'b0; drq <= 1'b1; dir_in <= 1'b0; ident <= 1'b0; bpos <= 10'd0; blen <= {nblk, 8'd0}; si <= 3'd0;
+            cs <= C_WRH;
+        end
+        C_WRH: if (!drq) cs <= C_WR;
+        // ... goes to the card, sector by sector
+        C_WR: begin
+            if (sd_ack) begin
+                sd_req <= 1'b0; si <= si + 3'd1;
+                if (sd_err) begin bsy <= 1'b0; erf <= 1'b1; df <= 1'b1; error <= 8'h04; left <= 17'd0; cs <= C_CLOSE; end
+            end else if (si == nblk) begin
+                left <= left - {14'd0, nblk}; cur <= cur + {29'd0, nblk};
+                if (left != {14'd0, nblk}) begin nblk <= (left - {14'd0, nblk}) < {14'd0, blk} ? left[2:0] - nblk : blk; cs <= C_WRQ; end
+                else begin fin_bsy <= 1'b1; cs <= C_CLOSE; end       // BSY until the card has it all
+            end else if (!sd_req) begin sd_req <= 1'b1; sd_kind <= 2'd1; end
+        end
+        // the card's stream is closed (in the background, but for the end of a write)
+        C_CLOSE: begin
+            if (sd_sess == 2'd0) begin
+                if (fin_bsy) begin bsy <= 1'b0; fin_bsy <= 1'b0; end
+                cs <= C_IDLE;
+            end else begin sd_req <= 1'b1; sd_kind <= 2'd2; cs <= C_CLW; end
+        end
+        C_CLW: if (sd_ack) begin sd_req <= 1'b0; cs <= C_CLOSE; end
+        // after RESET: a sector on its way is finished first
+        C_RSTW: if (sd_ack || !sd_req) begin sd_req <= 1'b0; cs <= C_CLOSE; end
+        default: cs <= C_IDLE;
+        endcase
+
+        // ---- an access
+        case (hs)
+        H_IDLE: if (start) begin oa <= {d_addr[15:1], d_addr[0] && (d_size == 2'd0)}; second <= 1'b0; hs <= H_STEP; end
+        H_STEP: begin
+            if (s_rom) begin
+                if (d_we) hs <= H_GAP;
+                else begin x_want <= 1'b1; hs <= H_ROM; end
+            end else begin
+                hs <= H_GAP;
+                res <= a_byte ? {24'd0, s_word[15:8]} : {res[15:0], (fault[2] && second) ? res[15:0] : s_word};
+                // the data register: a word leaves or comes; the last one ends DRQ
+                if ((d_rd || d_wrw) && !(fault[2] && second)) begin
+                    bpos <= bpos + 10'd1;
+                    if (d_last && !fault[3]) begin drq <= 1'b0; if (more || d_wrw) bsy <= 1'b1; end
+                    if (d_last && fault[3]) bpos <= 10'd0;
+                end
+                // the other registers
+                if (s_reg && d_we) case (rn)
+                    3'd1: feat <= w_word[15:8];
+                    3'd2: begin cnt_p <= cnt; cnt <= w_word[15:8]; end
+                    3'd3: begin lba0_p <= lba0; lba0 <= w_word[15:8]; end
+                    3'd4: begin lba1_p <= lba1; lba1 <= w_word[15:8]; end
+                    3'd5: begin lba2_p <= lba2; lba2 <= w_word[15:8]; end
+                    3'd6: dev <= w_word[15:8];
+                    default: ;
+                endcase
+                if (c_wrt) begin cmd <= w_word[15:8]; cmd_pend <= 1'b1; bsy <= 1'b1; erf <= 1'b0; df <= 1'b0; error <= 8'd0; end
+            end
+        end
+        H_ROM: if (x_beat) begin
+            x_want <= 1'b0; hs <= H_GAP;
+            res <= a_raw ? x_data : a_byte ? {24'd0, x_byte} : {res[15:0], x_word};
+        end
+        // (two clocks between two steps: the buffer's next word comes out of the block RAM, then into rq2)
+        H_GAP: begin
+            if (d_size == 2'd2 && !a_raw && !second) begin second <= 1'b1; oa <= oa + 16'd2; hs <= H_GAP2; end
+            else hs <= H_END;
+        end
+        H_GAP2: hs <= H_STEP;
+        H_END: begin ld <= 1'b1; ld_data <= res; hs <= H_IDLE; end
+        default: hs <= H_IDLE;
+        endcase
+        if (core_rst) begin hs <= H_IDLE; x_want <= 1'b0; ld <= 1'b0; end
+
+        if (amiga_rst) begin
+            signature;
+            bsy <= 1'b0; drq <= 1'b0; erf <= 1'b0; df <= 1'b0; mult <= 3'd0; cmd_pend <= 1'b0; fin_bsy <= 1'b0; ident <= 1'b0;
+            more <= 1'b0; left <= 17'd0;
+            if (fault[13]) begin cs <= C_IDLE; sd_req <= 1'b0; end
+            else if (cs != C_IDLE && cs != C_CLOSE && cs != C_CLW && cs != C_RSTW) cs <= C_RSTW;
+        end
+    end
+
+    task signature; begin
+        error <= 8'h01; cnt <= 8'h01; lba0 <= 8'h01; lba1 <= 8'd0; lba2 <= 8'd0; dev <= 8'd0;
+        cnt_p <= 8'd0; lba0_p <= 8'd0; lba1_p <= 8'd0; lba2_p <= 8'd0; feat <= 8'd0;
+    end endtask
+    task good; begin bsy <= 1'b0; cs <= C_IDLE; end endtask
+    task abort; begin
+        bsy <= 1'b0; erf <= 1'b1; error <= 8'h04; cs <= C_IDLE;
+        n_abrt <= n_abrt + {3'd0, n_abrt != 4'd15}; l_abrt <= cmd;
+    end endtask
+endmodule
+`default_nettype wire

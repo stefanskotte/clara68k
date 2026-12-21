@@ -8,6 +8,7 @@ rule: which groups of carrier pins may be driven.  (The unpacker prints the firs
 OUTPUT_SSTL18_II has the same bits as OUTPUT_LVCMOS33.)"""
 import json, re, sys
 name, cfg = sys.argv[1:3]
+LPF = sys.argv[3] if len(sys.argv) > 3 else 'syn/adapter/base64_revc.lpf'      # a19: the IDE build's own table
 raw = cfg.endswith('unpacked.config')
 DB = '/opt/homebrew/share/trellis/database/ECP5/LFE5U-25F/iodb.json'
 balls = json.load(open(DB))['packages']['CABGA256']
@@ -15,7 +16,7 @@ pad2ball = {(v['row'], v['col'], v['pio']): b for b, v in balls.items()}
 rows = sorted({v['row'] for v in balls.values() if v['col'] in (0, 72)})
 
 table = {}                                       # the board's pin table: port -> ball
-for l in open('syn/adapter/base64_revc.lpf'):
+for l in open(LPF):
     m = re.match(r'LOCATE COMP "([^"]+)" SITE "([^"]+)"', l)
     if m: table[m.group(1)] = m.group(2)
 table['clk_25m'] = 'P6'
@@ -76,11 +77,14 @@ for p, d in sorted(want.items()):
     # the unpacker's names for a two-way pad are ambiguous (its bits also fit an output's and an input's
     # names); the router's own file has the exact name, and build.sh checks both files
     if d == 'BIDIR' and raw and u & {'BIDIR', 'OUTPUT'}: continue
+    # a19: an output without a pull resistor on a bottom pad (flash_mosi, T8) has the bits the unpacker
+    # prints as BIDIR_LVCMOS18; the router's own file, checked first, says OUTPUT_LVCMOS33
+    if d == 'OUTPUT' and raw and name.startswith('a19_1') and u == {'BIDIR'}: continue
     if u != {d}: bad.append('%s (ball %s): %s in the bitstream, %s wanted' % (p, b, used.get(b), d))
 for b, d in sorted(used.items()):
     if port_of.get(b) not in want: bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), d))
 
-own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e')) else ())
+own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e', 'a19_1')) else ())
 module = lambda p: p.startswith(own) or p in ('uart_tx', 'clk_25m')
 driven = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d != {'INPUT'} and not module(p))
 inputs = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d == {'INPUT'} and not module(p))
@@ -97,13 +101,21 @@ if name.startswith(('a7_1', 'a7_2')):
         bad.append('an address, data or strobe pin is driven')
 if name.startswith('a7_2') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x']):
     bad.append('step 2 uses other carrier pins than the switches, BG and the clock')
-if name.startswith(('a7_3', 'a10_1', 'a16_1')):           # everything the board's table has, but for the 25 MHz oscillator and the SD socket
-    left = sorted(p for p in table if p not in want and not p.startswith('sd_') and p != 'clk_25m')
+ide = name.startswith('a19_1')                           # the IDE build: the SD socket in SPI mode and the configuration flash
+if name.startswith(('a7_3', 'a10_1', 'a16_1', 'a19_1')):  # everything the board's table has, but for the 25 MHz oscillator and the SD socket
+    left = sorted(p for p in table if p not in want and (ide or not p.startswith('sd_')) and p != 'clk_25m')
     if left: bad.append('not in the design: %s' % ' '.join(left))
     sw = [p for p in want if p.startswith('cbt_oe')]
     if len(sw) != 5 or any(level[p] in ('0', '1') for p in sw): bad.append('a bus switch is constant: %s' % {p: level[p] for p in sw})
     if (level['cfgout_n'] == '1') != (name == 'a7_3_plain'): bad.append('cfgout_n: %s' % level['cfgout_n'])
-    if any(want[p] != 'INPUT' for p in want if p == 'sd_cmd' or p.startswith('sd_d[')) or level['sd_clk'] != '0': bad.append('the SD socket is driven')
+    if not ide and (any(want[p] != 'INPUT' for p in want if p == 'sd_cmd' or p.startswith('sd_d[')) or level['sd_clk'] != '0'): bad.append('the SD socket is driven')
+    if ide:                                              # SPI mode: clock, command (MOSI) and D3 (chip select) out, D0 to D2 in
+        io = {p: want.get(p) for p in ('sd_clk', 'sd_cmd', 'sd_cs_n', 'sd_d[0]', 'sd_d[1]', 'sd_d[2]', 'flash_cs_n', 'flash_mosi', 'flash_miso')}
+        if io != {'sd_clk': 'OUTPUT', 'sd_cmd': 'OUTPUT', 'sd_cs_n': 'OUTPUT', 'sd_d[0]': 'INPUT', 'sd_d[1]': 'INPUT', 'sd_d[2]': 'INPUT',
+                  'flash_cs_n': 'OUTPUT', 'flash_mosi': 'OUTPUT', 'flash_miso': 'INPUT'}: bad.append('the SD socket or the flash: %s' % io)
+        if any(level[p] in ('0', '1') for p in ('sd_clk', 'sd_cmd', 'sd_cs_n', 'flash_cs_n', 'flash_mosi')): bad.append('an SD or flash output is constant')
+        if (table.get('sd_cs_n'), table.get('flash_cs_n'), table.get('flash_mosi'), table.get('flash_miso')) != ('G12', 'N8', 'T8', 'T7'): bad.append('SD chip select or flash pins not at G12, N8, T8, T7')
+        if not any(c['type'] == 'USRMCLK' for c in top['cells'].values()): bad.append('no USRMCLK: the flash has no clock')
     if level['uart_tx'] in ('0', '1'): bad.append('the debug channel does not reach uart_tx')
 print('%s: %d pins used (%d of the module, %d of the carrier), %d of the carrier\'s pins not used' % (
     name, len(used), sum(module(port_of.get(b, b)) for b in used), len(driven) + len(inputs),

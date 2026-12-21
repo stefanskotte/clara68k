@@ -279,12 +279,56 @@ fpu-int: $(B)/tb_ref_fpu
 	python3 opmap_check.py gen > $(ROOT)/build/ref/opmap_fpu.t68
 	cd $(ROOT) && $(B)/tb_ref_fpu build/ref/opmap_fpu.t68 -c > build/ref/opmap_fpu.out
 	python3 opmap_check.py check $(ROOT)/build/ref/opmap_fpu.out --fpu
-# the IDE board of row A12: the reference model's tests and lide.rom's own code on it (no RTL yet)
-.PHONY: ide ide-mutants
-ide:
+# ---------------------------------------------------------------------------
+# The IDE board of row A12 (docs/IDE_SPEC.md; a build option, B64_IDE, off everywhere else):
+#   make ide          the reference model's tests and lide.rom's own code on it; the RTL of the disk beside the
+#                     model on a simulated SD card (tb/ide); then the whole design with the board (tb/ide/top.sh):
+#                     the acceptance program, and the test ROM and the profiler's loads, whose clocks must be
+#                     those of the build without the board
+#   make ide-mutants  each deliberate fault of the model and of the RTL must be found
+IRTL  := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_flash.v
+# (the card's side with a short millisecond: its waits and time-outs are 85 times shorter; its clocks are not)
+IGEN  := -GSDC_MS=1000
+IDEP  := $(A)/tb_adapter $(addprefix $(ROOT)/,$(IRTL)) ide/flash_model.h ide/sdcard_model.h $(ROOT)/fw/dbgtext_ide.hex
+$(ROOT)/fw/dbgtext_ide.hex: $(ROOT)/fw/dbgtext.py
+	python3 $< $@ ide
+$(A)/tb_adapter_ide: $(IDEP)
+	mkdir -p $(A)/obj_ide
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE" +define+B64_IDE $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ide -o ../tb_adapter_ide >/dev/null
+$(A)/tb_adapter_ideflt: $(IDEP)
+	mkdir -p $(A)/obj_ideflt
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE -DB64_FAULTS" +define+B64_IDE -DB64_FAULTS $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ideflt -o ../tb_adapter_ideflt >/dev/null
+$(A)/tb_adapter_idefpu: $(IDEP) $(ROOT)/rtl/cr_fpu.v
+	mkdir -p $(A)/obj_idefpu
+	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE -DTB_FPU" +define+B64_IDE +define+CR68020_FPU $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) rtl/cr_fpu.v \
+	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_idefpu -o ../tb_adapter_idefpu >/dev/null
+# the acceptance program (ide/fw/idetest.c) in its small ROM (adapter/rom/ide.s), one for each of its cases
+IGCC  := -m68020 -O2 -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pie -fno-tree-loop-distribute-patterns \
+         -fno-asynchronous-unwind-tables -fno-common -fno-zero-initialized-in-bss -fno-delete-null-pointer-checks -w
+$(A)/ide_%.bin: ide/fw/idetest.c ide/fw/glue.s adapter/rom/ide.s adapter/rom/rom.ld
+	@mkdir -p $(A)/ide_$*
+	m68k-elf-gcc $(IGCC) -DCASE=$* -c ide/fw/idetest.c -o $(A)/ide_$*/t.o
+	m68k-elf-as -m68020 ide/fw/glue.s -o $(A)/ide_$*/glue.o
+	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(A)/ide_$*/t.o $(A)/ide_$*/glue.o -o $(A)/ide_$*/t.elf
+	m68k-elf-objcopy -O binary $(A)/ide_$*/t.elf $(A)/ide_$*/load.bin
+	m68k-elf-as -m68020 -I $(A)/ide_$* adapter/rom/ide.s -o $(A)/ide_$*.o
+	m68k-elf-ld -T adapter/rom/rom.ld $(A)/ide_$*.o -o $(A)/ide_$*.elf
+	m68k-elf-objcopy -O binary $(A)/ide_$*.elf $@
+IDEBIN := $(A)/tb_adapter_ide $(A)/tb_adapter_ideflt $(A)/tb_adapter_idefpu $(A)/tb_adapter_fpu $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin \
+          $(A)/rom.bin $(foreach l,$(PLOADS),$(A)/prof_$(l).bin)
+.PHONY: ide ide-mutants ide-top
+ide-top: $(IDEBIN)
+	cd $(ROOT) && sh tb/ide/top.sh
+ide: $(IDEBIN)
 	$(MAKE) -C ide
-ide-mutants:
+	$(MAKE) -C ide rtl
+	cd $(ROOT) && sh tb/ide/top.sh
+ide-mutants: $(IDEBIN)
 	$(MAKE) -C ide mutants
+	$(MAKE) -C ide rtl-mutants
+	cd $(ROOT) && sh tb/ide/top.sh mutants
 
 fpu:
 	cd $(ROOT) && tb/fpu/run.sh 200000 1

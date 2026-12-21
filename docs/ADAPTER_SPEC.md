@@ -1251,8 +1251,13 @@ writes costs the core 2 clocks each instead of about 100.
   the first plan: command and data are inputs with a pull-up, the clock
   is low. The SD card is a later stage: since 21 December 2026 it is
   specified as an ATA disk for lide.device on a third autoconfig board,
-  in `docs/IDE_SPEC.md` (row A12; this answers open point O-3). Nothing
-  of it is built.
+  in `docs/IDE_SPEC.md` (row A12; this answers open point O-3). It is
+  built since 21 December 2026, **only in a build with `B64_IDE`**
+  (`syn/a19/build.sh`): there the socket is used in SPI mode (clock,
+  command as the card's data input, D0 as its data output, D3 as its
+  chip select; D1 and D2 stay inputs), and the configuration flash's
+  chip select and two data pins (N8, T8, T7) are pins of the design.
+  In every other build nothing of this section has changed.
 
 ### 15.1 The debug channel
 
@@ -1419,6 +1424,19 @@ bitstreams with the same settings can be told apart on the serial line.
 |---|---|
 | (no `b`, version 1) | everything up to step 4's files: `a7_*` (from commit 2247d61) and `a10_1_*` (from 1d7cdaa). Those two sets cannot be told apart by what they print; the file's name must be noted |
 | 1 | the timing round of 20 December 2026 (`a16_*`): `b=10` without the FPU, `b=11` with it |
+| 2 | the IDE board, 21 December 2026 (`a19_*`, a build with `B64_IDE`): `b=20` without the FPU, `b=21` with it. The builds without `B64_IDE` are unchanged and stay revision 1 |
+
+**The `S` line of revision 2** (a build with `B64_IDE`; the text table is `fw/dbgtext_ide.hex`, made by
+`fw/dbgtext.py ide`) has four more items at its end. Everything before them is as in revision 1.
+
+| Name | Meaning |
+|---|---|
+| `ide=f:bb` | `f`, one digit: 8 the ROM was found in the configuration flash and is in the SDRAM, 4 board 3 is configured, 2 an SD card was found, 1 the card's start-up is still running. `bb`: the board's address bits 23 to 16. A healthy board with a card, configured: `ide=E:EA` |
+| `cmd` | the last command byte written to the disk |
+| `sdc` | two digits. Bit 7: a read from the card has failed at some time; bit 6: a write; bit 5: a wait for the card has run out. Bits 4 to 0: the state in which the card's start-up stopped (`b64_sdspi.v`'s state numbers: 02 no answer to CMD0, 03 or 04 CMD8, 05 or 06 the card never became ready, 07 to 09 CMD58 or CMD16, 0A to 0F the size), 00 if it did not stop |
+| `ab` | how many commands the disk has refused (ABRT), one digit, stays at F |
+
+The bench of the build with the board checks `b=2x` and these items at the end of every run.
 
 The bench checks `id` and `b` of every run's status line, and three runs that must fail show that it objects to
 version 1's number and to the other build's `b`.

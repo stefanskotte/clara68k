@@ -1,7 +1,10 @@
 # The IDE board: specification (row A12)
 
-21 December 2026. Written before any RTL: nothing here is built. It is what the RTL of row A12 will be written
-from and checked against, after step 3 of A7 has passed on the board (the owner's sequencing, O-65).
+21 December 2026. Written before any RTL, as what the RTL of row A12 is written from and checked against.
+**The RTL was built on the same day** (the owner: "just build the ide support please.", which set aside
+O-65's sequencing): `rtl/adapter/b64_ide.v`, `b64_sdspi.v` and `b64_flash.v`, only in a build with `B64_IDE`.
+Where the RTL differs from this text or adds to it, a paragraph "As built" says so (sections 6, 7 and 9);
+what was checked is section 11, what it costs section 12. **Nothing of it has run on a board.**
 
 The board is a third autoconfig board in the FPGA. To LIV2's lide.device it is a RIPPLE-IDE card with one ATA
 disk on it; the disk is emulated in the FPGA and its sectors are those of the SD card in the module's socket, in
@@ -13,8 +16,13 @@ written in our own words (`docs/STUDY_IDE.md` section 8); **[M]** this project's
 model `tb/ide/ide_model.c` and its tests; **[G]** general knowledge of ATA, SD cards and the ECP5, **to be
 checked against the standard's text in the session that writes the RTL** (the ATA standard, the SD
 Association's simplified specification and Lattice's documentation are allowed sources; none was opened in
-this session). The model is the reference where this text and the model differ; a difference is a fault to
-report.
+the session that wrote this text). The model is the reference where this text and the model differ; a
+difference is a fault to report.
+
+**Checked on 21 December 2026, by the session that wrote the RTL:** the ATA items against the T13 draft of
+ATA/ATAPI-6 (T13/1410D revision 3a; the result is at the end of section 5); the flash against Winbond's
+W25Q256JV datasheet (revision K) and the pins and `USRMCLK` against Lattice's sysCONFIG guide (FPGA-TN-02039)
+(section 9). **Not checked: the SD card** (section 7): the SD Association's text could not be fetched.
 
 ## 1. The board in the autoconfig chain
 
@@ -208,11 +216,33 @@ All 256 words are zero except these (numbers as ATA writes them; `S` is the card
 The driver reads only words 1, 3, 6, 10 to 13, 23, 24, 27 to 38, 47, 49, 60, 61, 83 and 100 to 102 [L]. The
 serial number is a constant in the first build; the card's own serial number can replace it later.
 
+**Against ATA/ATAPI-6** (T13/1410D revision 3a, checked on 21 December 2026). Confirmed: the status and
+error bits, the signature after a reset, the command codes of section 4, a sector count of 0 meaning 256 (and
+65,536 for the 48-bit commands), SET MULTIPLE MODE, the strings' byte order, words 47, 49 (bit 9), 59, 60, 61,
+80, 83, 84, 86, 87 and 100 to 103, and the two bytes each of the 48-bit registers. Words 0, 1, 3, 6, 53 and 54
+to 58 are obsolete in ATA-6 and could not be checked there. **Where this table is not what ATA-6 asks, and
+stays so for now** (the driver reads none of these words; the model is the reference; question O-76 in the
+log):
+
+- Word 50 should be `$4000`; it is 0.
+- The disk takes FLUSH CACHE and FLUSH CACHE EXT, so words 83 and 86 should also have bits 12 and 13
+  (`$7400` and `$3400`), and words 82 and 85 the power management bit.
+- Word 49 says "no DMA"; ATA-6 makes DMA mandatory. This is how a CompactFlash card in its plain mode
+  answers, and it is deliberate: the board has no DMA.
+- Words 53 (bit 1) and 64 to 68, the PIO modes, are zero although SET FEATURES takes PIO modes 3 and 4.
+- After an error ATA-6 puts the failing sector's address in the LBA registers; this disk does not (section 4).
+
 ## 6. The sector buffer
 
 One block RAM: 1,024 words of 16 bits, four sectors, which is the largest block of word 47. Only one side uses
 it at a time: the card's side while BSY is set, the host's side while DRQ is set. So both of the RAM's ports can
 serve the host during DRQ (word `n` and word `n + 1`), and a long word access costs one RAM read.
+
+**As built** (`rtl/adapter/b64_ide.v`, 21 December 2026): one port is used. The block RAM's output is slow
+(5.8 ns of the 11.75), so the word passes a second register on its way to the host, and a long word access
+reads its two words with two clocks between them; a word is given only when DRQ has been set for two clocks
+(the status shows DRQ first, so a host that waits for DRQ never sees the difference). The card's side takes
+the byte through a register of its own.
 
 A larger block (8 or 16 sectors: one or three more block RAMs) is a later choice, after the speed has been
 measured on the board. The driver polls the status once a block; with blocks of four that is a few percent.
@@ -257,6 +287,29 @@ then the wait while the card holds its output low (given up after 1 s: card erro
 at RESET: the stop byte `$FD` and the wait again. BSY stays set until the card is no longer busy, so "ready"
 means the data is on the card.
 
+**As built** (`rtl/adapter/b64_sdspi.v`, 21 December 2026), where it differs from the text above or adds to
+it:
+
+- **The source.** The SD Association's simplified specification could not be fetched: its download asks the
+  reader to accept a licence agreement, which is the owner's to accept (the log, 21 December 2026). This
+  section and the RTL are therefore **from general knowledge of the card's SPI mode, not checked against the
+  text**, and bench test 0d is the first real check. Three bytes the list above did not name are sent, as
+  that knowledge says: a byte of `$FF` before the first `$FC` of a write, a byte that is not looked at after
+  CMD12, and a byte after the stop byte `$FD` before the card's busy state is looked at.
+- **Pins.** In the build with the board the socket's D3 is the port `sd_cs_n` (the same ball, G12); the pin
+  table of that build is made from `syn/adapter/base64_revc.lpf` by `syn/a19/build.sh`. The clock is high in
+  the second half of a bit. The data to the card changes one system clock after the bit's start, 11.75 ns or
+  more before the rising edge and three clocks after it; the card's data is taken one system clock before the
+  falling edge, 35 ns after the edge that made it.
+- **A read's stream is closed in the background**: after the last sector the disk is ready at once, and CMD12
+  goes to the card while the host works. A command that comes before the card is free waits with BSY.
+- **CMD25 is sent when the first block is complete**, not when the ATA command is taken: a write that the
+  host never fills then opens nothing on the card.
+- **A write keeps BSY** until the stop byte is sent and the card has left its busy state.
+- **Time-outs**: 200 ms for a read's start byte, 1 s for a write's busy state and for ACMD41. The start-up
+  waits 2 ms before its first clock.
+- A card whose size does not fit 32 bits of sectors, or is zero, is "no card".
+
 A simpler first form is allowed if the trial build wants it: one CMD17 or CMD24 a sector. It costs speed, not
 correctness, and the model does not see the difference.
 
@@ -297,11 +350,25 @@ and is not in this repository.
 
 - The flash's pins after configuration (Lattice's pin list): chip select N8, data in T8, data out T7; the
   clock pin is reached through the ECP5's `USRMCLK` block and is not in the pin file.
-- Read command `$03` with the address `$100000`, then 32,768 bytes, at the system clock divided by 4
-  (21.28 MHz; the flash allows 50 MHz for this command): 12.3 ms.
+- Read command **`$13`** (read with an address of four bytes; **changed from `$03` on 21 December 2026**: the
+  flash's address mode is state that a programmer may leave set and that a reconfiguration without a power
+  cycle does not clear, and `$13` reads the same place in either mode; Winbond's datasheet, the same 50 MHz
+  limit) with the address `$00100000`, then 32,768 bytes, at the system clock divided by 4 (21.28 MHz):
+  12.3 ms.
+- As built (`rtl/adapter/b64_flash.v`): first the command with four bytes only. If they are not `LIV2` the
+  loader is done after about 400 clocks, and the design starts exactly as the one without the board. If they
+  are, the whole ROM is read once the SDRAM is ready. The power-up hold (`b64_reset.v`) waits for the loader
+  in its first half; on the board that half is 0.2 s and the hold is as long as before, in the bench (a hold
+  of 2^10 clocks) the hold becomes 1,066,368 clocks.
+- The clock leaves through `USRMCLK`, whose tristate input comes from a register (Lattice's sysCONFIG guide
+  asks for a signal there). The flash's output is taken three system clocks after the falling edge.
 - Each byte goes into the SDRAM as a word with the byte in both halves.
 - **The board is offered only if** the first four bytes were `LIV2` and the last four `LIDE`. A flash without
   the ROM gives a design that behaves as today's.
+
+**What the build writes** (`syn/a19/build.sh` with `LIDE=`): `NAME.bit`, the bitstream alone, and
+`NAME_flash.bin`, the image of the table above (1,114,112 bytes). **Which of the two the iCELink drive takes
+is not known**: nothing in the module's documents says whether a dropped file is written as it is.
 
 **How the image reaches the flash** is not known yet and is the bench test 0c (`docs/PLAN.md`, "A7, step by
 step"): whether the iCELink drive writes a padded file as it is, whether a later plain `.bit` erases what lies
@@ -352,13 +419,50 @@ What this project does about it:
 | **lide.rom's own code on the model** (`tb/ide/lide_run.c`, Musashi as the processor): the boot image read by nibbles; its loader; the driver's set-up of a drive, its reads and writes | 70 checks pass: the loader reads 25,236 bytes at odd addresses and no register; drive 0 found (IDENTIFY, SET MULTIPLE MODE 4); drive 1 "not there" after one 10 ms wait; second channel and "no card" with no wait; reads and writes of 1 to 300 sectors by MOVEM and by long words, to even and odd addresses, with a slow card; a 256 GB card by `$29` and `$39` |
 | The same ROM in the owner's WinUAE port, on its own RIPPLE and its own disk (a black box): a 16 MB image with a partition table and one bootable partition | The driver mounts the partition, Kickstart 3.1 boots from it and a file written by the start-up script is on the image afterwards |
 
-**Not shown:** lide.rom mounting a partition **on this model**. The model run has no exec and no AmigaDOS: it
-calls the ROM's routines for one drive directly. The mount is shown only on the emulator's own RIPPLE. The SD
-card is not in the model at all.
+**Not shown on the model:** lide.rom mounting a partition. The model run has no exec and no AmigaDOS: it
+calls the ROM's routines for one drive directly. The mount is shown only on the emulator's own RIPPLE.
 
-## 12. Size and timing, estimated
+**The RTL (21 December 2026).** `tb/ide/README.md` describes the benches and the fault bits.
 
-Counted by parts, **not synthesised**:
+| Check | Result |
+|---|---|
+| `make -C tb/ide rtl`: `b64_ide.v` and `b64_sdspi.v` on a simulated SD card, **beside the model**: the model's tests and lide.rom's code drive both, every access compared | No difference in 2,768,253, 2,189,735 and 2,118,550 accesses (a card that counts in blocks; in bytes; of the first version), 32,920, 25,426 and 27,793 checks; lide.rom's code on two kinds of card, 253,105 accesses and 70 checks each; no rule of the card model broken |
+| `make -C tb/ide rtl-mutants`: the RTL's fault bits 1 to 17 | **17 of 17 found** by the model's tests on the RTL; lide.rom's code alone, on a card that counts in bytes, finds 14 (not 7, the block size ignored; not 9, the upper address bytes; not 13, the RESET inside a stream) |
+| `make -C tb ide-top`: the whole design with the board (`tb/ide/top.sh`) | 27 of 27 runs pass. Without the ROM in the flash the test ROM's text and every clock count of the test ROM and of the profiler's five loads are those of the build without the board. With the ROM and a card, and nobody using the board, the loads' timed passes are to the clock those of the build without the board at the same refresh phase, and the whole runs exactly 1,056,288 clocks longer (the fetch of the ROM) |
+| **The acceptance program** on the core (`tb/ide/fw/idetest.c`), `lide.rom` in the flash model, a card of 8,192 sectors | Autoconfig finds board 3 with RIPPLE's numbers at `$EA0000`; the ROM in the SDRAM equals the file; the boot image is read by nibbles; **lide.rom's loader runs on this core and loads "lide 40.12"**; the driver's own routines find drive 0 (8,192 sectors, blocks of 4), find no drive 1 after one 10 ms wait and nothing on the second channel; they read and write 1 to 300 sectors, twice over; a RESET instruction inside a read: the boards come again and the disk starts clean; at the end the card holds exactly what the program left. With three kinds of card, the pins' data 0, 1 and 2 clocks late, with and without the FPU, with waits on the Amiga bus, and from a whole flash image. No card: the board is there, the bus empty, no wait. No ROM: no board 3 |
+| `sh tb/ide/top.sh mutants`: fault bits 18, 19, 1 and 16 on the whole design | 4 of 4 found (18: check 104, the board must not be there; 19: check 200, the ROM's first byte; 1: check 501, the data; 16: the card model's rule, a command while the card is busy), and the same build with no fault bit passes |
+
+**Not shown: a partition mounted.** The acceptance program has no exec: it gives the driver's routines
+stand-ins for the four exec calls they use and calls them directly. The driver's task, its mounter and
+AmigaDOS do not run, so nothing reads a partition table. That needs Kickstart, which is the board's test. **Not
+shown either:** anything on hardware; the card's protocol against the SD Association's text (section 7).
+
+## 12. Size and timing
+
+**Measured, 21 December 2026** (`syn/a19/build.sh`, 12x, 11.75 ns, eight placements each):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, the eight seeds |
+|---|---|---|---|---|---|
+| Without the FPU, falling edge | 13,687 of 24,288 | 5,895 | 33 of 56 | 4 of 28 | 9.53 to 9.94 ns |
+| Without the FPU, rising edge | 13,479 | 5,879 | 33 | 4 | 9.69 to 10.90 ns |
+| With the FPU, falling edge | 19,135 | 7,997 | 48 | 8 | 10.14 to 11.12 ns |
+| With the FPU, rising edge | 19,157 | 7,981 | 48 | 8 | 10.14 to 10.85 ns |
+
+**Left of the chip, with the FPU: 5,131 cells of 24,288 (21 %), 8 of 56 block RAMs, 20 of 28 multipliers.**
+The slowest of the 32 placements has 0.63 ns of margin.
+
+**The board costs about 2,700 cells and 1 block RAM, not the 1,100 estimated below.** Synthesised alone: the
+disk (`b64_ide.v`) about 1,390 (1,057 lookup tables and 166 carry cells), the SD card's side (`b64_sdspi.v`)
+about 1,130, the flash loader 115. The estimate counted registers and adders and not the two state machines'
+decoding, IDENTIFY's table and the 48-bit range check. Nothing was done about it in this step: both builds
+keep their margin. It is the first place to look if cells are needed (the log, question O-78).
+
+**What the first placement showed, and what was changed by structure** (not by seeds): the sector buffer's
+block RAM has no output register and gives its data 5.8 ns after the clock; from there to the host's answer
+and to the card's shifter the worst paths were 11.81 to 12.47 ns. The card's side and the host's side now each
+take the word through a register (section 6); after that the worst paths are the design's old ones.
+
+**The estimate of the preparation** (counted by parts, not synthesised), kept for the record:
 
 | Part | Cells |
 |---|---|
@@ -368,14 +472,9 @@ Counted by parts, **not synthesised**:
 | The SD card in SPI mode, no CRC | 350 to 600 |
 | **Sum** | **790 to 1,370, about 1,100** |
 
-The study said about 1,200; what fell away is the control block, cylinder-head-sector addressing, the ROM
-switch and the updating of the LBA registers. With the FPU the design would have about 17,500 of 24,288 cells
-(72 %), about 6,800 left; 48 of 56 block RAMs; no multiplier; no new pin.
-
-**Timing, by the rule** (12x, 11.75 ns, all 8 seeds, about 0.5 ns of margin). The card's and the flash's side
-run on every fourth clock at most; the registers are answered in several clocks, as the control board's are;
-all new pins have pad registers. The risk is not the new logic but the build with the FPU getting fuller and
-the board joining the data port's answer path. **A trial build on 8 seeds comes before any lasting RTL**; if it
-does not hold the margin, the answer path gets one more register and the registers one more clock.
-
-**Speed, calculated**: about 2.5 MB/s for reads, the card's clock being the limit; writes as the card allows.
+**Speed.** Calculated: about 2.5 MB/s for reads, the card's clock being the limit. **Simulated**, the
+driver's own read and write routines on the core with the bench's card model (data at once, a short busy
+time after each written block): 300 sectors read in
+10.54 million clocks, **1.21 MB/s**; 258 sectors written in 11.14 million clocks, **0.99 MB/s**. The difference to the calculation is the block of four
+sectors: the card's clock stops while the host empties the buffer, and the host waits while the card fills
+it. A larger buffer (section 6) and four data lines are the two later steps.
