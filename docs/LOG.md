@@ -1,5 +1,20 @@
 # Log (newest first)
 
+## 21 and 22 December 2026: after the merge of the status read and the IDE board's revision 4 (o79-status, eacd1a9), on main
+
+Main had not moved while the branch was worked on (it stood at 8a6f5a3), so the merge into `main` was a
+fast-forward to eacd1a9 (three commits: 7aa1c8c the answers and the tester's results, 787ed8d the status read,
+eacd1a9 the bitstreams and the log). On `main` after the merge: `make -C tb adapter`: **238 of 238 runs pass**;
+`make -C tb a7`: **15 of 15 runs pass and 76 of 76 runs pass** (the runs ended after midnight, on 22 December).
+(`make -C tb ide` and `make -C tb ide-mutants` ran on the branch with the same files: the entry below.) Nothing
+was read and nothing was produced beyond this entry. Not pushed. The worktree `../cr-o79` and the branch
+`o79-status` are left in place. Outside the repository this session wrote to one folder and to no other:
+`~/Devel/cleanroom-68020-bitstreams/a19_ide` (revision 4). No folder under `a7/` was touched, `a10_1_main` was
+not touched, and nothing was sent to anyone. **Open for the owner: O-82** (lide.device 40.12 does not see a
+write error that comes with a command's end: leave it, hold the error over to the next command, or ask the
+driver's author; the entry below), and the IDE board's O-76 to O-78. O-79, O-80 and O-81 are answered and
+recorded. **Next on the board:** step 2 of A7 (the tester has passed 0a, 0b and 1). The session stops here.
+
 ## 21 December 2026: O-79 built: the IDE board reads the card's status after every write; the four bitstreams built again as revision 4 (rows A12 and A19; nothing in the core)
 
 **Goal (the owner's task of 21 December 2026), steps 2 and 3.** Build the owner's "yes" to O-79: the IDE
