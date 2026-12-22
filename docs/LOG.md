@@ -1,5 +1,36 @@
 # Log (newest first)
 
+## 22 December 2026: the owner's decision on O-36's "when": the full 68030 with its MMU is built now, as row A20 (documents only, no RTL)
+
+**The owner's decision**, 22 December 2026, in these words: **"can you start work on making the full 030+mmu to
+replace the 020 ?"** Read as (the coordinator's reading, given to this session with the task):
+
+| Point | What it means |
+|---|---|
+| The "when" of O-36 | **Now.** The rule "no lasting RTL for the 68030 before A7's step 3 has passed on the board" is set aside by the owner. (The timing round that the same sentence named was done on 21 December 2026, row A16.) |
+| The goal | A full MC68030 with a working MMU as the design's normal build, in the 68020's place. By O-42 the 68020 stays selectable when the bitstream is built. **Until the 68030 has passed its simulation acceptance the 68020 stays the default, and the files the tester has now are not touched** |
+| The earlier answers | All stand (O-37 to O-49): the translation cache is 512 entries in block RAM; the caches physical and always coherent; the simple form of translation first, measured, then the faster form; the real chip followed in the four places; `memory.library` not in the first target; the target programs' sources not read |
+| The rest of the build | The 68882 FPU and the IDE disk stay in the full build. The caches are not to grow. The timing rule stands: 12x (11.75 ns) on all 8 seeds with about 0.5 ns of margin; cells reported against 24,288 |
+
+**The state of the board, for information** (from the coordinator, not from a run of this session): steps 0a, 0b
+and 1 of A7 passed; step 2 is not reported yet. The tester tried a later full build ahead of the order (which
+file is not confirmed): it began to boot and froze as Workbench appeared. The cause is not known, and it is not
+worked on in this session.
+
+**How the work is organised.** Row A20 of `docs/PLAN.md`, with the steps of `docs/STUDY_68030.md` 8.2 and their
+state in a table of its own ("A20, step by step"). Two sessions run side by side, each in its own worktree and
+branch: `a20-trial` (step 3, the timing trial) and `a20-spec` (step 4: the specification, the reference model
+and the second probe; this session). The coordinator checks and merges.
+
+**Read for this entry.** `CLAUDE.md`; `docs/PLAN.md`; the newest entries of this log; `docs/STUDY_68030.md` in
+full; `docs/spec/mmu-chip.md` in full. No manual page, no oracle.
+
+**Produced.** Documents only: this entry; `docs/PLAN.md` (row A20, the table "A20, step by step", row A15's last
+sentence); `CLAUDE.md` (the paragraph "What a 68030 is to this project": the 68030 is in scope for A20, "not
+before A7's step 3" is lifted for it, every other rule kept); `docs/STUDY_68030.md` (the head, and O-36 in
+section 9). Row A18 (the FPU's overlap) is not changed by this decision: it still waits for step 3 of A7, since
+the owner's words name the 68030 only. No RTL, no test, no bitstream. Not pushed.
+
 ## 22 December 2026: the owner's answer to O-82; what was observed of lide.rom 40.12 and what ATA asks of the host, for the owner's report to the driver's author (documents only)
 
 **Goal (the owner's task).** Record the owner's answer to O-82 of the entry of 21 December 2026 ("O-79
