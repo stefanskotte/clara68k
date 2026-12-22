@@ -12,8 +12,24 @@
 //   -o NAME run only records whose name contains NAME
 //   -f N    print details of the first N failures (default 12)
 // Exit status 0 when every record passes.
+// With -DTB_MMU the bench is built on rtl/mmu/cr68030.v, the core as a 68030 with its MMU block (session S5 of
+// docs/MMU_SPEC.md), and the records run under a translation:
+//   -m N    0 no translation; 1 every page onto itself; 2 the pages scattered over the physical space
+//   -g N    the layout: 0 pages of 4 KB with two table levels, 1 pages of 256 bytes with three, 2 pages of
+//           32 KB with two
+// The record's memory is the logical one.  The bench takes each physical address back to the logical one by the
+// inverse of the mapping; the tables are made as they are read (an access with d_walk) and keep what the block
+// writes into them from record to record.  TC and CRP are put into the block's registers when the record's
+// registers are put into the core's, and the block's clearing of its cache after reset is cut short in seven
+// records of eight, so entries of earlier records are met.
+#ifdef TB_MMU
+#include "Vcr68030.h"
+#include "Vcr68030___024root.h"
+#define Vcr68020 Vcr68030
+#else
 #include "Vcr68020.h"
 #include "Vcr68020___024root.h"
+#endif
 #include "verilated.h"
 #include <cstdio>
 #include <cstdlib>
@@ -98,7 +114,35 @@ static uint32_t rng_state = 1;
 static uint32_t rnd() { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 17; rng_state ^= rng_state << 5; return rng_state; }
 
 // ---- access to the core's state ----------------------------------------
+#ifdef TB_MMU
+#define R(x) top->rootp->cr68030__DOT__core__DOT__##x
+#define MB(x) top->rootp->cr68030__DOT__u_mmu__DOT__u_blk__DOT__##x
+#define CP(x) top->rootp->cr68030__DOT__##x
+// ---- the mapping -------------------------------------------------------
+static int m_mode = 0, m_geo = 0;
+static const int G_PS[3] = {12, 8, 15}, G_A[3] = {10, 8, 9}, G_B[3] = {10, 8, 8}, G_C[3] = {0, 8, 0};
+static const uint32_t G_TC[3] = {0x80C0AA00u, 0x80808880u, 0x80F09800u};
+static const uint32_t PMUL = 0x0009E375u, PADD = 0x00054321u;
+static uint32_t pinv_mul;                      // the inverse of PMUL modulo 2^32
+static bool m_on = false;                      // the record's translation is in the block
+static std::unordered_map<uint32_t, uint8_t> g_tbl;   // table bytes the block has written
+static unsigned long n_walk_rd = 0, n_walk_wr = 0;
+static uint32_t pmask() { return (1u << (32 - G_PS[m_geo])) - 1; }
+static uint32_t perm(uint32_t pg) { return m_mode == 2 ? (pg * PMUL + PADD) & pmask() : pg; }
+static uint32_t iperm(uint32_t pg) { return m_mode == 2 ? ((pg - PADD) * pinv_mul) & pmask() : pg; }
+static uint32_t p2l(uint32_t pa) { int ps = G_PS[m_geo]; return (iperm(pa >> ps) << ps) | (pa & ((1u << ps) - 1)); }
+// the long word of a table at a physical address: level 1 at $40000000, level 2 at $50000000, level 3 at $60000000
+static uint32_t tbl_word(uint32_t a) {
+    int ps = G_PS[m_geo], lv = G_C[m_geo] ? 3 : 2;
+    uint32_t ix = (a & 0x0FFFFFFCu) >> 2; int at = (a >> 28) - 3;
+    if (at == lv) return (perm(ix) << ps) | 1;                                    // a page
+    if (at == 1) return (0x50000000u + (ix << (G_B[m_geo] + 2))) | 2;             // a short table
+    return (0x60000000u + (ix << (G_C[m_geo] + 2))) | 2;
+}
+static uint8_t tbl8(uint32_t a) { auto it = g_tbl.find(a); return it != g_tbl.end() ? it->second : (uint8_t)(tbl_word(a) >> (8 * (3 - (a & 3)))); }
+#else
 #define R(x) top->rootp->cr68020__DOT__##x
+#endif
 static void set_reg(Vcr68020 *top, int i, uint32_t v) {
     R(rfa_h)[i] = R(rfb_h)[i] = v >> 16;
     R(rfa_m)[i] = R(rfb_m)[i] = (v >> 8) & 0xFF;
@@ -145,11 +189,19 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) only = argv[++i];
         else if (!strcmp(argv[i], "-f") && i + 1 < argc) show = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-c")) classify = true;     // print what each record did, compare nothing
+#ifdef TB_MMU
+        else if (!strcmp(argv[i], "-m") && i + 1 < argc) m_mode = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-g") && i + 1 < argc) m_geo = atoi(argv[++i]) % 3;
+#endif
     }
     FILE *f = fopen(argv[1], "r");
     if (!f) { perror(argv[1]); return 2; }
     Vcr68020 *top = new Vcr68020;
     Rec r;
+#ifdef TB_MMU
+    pinv_mul = 1; for (int i = 0; i < 6; i++) pinv_mul *= 2 - PMUL * pinv_mul;
+    long n_rec = 0;
+#endif
     long n_run = 0, n_fail = 0, n_k = 0, n_kfail = 0;
     unsigned long long clocks = 0;
     std::map<std::string, std::pair<int, int>> groups;      // mnemonic -> (run, failed)
@@ -157,6 +209,9 @@ int main(int argc, char **argv) {
         if (only && r.name.find(only) == std::string::npos) continue;
         if (skip_k && r.known) continue;
         g_seed = r.seed; g_init.clear(); g_mem.clear();
+#ifdef TB_MMU
+        if (getenv("TB_VREC")) verbose = r.name.find(getenv("TB_VREC")) != std::string::npos;    // all records run, one shown
+#endif
         if (r.has_v) for (int n = 0; n < 256; n++) {
             uint32_t a = r.regs[20] + 4 * n, v = r.vbase + 8 * n;
             for (int b = 0; b < 4; b++) g_init[a + b] = v >> (8 * (3 - b));
@@ -191,11 +246,19 @@ int main(int argc, char **argv) {
         std::vector<std::pair<bool, std::pair<uint32_t, int>>> bfacc;
         bool dst_ind = m2 == "ixpre" || m2 == "ixpost" || m2 == "ixind";
         int n_prog = 0, n_data = 0; std::string fcwhy;
+#ifdef TB_MMU
+        m_on = false; n_rec++;
+        uint32_t snap[25]; bool drain = false, snapped = false; int drain_left = 0;
+#endif
         top->rst = 1; top->ipl = 0; top->i_ack = 0; top->d_ack = 0; top->i_berr = 0; top->d_berr = 0; top->d_avec = 0;
         for (int c = 0; c < 3; c++) { top->clk = 0; top->eval(); top->clk = 1; top->eval(); }
         top->rst = 0;
         int cyc = 0;
+#ifdef TB_MMU
+        for (; cyc < 6000 && (!done || drain); cyc++) {
+#else
         for (; cyc < 4000 && !done; cyc++) {
+#endif
             // answers for this clock, from what was requested before it
             bool iack = i_act && i_left == 0;
             top->i_ack = iack; top->i_rdata = iack ? rd(i_cur, 4) : 0xDEADBEEF;
@@ -205,34 +268,83 @@ int main(int argc, char **argv) {
             bool iackc = dack && top->d_fc == 7 && irq_acc && !top->d_we && (top->d_addr >> 4) == 0x0FFFFFFFu;
             top->d_avec = iackc;
             if (iackc && (top->d_size != 0 || top->d_addr != 0xFFFFFFF1u + 2 * r.irq)) bad_iack = true;
+#ifdef TB_MMU
+            // the access on the physical port: a table's own, or the program's at the logical address `dla`
+            bool walk = top->d_walk;
+            bool xl = m_on && top->tr_on && top->d_fc != 7 && !walk;
+            uint32_t dla = xl ? p2l(top->d_addr) : top->d_addr;
+            if (dack && walk) { if (top->d_we) n_walk_wr++; else n_walk_rd++; }
+#else
+            const bool walk = false; uint32_t dla = top->d_addr;
+#endif
             // the vector read of an exception: the long word at VBR + 4 * vector
-            if (dack && loaded && !top->d_we && top->d_fc == 5 && top->d_size == 2 &&
-                top->d_addr == get_reg(top, 18) + 4 * (uint32_t)R(vec) && R(sr_s) && !R(first))
+            if (dack && !walk && loaded && !top->d_we && top->d_fc == 5 && top->d_size == 2 &&
+                dla == get_reg(top, 18) + 4 * (uint32_t)R(vec) && R(sr_s) && !R(first))
                 { last_vec = R(vec); if (first_vec < 0) first_vec = last_vec; }
+#ifdef TB_MMU
+            if (verbose && dack) printf("   phys a=%08x (logical %08x) walk=%d we=%d size=%d wdata=%08x rmw=%d | core a=%08x size=%d wdata=%08x part=%d\n", top->d_addr, dla, (int)walk,
+                                        (int)top->d_we, (int)top->d_size, top->d_wdata, (int)top->d_rmw, CP(c_d_addr), (int)CP(c_d_size), CP(c_d_wdata), (int)CP(c_d_part));
+#endif
             if (verbose && dack) printf("   dack a=%08x we=%d fc=%d size=%d vbr=%08x vec=%d s=%d first=%d\n", top->d_addr, top->d_we, top->d_fc, top->d_size, get_reg(top, 18), (int)R(vec), (int)R(sr_s), (int)R(first));
             int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
-            if (dack && loaded && !is_moves && top->d_fc != 7) {
+#ifdef TB_MMU
+            // (while the last write is waited for, the next instruction may already have changed the mode)
+            if (dack && loaded && !is_moves && top->d_fc != 7 && !walk && !drain) {
+#else
+            if (dack && loaded && !is_moves && top->d_fc != 7 && !walk) {
+#endif
                 bool prog = (top->d_fc & 3) == 2;
                 if (prog && top->d_we) fcwhy = " write-in-program-space";
                 if (prog && !src_pc) fcwhy = " program-space-read";
+#ifdef TB_MMU
+                // (not under a translation: a write waits for its look-up while the core goes on, and an exception of
+                // the instruction behind it may have changed the mode before the write is answered)
+                if (!m_on)
+#endif
                 if (((top->d_fc >> 2) & 1) != (int)R(sr_s)) fcwhy = " supervisor-bit";
                 if (!top->d_we) { if (prog) n_prog++; else n_data++; }
                 if (is_bf) bfacc.push_back({(bool)top->d_we, {top->d_addr, sz}});
                 if (is_cas) acc.push_back((top->d_we ? 1 : 0) | (top->d_rmw ? 2 : 0));
                 else if (top->d_rmw && !is_tas) fcwhy = " rmw-output";
+#ifdef TB_MMU
+                // (a part of the pointer's read over two pages can be a byte too: the core's own size says which it is)
+                if (is_tas && m_on) { if ((bool)top->d_rmw != (CP(c_d_size) == 0)) fcwhy = " rmw-output"; } else
+#endif
                 if (is_tas && (bool)top->d_rmw != (top->d_size == 0)) fcwhy = " rmw-output";
             }
             if (dack && !top->d_we) {
                 if (rst_reads < 2) { top->d_rdata = rst_reads == 0 ? r.regs[16] : r.pc; rst_reads++; }
+#ifdef TB_MMU
+                else if (walk) { uint32_t v = 0; for (int i = 0; i < sz; i++) v = (v << 8) | tbl8(top->d_addr + i); top->d_rdata = v; }
+                else if (xl) {      // byte by byte: an access that is not translated may lie over two pages
+                    uint32_t v = 0; for (int i = 0; i < sz; i++) v = (v << 8) | rd8(p2l(top->d_addr + i));
+                    top->d_rdata = v | (sz == 4 ? 0 : sz == 3 ? 0xAB000000u : sz == 2 ? 0xABCD0000u : 0xABCDEF00u);
+                }
+#endif
                 else top->d_rdata = rd(top->d_addr, sz) | (sz == 4 ? 0 : sz == 3 ? 0xAB000000u : sz == 2 ? 0xABCD0000u : 0xABCDEF00u);
             } else top->d_rdata = 0xDEADBEEF;
+#ifdef TB_MMU
+            if (dack && top->d_we && walk) for (int i = 0; i < sz; i++) g_tbl[top->d_addr + i] = top->d_wdata >> (8 * (sz - 1 - i));
+            else if (dack && top->d_we && xl) for (int i = 0; i < sz; i++) g_mem[p2l(top->d_addr + i)] = top->d_wdata >> (8 * (sz - 1 - i));
+            else
+#endif
             if (dack && top->d_we) wr(top->d_addr, sz, top->d_wdata);
             top->ipl = loaded ? r.irq : 0;
             top->clk = 0; top->eval();
+#ifdef TB_MMU
+            bool cack = CP(c_d_ack);       // the core's access is answered in this clock (looked at before the edge)
+            // (the vector read again, as the core sees it: over two pages it is two accesses on the physical port)
+            if (m_on && cack && loaded && !CP(c_d_we) && CP(c_d_fc) == 5 && CP(c_d_size) == 2 &&
+                CP(c_d_addr) == get_reg(top, 18) + 4 * (uint32_t)R(vec) && R(sr_s) && !R(first))
+                { last_vec = R(vec); if (first_vec < 0) first_vec = last_vec; }
+#endif
             // requests seen in this clock
             if (iack) i_act = false;
             if (top->i_req) {
                 uint32_t a = (uint32_t)top->i_addr << 2;
+#ifdef TB_MMU
+                if (m_on && top->tr_on) a = p2l(a);
+#endif
                 if (!i_act || a != i_cur) { i_act = true; i_cur = a; i_left = waits ? rnd() % (waits + 1) : 0; }
                 else if (i_left > 0) i_left--;
                 if (iack) { i_act = true; i_cur = a; i_left = waits ? rnd() % (waits + 1) : 0; }
@@ -249,12 +361,39 @@ int main(int argc, char **argv) {
                        (unsigned)R(opa), (unsigned)R(opb), (unsigned)R(sr_now));
             top->clk = 1; top->eval();
             if (top->reset_out) reset_seen = true;
-            if (!loaded && R(fen)) { load_state(top, r); loaded = true; }
+            if (!loaded && R(fen)) {
+                load_state(top, r); loaded = true;
+#ifdef TB_MMU
+                if (m_mode) {
+                    // the translation, as PMOVE would have left it (the block's own registers; `d_gate` follows TC's E
+                    // when the block is idle, and is put here because the clearing after reset may still go on)
+                    MB(tc) = G_TC[m_geo]; MB(crp) = 0x8000000240000000ull; MB(d_gate) = 0;
+                    if (n_rec % 8) MB(m_st) = 0;        // (S_IDLE: the clearing is cut short)
+                    m_on = true;
+                }
+#endif
+            }
+#ifdef TB_MMU
+            if (drain) {    // the last write of the instruction is still on its way through the block
+                if (cack || !CP(c_d_req) || --drain_left == 0) drain = false;
+                continue;
+            }
+#endif
             if (top->dbg_insn) {
                 insns++;
                 if (insns == 1) first_pc = top->dbg_pc;
                 if (insns == (irq_acc ? 1 : 2)) {
                     next_pc = top->dbg_pc; done = true;
+#ifdef TB_MMU
+                    // The registers as they are now; a write that the instruction started and the block has not
+                    // finished (a look-up, a search, two parts) is waited for: the next instruction can start no
+                    // access of its own before it ends.
+                    for (int i = 0; i < 25; i++) snap[i] = get_state(top, i, next_pc);
+                    snapped = true;
+                    if (m_on) {
+                        if (CP(c_d_req) && CP(c_d_we) && !cack) { drain = true; drain_left = 1500; }
+                    } else
+#endif
                     // a write that the instruction started is still on the port
                     if (top->d_req && top->d_we) {
                         int s2 = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
@@ -289,6 +428,10 @@ int main(int argc, char **argv) {
             if (bad_iack) why += " bad-interrupt-acknowledge";
             // an instruction with a PC-relative operand that takes no exception: its reads are
             // program space (operand and pointer), apart from the pointer of MOVE's destination
+#ifdef TB_MMU
+            // (under a translation an access over two pages is two on the physical port: the counts are not compared)
+            if (m_on) { n_data = dst_ind ? 1 : 0; if (n_prog == 0 && src_pc) n_prog = 1; is_cas = false; is_bf = false; }
+#endif
             if (src_pc && r.exc == -1 && !irq_acc && n_data != (dst_ind ? 1 : 0)) fcwhy = " data-space-read";
             if (src_pc && r.exc == -1 && !irq_acc && nm.compare(0, 3, "lea") && nm.compare(0, 3, "pea") && nm.compare(0, 3, "jmp")
                 && nm.compare(0, 3, "jsr") && n_prog == 0) fcwhy = " no-program-space-read";
@@ -331,7 +474,11 @@ int main(int argc, char **argv) {
             why += fcwhy;
             for (int i = 0; i < 25; i++) {
                 uint32_t exp = r.regs[i]; auto it = r.fin.find(i); if (it != r.fin.end()) exp = it->second;
+#ifdef TB_MMU
+                uint32_t got = snapped && i != 19 ? snap[i] : get_state(top, i, next_pc);
+#else
                 uint32_t got = get_state(top, i, next_pc);
+#endif
                 uint32_t mask = 0xFFFFFFFFu;
                 if (i == 18) mask = 0xFFFF & ~r.undef;
                 if (i == 23) mask = 3;
@@ -370,6 +517,9 @@ int main(int argc, char **argv) {
     if (gf) printf("\n");
     printf("records run %ld, passed %ld, failed %ld (K records: %ld run, %ld failed); %d of %zu instruction groups fail; %.1f clocks per record; waits 0-%d\n",
            n_run, n_run - n_fail, n_fail, n_k, n_kfail, gf, groups.size(), n_run ? (double)clocks / n_run : 0.0, waits);
+#ifdef TB_MMU
+    printf("mapping %d, layout %d: %lu table reads, %lu table writes, %zu table bytes changed\n", m_mode, m_geo, n_walk_rd, n_walk_wr, g_tbl.size());
+#endif
     delete top;
     return n_fail ? 1 : 0;
 }

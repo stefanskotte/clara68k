@@ -188,7 +188,7 @@ module b64_top #(
     wire [31:0] mmu_daddr;
     // (S5) the core's own ports, with logical addresses: the MMU block stands between them and the adapter's, which
     // keep their names (i_*, d_*) and are physical from here on
-    wire        c_i_req, c_i_super, c_i_spec, c_i_ack, c_i_berr, c_d_req, c_d_we, c_d_rmw, c_d_ack, c_d_berr, mmu_aw;
+    wire        c_i_req, c_i_super, c_i_spec, c_i_ack, c_i_berr, c_i_ok, c_i_flt, c_d_req, c_d_we, c_d_rmw, c_d_ack, c_d_berr, mmu_aw;
     wire [31:2] c_i_addr;
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata;
     wire [1:0]  c_d_size, c_d_part;
@@ -215,7 +215,7 @@ module b64_top #(
     ) core (
         .clk(clk), .rst(core_rst),
 `ifdef CR68030
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_super(c_i_super), .i_ack(c_i_ack), .i_rdata(i_rdata), .i_berr(c_i_berr),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_super(c_i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(c_d_req), .d_we(c_d_we), .d_addr(c_d_addr), .d_size(c_d_size), .d_wdata(c_d_wdata), .d_fc(c_d_fc),
         .d_rmw(c_d_rmw), .d_ack(c_d_ack), .d_rdata(c_d_rdata), .d_berr(c_d_berr), .d_avec(d_avec),
 `else
@@ -228,7 +228,7 @@ module b64_top #(
         .cache_caar(cache_caar)
 `ifdef CR68030
         // the core as a 68030 (docs/MMU_SPEC.md section 16, session S3): its MMU control port
-        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .mmu_aw(mmu_aw),
+        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .mmu_aw(mmu_aw), .i_ok(c_i_ok), .i_flt(c_i_flt),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr)
@@ -240,9 +240,9 @@ module b64_top #(
     // one choice whose selects are registers.  The adapter behind it is the 68020 build's and sees physical
     // addresses only.  The data cache is never stale, so the two pulses of CACR's CD and CED bits are not used.
     // A search's own accesses (d_walk) go where their addresses say, like any access (O-102 is not answered).
-    (* keep_hierarchy *) cr030_mmu u_mmu (
+    cr030_mmu u_mmu (
         .clk(clk), .rst(core_rst),
-        .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr),
+        .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr), .c_i_ok(c_i_ok), .c_i_flt(c_i_flt),
         .c_d_req(c_d_req), .c_d_we(c_d_we), .c_d_addr(c_d_addr), .c_d_size(c_d_size), .c_d_wdata(c_d_wdata), .c_d_fc(c_d_fc),
         .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),

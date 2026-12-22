@@ -7,7 +7,9 @@
 // port's translation, nothing else:
 //   - the core's one-clock `mmu_go` becomes the block's level `k_req`, held until `k_done`;
 //   - the operation and the register numbers are the core's on one side and the block's on the other;
-//   - the core has a value right-justified in 64 bits, the block has TC, TT0, TT1 and MMUSR in the upper long word.
+//   - the core has a value right-justified in 64 bits, the block has TC, TT0, TT1 and MMUSR in the upper long word;
+//   - the value has a register here (`kwd`), and the block's request comes a clock after it: in the design the way
+//     from the core's registers through the choice of the value into the block's check of TC was a clock too long.
 `default_nettype none
 
 module cr030_mmu #(
@@ -22,6 +24,8 @@ module cr030_mmu #(
     input  wire        c_i_spec,
     output wire        c_i_ack,
     output wire        c_i_berr,
+    output wire        c_i_ok,      // the two parts of c_i_ack and c_i_berr (see cr_mmu.v)
+    output wire        c_i_flt,
     // the core's data port
     input  wire        c_d_req,
     input  wire        c_d_we,
@@ -76,7 +80,13 @@ module cr030_mmu #(
 );
     reg         kq = 1'b0;
     wire        k_done;
-    always @(posedge clk) kq <= !rst && (mmu_go || (kq && !k_done));
+    reg         kq2 = 1'b0;
+    reg  [63:0] kwd = 64'd0;
+    always @(posedge clk) begin
+        kq  <= !rst && (mmu_go || (kq && !k_done));
+        kq2 <= !rst && kq && !k_done;
+        kwd <= mmu_reg[2] ? mmu_wdata : {mmu_wdata[31:0], 32'd0};
+    end
     wire [2:0]  k_op  = mmu_op == 2'd0 ? 3'd0 : mmu_op == 2'd2 ? 3'd4 : mmu_op == 2'd3 ? 3'd5
                       : mmu_mode == 3'd6 ? 3'd3 : mmu_mode == 3'd4 ? 3'd2 : 3'd1;
     wire        r64   = mmu_reg[2];
@@ -87,11 +97,11 @@ module cr030_mmu #(
     assign mmu_done  = k_done;
     cr_mmu #(.SPEC_NOSEARCH(SPEC_NOSEARCH)) u_blk (
         .clk(clk), .rst(rst),
-        .ci_req(c_i_req), .ci_addr(c_i_addr), .ci_super(c_i_super), .ci_spec(c_i_spec), .ci_ack(c_i_ack), .ci_berr(c_i_berr),
+        .ci_req(c_i_req), .ci_addr(c_i_addr), .ci_super(c_i_super), .ci_spec(c_i_spec), .ci_ack(c_i_ack), .ci_berr(c_i_berr), .ci_ok(c_i_ok), .ci_flt(c_i_flt),
         .cd_req(c_d_req), .cd_we(c_d_we), .cd_addr(c_d_addr), .cd_size(c_d_size), .cd_wdata(c_d_wdata), .cd_fc(c_d_fc),
         .cd_rmw(c_d_rmw), .cd_ack(c_d_ack), .cd_berr(c_d_berr), .cd_part(c_d_part), .cd_rdata(c_d_rdata), .cd_pdata(c_d_pdata),
-        .k_req(kq), .k_op(k_op), .k_reg(k_reg), .k_fd(mmu_fd), .k_wr(!mmu_rw), .k_fc(mmu_fc), .k_mask(mmu_mask),
-        .k_level(mmu_mode), .k_addr(c_d_addr), .k_wdata(r64 ? mmu_wdata : {mmu_wdata[31:0], 32'd0}),
+        .k_req(kq2), .k_op(k_op), .k_reg(k_reg), .k_fd(mmu_fd), .k_wr(!mmu_rw), .k_fc(mmu_fc), .k_mask(mmu_mask),
+        .k_level(mmu_mode), .k_addr(c_d_addr), .k_wdata(kwd),
         .k_done(k_done), .k_inv(mmu_cfg), .k_rdata(k_rdata), .k_a(mmu_daddr), .k_aw(mmu_aw),
         .ai_req(a_i_req), .ai_addr(a_i_addr), .ai_super(a_i_super), .ai_ack(a_i_ack), .ai_berr(a_i_berr),
         .ad_req(a_d_req), .ad_we(a_d_we), .ad_addr(a_d_addr), .ad_size(a_d_size), .ad_wdata(a_d_wdata), .ad_fc(a_d_fc),

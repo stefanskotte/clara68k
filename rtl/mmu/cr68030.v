@@ -39,7 +39,7 @@ module cr68030 (
     output wire        dbg_insn,
     output wire [31:0] dbg_pc
 );
-    wire        c_i_req, c_i_super, c_i_spec, c_i_ack, c_i_berr, c_d_req, c_d_we, c_d_rmw, c_d_ack, c_d_berr;
+    wire        c_i_req, c_i_super, c_i_spec, c_i_ack, c_i_berr, c_i_ok, c_i_flt, c_d_req, c_d_we, c_d_rmw, c_d_ack, c_d_berr;
     wire [31:2] c_i_addr;
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, mmu_daddr;
     wire [1:0]  c_d_size, c_d_part, mmu_op;
@@ -48,18 +48,18 @@ module cr68030 (
     wire [63:0] mmu_wdata, mmu_rdata;
     cr68020 core (
         .clk(clk), .rst(rst),
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_super(c_i_super), .i_ack(c_i_ack), .i_rdata(i_rdata), .i_berr(c_i_berr),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_super(c_i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(c_d_req), .d_we(c_d_we), .d_addr(c_d_addr), .d_size(c_d_size), .d_wdata(c_d_wdata), .d_fc(c_d_fc),
         .d_rmw(c_d_rmw), .d_ack(c_d_ack), .d_rdata(c_d_rdata), .d_berr(c_d_berr), .d_avec(d_avec),
         .ipl(ipl), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre), .cache_caar(cache_caar),
-        .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part),
+        .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .i_ok(c_i_ok), .i_flt(c_i_flt),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw));
     cr030_mmu u_mmu (
         .clk(clk), .rst(rst),
-        .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr),
+        .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr), .c_i_ok(c_i_ok), .c_i_flt(c_i_flt),
         .c_d_req(c_d_req), .c_d_we(c_d_we), .c_d_addr(c_d_addr), .c_d_size(c_d_size), .c_d_wdata(c_d_wdata), .c_d_fc(c_d_fc),
         .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),

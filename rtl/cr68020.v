@@ -37,9 +37,13 @@
 // Without the define nothing of it is there: SM(x) is then nothing.
 `ifdef CR68030
 `define SM(x) x
+`define I_ACK i_ack_e
+`define I_BERR i_berr_e
 `define CR_BANK2
 `else
 `define SM(x)
+`define I_ACK i_ack
+`define I_BERR i_berr
 `endif
 `ifdef CR68020_FPU
 `define CR_BANK2
@@ -117,6 +121,11 @@ module cr68020 #(
     input  wire        mmu_cfg,    // with and after mmu_done: the value is refused (configuration exception)
     input  wire [31:0] mmu_daddr,  // after mmu_done of PTEST: the address of the last descriptor fetched
     input  wire        mmu_aw,     // with mmu_done of PTEST: the address register is written (MMU_SPEC 8.3, C-1)
+    // The block's two words about the fetch answer.  They are joined to i_ack and i_berr in here and not in front
+    // of the port, so that the join is mapped together with the logic that uses the answer (session S5: in front of
+    // the port it was one level of logic more on the way from the instruction cache into the fetch unit).
+    input  wire        i_ok,       // i_ack and i_berr count (0: the answer is for an address the core has left)
+    input  wire        i_flt,      // the block refuses the fetch: as i_ack with i_berr
 `endif
 `endif
     // debug / test bench
@@ -151,8 +160,11 @@ module cr68020 #(
     wire [63:0] mmu_wdata, mmu_rdata;
     wire [31:0] mmu_daddr;
     wire        mmu_aw = 1'b1;
+    wire        i_ok = 1'b1, i_flt = 1'b0;
 `endif
     reg         pm_aw;        // PTEST: the block says that the address register is written
+    wire        i_ack_e  = (i_ack & i_ok) | i_flt;      // the fetch answer with the block's two words (`I_ACK, `I_BERR)
+    wire        i_berr_e = (i_berr & i_ok) | i_flt;
     reg         spq;          // a guess was on its way a clock ago
     reg         pm_line;      // the instruction is one of $F000 to $F03F (it changes with `ir`)
     reg  [15:0] pm_ek;        // its command word
@@ -2038,9 +2050,9 @@ module cr68020 #(
     assign      i_spec = (PRED != 0) & (jv | jp);
     always @(posedge clk) spq <= (PRED != 0) & (jv | jp) & ~hrst;
 `endif
-    wire        fraw = freq & farm & i_ack;
+    wire        fraw = freq & farm & `I_ACK;
     wire        facc = fraw & ~fdrop;
-    wire        fok  = facc & ~i_berr;         // (a pair with a bus error never becomes valid)
+    wire        fok  = facc & ~`I_BERR;         // (a pair with a bus error never becomes valid)
     wire [1:0]  fslot = {wsl, 1'b0};
 
     // ---- (A14b) the branch predictor: table, return stack, the recorded jump (docs/ARCH.md sections 22.4 to 22.8)
@@ -2223,7 +2235,7 @@ module cr68020 #(
                 nopred <= pflush & ~redir & nopred;         // (set with pflush where it is needed, see below)
             end else begin
                 if (fok) nopred <= 1'b0;
-                if (facc & i_berr & (jv | jp)) bbad <= 1'b1;
+                if (facc & `I_BERR & (jv | jp)) bbad <= 1'b1;
                 if (hit | dprom) begin
                     jv <= 1'b1; js <= {wsl, pe_end}; bs <= {~wsl, ptg[1]}; jT <= ptg; ji <= {pix, pe_end}; jn <= pn; dh <= 1'b0;
                     jTm <= ptg[PWB + 3:4] - 1'b1; jT1 <= ptg[PWB + 3:4] + 1'b1;
@@ -2271,7 +2283,7 @@ module cr68020 #(
             dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; pdw <= 1'b1; pfa <= 2'd0; pfb <= pfa;
         end else begin
             pfa <= {fok & wsl, fok & ~wsl}; pfb <= pfa;
-            if (facc & i_berr & ~((PRED != 0) & (jv | jp))`SM( & ~spx)) fbad <= 1'b1;
+            if (facc & `I_BERR & ~((PRED != 0) & (jv | jp))`SM( & ~spx)) fbad <= 1'b1;
             if (fok) begin
                 if (!wsl) begin q0 <= i_rdata[31:16]; q1 <= i_rdata[15:0]; end
                 else      begin q2 <= i_rdata[31:16]; q3 <= i_rdata[15:0]; end
@@ -2284,7 +2296,7 @@ module cr68020 #(
             if (dprom) begin fpc <= ptg[31:2]; fskip <= ptg[1]; wsl_r <= ~wsl_r; end
             // (the valid bits of that pair can only be cleared in this clock, so the
             // registered bits are a safe, slightly late, view)
-            freq <= fen & ~fbad & ~(facc & i_berr`SM( & ~spx)) & ~rv[nrel] & ~rv[nrel + 2'd1]
+            freq <= fen & ~fbad & ~(facc & `I_BERR`SM( & ~spx)) & ~rv[nrel] & ~rv[nrel + 2'd1]
                     & ~bbad & ~bv[nrelb] & ~bv[nrelb + 2'd1] & ~dh & ~(hpre & jv & fok);
             farm <= freq & ~fraw;
             if (fraw) fdrop <= 1'b0;
@@ -2348,7 +2360,7 @@ module cr68020 #(
         if (redir & ~rkeep & (jv | dh)) $display("PSTAT dropped");
         if (dhit) $display("PSTAT second");
         if (trw & ~pc0) $display("PSTAT learned%s", tr_ret ? " return" : "");
-        if (facc & i_berr & (jv | jp)) $display("PSTAT bus-error");
+        if (facc & `I_BERR & (jv | jp)) $display("PSTAT bus-error");
     end
 `endif
 
