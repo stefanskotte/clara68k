@@ -886,7 +886,7 @@ of this document, only clocks. It is specified after step 5 has been measured.
 
 **The block alone, as built in S4** (`syn/mmu/run.sh`, the mapper settings of the adapter's builds, placed
 alone on the LFE5U-25F behind a wrapper that is not counted): 2,627 LUT4 with 546 PFUMX, 164 L6MUX21 and 137
-carry cells as Yosys counts the module (nextpnr: 3,142 logic cells with the wrapper's about 60), 843
+carry cells as Yosys counts the module (nextpnr, with the wrapper: 3,142 logic cells), 843
 flip-flops, **2 block RAMs**, no multiplier, no LUT RAM. At 12x on 8 seeds: worst 11.24 ns (margin 0.51),
 mean 10.77 ns; every worst path starts at the translation cache's memory. That is more than the study's
 1,100 to 2,100 cells: the search with long descriptors, limits and the write-back is the larger part.

@@ -1,5 +1,106 @@
 # Log (newest first)
 
+## 22 December 2026: the MMU block alone (row A20, session S4 of MMU_SPEC.md section 16; branch a20-s4)
+
+**Goal (the coordinator's task).** Build the MMU block alone (`rtl/mmu/`) as `docs/MMU_SPEC.md` sections 12,
+13.2 and 16 describe, to its end test: every vector of `tests/mmu/vec` passes, the must-fail runs of the
+block's rules are noticed, and the block is synthesized and placed alone with its cells, flip-flops, block
+RAMs and worst path at 12x. Before the RTL: the timing trial's eight findings written into the
+specification where they belong. The core and the adapter are not changed; the block meets them in S5.
+
+**What was read.** `CLAUDE.md`; `docs/MMU_SPEC.md` and `docs/TRIAL_68030.md` in full; `docs/INTERFACE.md`;
+the head of this log and row A20 of `docs/PLAN.md`; `tools/mmu/` (`mmu_model.py`, `check_vectors.py`, the
+head of `gen_vectors.py`, `mutants.py`, `README.md`, `Makefile`); `tests/mmu/vec/README.md`; `syn/synth.sh`,
+`syn/run.sh`, `syn/pnr_top.v`, `syn/a19/build.sh`, `syn/report.py`; the head of `tb/mutants.sh` and the
+targets of `tb/Makefile`; of the adapter only the comment of `rtl/adapter/b64_icache.v` that says when a
+request counts as new, and its uses of `i_req`. **No manual was opened** (the block is written from the
+specification and its reference model), nothing was fetched from the web, Musashi and WinUAE were not run,
+no source of a target program was read. Nothing under `~/Devel/base64_gateware020/` was opened, listed or
+searched, and no text about that project was seen.
+
+**What was made** (branch `a20-s4`, five commits; nothing merged or pushed, nobody contacted).
+- `docs/MMU_SPEC.md`, first as a commit of its own before any RTL: section 12.7 (the trial's eight findings,
+  where each belongs, what is not decided; the three remedies), a clause in 6.3 step 5, a paragraph in
+  section 7. At the end: 12.2, 12.3, 12.6, 13.2 "as built", 12.7 row 8 corrected to what was built, section
+  15's list of where each assumption is in the block, section 16 row S4.
+- `rtl/mmu/cr_mmu.v` (one module, 671 lines): the six registers and the check of TC; the transparent
+  compare for both ports; the translation cache (512 entries of 50 bits in block RAM, a generation number
+  of 4 bits so that PFLUSHA is one clock, a clearing loop of 512 clocks when it wraps and at reset); the
+  table search over the adapter's data port (short and long descriptors, limits, the function code level,
+  early termination, indirection, U and M written back, S and WP); PFLUSH, PLOAD, PTEST; an access over a
+  page's end in two parts with `cd_part`; the outputs `ad_walk`, `x_own`, `x_low`, `x_adr`, `x_chg` for S5
+  and S9. The index of the translation cache is one function (`tlb_ix`).
+- `tb/mmu/` (`tb_mmu.cpp`, `build.sh`, `run.sh`, `mutants.py`), `make -C tb mmu` and `mmu-mutants` (added
+  lines in `tb/Makefile`; nothing else in it is changed); `syn/mmu/` (`pnr_top.v`, `run.sh`).
+- No existing file of the core, the adapter, the tools or the tests is changed
+  (`git diff cfee325 -- rtl ':!rtl/mmu' tests tools` is empty). The 68020 build is therefore what it was;
+  its regressions and its timing were **not run again** in this session.
+
+**Results.**
+- **Vectors.** 638 blocks, 30,427 steps: all as the model (chip.vec 461 blocks and 8,681 steps, directed.vec
+  17 and 334, random.vec 160 and 21,412), with the adapter's model waiting 0, 0 to 1, 0 to 3, 0 to 7 and 0 to
+  12 clocks, and with none, half or all of the program-space translations made over the instruction port.
+  **4,810 steps are not the block's** (`dec`, `frame`, `cacr`: 86 in chip.vec, 4,724 in directed.vec): they
+  are the core's (S3, S6) and are counted, not asked.
+- **Traffic.** Four runs of 500,000 clocks with both ports and the control port busy: pass. About 280,000
+  fetches, 115,000 data accesses (3,900 refused, 1,300 in two parts), 20,700 commands, 123,000 accesses of
+  searches.
+- **Must-fail.** 95 broken copies of the block (`tb/mmu/mutants.py`), **95 noticed**: 69 by the vectors
+  alone, 19 by the vectors and the traffic test, 7 by the traffic test alone (`tc_sum_stops`,
+  `pflush_ea_page`, `x_iok`, `x_kill`, `x_i_grant`, `x_gate_at_e`, `x_cross16`). The first complete run saw 85
+  of 94; the nine not noticed were one wrong text, one copy that changed nothing (removed from the list,
+  with the reason in the script), and seven real holes of the bench, each closed with a check: the MMUSR may
+  change only by PTEST and PMOVE; guessed fetches near pages that were seen; program function codes on the
+  data port; pages mapped to a second place and flushed or loaded; four directed checks at the start of the
+  traffic test. Two of the model's 77 rules have no copy (`pload_replaces`, `pflush_mask_ones`: 13.2 says
+  why).
+- **Faults found.** None in the block by the vectors after its first complete pass. Three in the bench: a
+  page-crossing access into the table page in the traffic generator; the reference for a fetch answered
+  during a PMOVE to TC; and the bench changing a descriptor in the memory while a search was writing the same
+  descriptor back with U set (a program's write would wait at the data port; the bench now looks at the
+  block's state before it changes a descriptor, the one place where it looks inside).
+- **Synthesis and placement, alone** (`syn/mmu/run.sh`; LFE5U-25F-6BG256C, 85.13 MHz, seeds 1 to 8, at most
+  three at once). As first built: **15.10 ns**, a miss (seed 1): the path from the translation cache's memory
+  (5.6 ns from the clock to its output) through the compare of the tag to the request's registers. Corrected
+  by structure in two steps, no seed tried: (1) the memory's answer goes only into registers, the address as
+  for a hit and the compare in parts of at most 16 inputs, and the request leaves in the next clock as an AND
+  of registers (13.99 ns, then 12.61 with the compare in parts: now the check of a TC value, a sum of six
+  fields, from the control port to the gate); (2) that check in two clocks of its own, a command taken in
+  the third clock of `k_req` (12.26 ns with one clock, **10.70** with two). Final, 8 seeds: 10.70, 10.69,
+  11.19, 11.24, 10.31, 10.79, 10.64, 10.59 ns: **worst 11.24 ns, margin 0.51, mean 10.77**; all eight meet.
+  The module as Yosys counts it: **2,627 LUT4** (546 PFUMX, 164 L6MUX21, 137 carry cells), **843
+  flip-flops, 2 block RAMs**, no multiplier (nextpnr with the wrapper: 3,142 logic cells, 1,401 flip-flops).
+  After the placement only comments of the RTL were changed. The must-fail run and the bench were run again
+  on the final RTL (the numbers above).
+- **Clocks.** TC's E clear: a wire, no clock. E set: function code 7 or a transparent match one clock more;
+  **an entry in the translation cache two clocks more**, not the one of 12.3; no entry three, then the
+  search. The table is in MMU_SPEC 12.3.
+
+**What is not done, and what stays open.**
+- The steps `dec`, `frame`, `cacr` of the vectors (the core's).
+- A hit in one clock (O-150). `ci_spec` is used as 11.3 says but stays marked [trial].
+- The margin of 0.51 ns is the block alone. All its worst paths start at the translation cache's memory. In
+  the whole design the routes will be longer (O-151).
+- O-100, O-101, O-102, O-110, O-111, O-114 are not answered and nothing is built on an answer: the index is
+  one function (O-110), a search's accesses are marked (`ad_walk`, O-102), the IDE board is not touched.
+- The second probe has not run on the chip: section 15's assumptions stay assumed; MMU_SPEC section 15 now
+  lists where each is in the block.
+- Not asked of the block by any vector, and said here so that S5 knows: a search's own accesses have
+  `ad_rmw` low also inside a TAS or CAS; an entry made under one page size and used after a PMOVE to TC with
+  FD under another is compared by bit position (the manual leaves it to the program to flush).
+- The 68020 build's regressions and timing were not rerun (none of its files changed).
+
+**Questions for the owner.**
+- **O-150. A translated access that has its entry costs two clocks more, not one** (12.3 said one, from the
+  trial's stand-in). One clock needs the last page of each port in flip-flops beside the memory, which is
+  the first half of the faster form (step 6, S9). *Recommendation:* keep two clocks for the simple form, let
+  S5 measure the five profiler loads with translation on (O-41), and decide on the last-page registers with
+  that number; they change no behaviour.
+- **O-151. If the block's memory path misses in the whole design** (alone it has 0.51 ns): the structural
+  remedy is the memory's output register, which makes a hit three clocks. *Recommendation:* S5 places the
+  whole design first; if that path misses, take the output register (no seeds are tried), and win the clocks
+  back with the last-page registers of O-150.
+
 ## 22 December 2026: the 68030's timing trial (step 3 of STUDY_68030.md 8.2; branch a20-trial)
 
 **Goal (the owner's task).** The owner's decision of 22 December 2026, in these words: "can you start work
