@@ -1,5 +1,94 @@
 # Log (newest first)
 
+## 22 December 2026: the 68030's timing trial (step 3 of STUDY_68030.md 8.2; branch a20-trial)
+
+**Goal (the owner's task).** The owner's decision of 22 December 2026, in these words: "can you start work
+on making the full 030+mmu to replace the 020 ?" This session is the timing trial, the gate for the default
+build: the wider keys and flags in the recent lines, the choice in front of the data port and a stand-in MMU
+block of realistic size, placed and routed against the unchanged design; and whether a clock is lost while
+nothing is translated. The other session (branch `a20-spec`) writes the specification. The results are in
+**`docs/TRIAL_68030.md`**; this entry is the record of what was read, run and made.
+
+**What was read.** `CLAUDE.md`; `docs/PLAN.md` (the budget, the timing rule, the rows); this log's newest
+entries and the A16 timing-round entry; `docs/STUDY_68030.md` and `docs/spec/mmu-chip.md` in full; the
+adapter's own RTL (`b64_top.v`, `b64_ports.v`, `b64_icache.v`, `b64_dcache.v`, `b64_decode.v`, the heads of
+`b64_ide.v` and `b64_ctl.v`); `syn/a19/build.sh`, `syn/a16/build.sh`, `syn/synth.sh`, `syn/a7/pick.py`,
+`syn/report.py`, `tb/Makefile`, `tb/adapter/run.sh`, `tb/adapter/rom/prof.s`, the head of
+`tb/adapter/tb_adapter.cpp`. **No manual was opened** (the stand-in MMU is written from the study's and
+the specification's own description, sections 2.4, 4.2 to 4.4 and 6.2), nothing was fetched from the web,
+Musashi and WinUAE were not run and Musashi's source was not read, no source of a target program was read.
+Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched, and no text about that project
+was seen.
+
+**What was made** (branch `a20-trial`).
+- Thrown away, on this branch only, commit 93302ed and the one after it: the trial's RTL behind the define
+  `B64_MMU` in `b64_top.v`, `b64_ports.v`, `b64_dcache.v`, `b64_icache.v`; the stand-in `rtl/adapter/b64_mmu.v`;
+  remedy 3 behind `A20_R3`; debug prints behind `A20_DBG`; `syn/a20/` (`syn1.sh`, `pnr1.sh`, `all.sh`,
+  `ends.py`); `tb/a20/mmuon.s`. With the define off the four changed files give the unchanged design's
+  netlist (checked, below).
+- Lasting, in a commit of their own: `docs/TRIAL_68030.md` and this entry.
+- `PLAN.md`, `CLAUDE.md` and `STUDY_68030.md` were not edited. Nothing was merged or pushed, nobody was
+  contacted, and nothing under `~/Devel/cleanroom-68020-bitstreams/` was touched.
+
+**Runs and results.** Tools: `yowasp-yosys` (`synth_ecp5 -abc9`) and `yowasp-nextpnr-ecp5` from the main
+checkout's `.venv`, `--freq 85.13 --placer-heap-timingweight 30`, seeds 1 to 8, `b64_top` with `B64_IDE`,
+falling edge, with and without `CR68020_FPU`; at most 4 jobs at once. Verilator 5.054 for the benches.
+
+| Round | FPU and IDE: worst of 8, margin, cells, block RAMs | IDE: worst of 8, margin, cells, block RAMs |
+|---|---|---|
+| Unchanged design (51f4056), before any edit | 10.96 ns, 0.79, 18,940, 48 | 10.15 ns, 1.60, 13,442, 33 |
+| A: the first form | 11.58 ns, **0.17**, 20,826, 50 | 11.26 ns, 0.49, 15,158, 35 |
+| B: remedy 1 (instruction cache) | 11.61 ns, 0.14, 20,840, 50 | 10.52 ns, 1.23, 15,621, 35 |
+| C: remedies 1 and 2 (two decoders) | 11.36 ns, 0.39, 20,972, 50 | 10.55 ns, 1.20, 15,521, 35 |
+| D: remedies 1, 2 and 3 (the IDE board behind registers) | **11.05 ns, 0.70**, 21,415, 50 | **10.51 ns, 1.24**, 16,019, 35 |
+
+- The baseline reproduces this log's figures of the IDE board's revision 4 exactly (all 16 placements).
+- All 80 placements meet 11.75 ns. The rule (0.5 ns on all 8) is missed by the fullest build in rounds A,
+  B and C and kept in round D. Every seed's figure, the deciding paths and what each remedy is: the
+  document's sections 4 and 5. No seed beyond the eight, no round run twice.
+- The stand-in is in the netlist as a module of its own: 1,469 LUT4, 956 flip-flops and 2 block RAMs in
+  round A; 1,840 LUT4, 1,001 flip-flops and 2 block RAMs in round D.
+- **Clocks with nothing translated** (`make -C tb prof` with the define; the timed pass): bench c 32,659,
+  cc 86,708, copy 33,851, os 129,940, fp 60,413, equal to the clock to the build without the define and to
+  this log's figures, after every change. The first run was 10 clocks worse on bench c and 4 on os: a fault
+  of the trial in the data cache (the second line's key), put right.
+- **Regressions on the trial's last build** (the define and remedy 3 on, nothing translated; 4 runs at once
+  by a wrapper around `xargs` in `build/`, the scripts unchanged): `make -C tb adapter` 238 of 238 runs
+  pass; `make -C tb ide` passes, 27 of 27 runs of the whole design, the board's RTL beside the model 0
+  mismatches and 0 rules broken; `make -C tb a7` 15 of 15 and 76 of 76 (its designs are built without the
+  define). `make -C tb ide-mutants` was not run.
+- **Remedy 3's price**, from that IDE run: 258 sectors written in 11,201,170 clocks (980 KB/s) where this
+  log has 11,137,034 (986 KB/s).
+- **With the define off**: both builds synthesized again from the trial's files; the netlists have the same
+  modules and in each the same count of cells of every type with the same parameters as the baseline's.
+  They were not placed again.
+- **With the stand-in switched on** (`tb/a20/mmuon.s`: 8 KB pages, two levels, one mapping that is not an
+  identity, checked by a write and a read): four loads run to their end with the same count of
+  instructions; bench c 42,731 clocks, cc 111,221, copy 49,712, os 160,638 (24 % to 47 % more than with
+  nothing translated). These are the unverified stand-in's figures, not the 68030's; why they are above the
+  study's estimate is in the document's section 8, with eight findings for the specification. Two faults of
+  the stand-in were found by this run and put right (a table address that took the descriptor's status bits;
+  two askers of the instruction cache's tag memory in one clock), and the translation cache's index was made
+  to take in the function code.
+
+**What was not done.** Nothing of the core's side (PMOVE and the other instructions, the flows, CACR's new
+bits, the stack frames): the core's netlist in the trial is the 68020's, and the study counts about 300
+cells for it. The stand-in was not verified against the manual or the chip's answers. Remedy 3 was checked
+only with nothing translated. The remedies that cost clocks only while something is translated (a register
+behind the third decoder, one behind the MMU's decoder) were not tried, because their paths stopped
+deciding. The 14x builds were not placed.
+
+**A background wait of this session was stopped by its time limit** (the first round's placements); the
+placements themselves ran detached and finished, and their reports were read afterwards.
+
+**Open questions for the owner** (the document's section 10 has each with its reasons).
+
+| | Question | Recommendation |
+|---|---|---|
+| O-100 | May the IDE board's inputs go behind registers (remedy 3): one clock more for every access to its registers, 0.6 % on the bench's write speed, lasting RTL of row A12? Without it the fullest build keeps 0.39 ns on one of eight placements | Yes, as a step of its own with the IDE regression, before the MMU's parts are added |
+| O-101 | With the MMU the fullest build is 88 % full (21,415 of 24,288 cells before the core's side) and keeps 0.70 ns. Go on with the 68030 as the default build? | Yes, with the timing measured after every step that adds cells and the rule unchanged; the remedies not yet needed come first if a step misses |
+| O-102 | A table descriptor is never read from the adapter's own boards (it reads as zero there); the chip would read whatever is there. Accept the difference? | Yes: nothing can keep a table at those addresses, and it keeps the search off the boards' paths |
+
 ## 22 December 2026: the owner's answer to O-82; what was observed of lide.rom 40.12 and what ATA asks of the host, for the owner's report to the driver's author (documents only)
 
 **Goal (the owner's task).** Record the owner's answer to O-82 of the entry of 21 December 2026 ("O-79
