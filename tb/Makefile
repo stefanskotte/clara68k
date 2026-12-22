@@ -14,6 +14,17 @@ WAITS ?= 0
 REFS  ?= $(wildcard $(ROOT)/tests/ref/random-*.t68.gz)
 # XDEF=+define+NAME: a trial of the pipeline study (docs/PIPELINE_STUDY.md); use a clean build/ for it
 XDEF ?=
+# CPU=030: the same benches for the core as a 68030 (docs/MMU_SPEC.md section 16, session S3: CR68030, with the
+# registers-only MMU stub inside), built in build/tb030; `make CPU=030 ref opmap directed smoke`, and `make mmu-rx`
+CPU  ?= 020
+BD   := build/tb
+CSRC := rtl/cr68020.v
+ifeq ($(CPU),030)
+B    := $(ROOT)/build/tb030
+BD   := build/tb030
+XDEF += +define+CR68030 +define+CR68030_STUB
+CSRC := rtl/cr68020.v rtl/cr_mmu_stub.v
+endif
 VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020 $(XDEF)
 all: $(B)/tb_core $(B)/tb_ref
 
@@ -24,7 +35,7 @@ $(B)/tb_ref: tb_ref.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/tools/ucode/ucode.py
 	mkdir -p $(B)/ref
 	cd $(ROOT) && python3 tools/ucode/ucode.py
 	cd $(ROOT) && verilator --cc --exe --build $(VFLAGS) --public-flat-rw \
-	  rtl/cr68020.v tb/tb_ref.cpp --Mdir build/tb/ref -o ../tb_ref >/dev/null
+	  $(CSRC) tb/tb_ref.cpp --Mdir $(BD)/ref -o ../tb_ref >/dev/null
 
 # the test bench must be run from the repository root (the ROM images are read from rtl/gen)
 ref: $(B)/tb_ref
@@ -35,7 +46,7 @@ ref: $(B)/tb_ref
 $(B)/tb_core: tb_core.cpp $(ROOT)/rtl/cr68020.v $(wildcard $(ROOT)/rtl/gen/*)
 	mkdir -p $(B)/obj
 	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
-	  -Irtl --top-module cr68020 rtl/cr68020.v tb/tb_core.cpp --Mdir build/tb/obj -o ../tb_core >/dev/null
+	  -Irtl --top-module cr68020 $(XDEF) $(CSRC) tb/tb_core.cpp --Mdir $(BD)/obj -o ../tb_core >/dev/null
 
 $(S)/smoke.bin: $(ROOT)/tests/smoke/smoke.s
 	mkdir -p $(S)
@@ -341,3 +352,26 @@ fpu-broken:
 .PHONY: restart
 restart:
 	sh restart/run.sh
+
+# ---------------------------------------------------------------------------
+# The 68030 personality (docs/MMU_SPEC.md section 16, session S3):  make mmu-rx
+#   the chip's groups R and X (tests/mmu/chip, the first probe's recorded answers) and the bench's own group S as
+#   one program on the core as a 68030 with the registers-only MMU stub, with and without wait states; then the
+#   must-fail checks: every field of the log changed in turn, and the same program on the core as a 68020.
+RX := $(ROOT)/build/mmu_rx
+.PHONY: mmu-rx
+mmu-rx:
+	$(MAKE) CPU=030 $(ROOT)/build/tb030/tb_core
+	$(MAKE) CPU=020 $(ROOT)/build/tb/tb_core
+	mkdir -p $(RX)
+	python3 mmu_rx/rx_prog.py gen $(RX)/rx.s
+	m68k-elf-as -m68030 $(RX)/rx.s -o $(RX)/rx.o
+	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(RX)/rx.o -o $(RX)/rx.elf 2>/dev/null
+	m68k-elf-objcopy -O binary $(RX)/rx.elf $(RX)/rx.bin
+	cd $(ROOT) && build/tb030/tb_core $(RX)/rx.bin -x 0 > $(RX)/rx.core
+	cd $(ROOT) && build/tb030/tb_core $(RX)/rx.bin -x 3 > $(RX)/rx.core3
+	python3 mmu_rx/rx_prog.py check $(RX)/rx.core
+	python3 mmu_rx/rx_prog.py check $(RX)/rx.core3
+	python3 mmu_rx/rx_prog.py mutants $(RX)/rx.core
+	cd $(ROOT) && (build/tb/tb_core $(RX)/rx.bin -x 0 > $(RX)/rx.core020 || true)
+	! python3 mmu_rx/rx_prog.py check $(RX)/rx.core020 > $(RX)/rx.check020 && tail -1 $(RX)/rx.check020 && echo "mmu-rx: the core as a 68020 fails the same program, as it must"
