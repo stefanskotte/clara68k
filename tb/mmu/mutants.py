@@ -136,7 +136,7 @@ M = [   # name, the text, its replacement
     ('x_cross16', "if (d_ident && !(d_cross16 && !d_fc7)) begin", "if (d_ident) begin"),
     ('x_spec', "else if (il_spec && ci_spec && SPEC_NOSEARCH != 0) begin i_fsp <= 1'b1; i_st <= I_FLTP; end", ""),
     ('x_spec_came_true', "else if (i_fsp && !ci_spec) i_st <= I_WANT;", ""),
-    ('x_i_fault', "if (e_b) i_st <= I_FLTP;", "if (1'b0) i_st <= I_FLTP;"),
+    ('x_i_fault', "if (e_b) begin i_fsp <= 1'b0; i_st <= I_FLTP; end", "if (1'b0) begin i_fsp <= 1'b0; i_st <= I_FLTP; end"),
 ]
 
 
@@ -152,13 +152,16 @@ def one(m):
         return name, 'NOT BUILT', False
     exe = os.path.join(d, 'tb_mmu')
     why = []
-    try:
-        r = subprocess.run([exe, '-w', '2', '-s', '7'] + VEC, cwd=ROOT, capture_output=True, text=True, timeout=600)
-        if r.returncode:
-            why.append('the vectors (%s)' % ', '.join('%s %s' % (x.split()[0], x.split(':')[1].strip().split('   ')[0])
-                                                    for x in r.stdout.splitlines() if 'FAIL' in x and x[0] != 't'))
-    except subprocess.TimeoutExpired:
-        why.append('the vectors (no end)')
+    for sd in ('7', '1'):           # a second seed if the first saw nothing (a rule of the ports can need a coincidence of clocks)
+        try:
+            r = subprocess.run([exe, '-w', '2', '-s', sd] + VEC, cwd=ROOT, capture_output=True, text=True, timeout=600)
+            if r.returncode:
+                why.append('the vectors (%s)' % ', '.join('%s %s' % (x.split()[0], x.split(':')[1].strip().split('   ')[0])
+                                                        for x in r.stdout.splitlines() if 'FAIL' in x and x[0] != 't'))
+                break
+        except subprocess.TimeoutExpired:
+            why.append('the vectors (no end)')
+            break
     for w in ('2', '9'):            # short waits, then long ones if the short ones saw nothing
         try:
             r = subprocess.run([exe, '-w', w, '-s', '7', '-x', '300000'], cwd=ROOT, capture_output=True, text=True, timeout=600)

@@ -417,7 +417,7 @@ kick:
 #   mmu-ref   the reference records with translation off, under an identity mapping and with the pages scattered
 #             (tb_ref.cpp with TB_MMU; tb/mmu30/ref.sh)
 #   mmu30     the two probes of the owner's chip, their sources unchanged behind an OS stand-in, and the comparison
-#             of groups X, S, A and T with the chip's files (tb/mmu30; about 20 minutes each)
+#             of groups X, S, A and T with the chip's files, and group Z's times (tb/mmu30; about 20 minutes each)
 #   mmu-top-mutants  the rules around the block in the whole design, broken on purpose (after MMU=1 IDENT=1 adapter)
 .PHONY: mmu-ref mmu30 mmu-top-mutants
 MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v

@@ -26,6 +26,15 @@ sed 's/^    group_f(); flush(); sync(handler());$//' tools/mmu/probe2/main.c > b
 m68k-elf-gcc $CF -iquote tools/mmu/probe2 -Wno-unused-function -c build/p30/probe2nf/main.c -o build/p30/probe2nf/main.o
 m68k-elf-ld -Ttext 0 -e shim_vec build/p30/shim.o build/p30/probe2/harness.o build/p30/probe2nf/main.o -o build/p30/probe2nf/p.elf 2>/dev/null
 m68k-elf-objcopy -O binary build/p30/probe2nf/p.elf build/p30/probe2nf/p.bin
+# The second probe's group Z alone (the chip's times, C-6 of docs/MMU_SPEC.md section 15): the source is the
+# probe's with the lines that call the other groups taken out, made in build/.  Group Z comes behind groups that
+# need the frames of session S6, so in S5 it is reached only this way.
+mkdir -p build/p30/probe2z
+grep -c '^    group_[rxsatfq](); flush(); sync(handler());$' tools/mmu/probe2/main.c | grep -qx 7
+sed '/^    group_[rxsatfq](); flush(); sync(handler());$/d' tools/mmu/probe2/main.c > build/p30/probe2z/main.c
+m68k-elf-gcc $CF -iquote tools/mmu/probe2 -Wno-unused-function -c build/p30/probe2z/main.c -o build/p30/probe2z/main.o
+m68k-elf-ld -Ttext 0 -e shim_vec build/p30/shim.o build/p30/probe2/harness.o build/p30/probe2z/main.o -o build/p30/probe2z/p.elf 2>/dev/null
+m68k-elf-objcopy -O binary build/p30/probe2z/p.elf build/p30/probe2z/p.bin
 # the directed program for PTEST's address register (C-1)
 mkdir -p build/p30/c1
 m68k-elf-as -m68030 tb/mmu30/c1.s -o build/p30/c1/c1.o

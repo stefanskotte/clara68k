@@ -965,6 +965,32 @@ nothing of it is in the design) the cost is what the three clocks of a look-up c
 integer loads and 10 % on the floating-point load, against the 3 % to 13 % estimated for one clock. The
 decision is the owner's (O-180); the faster form (12.5) is what takes the three clocks away again.
 
+**The chip's times (C-6), measured in S5.** Group Z of the second probe on core and block alone (memory that
+answers in the next clock, no adapter; `tb/mmu30/build.sh` makes the probe with only that group, because the
+groups in front of it need the frames of S6; `tb/mmu30/ztimes.py` prints the table). One turn of each loop with
+the loop itself taken off, ours in clocks of 11.75 ns, the chip's (the owner's 68030 at 50 MHz, caches off) in
+its own clocks of 20 ns:
+
+| Line | What one turn does | Ours: clocks (ns) | The chip: clocks (ns) |
+|---|---|---|---|
+| Z01 | PTESTR of level 7, three short levels | 50.0 (588) | 61.9 (1,238) |
+| Z02 | PFLUSHA (and the search for the loop's own page that follows it) | 64.4 (757) | 21.2 (424) |
+| Z03 | PFLUSHA, PLOADR, three short levels | 112.5 (1,321) | 80.8 (1,615) |
+| Z04 | the same with three long levels | 121.5 (1,427) | 96.1 (1,923) |
+| Z05 | the same with four short levels, pages of 256 bytes | 115.5 (1,356) | 89.3 (1,786) |
+| Z06 | MOVE.L (A0),D0 with its entry in the translation cache | 9.0 (106) | 9.3 (186) |
+| Z07 | PFLUSHA, then that MOVE.L | 91.4 (1,074) | 76.1 (1,521) |
+| Z08 | PMOVE to TC with the flush | 72.4 (851) | 48.7 (974) |
+| Z30, Z31 | three writes, PFLUSHA, PLOADR; used bits set, clear | 145.5, 151.5 (1,709, 1,780) | 113.3, 131.5 (2,265, 2,629) |
+| Z32, Z33 | three writes, PFLUSHA, the MOVE.L; used bits set, clear | 122.5, 128.5 (1,439, 1,510) | 110.0, 128.7 (2,201, 2,574) |
+
+In time every line but PFLUSHA alone is shorter than the chip's. In clocks the search is shorter too (PLOADR
+of three short levels, Z03 less Z02: 48 against the chip's 60), a hit is the same (9), and PFLUSHA with what
+follows it is three times the chip's (64 against 21; why the chip's is so short is not known: its loop's page
+has to be found again too). These are times of the bench:
+in the design a search's reads are the adapter's (2 clocks on a hit of the data cache, a bus cycle of the Amiga
+for Chip RAM). Nothing is checked against them.
+
 ### 12.4 The search over the data path
 
 The search holds the access that missed, takes the data path when the core's data port is idle, and makes
@@ -1252,6 +1278,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-183, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry (O-185 to O-189 not used). Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.
