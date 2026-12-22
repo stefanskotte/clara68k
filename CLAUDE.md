@@ -62,11 +62,29 @@ may influence this one.
   cache that uses neither the MMU nor the processor's caches, and is a
   later test of the adapter with a disk device (row A7 of
   `docs/PLAN.md`). `memory.library` (virtual memory) is not in the first
-  target (O-44). **When it is built was not answered.** Until the owner
-  says otherwise the study's sequencing stands: no lasting RTL for it
-  before A7's step 3 has passed on the board and the owed timing round
-  is done; the steps without lasting RTL (the probe, the restart sweep,
-  the timing trial) may run earlier.
+  target (O-44). **When it is built: now** (the owner, 22 December 2026, in these
+  words: "can you start work on making the full 030+mmu to replace the
+  020 ?"). It answers the "when" of O-36. **The 68030 with its MMU is in
+  scope for row A20 of `docs/PLAN.md`**, and the rule that stood until
+  then (no lasting RTL for it before A7's step 3 has passed on the
+  board) is set aside by the owner for the 68030. Read with it:
+  - The goal is a full MC68030 with a working MMU as the design's
+    normal build, in the 68020's place. The 68020 stays selectable when
+    a bitstream is built (O-42). **Until the 68030 has passed its
+    simulation acceptance (`docs/MMU_SPEC.md`) the 68020 stays the
+    default build, and the files the tester has are not touched.**
+  - All earlier answers stand (O-37 to O-49): the translation cache is
+    512 entries in block RAM; the caches stay physical and always
+    coherent; the simple form of translation first, measured, then the
+    faster form; the core follows the real chip in the four places;
+    `memory.library` is not in the first target; the target programs'
+    sources are not read.
+  - The 68882 FPU and the IDE disk stay in the full build. The caches do
+    not grow. The timing rule stands (12x on all 8 seeds with about
+    0.5 ns of margin; cells reported against 24,288).
+  - The specification is `docs/MMU_SPEC.md`; the reference model and
+    its vectors are `tools/mmu/` and `tests/mmu/`; the chip's recorded
+    answers are `tests/mmu/chip/` and are never edited.
 - For the 68030's target set (since 20 December 2026): the **public
   documentation** of WHDLoad (whdload.de: the manual and the developer
   autodoc) and of the MMU libraries (Aminet `util/libs/MMULib`,

@@ -1,5 +1,177 @@
 # Log (newest first)
 
+## 22 December 2026: the owner's answer to O-113, and O-112 agreed (documents only)
+
+Recorded by the coordinator session. **O-113 is answered**: the owner supplied a Kickstart 3.1. The image for session
+S3's boot in simulation is `~/Devel/m68k-docs/rom/kick40063.rom` (40.63 for the A500, A600 and A2000, 512 KB,
+linked at `$F80000`, SHA-256 `8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee`). It is used by
+that path only: never committed, never handed out, not disassembled. **O-112**: the owner runs the second probe on
+the A1200 with the Blizzard ("let me know when you need the blizzard in the a1200"). O-110, O-111 and O-114 stay open.
+
+## 22 December 2026: row A20, step 4: the specification of the 68030 with its MMU, the reference model and its vectors, the second probe (branch `a20-spec`; no RTL)
+
+**Goal** (the coordinator's task, after the owner's decision of the entry below): in this order, a commit each:
+the decision recorded; `docs/MMU_SPEC.md`; the reference model under `tools/mmu/` tested against every recorded
+case of the chip, and vectors from it with must-fail checks; the second MMU probe for the owner's A1200. No RTL.
+
+**Results, in short.**
+
+| Item | Result |
+|---|---|
+| 1 The decision recorded | commit 02ae2f1 (the entry below) |
+| 2 `docs/MMU_SPEC.md` | written: 17 sections, about 1,000 lines. Commit b1f15d4, amended in two places by 5a5a81a |
+| 3 The reference model | `make -C tools/mmu check` passes. Against the chip's run 1 (581 lines of cases): **552 the same in every field, 4 explained, 16 not asked of the model, 9 timings, 0 differ**; run 2 (556 lines; its holes): 527, 4, 16, 9, 0 |
+| 3 The vectors | `tests/mmu/vec/`: 638 blocks, 35,237 steps in three files; replayed from the files alone |
+| 3 The must-fail checks | `make -C tools/mmu mutants` passes: 77 rules, each broken in turn; 73 are noticed by the chip's cases, 4 only by the vectors, none by nothing |
+| 4 The second probe | built, reviewed and tried in the emulator; **not run on a real 68030** (the owner's, O-112). `tools/mmu/probe2/`: the first probe with group Q (147 lines), per-line checksums, an END line that counts, and the file written twice; 719 cases with a verdict and 25 timings. In the owner's WinUAE port (a black box), the final build: **10 full runs to END** (A1200 3.1, A500+ 2.04, A600 2.05, A3000 3.1, A500+ 3.1, two runs each; 947 lines, both copies the same, every checksum good, run 1 and run 2 the same but for the times and Q10), `off` to END, a 68020 refused, and two runs to END with the emulator's MMU off. **One fault found and corrected**: without a translating MMU the first build hung in group F; the canary now reads through the window. The folder `~/Devel/cleanroom-68020-bitstreams/a20_probe2/` (image, program, `check.py`, README with SHA-256) |
+
+**The specification's decisions** (each argued in the document):
+
+- **The continuation after a fault** (the study's 4.6.1, step 5a; `docs/MMU_SPEC.md` section 10). Of the two
+  ways, the general one is chosen (the state in the long frame's internal words, taken back by RTE), built on
+  this core's restart: **the instruction is run again from its start and what it had done is replayed from a
+  record in the frame** (the number of data accesses done, up to six values read, up to eleven instruction
+  words taken, the condition codes of its start, the bytes of a page-crossing read, a trace-pending bit). The
+  count per instruction is rejected because two of the sweep's causes are not instructions (a memory indirect
+  address, the instruction stream) and because 70 forms in 15 classes would each need microcode. A saved
+  sequencer position is rejected because this core's first step is not a flow word and every waiting word
+  would become an entry point into paths that three timing rounds have shaped. The register lists (MOVEM,
+  FMOVEM, FRESTORE from memory) keep a list position instead of values, and go on at the frame's fault
+  address. The restart sweep (`tb/restart`) is its regression. Estimated, not designed: 250 to 450 cells and
+  40 to 70 flow words, on top of the study's 1,500 cells and 2 block RAMs for the MMU.
+- **An access that crosses a page** is done page by page as the chip does it (F14 to F16): the first part is
+  done, the fault names the first byte of the second page and what is left. The core gets a "bytes done"
+  input with the bus error.
+- **Where this design is not the chip, by decision**: 16 rows (section 14). The ones a handler could see: the
+  512 entries by index (O-39); a flush by function code may empty the cache; a fetch fault on the next
+  instruction's first word has that instruction's PC (the chip: the one before); a traced instruction's last
+  write that faults has the next PC with the trace kept in the record (the chip: the instruction's PC); MOVEM's
+  last write faults as any last write (format `$A`; the chip: `$B`); reset empties the translation cache.
+- **What is assumed until the second probe has run**: 19 rows (section 15), each with what an answer would
+  change. None changes the structure of the block or of the continuation.
+- **The build**: sessions S2 (the timing trial, running) to S10 (the board), an end test each (section 16).
+  S3 (the 68030 personality in the core) and S4 (the block alone, against the vectors) can run side by side.
+- **The acceptance list** (section 13.5): four points in simulation, after which the owner may make the 68030
+  the default; ten rows on the board (the study's 2.7).
+
+**What the model found.** One fault of the specification, corrected in the same commit: a save or restore
+form of line F (bits 8 to 6 = 100, 101) takes the privilege violation in user state only if its addressing
+mode is valid for the form; otherwise the line-F trap in both states (the chip's X65 and X67 against X69). And
+one property of the 512 entries that the study did not name: **one page under two function codes shares one
+entry**, because the function code is in the entry's tag and not in its index. With the usual tables a page
+that supervisor and user code both touch is searched for again at every change. It is correct; whether it
+costs is for step 5's measurement (O-110).
+
+**The four explained differences between the chip and the model** (`tools/mmu/README.md`): S046a, S048a and
+S099a (PTEST's address register when the root's limit refused and no descriptor was fetched: the chip left
+`$00000005`, the model gives 0; D-13) and A41 (which of its 22 entries the chip replaces is not defined: the
+chip kept pages 17 to 31 of the first 32, the model's oldest-first rule keeps 18 to 31; A40 agrees). **The 16
+cases not asked of the model**: the machine as found and the probe's safety check (R00, R08, R51); instruction
+fetches and trace, which are the core's (F17 to F22, F28, F41 to F44); the chip's own data cache (F50, F51).
+Of F29 to F40 and F45 to F47 only the first frame is compared; the rest is the continuation.
+
+**Read.** `CLAUDE.md`; `docs/PLAN.md`; the newest entries of this log; `docs/STUDY_68030.md` in full;
+`docs/spec/mmu-chip.md`; `tests/mmu/chip/` (both result files and the README; not changed);
+`tools/mmu/probe/` (all files; not changed); `docs/ARCH.md` sections 3 and 15; `docs/INTERFACE.md`;
+`docs/ADAPTER_SPEC.md` 13.5; `tb/restart/README.md`; the README of
+`~/Devel/cleanroom-68020-bitstreams/a15_probe/`. **Manuals**, by page ranges, their text extracted with
+`pdftotext` into the gitignored `build/a20x/` and deleted at the end of the session; nothing of their text or
+figures is in the repository:
+- M68000 Family Programmer's Reference Manual (`M68000PRM.pdf`): PDF pages 486 to 490, 498 to 499, 501 to
+  505, 507 to 508, 517 to 520 and 522 to 525 (the 68030's PFLUSH, PLOAD, PMOVE and PTEST, and the pages
+  around them that turned out to be the 68851's and the 68040's forms: used only to know which encodings are
+  not a 68030's).
+- MC68030 User's Manual, third edition (`MC68030UM_3ed_NXP.pdf`): PDF pages 358 to 361 (9.7.3 and 9.7.4,
+  the transparent registers and MMUSR) and 250 to 253 (section 7.5, opened in search of the status word's
+  description and not used). The frames and the status word are taken from the study, from
+  `docs/spec/mmu-chip.md` and from the chip's recorded frames. The second edition was not opened by the main
+  session.
+**For the second probe**: `tools/mmu/probe/` and its README (the pattern; not changed), the README of
+`a15_probe`, `docs/spec/mmu-chip.md` section 10 and `docs/MMU_SPEC.md` section 15 (the questions). The owner's
+WinUAE port (`~/Devel/winuae-alice/build-cosim/winuae`) was **run as a black box** with the owner's Kickstart
+files by path (`~/Documents/FS-UAE/Kickstarts/`: `amiga-os-310-a1200.rom`, `amiga-os-204.rom`,
+`amiga-os-205.rom`, `amiga-os-310-a3000.rom`, `amiga-os-310.rom`); its source was not read, and no Kickstart
+file is in the repository. **How the probe came about, for the record:** its first version (group Q, the
+checksums, `check.py`) was written by a background copy of this session, which had this session's context and
+rules; that copy and its emulator runs were stopped when the first run of the session ended, and what it may
+have opened beyond the pages listed above is not recorded. The coordinator then asked for the item to be
+finished in the foreground: the main session read all of `harness.s`, `probe.h`, `check.py`, `uae.sh`, the
+Makefile, group Q and `probe_main`, and the differences of the rest of `main.c` from the first probe's, built
+it again and made every run counted here itself. Main had moved meanwhile (a 68060 study, a few lines in
+`CLAUDE.md`): nothing was merged.
+No oracle was run by the main session (no Musashi, no WinUAE cputest). No other implementation, no HDL core
+and no emulator's source was read; nothing of `~/Devel/base64_gateware020/` was opened or seen; the target
+programs' sources and lide.device's were not read.
+
+**Produced.** `docs/MMU_SPEC.md`; `tools/mmu/mmu_model.py`, `probe1.py`, `test_chip.py`, `gen_vectors.py`,
+`check_vectors.py`, `mutants.py`, `Makefile`, `README.md`; `tests/mmu/vec/` (`chip.vec` 461 blocks and 8,767
+steps, `directed.vec` 17 and 5,058, `random.vec` 160 and 21,412, a README);
+`tools/mmu/probe2/` (`harness.s`, `main.c`, `probe.h`, `Makefile`, `startup-sequence`, `uae.sh`, `check.py`,
+`README.md`); outside the repository, `~/Devel/cleanroom-68020-bitstreams/a20_probe2/` (`mmuprobe2.adf`
+SHA-256 `e51bca7b…d5d7255`, `mmuprobe2` `6d5822f2…b52f35b`, `check.py`, `README.txt` for someone who is not
+the owner, with the Mac and Windows commands and the sums whole);
+`docs/PLAN.md` (row A20 and its step table), this entry.
+
+**Checks run.** `make -C tools/mmu check` (the model against the chip with the three cache policies, the
+vector files as the generator makes them, the vectors replayed): passes. `make -C tools/mmu mutants`: passes
+(about 70 s). No RTL was touched, so no bench of `tb/` and no synthesis was run. **The second probe's runs**
+(each under a time limit, four at once, 45,000 frames at a real drive's speed, about 15 minutes): the table
+of `tools/mmu/probe2/README.md`. The emulator's verdicts (401 as expected, 184 different, 134 for information)
+say nothing about the chip: its MMU is not the reference. **The safety review** (the README's table): the
+harness is the first probe's but for four additions inside the masked call; the restore of TC, TT0, TT1, CRP,
+SRP, MMUSR, SFC, DFC, CACR, USP and VBR is unchanged; the system's vectors are never written; only the two
+files in the drawer it was started from are written; it gives up with a message and no change if E is found
+set, on another processor, or without memory. The A3000 ROM's TT0 and TT1 were found by run 2 as by run 1.
+
+**Not done.** No RTL (by the task). The second probe has not run on a real 68030; its expectations for the first set (corrected to the chip's
+answers) were not compared line by line with the reference model, only with the emulator's runs. `mmuprobe2 off`
+followed by a full run was not tried again (the first probe's was). The unit bench of the block
+itself (Verilator) belongs to session S4: the vectors and a replayer in Python are its pattern. The model does
+not hold the core's side of sections 9.3 and 10 (fetch faults, the record, RTE): those are tested by
+`tb/restart` and by the chip's F cases as programs, in S6 and S7. exec's use of CACR and how it finds a 68030
+are not specified by any allowed document: a boot in simulation settles it (S3, O-113).
+
+**Questions for the owner**, with a recommendation each:
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-110 | The 512 entries are indexed by 9 address bits (O-39), so one page used under two function codes (supervisor and user, or data and program) holds only one entry and is searched for again at every change. Keep that, or put a function code bit into the index (8 address bits and the supervisor bit: still 512 entries, 2 block RAMs)? | **Keep O-39 as decided for step 5 and measure** on the profiler loads and under `mmu.library` in simulation; change the index only if the searches show. It is one line of the block and changes nothing software can rely on |
+| O-111 | Three frames differ from the chip's by design (D-3, D-4, D-5 of `docs/MMU_SPEC.md`): the PC of a fetch fault on the next instruction's first word; a traced instruction's last write; MOVEM's last write. Each returns correctly both ways (repair, or complete). Accept them? | **Yes.** They follow from this core having no pipeline state to save; the chip's choice would cost microcode for no program in the target set that is known to look. If WHDLoad or MuForce shows otherwise on the board, they are revisited |
+| O-112 | The second probe (`a20_probe2`): will the owner run it on the A1200 as the first? | **Yes, when convenient.** The build does not wait: section 15 says what is assumed for each of its 19 questions, and each answer changes a mask, a gate or a table entry |
+| O-113 | Session S3's end test boots a Kickstart in simulation to see that exec reports a 68030 (and the 68882). It needs a Kickstart 3.1 image by a path outside the repository (never committed) | **The owner gives a path** (an A500/A600 3.1 image). Until then S3 ends on the chip's R and X cases and the adapter's benches in the 68030 build |
+| O-114 | A reset empties the translation cache and clears the E bits; the chip clears E and leaves its cache (D-9). Accept? | **Yes**: an entry that survives a reset can only do harm, and no program can rely on one |
+
+## 22 December 2026: the owner's decision on O-36's "when": the full 68030 with its MMU is built now, as row A20 (documents only, no RTL)
+
+**The owner's decision**, 22 December 2026, in these words: **"can you start work on making the full 030+mmu to
+replace the 020 ?"** Read as (the coordinator's reading, given to this session with the task):
+
+| Point | What it means |
+|---|---|
+| The "when" of O-36 | **Now.** The rule "no lasting RTL for the 68030 before A7's step 3 has passed on the board" is set aside by the owner. (The timing round that the same sentence named was done on 21 December 2026, row A16.) |
+| The goal | A full MC68030 with a working MMU as the design's normal build, in the 68020's place. By O-42 the 68020 stays selectable when the bitstream is built. **Until the 68030 has passed its simulation acceptance the 68020 stays the default, and the files the tester has now are not touched** |
+| The earlier answers | All stand (O-37 to O-49): the translation cache is 512 entries in block RAM; the caches physical and always coherent; the simple form of translation first, measured, then the faster form; the real chip followed in the four places; `memory.library` not in the first target; the target programs' sources not read |
+| The rest of the build | The 68882 FPU and the IDE disk stay in the full build. The caches are not to grow. The timing rule stands: 12x (11.75 ns) on all 8 seeds with about 0.5 ns of margin; cells reported against 24,288 |
+
+**The state of the board, for information** (from the coordinator, not from a run of this session): steps 0a, 0b
+and 1 of A7 passed; step 2 is not reported yet. The tester tried a later full build ahead of the order (which
+file is not confirmed): it began to boot and froze as Workbench appeared. The cause is not known, and it is not
+worked on in this session.
+
+**How the work is organised.** Row A20 of `docs/PLAN.md`, with the steps of `docs/STUDY_68030.md` 8.2 and their
+state in a table of its own ("A20, step by step"). Two sessions run side by side, each in its own worktree and
+branch: `a20-trial` (step 3, the timing trial) and `a20-spec` (step 4: the specification, the reference model
+and the second probe; this session). The coordinator checks and merges.
+
+**Read for this entry.** `CLAUDE.md`; `docs/PLAN.md`; the newest entries of this log; `docs/STUDY_68030.md` in
+full; `docs/spec/mmu-chip.md` in full. No manual page, no oracle.
+
+**Produced.** Documents only: this entry; `docs/PLAN.md` (row A20, the table "A20, step by step", row A15's last
+sentence); `CLAUDE.md` (the paragraph "What a 68030 is to this project": the 68030 is in scope for A20, "not
+before A7's step 3" is lifted for it, every other rule kept); `docs/STUDY_68030.md` (the head, and O-36 in
+section 9). Row A18 (the FPU's overlap) is not changed by this decision: it still waits for step 3 of A7, since
+the owner's words name the 68030 only. No RTL, no test, no bitstream. Not pushed.
+
 ## 22 December 2026: the owner's answers to O-132 to O-134 of the 68060 study (documents only)
 
 Recorded by the coordinator session. The owner, 22 December 2026, asked whether modules with the LFE5U-45F

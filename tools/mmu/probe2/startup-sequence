@@ -1,0 +1,9 @@
+echo "mmuprobe 2, run 1 of 2. Each run takes 10 to 25 minutes; the disk light comes on every few seconds."
+cd run1
+/mmuprobe2
+cd /
+echo "mmuprobe 2, run 2 of 2"
+cd run2
+/mmuprobe2
+cd /
+echo "Done. Results are in run1 and run2 on this disk: mmuprobe2.txt and mmuprobe2.bak in each."
