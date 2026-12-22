@@ -302,9 +302,10 @@ module cr_mmu #(
     // (S5) The order of a write and a later fetch.  The core runs on while a write waits, and without this block the
     // adapter sees the write no later than any fetch asked for after it (its caches then give the fetch the new
     // word: code that changes itself and runs on without a cache clear).  Here a write can wait for its look-up
-    // or for a search of the tables while a fetch finds its translation at once, so a fetch does not start, and
-    // does not go on from its look-up to the adapter, while a write of the core is in the block and has not been
-    // shown to the adapter (`d_wpend`; one clock longer than needed, which keeps the adapter's request out of it).
+    // or for a search of the tables while a fetch finds its translation at once, so a fetch does not start while
+    // a write of the core is in the block and has not been shown to the adapter (`d_wpend`; one clock longer than
+    // needed, which keeps the adapter's request out of it).  A fetch that was asked for before the write goes on:
+    // without the block it could see the old word as well.
     wire        d_wpend = tc_e && cd_req && cd_we && !d_gate && !(x_req && !x_walk);
 
     always @* begin
@@ -401,7 +402,7 @@ module cr_mmu #(
             I_RD: i_st <= i_same ? I_LOOK : I_IDLE;     // the memory's own output register
             I_LOOK: begin                               // the memory's answer: only into registers
                 x_iaddr <= {i_pa, il_addr[5:0]};
-                if (!i_same || d_wpend) i_st <= I_IDLE;
+                if (!i_same) i_st <= I_IDLE;
                 else begin i_try <= 1'b1; i_st <= I_CHK; end
             end
             I_CHK: begin                                // with a hit the request is with the adapter in this clock

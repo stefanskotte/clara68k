@@ -605,6 +605,21 @@ irq1:   moveq   #0,%d7
         move.w  #0x2700,%sr
         cmp.l   #1,%d7
         OK      0x0C40
+        .ifdef  IDENT
+        | (S5) the same with the translation cache emptied inside the handler: the clearing write then waits
+        | for a search of the tables inside the MMU block while the core goes on to lower its mask
+        lea     hsetwf(%pc),%a0
+        move.l  %a0,0x6C
+        moveq   #0,%d7
+        move.w  %d3,%sr
+        move.w  #0x8020,INTREQ(%a5)
+        bsr     irqwait
+        moveq   #20,%d0
+1:      dbra    %d0,1b
+        move.w  #0x2700,%sr
+        cmp.l   #1,%d7
+        OK      0x0C41
+        .endif
         lea     CIAA+0xD00,%a1
         move.b  #0x81,(%a1)
         move.b  #2,CIAA+0x400
@@ -1036,6 +1051,9 @@ irq1:   moveq   #0,%d7
 1:      move.w  (%a0)+,(%a1)+
         dbra    %d0,1b
         lea     0x34600,%a1
+        .ifdef  IDENT
+        tst.b   (%a1)                   | (S5) the page's translation is in the cache before the bench measures
+        .endif
         lea     FAST32+0x63000,%a2
         move.l  #0x0A0B0C0D,%d0
         move.l  #0x71727374,%d7
@@ -1294,6 +1312,14 @@ hsetw:  addq.l  #1,%d7
         move.w  %d3,%sr
         nop
         rte
+        .ifdef  IDENT
+hsetwf: addq.l  #1,%d7
+        .word   0xF000,0x2400           | pflusha
+        move.w  %d1,(%a1)
+        move.w  %d3,%sr
+        nop
+        rte
+        .endif
 hsetr:  addq.l  #1,%d7
         move.b  (%a1),%d4
         move.w  %d3,%sr
