@@ -28,7 +28,7 @@
 // An access that crosses a page (5.2) is made as two accesses to the adapter, the second translated
 // after the first is done; `cd_part` says with a bus error how many bytes were done.
 //
-// What is assumed until the second probe has run (section 15) is marked "(Qn)" where it is built.
+// What the second probe answered (section 15) is marked "(Qn)" where it is built; "Q05", "Q13.1" are its cases.
 `default_nettype none
 
 module cr_mmu #(
@@ -70,7 +70,9 @@ module cr_mmu #(
     output reg         k_done,      // one clock
     output reg         k_inv,       // with k_done of a PMOVE: the configuration exception
     output wire [63:0] k_rdata,     // the register k_reg, in the places of k_wdata
-    output reg  [31:0] k_a,         // with k_done of a PTEST: the last descriptor's address
+    output reg  [31:0] k_a,         // with k_done of a PTEST: the last descriptor's address (8.3)
+    output reg         k_aw,        // with k_done of a PTEST: the address register is written with k_a (not at level 0, and
+                                    //   not when the root pointer has type 0: the chip leaves the register alone, Q13.1)
     // the adapter's instruction port (physical)
     output wire        ai_req,
     output wire [29:0] ai_addr,
@@ -228,6 +230,8 @@ module cr_mmu #(
     reg [1:0]  lvl = 2'd0;
     reg        atfc = 1'b0, plong = 1'b0, tlong = 1'b0, ind = 1'b0, pg = 1'b0, rootpg = 1'b0, aftpg = 1'b0, stopl = 1'b0, mnew = 1'b0;
     reg        bB = 1'b0, bL = 1'b0, bI = 1'b0, wp = 1'b0, sv = 1'b0, m = 1'b0, ci = 1'b0;
+    reg        fm = 1'b0;       // M of the entry of a failed search: bit 4 of the last descriptor fetched, 1 if none was (6.3)
+    reg        r0 = 1'b0;       // the root pointer has type 0
 
     // the instruction port
     reg [2:0]  i_st = I_IDLE;
@@ -324,7 +328,7 @@ module cr_mmu #(
     always @* begin
         tlb_we = 1'b0;
         tlb_wa = tlb_ix(wfc, wla, ps3);
-        tlb_wd = {gen, wfc, wla[31:17], e_b, wp, m, ci, phys[31:8]};
+        tlb_wd = {gen, wfc, wla[31:17], e_b, wp, e_b ? fm : m, ci, phys[31:8]};
         if (m_st == S_CLR) begin
             tlb_we = 1'b1;
             tlb_wa = clr_cnt;
@@ -522,9 +526,9 @@ module cr_mmu #(
             S_K1: m_st <= S_K2;
             S_K2: m_st <= S_K3;                                     // (the compare's parts are registered)
             S_K3: begin
-                if (kop == OP_PTEST) begin                          // 8.3 (an entry with B: B and I and nothing else; Q6)
-                    mmusr <= {w_hit && rb, 3'b000, w_hit && !rb && rwp, !w_hit || rb, w_hit && !rb && rm, 2'b00, tt_w, 6'd0};
-                    k_a <= 32'd0;
+                if (kop == OP_PTEST) begin                          // 8.3 (an entry with B: B, I and its M; not W)
+                    mmusr <= {w_hit && rb, 3'b000, w_hit && !rb && rwp, !w_hit || rb, w_hit && rm, 2'b00, tt_w, 6'd0};
+                    k_a <= 32'd0; k_aw <= 1'b0;
                 end
                 k_done <= 1'b1; m_st <= S_KDONE;
             end
@@ -549,19 +553,21 @@ module cr_mmu #(
                 n <= 3'd0; last <= 32'd0; nx <= 3'd0; lvl <= 2'd0;
                 atfc <= 1'b0; ind <= 1'b0; pg <= 1'b0; rootpg <= 1'b0;
                 bB <= 1'b0; bL <= 1'b0; bI <= 1'b0; wp <= 1'b0; sv <= 1'b0; m <= 1'b0; ci <= 1'b0;
+                fm <= 1'b1; r0 <= 1'b0;
                 x_walk <= 1'b1; x_ownr <= 1'b1; x_lowr <= 1'b1; x_wsel <= 1'b1; x_noack <= 1'b1;
                 m_st <= W_IS;
             end
             W_IS:  begin sh <= shn; pos <= 6'd32 - {2'd0, t_is}; m_st <= W_PRE; end
             W_PRE: begin idxr <= idxn; m_st <= W_ROOT; end
             W_ROOT: begin
-                if (dt == 2'd0) begin bI <= 1'b1; m_st <= W_FIN; end                    // (Q13)
+                if (dt == 2'd0) begin bI <= 1'b1; r0 <= 1'b1; m_st <= W_FIN; end        // (Q13.1)
                 else if (dt == 2'd1) begin                                              // the root is a page
                     if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; end
                     else begin pg <= 1'b1; rootpg <= 1'b1; m <= 1'b1; end
                     m_st <= W_FIN;
                 end else begin
                     tlong <= dt == 2'd3;
+                    last <= {29'd0, wfc};                                               // what PTEST gives when no descriptor is fetched (Q05)
                     if (tc[24]) begin atfc <= 1'b1; idx <= {12'd0, wfc}; m_st <= W_ADDR; end   // FCL: no limit
                     else if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
                     else begin
@@ -585,6 +591,7 @@ module cr_mmu #(
             W_RD1: if (ad_berr) begin x_req <= 1'b0; bB <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
                    else if (ad_ack) begin x_req <= 1'b0; d1 <= ad_rdata; n <= n + 3'd1; last <= ea_r; m_st <= W_DESC; end
             W_DESC: begin
+                fm <= d0[4];
                 if (dt == 2'd0 || (ind && dt != 2'd1)) begin                            // invalid; or an indirection that leads to no page
                     bI <= 1'b1; m_st <= W_FIN;
                 end else if (dt[1] && islast && !ind) begin                             // an indirect descriptor: never written
@@ -645,8 +652,9 @@ module cr_mmu #(
                     end
                     SRC_PLOAD: begin k_done <= 1'b1; m_st <= S_KDONE; end
                     default: begin                                  // PTEST of levels 1 to 7 (T is 0: Q17)
-                        mmusr <= {bB, bL, sv, 1'b0, wp, bI, m, 6'd0, n};
-                        k_a <= last;                                // 0 when no descriptor was fetched (Q5)
+                        mmusr <= r0 ? 16'd0 : {bB, bL, sv, 1'b0, wp, bI, m, 6'd0, n};
+                        k_a <= last;                                // the function code when no descriptor was fetched (Q05)
+                        k_aw <= !r0;
                         k_done <= 1'b1; m_st <= S_KDONE;
                     end
                 endcase

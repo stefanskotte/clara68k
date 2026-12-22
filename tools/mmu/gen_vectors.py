@@ -4,7 +4,8 @@
 Three files in tests/mmu/vec/, each made by running the reference model (tools/mmu/mmu_model.py) with this
 design's translation cache (512 entries by index) and writing down every call and its answer:
 
-  chip.vec      the cases of the first probe (tools/mmu/probe1.py), the ones the owner's chip answered;
+  chip.vec      the cases of both probes (tools/mmu/probe2.py, which has the first probe's too), the ones the
+                owner's chip answered;
   directed.vec  cases for the rules that the probe did not ask about (function code 7, read-modify-write,
                 reset, a bus error in a search, the 512 entries' index, the decode of line F, the frames);
   random.vec    random trees and random operations (a fixed seed).
@@ -18,7 +19,7 @@ The format (one line a step; numbers in hex without a prefix; '->' and what the 
   reg R V0 V1 FD -> X           PMOVE to R (tc crp srp tt0 tt1 mmusr), FD 0 or 1; X 1: the configuration exception
   get R -> V0 V1                PMOVE from R
   cacr V -> V                   MOVEC to CACR, and what it reads back
-  ptest D FC LA LEVEL -> MMUSR A1   D is r or w
+  ptest D FC LA LEVEL -> MMUSR A1   D is r or w; A1 is '-' when the address register is not written
   pload D FC LA
   pflusha
   pflushf FC MASK
@@ -39,6 +40,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import probe1  # noqa: E402
+import probe2  # noqa: E402
 from mmu_model import MMU, Mem, M32  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -131,7 +133,7 @@ class RecMMU(MMU):
 
     def ptest(self, rd, fc, la, level):
         a1 = self._in(super().ptest, rd, fc, la, level)
-        self._log('ptest %s %X %X %d -> %04X %X' % ('r' if rd else 'w', fc, la, level, self.mmusr, a1))
+        self._log('ptest %s %X %X %d -> %04X %s' % ('r' if rd else 'w', fc, la, level, self.mmusr, '-' if a1 is None else '%X' % a1))
         return a1
 
     def pload(self, rd, fc, la):
@@ -195,12 +197,12 @@ def new(default=None, build=None):
 
 # ---- chip.vec ------------------------------------------------------------------------------------------------
 def gen_chip():
-    Block.out = ['# tests/mmu/vec/chip.vec: the cases of the first MMU probe, as this design answers them (512 entries by index).',
-                 '# Made by tools/mmu/gen_vectors.py from tools/mmu/probe1.py. Do not edit. The format: gen_vectors.py\'s head.']
+    Block.out = ['# tests/mmu/vec/chip.vec: the cases of the two MMU probes, as this design answers them (512 entries by index).',
+                 '# Made by tools/mmu/gen_vectors.py from tools/mmu/probe2.py (and probe1.py). Do not edit. The format: gen_vectors.py\'s head.']
     old = probe1.Env.MemClass, probe1.Env.MMUClass
     probe1.Env.MemClass, probe1.Env.MMUClass = RecMem, RecMMU
     try:
-        for cid, _ in probe1.cases(POLICY):
+        for cid, _ in probe2.cases(POLICY):
             RecMMU.live[-1].mem.blk.ops.append('# ^ ' + cid)    # (the lines above this one are the case's)
     finally:
         probe1.Env.MemClass, probe1.Env.MMUClass = old

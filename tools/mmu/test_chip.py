@@ -32,22 +32,13 @@ SSW_UNDEF = 0x0E08              # bits 11 to 9 and 3: not defined by the manual,
 # Differences between the chip and the model that are decisions of the specification. id -> (field, reason).
 # EXPLAINED: the first probe's files; EXPLAINED2: the second probe's.
 EXPLAINED = {
-    'S046a': ('A1', 'D-13: no descriptor was fetched (the root\'s limit refused); the chip left $00000005 in the register, the model gives 0'),
-    'S048a': ('A1', 'D-13: the same'),
-    'S099a': ('A1', 'D-13: the same, with E clear'),
     'A41': ('bits count', 'D-1: which entry the chip replaces when its 22 are full is not defined; the model\'s "chip22" replaces the oldest. '
                     'The chip kept pages 17 to 31 of the first 32 (so it had replaced one of pages 32 to 39), the model keeps 18 to 31'),
 }
 EXPLAINED2 = {
-    'S046a': EXPLAINED['S046a'], 'S048a': EXPLAINED['S048a'], 'S099a': EXPLAINED['S099a'],
     'R50': ('read2', 'the second probe\'s own harness, not the chip: before every operation it writes CACR as (CACR AND $2100) OR 8 '
                      '(tools/mmu/probe2/harness.s), and R50 writes in one operation and reads in the next, so of $3313 only '
                      'bits 13 and 8 are left. The first probe has no such step and read $00003313 (tests/mmu/chip/run1)'),
-    'Q05.1': ('A1', 'D-13 as assumed until this run (Q5): no descriptor was fetched; the chip left the function code (1) in the register, the model gives 0'),
-    'Q05.2': ('A1', 'D-13, Q5: the same, function code 5'),
-    'Q05.3': ('A1', 'D-13, Q5: the same, function code 6'),
-    'Q13.1': ('vals A1', 'Q13 as assumed until this run: a root pointer of type 0; the model ends the search as invalid (I, A1 = 0), '
-                         'the chip\'s PTEST of level 7 answers MMUSR 0 and does not write the address register'),
 }
 
 
@@ -145,10 +136,7 @@ def compare(cid, want, got):
     for k, w in want.items():
         g = got.get(k)
         if k == 'MMUSR':
-            mask = 0xFFFF
-            if cid[-1] in 'bc' and (w | g) & M_I:
-                mask &= ~(M_M | M_W)    # level 0 with I set: M and W are not defined (D-12)
-            if (w ^ g) & mask:
+            if w != g:                  # in full, also M of level 0 with I set (D-12 as the chip does it)
                 diffs.append((k, 'MMUSR: chip %04X, model %04X' % (g, w)))
         elif k == 'A1':
             if w != g:
@@ -156,13 +144,7 @@ def compare(cid, want, got):
         elif k == 'vals':
             if None in w and len(w) == len(g):          # a place the model leaves to another field of the line
                 w = [b if a is None else a for a, b in zip(w, g)]
-            if cid[0] in 'ATQ':         # PTEST level 0: I must agree; the rest only when I is clear
-                ok = len(w) == len(g) and all((a ^ b) & (0xFFFF if not (a | b) & M_I else 0xFFFF & ~(M_M | M_W)) == 0 for a, b in zip(w, g))
-                if cid == 'A30':
-                    ok = len(w) == len(g) and w == g
-            else:
-                ok = w == g
-            if not ok:
+            if w != g:
                 diffs.append((k, 'values: chip %s, model %s' % (' '.join('%04X' % x for x in g), ' '.join('----' if x is None else '%04X' % x for x in w))))
         elif k == 'exc':
             if len(w) > len(g):

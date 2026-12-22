@@ -315,9 +315,9 @@ reg tc C07760 0 0 -> 0
 get tc -> C07760 0
 reg crp 7FFF0000 200040 0 -> 1
 get crp -> 7FFF0000 200040
-ptest r 5 800000 7 -> 0400 0
+ptest r 5 800000 7 -> 0000 -
 pload r 5 800000
-ptest r 5 800000 0 -> 8400 0
+ptest r 5 800000 0 -> 8600 0
 # low bits in a page address and in a long table address are not used
 new
 mem 200040 7FFFFC03

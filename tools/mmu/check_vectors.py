@@ -38,7 +38,7 @@ def step(m, mem, t, exp):
         return ['%X' % m.movec_cacr(h(1))]
     elif op == 'ptest':
         a1 = m.ptest(t[1] == 'r', h(2), h(3), int(t[4]))
-        return ['%04X' % m.mmusr, '%X' % a1]
+        return ['%04X' % m.mmusr, '-' if a1 is None else '%X' % a1]
     elif op == 'pload':
         m.pload(t[1] == 'r', h(2), h(3))
     elif op == 'pflusha':

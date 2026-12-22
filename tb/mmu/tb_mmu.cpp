@@ -55,7 +55,7 @@ static void proto(const char *what) { protocol++; if (proto_first.empty()) proto
 // ---- the adapter's side -------------------------------------------------------------------------------------------
 struct Obs {            // what is on the block's outputs in a clock
     bool ci_ack, ci_berr, cd_ack, cd_berr, k_done, k_inv, ai_req, ad_req, ad_we, ad_walk, ad_rmw;
-    u32 cd_part, cd_rdata, cd_pdata, k_a, ai_addr, ad_addr, ad_size, ad_wdata, ad_fc;
+    u32 cd_part, cd_rdata, cd_pdata, k_a, k_aw, ai_addr, ad_addr, ad_size, ad_wdata, ad_fc;
 };
 static Obs o;
 static bool xl_mode = false;            // the core's own access is not carried out (a translation is asked)
@@ -71,7 +71,7 @@ static void sample() {
     o.ci_ack = top->ci_ack; o.ci_berr = top->ci_berr; o.cd_ack = top->cd_ack; o.cd_berr = top->cd_berr;
     o.k_done = top->k_done; o.k_inv = top->k_inv; o.ai_req = top->ai_req; o.ad_req = top->ad_req;
     o.ad_we = top->ad_we; o.ad_walk = top->ad_walk; o.ad_rmw = top->ad_rmw;
-    o.cd_part = top->cd_part; o.cd_rdata = top->cd_rdata; o.cd_pdata = top->cd_pdata; o.k_a = top->k_a;
+    o.cd_part = top->cd_part; o.cd_rdata = top->cd_rdata; o.cd_pdata = top->cd_pdata; o.k_a = top->k_a; o.k_aw = top->k_aw;
     o.ai_addr = top->ai_addr; o.ad_addr = top->ad_addr; o.ad_size = top->ad_size; o.ad_wdata = top->ad_wdata;
     o.ad_fc = top->ad_fc;
 }
@@ -142,9 +142,9 @@ static void command(int op, int reg, bool fd, bool wr, u32 fc, u32 mask, u32 lev
     top->k_req = 1; top->k_op = op; top->k_reg = reg; top->k_fd = fd; top->k_wr = wr; top->k_fc = fc; top->k_mask = mask;
     top->k_level = level; top->k_addr = addr; top->k_wdata = wdata;
     for (int i = 0; i < LIMIT; i++) { cycle(); settle(); if (o.k_done) break; if (i == LIMIT - 1) timed_out = true; }
-    bool inv = o.k_inv; u32 a = o.k_a;
+    bool inv = o.k_inv; u32 a = o.k_a, aw = o.k_aw;
     cycle(); top->k_req = 0; cycle();
-    o.k_inv = inv; o.k_a = a;
+    o.k_inv = inv; o.k_a = a; o.k_aw = aw;
     idle(rnd() % 2);
 }
 static u64 getreg(int reg) { top->k_reg = reg; top->clk = 0; top->eval(); return top->k_rdata; }
@@ -234,8 +234,10 @@ static std::string step(std::vector<std::string> &t) {
     if (op == "get") { u64 v = getreg(regno(t[1])); return hex(v >> 32) + " " + hex(v & 0xFFFFFFFFu); }
     if (op == "ptest") {
         command(5, 0, false, t[1] == "w", h(2), 0, atoi(t[4].c_str()), h(3), 0);
-        u32 a1 = o.k_a;
-        return hex4((u32)(getreg(1) >> 32)) + " " + hex(a1);
+        u32 a1 = o.k_a; bool lev0 = atoi(t[4].c_str()) == 0;
+        // k_aw: the address register is written.  Level 0 has no register (k_aw must be low, k_a 0); "-": not written.
+        std::string as = lev0 ? (o.k_aw ? "written-at-level-0" : hex(a1)) : (o.k_aw ? hex(a1) : "-");
+        return hex4((u32)(getreg(1) >> 32)) + " " + as;
     }
     if (op == "pload") { command(4, 0, false, t[1] == "w", h(2), 0, 0, h(3), 0); return ""; }
     if (op == "pflusha") { command(1, 0, false, false, 0, 0, 0, 0, 0); return ""; }

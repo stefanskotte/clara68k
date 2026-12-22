@@ -6,7 +6,7 @@
 module pnr_mmu (input wire clk, input wire sin, output reg sout);
     reg [255:0] sr;
     always @(posedge clk) sr <= {sr[254:0], sin};
-    wire        ci_ack, ci_berr, cd_ack, cd_berr, k_done, k_inv, ai_req, ai_super, ad_req, ad_we, ad_rmw, ad_walk, x_own, x_low, x_chg, tr_on;
+    wire        ci_ack, ci_berr, cd_ack, cd_berr, k_done, k_inv, k_aw, ai_req, ai_super, ad_req, ad_we, ad_rmw, ad_walk, x_own, x_low, x_chg, tr_on;
     wire [1:0]  cd_part, ad_size;
     wire [31:0] cd_rdata, k_a, ad_addr, ad_wdata, x_adr;
     wire [31:8] cd_pdata;
@@ -20,14 +20,14 @@ module pnr_mmu (input wire clk, input wire sin, output reg sout);
         .cd_rmw(sr[105]), .cd_ack(cd_ack), .cd_berr(cd_berr), .cd_part(cd_part), .cd_rdata(cd_rdata), .cd_pdata(cd_pdata),
         .k_req(sr[106]), .k_op(sr[109:107]), .k_reg(sr[112:110]), .k_fd(sr[113]), .k_wr(sr[114]), .k_fc(sr[117:115]),
         .k_mask(sr[120:118]), .k_level(sr[123:121]), .k_addr(sr[155:124]), .k_wdata(sr[219:156]),
-        .k_done(k_done), .k_inv(k_inv), .k_rdata(k_rdata), .k_a(k_a),
+        .k_done(k_done), .k_inv(k_inv), .k_rdata(k_rdata), .k_a(k_a), .k_aw(k_aw),
         .ai_req(ai_req), .ai_addr(ai_addr), .ai_super(ai_super), .ai_ack(sr[220]), .ai_berr(sr[221]),
         .ad_req(ad_req), .ad_we(ad_we), .ad_addr(ad_addr), .ad_size(ad_size), .ad_wdata(ad_wdata), .ad_fc(ad_fc),
         .ad_rmw(ad_rmw), .ad_walk(ad_walk), .ad_ack(sr[222]), .ad_berr(sr[223]), .ad_rdata(sr[255:224]),
         .x_own(x_own), .x_low(x_low), .x_adr(x_adr), .x_chg(x_chg), .tr_on(tr_on));
-    reg [300:0] o;
+    reg [301:0] o;
     always @(posedge clk) begin
-        o <= {ci_ack, ci_berr, cd_ack, cd_berr, cd_part, cd_rdata, cd_pdata, k_done, k_inv, k_rdata, k_a,
+        o <= {ci_ack, ci_berr, cd_ack, cd_berr, cd_part, cd_rdata, cd_pdata, k_done, k_inv, k_rdata, k_a, k_aw,
               ai_req, ai_addr, ai_super, ad_req, ad_we, ad_addr, ad_size, ad_wdata, ad_fc, ad_rmw, ad_walk,
               x_own, x_low, x_adr, x_chg, tr_on};
         sout <= ^o;
