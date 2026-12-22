@@ -39,7 +39,8 @@ whole() { grep -E '^phase [0-9]+, waits' $O/$1.err | sed -e 's/; cycles.*//' -e 
 if [ "$1" = mutants ]; then
   # fault2: bit 18 the board is offered without the ROM's marks, 19 one half of each word of the ROM,
   # 1 the data bytes swapped, 16 the card's busy time not waited for, 20 the card's status not read after a
-  # write, 21 what it says not looked at, 22 an error reported after every write
+  # write, 21 what it says not looked at, 22 an error reported after every write, 23 the board's inputs not
+  # behind registers (an access is answered a clock sooner, which the bench's count of clocks must notice)
   run m18 tb_adapter_ideflt ide_2.bin fault2=262144 &
   if [ $have = 1 ]; then
     run m19 tb_adapter_ideflt ide_1.bin lide=$LIDE fault2=524288 &
@@ -48,12 +49,13 @@ if [ "$1" = mutants ]; then
     run m20 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=1048576 max=400e6 &
     run m21 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=2097152 max=400e6 &
     run m22 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=4194304 max=400e6 &
+    run m23 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=8388608 max=400e6 &
     run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
     run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
   fi
   wait
   k=0; t=0
-  for n in m18 m19 m1 m16 m20 m21 m22; do
+  for n in m18 m19 m1 m16 m20 m21 m22 m23; do
     [ -f $O/$n.rc ] || continue
     t=$((t + 1))
     if [ "$(cat $O/$n.rc)" != 0 ]; then k=$((k + 1)); echo "fault bit ${n#m}: found ($(grep -m1 -E '^FAIL|CHECK' $O/$n.err $O/$n.out | cut -d: -f2- | cut -c1-90))"; else echo "fault bit ${n#m}: MISSED"; fi

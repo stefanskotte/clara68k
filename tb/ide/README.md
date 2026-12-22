@@ -6,7 +6,7 @@ it must find.
 | Layer | What runs | Command |
 |---|---|---|
 | The reference model | `ide_model.c` (the ATA disk as the specification says), tested by an ATA host written from the specification (`test_model.c`), and by lide.rom's own loader and drive routines run on Musashi (`lide_run.c`) | `make -C tb/ide` and `make -C tb/ide mutants` |
-| The RTL beside the model | `b64_ide.v` and `b64_sdspi.v` (wrapped by `ide_unit.v`) on a simulated SD card (`sdcard_model.h`); the same two test programs run against the model and the RTL at once (`tb_ide.cpp`), and every access must give the same answer | `make -C tb/ide rtl` and `make -C tb/ide rtl-mutants` |
+| The RTL beside the model | `b64_ide.v` and `b64_sdspi.v` (wrapped by `ide_unit.v`) on a simulated SD card (`sdcard_model.h`); the same two test programs run against the model and the RTL at once (`tb_ide.cpp`), and every access must give the same answer. Then the time of an access, counted in clocks (`tb_ide_time.cpp`, below) | `make -C tb/ide rtl` and `make -C tb/ide rtl-mutants` |
 | The whole design | `b64_top` built with `B64_IDE` in the adapter's bench (`tb/adapter/tb_adapter.cpp` with `TB_IDE`), with a model of the configuration flash (`flash_model.h`) and the SD card on the pins. `top.sh` is the run list | `make -C tb ide-top`; all three layers: `make -C tb ide` and `make -C tb ide-mutants` |
 
 `lide.rom` (Release-40.12) is not in this repository. It is taken from
@@ -36,6 +36,35 @@ is 1,000 clocks here (`MS`), so its time-outs are short.
   `$04`; the tests of `test_model.c` ("a write the card takes and then fails") and of `lide_run.c` (part
   4b) use such cards, and the card model counts how often its status was read and how often it showed an
   error.
+
+## The time of an access
+
+The board takes the data port's inputs through registers (the owner's answer to O-100, 22 December 2026;
+`docs/IDE_SPEC.md` section 2), so an access is answered one clock later than in the board's first form. The
+model has no clock and `tb_ide.cpp` compares answers only, so `tb_ide_time.cpp` counts: `N` is the number of
+clocks from the clock of `start` to the clock of `ld`.
+
+| Access | N | The first form |
+|---|---|---|
+| One step: a byte or a word at the task file or the second channel; any byte or word written to the ROM | 5 | 4 |
+| Two steps: a long word at the task file or the second channel, or written to the ROM | 8 | 7 |
+| One read of the ROM: a byte, or a word or long word at an odd address | 6 + L | 5 + L |
+| Two reads of the ROM: a long word at an even address | 10 + 2L | 9 + 2L |
+
+`L` is the number of clocks from the clock in which `x_want` is first high to the clock of `x_beat` (the
+SDRAM's time; 1 in this bench). What it runs: (A) every kind of access with its answer and its `N`, among them
+IDENTIFY's block and a sector written and read back through the data register; (B) accesses back to back,
+the next `start` in the very clock of `ld` and one clock after it, 360 accesses each, with the port's
+outputs scrambled whenever no access runs; (C) one clock of the core's reset at every clock of five kinds of
+access, the clock of `start` included: no answer when the reset fell before the answer, a register written
+exactly when the reset fell in the clock of its step or later, the next accesses answered as usual; a longer
+reset with a `start` in its last clock (not taken) and in the clock after it (taken); (D) the RESET line and
+the core's reset in the middle of a block of data.
+
+In the whole design the adapter's bench counts the same thing for every access to the board (`tb_adapter.cpp`
+with `TB_IDE`): no access may be answered sooner than 5 clocks after its start, and every byte or word that
+is written must be answered in exactly 5. The count is printed ("IDE board: N accesses answered, the
+fastest ...").
 
 ## The whole design
 
@@ -93,6 +122,10 @@ Bench options: the comment at the top of `tb/adapter/tb_adapter.cpp` (`lide=`, `
 | 20 | `b64_sdspi.v` | The card's status is not read after a write (no CMD13) |
 | 21 | | The status is read and what it says is not looked at: a write the card reports as failed ends good |
 | 22 | | An error is reported after every write, also a good one |
+| 23 | `b64_ide.v` | The data port's inputs are not taken through the registers: an access is answered a clock sooner (the board's first form) |
+| 24 | | A `start` in a clock of the core's reset is taken |
 
-`make -C tb/ide rtl-mutants` tries 1 to 17 and 20 to 22 on the RTL beside the model; `sh tb/ide/top.sh mutants`
-tries 18, 19, 1, 16, 20, 21 and 22 on the whole design.
+`make -C tb/ide rtl-mutants` tries 1 to 17 and 20 to 22 on the RTL beside the model, and 23 and 24 on the count
+of an access's clocks (`tb_ide_time.cpp`; the tests beside the model have no clock, and whether they notice the
+two is printed and not judged); `sh tb/ide/top.sh mutants` tries 18, 19, 1, 16, 20, 21, 22 and 23 on the whole
+design.

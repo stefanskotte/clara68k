@@ -12,6 +12,18 @@
 // until the acknowledge.  `ld` is high for one clock with the read data (also
 // for a write), and the port acknowledges in the next clock.
 //
+// The port's inputs go behind registers first (the owner's answer to O-100,
+// 22 December 2026; docs/IDE_SPEC.md section 2): `start`, the address, the
+// size, the write flag and the write data are taken into 52 flip-flops in
+// every clock, and everything below works from those, one clock after the
+// port.  So nothing of the board's logic hangs on the core's address and size
+// outputs in the clock of a request: in the fullest build that path was the
+// slowest of one placement in eight.  The price is one clock for every access
+// to the board, ROM or register.  The registers have no enable: the port holds
+// its outputs until the acknowledge (docs/INTERFACE.md), so the copies stand
+// for the whole access, and they are not looked at when none is running.  A
+// `start` in a clock of the core's reset is not taken, as before.
+//
 // An access is one or two steps (specification 2):
 //   a byte             one step: at an odd address the ROM's byte; at an even
 //                      one the ROM's byte, the upper half of a register, or $FF
@@ -48,11 +60,11 @@ module b64_ide (
     input  wire        amiga_rst,        // the RESET line is low
     input  wire        core_rst,
     // the data port
-    input  wire        start,
-    input  wire [15:0] d_addr,
-    input  wire [1:0]  d_size,           // 0 byte, 1 word, 2 long word, 3 three bytes
-    input  wire        d_we,
-    input  wire [31:0] d_wdata,
+    input  wire        p_start,
+    input  wire [15:0] p_addr,
+    input  wire [1:0]  p_size,           // 0 byte, 1 word, 2 long word, 3 three bytes
+    input  wire        p_we,
+    input  wire [31:0] p_wdata,
     output reg         ld,
     output reg  [31:0] ld_data,
     // the ROM in the SDRAM
@@ -77,8 +89,26 @@ module b64_ide (
     output wire [7:0]  cb_rd,
     // debug channel: {commands refused (4), the last one refused (8), the last command (8)}
     output wire [19:0] dbg,
-    input  wire [13:1] fault             // test bench only (tb/ide/README.md); zero in a real build
+    input  wire [13:1] fault,            // test bench only (tb/ide/README.md); zero in a real build
+    input  wire [24:23] fault_q          // ... the same, for the input registers
 );
+    // ------------------------------------------------------------ the data port, behind registers
+    // (the names without `p_` are what the board works from: one clock after the port)
+    reg         q_start = 1'b0;
+    reg  [15:0] q_addr = 16'd0;
+    reg  [1:0]  q_size = 2'd0;
+    reg         q_we = 1'b0;
+    reg  [31:0] q_wdata = 32'd0;
+    always @(posedge clk) begin
+        q_start <= p_start && (!core_rst || fault_q[24]);
+        q_addr <= p_addr; q_size <= p_size; q_we <= p_we; q_wdata <= p_wdata;
+    end
+    wire        start   = fault_q[23] ? p_start : q_start;
+    wire [15:0] d_addr  = fault_q[23] ? p_addr  : q_addr;
+    wire [1:0]  d_size  = fault_q[23] ? p_size  : q_size;
+    wire        d_we    = fault_q[23] ? p_we    : q_we;
+    wire [31:0] d_wdata = fault_q[23] ? p_wdata : q_wdata;
+
     // ------------------------------------------------------------ the disk's state
     reg  [7:0]  feat = 8'd0, cnt = 8'h01, cnt_p = 8'd0, dev = 8'd0, error = 8'h01, cmd = 8'd0;
     reg  [7:0]  lba0 = 8'h01, lba1 = 8'd0, lba2 = 8'd0, lba0_p = 8'd0, lba1_p = 8'd0, lba2_p = 8'd0;

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build one bitstream with the IDE board (row A19 of docs/PLAN.md, docs/IDE_SPEC.md): today's b64_top at 12x with
 # B64_IDE, with or without the FPU, as syn/a16/build.sh builds the files without it.  The debug channel says which
-# file it is: b=40 (no FPU) or b=41 (FPU), revision 4.
+# file it is: b=50 (no FPU) or b=51 (FPU), revision 5.
 #   syn/a19/build.sh NAME [seeds...]     NAME: a19_1_fpu_fall, a19_1_fpu_rise, a19_1_nofpu_fall, a19_1_nofpu_rise
 #   LIDE=/path/to/lide.rom syn/a19/build.sh ...     also writes NAME_flash.bin: the bitstream with lide.rom behind it
 # The pin table is the board's (syn/adapter/base64_revc.lpf) with three changes, written to build/a19/NAME/pins.lpf:
@@ -9,9 +9,14 @@
 # flash's chip select, data in and data out are pins of the design (N8, T8, T7; its clock is USRMCLK and has no pin).
 # Every seed is placed; the one with the shortest worst path is packed into build/a19/NAME/NAME.bit and its pins
 # are checked in the bitstream itself (syn/a7/pincheck.py).
+#   JOBS=n   place at most n seeds at a time (default: all of them at once), for a machine that is shared
+#   STEP=synth, place or pack   only that step (default: all three, in this order); `place` needs the netlist of
+#            `synth` and `pack` the reports of `place`, so the four builds' steps can be spread over a few jobs
 set -e -o pipefail
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 N=$1; shift; SEEDS=${*:-1 2 3 4 5 6 7 8}
+JOBS=${JOBS:-0}; STEP=${STEP:-all}
+case $STEP in all|synth|place|pack) ;; *) echo "unknown step $STEP"; exit 1 ;; esac
 O=build/a19/$N; mkdir -p "$O"
 SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v"
 case $N in
@@ -30,14 +35,21 @@ LOCATE COMP "flash_miso" SITE "T7" ;
 IOBUF PORT "flash_miso" IO_TYPE=LVCMOS33 PULLMODE=UP ;
 PINS
 . syn/synth.sh
+if [ $STEP = all ] || [ $STEP = synth ]; then
 synth "$O/net" b64_top "chparam -set SD_RD_EDGE $E b64_top; $PAR" $DEF $SRC
 mv "$O/net.log" "$O/yosys.log"
+fi
+[ $STEP = synth ] && exit 0
+if [ $STEP = all ] || [ $STEP = place ]; then
 for s in $SEEDS; do rm -f "$O/report_$s.json"; done
 for s in $SEEDS; do
+  while [ "$JOBS" -gt 0 ] && [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 5; done
   (yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json "$O/net.json" --lpf "$O/pins.lpf" --freq 85.13 --seed "$s" \
     $PNR_OPT --report "$O/report_$s.json" --textcfg "$O/s$s.config" > "$O/nextpnr_$s.log" 2>&1 || echo "seed $s failed: $(grep -m1 ERROR "$O/nextpnr_$s.log")") &
 done
 wait
+fi
+[ $STEP = place ] && exit 0
 python3 syn/a7/pick.py "$O" $SEEDS | tee "$O/seeds.txt"
 S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
 python3 syn/report.py "$O/report_$S.json" "$S" paths > "$O/worst.txt"
