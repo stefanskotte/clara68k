@@ -647,3 +647,95 @@ changed here:**
 | C-3 | A data fault while the words behind the instruction cannot be fetched: the chip reports both in one frame (FC, RC, RB with DF) and needs one exception; this design takes the data fault, and the fetch fault as a second exception after RTE. A handler that completes both ends the same. Recorded as a difference (D-7) | S6, for its test to expect two exceptions |
 | C-4 | TAS, CAS and CAS2 with DF cleared: over at once, the codes untouched; CAS2 makes no second fault | S6: as already specified (row g) |
 | C-5 | Line F: the decode table stays as specified (Q7 and Q16 confirmed) | S5: nothing changes |
+
+## 12. The times of the second probe, as clocks (for S5 and S9)
+
+Group Z of the second probe: E-clock ticks (709,379 Hz as the file says: one tick is 1.4097 µs, **70.48
+processor clocks at 50 MHz**) around one call that runs 1,000 turns of `DBRA` with the instructions named in
+front of it, in supervisor state with interrupts masked; the least of five, and of the two runs the lower.
+One tick more or less is 0.07 clocks a turn. "Net" is the line less its own loop alone, a turn. The call
+itself (the two timer calls, the entry to supervisor state) is in every line once and is not known; it goes
+out with the loop. The largest values of a line (up to 3,520 ticks where the least is 2,171) are single slow
+turns of five and were not looked into, as in the first probe.
+
+**"This design's clocks"** is the same time in clocks of 11.75 ns (12x, 85.13 MHz): the chip's clocks times
+1.702. A build that takes that many of its own clocks is as fast as the owner's A1200 in that operation.
+
+| Line | What a turn does | Caches | Least ticks (run 1, run 2) | Net, chip clocks a turn | In µs | This design's clocks |
+|---|---|---|---|---|---|---|
+| Z00 | the loop alone | off | 346, 347 | | | |
+| Z01 | PTESTR level 7, three short levels | off | 1,224, 1,222 | 61.7 | 1.23 | 105 |
+| Z02 | PFLUSHA | off | 647, 647 | 21.2 | 0.42 | 36 |
+| Z03 | PFLUSHA, PLOADR, three short levels | off | 1,492, 1,493 | 80.8; **PLOADR alone 59.6** | 1.19 | 101 |
+| Z04 | the same, three long levels | off | 1,710, 1,710 | 96.1; PLOADR alone 74.9 | 1.50 | 127 |
+| Z05 | the same, four short levels, 256-byte pages | off | 1,613, 1,614 | 89.3; PLOADR alone 68.1 | 1.36 | 116 |
+| Z06 | MOVE.L (A0),D0 through the window, an entry there | off | 478, 482 | 9.3 | 0.19 | 16 |
+| Z07 | PFLUSHA, then the same MOVE | off | 1,425, 1,425 | 76.1; **the search of a miss alone 45.5** | 0.91 | 77 |
+| Z08 | PMOVE to TC, the same value, with the flush | off | 1,037, 1,036 | 48.6 | 0.97 | 83 |
+| Z10 | the loop alone | both off | 355, 356 | | | |
+| Z11 | PTESTR level 7 | both off | 1,227, 1,226 | 61.4 | 1.23 | 105 |
+| Z12 | MOVE.L, an entry there | both off | 486, 485 | 9.2 | 0.18 | 16 |
+| Z13 | PFLUSHA, MOVE.L | both off | 1,427, 1,425 | 75.4; the search alone 45.0 | 0.90 | 77 |
+| Z14 | the loop alone | instruction cache on | 269, 269 | | | |
+| Z15 | PTESTR level 7 | instruction cache on | 1,101, 1,099 | 58.5 | 1.17 | 100 |
+| Z16 | MOVE.L, an entry there | instruction cache on | 385, 385 | 8.2 | 0.16 | 14 |
+| Z17 | PFLUSHA, MOVE.L | instruction cache on | 1,249, 1,249 | 69.1 | 1.38 | 118 |
+| Z18 | the loop alone | both on | 269, 270 | | | |
+| Z19 | PTESTR level 7 | both on | 1,101, 1,102 | 58.6 | 1.17 | 100 |
+| Z20 | MOVE.L, an entry there | both on | 320, 319 | **3.5** | 0.07 | 6 |
+| Z21 | PFLUSHA, MOVE.L | both on | 520, 518 | **17.6** | 0.35 | 30 |
+| Z30 | MOVEM.L D3-D5,(A1) (it writes three descriptors), PFLUSHA, PLOADR; the used bits set | off | 1,953, 1,953 | | | |
+| Z31 | the same, the used bits clear | off | 2,211, 2,210 | **18.1 more** than Z30 | 0.36 | 31 |
+| Z32 | MOVEM.L, PFLUSHA, MOVE.L; the used bits set | off | 1,907, 1,911 | | | |
+| Z33 | the same, the used bits clear | off | 2,172, 2,171 | **18.6 more** than Z32 | 0.37 | 32 |
+
+The µs and this design's clocks are of the figure in bold where a row has one, otherwise of the net. Z00 to
+Z08 are the first probe's lines again (section 8) and agree with it within 0.4 clocks a turn but for Z08: the
+first probe's PMOVE to TC took 55 clocks, this one 48.6 (the first wrote a value with E set from E clear, this
+one writes the value that is there).
+
+What they say:
+
+- **A miss of the translation cache**, three levels of short descriptors, every used bit already set: **45
+  clocks, 0.90 µs**, measured twice (Z07 and Z13) and the same as the first probe. A long descriptor costs
+  about 5 clocks more than a short one, a fourth level about 8.5.
+- **Writing the used bits costs about 6 clocks a descriptor**: a search that has to set three used bits takes
+  18 clocks more (Z31 against Z30 for PLOAD, Z33 against Z32 for an access): 0.36 µs. So the first access to a
+  page after its tables were made costs the chip about 63 clocks, 1.27 µs.
+- **A hit**: `MOVE.L (A0),D0` through an entry costs 9.3 clocks with both caches off, 8.2 with the instruction
+  cache on and **3.5 with both on**. The translation of a hit itself adds nothing that can be seen here; the
+  probe has no line of the same MOVE with translation off to take away.
+- **The chip's data cache hides the MMU**: with both caches on, PFLUSHA and the MOVE cost 17.6 clocks together,
+  less than PFLUSHA alone with the caches off (21.2), so the MOVE made no search: a data cache hit is not
+  checked against the tables (D-11 again, as F50 and F51).
+- **This board's bus cycle** (question 9 of section 10): switching the instruction cache on saves 6.1 clocks a
+  turn of the loop alone (355 to 269 ticks), which is the `DBRA`'s refill after its branch, and switching the
+  data cache on saves 4.7 clocks for the one long word the MOVE reads (8.2 to 3.5). A read that hits the cache
+  takes no bus cycle, so **a bus cycle of this board's memory is about 5 clocks (100 ns)** against the two
+  clocks of the manual's table. That is an estimate from differences: what the processor does inside while a
+  cycle runs is not seen. With it the manual's figures and the measured ones meet: a search of three short
+  levels is three reads, 15 clocks of bus and about 30 of the processor's own.
+- PTEST of level 7 (61.7 clocks) costs about 2 clocks more than PLOAD of the same three levels (59.6).
+  PFLUSHA costs 21 clocks, a PMOVE to TC with its flush 49.
+
+**What S5 and S9 compare with.** The times are the chip's with its own memory; this design's searches go
+through its data cache (the specification's 12.4). The lines that matter to a program:
+
+| | The chip, clocks | µs | As fast as the chip at 12x if at most |
+|---|---|---|---|
+| a miss, three short levels, used bits set | 45 | 0.90 | 77 clocks |
+| the same, three used bits to write | 63 | 1.27 | 108 clocks |
+| a miss, three long levels | 60 (45 and 15: PLOADR 74.9 against 59.6) | 1.21 | 103 clocks |
+| a miss, four short levels | 54 (45 and 8.5) | 1.07 | 91 clocks |
+| PLOADR, three short levels | 60 | 1.19 | 101 clocks |
+| PTESTR level 7, three short levels | 62 | 1.23 | 105 clocks |
+| PFLUSHA | 21 | 0.42 | 36 clocks |
+| PMOVE to TC with the flush | 49 | 0.97 | 83 clocks |
+| a long word read through an entry, the chip's caches on | 3.5 | 0.07 | 6 clocks |
+
+The specification's estimates for this design's simple form (20 to 45 of its clocks for a three-level search
+with the tables in the data cache, about 60 when they are not; a hit costs two clocks, O-150) are inside
+these figures. A flush in the block is a change of its generation number, a few clocks, and one flush in
+fifteen empties the 512 entries, which takes 512 clocks (6 µs): that one is slower than the chip's PFLUSHA
+(0.42 µs), and the mean of fifteen flushes (about 0.45 µs each) is level with it. S5 measures these in the
+whole design; nothing was measured here.
