@@ -296,7 +296,9 @@ first that is zero name the bits of each level's index; what is left below them 
    - otherwise, if the search may write and no S was found so far and its U is clear, its first long word is
      written back with U set;
    - if PTEST's level is reached (N equals it), the search stops here with the status so far (no I);
-   - otherwise the next table is at its address, in the format of its DT.
+   - otherwise the next table is at its address, in the format of its DT. The address is bits 31 to 4 of
+     the descriptor: the used bit that the search has just written into its copy is not part of it (the
+     trial's finding 5; a table of the trial's stand-in was once looked for 8 bytes too high).
 6. **A page descriptor** (DT = 1) ends the search.
    - Its WP is collected. If it is long and has S set and bit 2 of the function code is clear: S.
    - If index levels are left it is an **early termination**. If it is long, its limit is compared with the
@@ -364,7 +366,12 @@ an old entry may or may not still be used. A handler that repairs a table must f
 its index). With the usual tables (no FCL, SRE clear) a page that supervisor and user code both touch, or that
 is read as data and fetched as program, is searched for again each time the function code changes. That is
 correct and may be slow; it is measured in step 5 with the profiler loads, and the index is the first thing to
-change if it shows (question O-110).
+change if it shows (question O-110). **The timing trial has seen it** (`docs/TRIAL_68030.md` section 8,
+finding 4): with the page number alone as the index, a program's code and its data in one page took turns in
+one entry and every access was a table search; the trial's stand-in flipped the two top index bits with
+function code bits 0 and 2. O-110 is not answered, so the rule above stands and the vectors hold it; in the
+block the index is one function of the function code and the address (section 12.7), so that it can change
+in one place, with the model's `_ix` and the vectors.
 
 **The rule for the unit bench** (section 13.2): the block's translation cache is the model's `idx512` exactly:
 which entry a load replaces and what each flush removes are as this section says, so the vectors' answers
@@ -821,6 +828,18 @@ table search; the choice between the core's data access and the search's own acc
 The core's part is microcode for the four instructions in the second flow ROM bank (which must then exist
 also in a build without the FPU), the decode of section 3, the configuration exception, and the refill.
 
+**As built in S4** (`rtl/mmu/cr_mmu.v`; the names are the module's):
+
+| Side | Signals | Rules |
+|---|---|---|
+| Core, instruction | `ci_req`, `ci_addr` (30 bits), `ci_super`, `ci_spec`; `ci_ack`, `ci_berr` | the instruction port's own rules. With TC's E set an answer is passed only for the address the core showed in the clock before. A bus error of the MMU is `ci_ack` with `ci_berr` and no answer from the adapter. A guessed fetch (`ci_spec`) that has no entry is answered as a bus error and not searched for (parameter `SPEC_NOSEARCH`, 11.3) |
+| Core, data | the data port, with `cd_fc` and `cd_rmw`; `cd_part` (2 bits) and `cd_pdata` (bits 31 to 8) | with `cd_berr`, `cd_part` is the count of bytes already done (9.5) and `cd_pdata` holds the bytes already read, in their place in the whole value. A read-modify-write is checked as a write |
+| Core, control | `k_req` (a level, held with its operands until `k_done`, then low for a clock), `k_op` (0 PMOVE to a register, 1 PFLUSHA, 2 PFLUSH by function code, 3 PFLUSH by function code and address, 4 PLOAD, 5 PTEST), `k_reg` (0 TC, 1 MMUSR, 2 SRP, 3 CRP, 4 TT0, 5 TT1), `k_fd`, `k_wr`, `k_fc` (the function code as a value: the core has already taken it from SFC, DFC or a register), `k_mask`, `k_level`, `k_addr`, `k_wdata` (64 bits); `k_done` (one clock), `k_inv` (with `k_done` of a PMOVE: the configuration exception), `k_rdata` (the register `k_reg`, at any time), `k_a` (with `k_done` of a PTEST: the last descriptor's address) | a command is taken in the third clock of `k_req` (the check of a TC value has two clocks of its own), and only when no access and no search is on its way; the core starts no access while a command waits. PMOVE from a register is a read of `k_rdata` and needs no command |
+| Adapter | `ai_*` and `ad_*`: both ports with physical addresses; `ad_walk` (the access is a search's own: function code 5, an aligned long word, `ad_rmw` low) | every output is a register, or one choice between the block's register and the core's with registered selects, or (the two requests) an AND and OR of registers |
+| For S5 and S9 | `x_own`, `x_low` (bits 31 to 8, bits 7 to 0 of `ad_addr` are the block's register), `x_adr` (that register), `x_chg` (one clock: the translation has changed), `tr_on` (TC's E) | 12.7 |
+
+`rst` clears E of TC, TT0 and TT1 and empties the translation cache (512 clocks), as 11.6 says.
+
 ### 12.3 The simple form (step 5) [trial]
 
 With every E bit clear the block is a wire: both ports pass in the request's own clock as today, and no clock
@@ -829,6 +848,26 @@ clock while the transparent compares and the translation cache answer; a hit pas
 address in the next clock, a miss starts the search. So with translation on every fetch after a change of
 flow, every data read and every write costs one clock more (estimated 3 % to 13 % of the clocks per
 instruction; to be measured on the five profiler loads, O-41).
+
+**As built in S4, and where it differs from the paragraph above.** With TC's E clear the block is a wire as
+said (one choice per signal, the selects are registers; an E bit in TT0 or TT1 alone costs nothing, because
+they act only with TC's E set, 5.1). With TC's E set:
+
+| Access | Clocks more than the wire | Why |
+|---|---|---|
+| Data, function code 7 or a transparent match | 1 | the compare is on flip-flops and opens the gate for the next clock |
+| Data, through the translation cache, an entry there | **2** | the block RAM is read in the request's first clock; its answer comes late in the second (5.6 ns of the 11.75 are the memory's own), so in the second clock it only goes into registers (the address as for a hit, and the compare in parts); the request leaves in the third clock |
+| Instruction, transparent | 1 | |
+| Instruction, an entry there | 2, and the answer is passed in the clock after the adapter's | as the data port |
+| No entry | 3, then the search (12.4) | |
+| An access over a page's end | each part as above, the second after the first is done | 5.2 |
+| A command | 2, and for PTEST of level 0 and PFLUSH with an address 3 more | the check of TC; the look and the compare |
+
+**So a hit costs two clocks, not the one of the paragraph above.** The trial (S2) placed a stand-in that
+compared in the same clock as the memory answered; built in full that path was 15.10 ns (first placement of
+this session) and was restructured twice (the compare in registered parts; the check of TC in two clocks).
+One clock is possible only with the translation of the last page of each port in flip-flops beside the
+memory, which is the idea of the faster form (12.5); it is not built here (question O-150).
 
 ### 12.4 The search over the data path
 
@@ -845,12 +884,50 @@ of this document, only clocks. It is specified after step 5 has been measured.
 
 ### 12.6 Size
 
+**The block alone, as built in S4** (`syn/mmu/run.sh`, the mapper settings of the adapter's builds, placed
+alone on the LFE5U-25F behind a wrapper that is not counted): 2,627 LUT4 with 546 PFUMX, 164 L6MUX21 and 137
+carry cells as Yosys counts the module (nextpnr, with the wrapper: 3,142 logic cells), 843
+flip-flops, **2 block RAMs**, no multiplier, no LUT RAM. At 12x on 8 seeds: worst 11.24 ns (margin 0.51),
+mean 10.77 ns; every worst path starts at the translation cache's memory. That is more than the study's
+1,100 to 2,100 cells: the search with long descriptors, limits and the write-back is the larger part.
+
 Counted in the study, not synthesised: about 1,500 cells (1,100 to 2,100) and 2 block RAMs for the MMU, on
 18,940 to 19,120 cells of today's full build with the FPU and the IDE disk (5,168 left of 24,288). **The
 continuation is not in that count.** Estimated here, from its parts and not from a design: the record's
 stores (16 words and 8 long words of LUT RAM), three counters, the compare and the choice at the data port's
 input and at the stream, about 250 to 450 cells and 40 to 70 flow words in the second bank. Every session
 reports what it took.
+
+### 12.7 What the timing trial found, and where each finding belongs
+
+The eight findings of `docs/TRIAL_68030.md` section 8, and the three remedies of its section 5. The trial's
+RTL is thrown away; this is what lasts of it for the sessions that build.
+
+| # | Finding | Belongs to | State |
+|---|---|---|---|
+| 1 | An ordinary hit of the instruction cache needs the **physical** index at its memories: the logical address at the address pins is right only for a page whose index bits (13 to 8, with pages below 16 KB) are the same in both addresses | the faster form (12.5, S9) | In the simple form everything behind the block has physical addresses only, so it does not arise. S9: a choice on those bits, and a line of such a page is not noted in the recent lines |
+| 2 | The data cache's recent lines have logical keys in the faster form and **must be emptied when the translation changes**: valid bits in flip-flops, not in the table | 12.5, S9 | The block gives one pulse for "the translation has changed" (every write of TC, CRP, SRP, TT0, TT1, every PFLUSH and PLOAD, a reset): `x_chg` |
+| 3 | An access over two lines: the recent-line entry of the second line has the first line's logical address plus one line | 12.5, S9 | |
+| 4 | The translation cache's index should take in the function code | section 7, O-110 | **Not decided.** The block's index is one function (`tlb_ix` in `rtl/mmu/cr_mmu.v`) |
+| 5 | A table address is a descriptor's bits 31 to 4 | 6.3 step 5 | In the specification (6.1) and now said in 6.3; the block takes the address from the descriptor as fetched |
+| 6 | The instruction cache's tag memory has two askers in the faster form (the look-ahead, and the translated fetch that comes back): the second waits | 12.5, S9 | |
+| 7 | Descriptors are not read from the adapter's own boards (they read as zero there) | 12.4, O-102 | **Not decided.** The block marks its own accesses on the adapter's side (`ad_walk`), so that either answer can be built in S5 |
+| 8 | **The last address byte is never translated** (the smallest page is 256 bytes), so what needs only address bits 7 to 0 can take them from the core without waiting | 12.2, 12.3 | As built: the block's address register (`x_adr`) is 32 bits, and two registered selects say which part of the adapter's address is its own: bits 31 to 8 (`x_own`: every translated access and every access of a search) and bits 7 to 0 (`x_low`: only a search's accesses and the second part of an access that crosses a page). In every other case bits 7 to 0 are the core's own |
+
+Besides the eight, the trial's section 8 says why its stand-in was slow: a translated write did not note its
+line in the data cache's recent lines. That is for 12.5 (S9).
+
+**The remedies** (the trial's section 5), for S5, which puts the block into the design:
+
+- **Remedy 1** (the instruction cache: the address space beside the compare, the look-ahead given up a clock
+  later) belongs to the faster form.
+- **Remedy 2** (the data port's choice behind two decoders, not in front of one): the block therefore gives the
+  parts of the choice as outputs of their own, all from registers: its address register, "the address is the
+  block's" (`x_own`), "the access is the search's own" (`ad_walk`), beside the chosen signals. S5 may decode the
+  core's address and the block's separately and choose behind the decoders. The adapter's own boards may take
+  the core's size, write flag, write data and last address byte without a choice only if O-102 is answered
+  yes; until then the chosen signals are used.
+- **Remedy 3** (the IDE board behind registers) is O-100, with the owner; nothing of it is built.
 
 ## 13. Verification and the acceptance list
 
@@ -875,6 +952,28 @@ and is the bench's pattern. **Must-fail checks:** each of the model's 77 rules h
 (`tools/mmu/mutants.py`); every switch fails at least one of the chip's cases or one block of the vectors
 (73 are noticed by the chip's cases, 4 only by the vectors). The bench's own must-fail checks are fault bits
 in the RTL, as in the other benches.
+
+**As built in S4** (`tb/mmu`, `make -C tb mmu`, `make -C tb mmu-mutants`):
+
+- `tb_mmu.cpp` replays every block of the three vector files on the block's ports, with a model of the
+  adapter's two ports that waits a random number of clocks (`-w`), and with a share of the program-space
+  translations made over the instruction port (`-i`). **638 blocks, 30,427 steps: all as the model**, at
+  waits of 0, 1, 3, 7 and 12 clocks. **4,810 steps are not the block's** (`dec`, `frame`, `cacr`: the decode,
+  the frames and CACR are the core's, S3 and S6) and are counted, not asked.
+- The traffic test (`-x`): both ports and the control port busy at once under a fixed two-level mapping,
+  with accesses over a page's end, pages mapped to a second place and then flushed or loaded, translation
+  switched off and on, the generation number wrapping; every answer is checked against the mapping, and the
+  memory at the end. Four runs of 500,000 clocks. It begins with directed checks of what random traffic does
+  not reach (PFLUSH with an address beside another page's entry in the same place; a TC whose second index
+  field is zero; a fetch beside a data access's search; no fetch outlives a PFLUSHA).
+- The rules of the ports are checked in every clock (no answer without a request, a request does not change
+  before its answer, a search's access is a long word with function code 5, MMUSR changes only by PTEST and
+  PMOVE).
+- **Must-fail:** `tb/mmu/mutants.py` makes 95 copies of the block, each with one rule broken (a rule of the
+  model, by its name there, or a rule of the ports and the sequencing, `x_...`), and runs the vectors and the
+  traffic test on each; its result is in the log entry of S4. Two of the model's rules have no copy of their
+  own: `pload_replaces` (an entry has one place, so a new one always replaces) and `pflush_mask_ones` (the
+  mask is not used by a cache indexed this way, D-2).
 
 ### 13.3 The core
 
@@ -979,6 +1078,15 @@ continuation.
 | Q18 | The stacked condition codes in a last write's `$A` frame (the instruction's own result, or not yet) | the instruction's result | nothing a handler can use |
 | Q19 | MOVEM to memory with the base in the list, completed write by write | 10.3 | recorded in section 14 |
 
+**Where each assumption is in the block** (`rtl/mmu/cr_mmu.v`; each is marked `(Qn)` in a comment there and is
+one expression or one case). Q5: `k_a <= last` at the end of a search (`last` is 0 until a descriptor is
+fetched) and `k_a <= 32'd0` for level 0. Q6: the MMUSR of PTEST level 0 (state `S_K3`). Q8: `lim_ref`. Q9:
+the counter `n`. Q10: nothing (an entry is an entry; the flush of 4.2). Q11: nothing (an entry has one
+place). Q12: the flush in the PMOVE case is not conditional on `k_inv`. Q13: the first case of state
+`W_ROOT`. Q14: the masks in `ea` (a table address) and `phys` (a root of type page). Q15: the mask in
+`phys`. Q17: the search is started without a look at the transparent registers (PLOAD and PTEST of levels 1
+to 7), and T is the constant 0 in that MMUSR. Q1 to Q4, Q7, Q16, Q18 and Q19 are the core's.
+
 ## 16. The build, in sessions
 
 Each session ends with its test passing, the 68020 build unchanged (`make -C tb` and the timing of the
@@ -989,7 +1097,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S1 | (done here) | this document, the model, the vectors, the second probe | the model agrees with the chip's cases; the must-fail checks fail |
 | S2 | The timing trial (branch `a20-trial`, step 3) | throw-away logic in the address paths | a number: the cost of the block as a wire, and of a compare of both ports' addresses, at 12x on 8 seeds. It settles the paragraphs marked [trial] |
 | S3 | The 68030 personality | `CR68030`: CACR and CAAR, the decode of section 3, the MMU instructions' decode with a stub block (registers only), the configuration exception, the second flow bank without the FPU | 13.3's first two points; the chip's groups R and X as programs; a Kickstart boot in simulation reports a 68030 |
-| S4 | The block: registers, transparent translation, the translation cache, the search | `rtl/mmu/`, alone | 13.2 with all vectors and the must-fail runs; synthesised alone: cells and block RAMs |
+| S4 | **(done, 22 December 2026)** The block: registers, transparent translation, the translation cache, the search | `rtl/mmu/cr_mmu.v`, alone; `tb/mmu`, `syn/mmu` | 13.2 with all vectors and the must-fail runs; synthesised alone: cells and block RAMs. Results: 12.2, 12.3, 12.6, 13.2 |
 | S5 | The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
 | S6 | The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e | the restart sweep's row e without a halt; the chip's F18 to F22, F41 to F44 |
 | S7 | The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace | the restart sweep by 10.9; the chip's F29 to F47; the FPU's fault tests |
@@ -1002,4 +1110,5 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up).
+In the log entry of this session, with a recommendation each (O-110 and up). Session S4's questions are
+O-150 to O-152, in its log entry.

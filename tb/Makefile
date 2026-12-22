@@ -399,3 +399,12 @@ kick:
 	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17" \
 	  -Irtl --top-module cr68020 $(XDEF) $(if $(KFPU),+define+CR68020_FPU) $(CSRC) $(if $(KFPU),rtl/cr_fpu.v) tb/kick/tb_kick.cpp --Mdir $(KDIR)/obj -o ../tb_kick >/dev/null
 	cd $(ROOT) && $(KDIR)/tb_kick $(KICK) $(KARGS)
+
+# ---------------------------------------------------------------------------
+# The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec
+# and the traffic test; mmu-mutants: the must-fail runs (tb/mmu/mutants.py).
+.PHONY: mmu mmu-mutants
+mmu:
+	cd .. && tb/mmu/run.sh
+mmu-mutants:
+	cd .. && python3 tb/mmu/mutants.py -j 3
