@@ -1,0 +1,993 @@
+# The MC68030 and its MMU: specification (MS)
+
+Session of 22 December 2026 (row A20 of `docs/PLAN.md`, step 4 of `docs/STUDY_68030.md` 8.2), on the branch
+`a20-spec`. Asked for by the owner on 22 December 2026: "can you start work on making the full 030+mmu to
+replace the 020 ?"
+
+This document says what a 68030 is to software in this project, completely enough to build and to test from.
+It adds to `docs/SPEC.md` (the 68020, which stays as it is) and to `docs/FPU_SPEC.md`; where it says nothing,
+those two hold. **No RTL exists for any of it.** A paragraph marked **[trial]** describes microarchitecture
+that depends on the timing trial (step 3, branch `a20-trial`) and may change with its result; everything else
+is behaviour and does not.
+
+**Sources.** The MC68030 User's Manual, third edition (sections 6, 8, 9 and 11.7; the pages are in the log), the
+M68000 Family Programmer's Reference Manual (the 68030's PFLUSH, PLOAD, PMOVE and PTEST), and the owner's chip:
+`docs/spec/mmu-chip.md` and the two result files in `tests/mmu/chip/`. Nothing of the manuals' text or figures
+is copied. No other implementation and no emulator's source was read.
+
+**Where the manual and the chip differ, the chip is the specification** (the owner, 20 December 2026, O-49).
+Such places are marked "(chip)" with the case names of the result files. Where neither the manual nor the chip
+says anything, the choice made here is marked "(choice)" and listed in section 14; where the second probe will
+say, the assumption is marked "(assumed, Qn)" and listed in section 15.
+
+**The executable form of sections 3 to 8 is the reference model**, `tools/mmu/mmu_model.py`. It is tested
+against every recorded case of the chip (`tools/mmu/test_chip.py`); if this text and the model disagree, that
+is a fault of one of them and is settled against the chip's files.
+
+Contents: 1 scope and builds; 2 the registers; 3 what a 68030 does not have, and line F; 4 the four
+instructions; 5 translation; 6 the table search; 7 the translation cache; 8 PTEST, PLOAD and PFLUSH in full;
+9 bus errors and their frames; 10 the continuation after a fault; 11 how the rest of the design meets the MMU;
+12 the MMU block; 13 verification and the acceptance list; 14 choices and differences from the chip; 15 what
+is assumed until the second probe has run; 16 the build in sessions; 17 questions for the owner.
+
+## 1. Scope and builds
+
+| | |
+|---|---|
+| The goal | A full MC68030 to software: the 68020 of `docs/SPEC.md`, the caches' register bits of a 68030, the paged MMU complete, CALLM and RTM gone, and the bus error model of a 68030 as far as a handler can see it (sections 9 and 10) |
+| The build option | `CR68030`, chosen when the bitstream is built (O-42). Without it the design is the 68020 of today, unchanged in behaviour and in timing. With it the personality is a 68030. **The 68020 stays the default until the 68030 has passed the simulation acceptance of section 13.5** (the owner, 22 December 2026) |
+| With it | The 68882 (`CR68020_FPU`) and the IDE disk (`B64_IDE`) stay in the full build. The caches do not grow |
+| The translation cache | 512 entries in two block RAMs (O-39) |
+| The caches | physical and always coherent; CACR's data cache bits and every cache inhibit bit are stored and reported and change nothing (O-40) |
+| The form of translation | first the simple form, a clock of its own in front of the caches when translation is on (O-41, step 5); measured; then translations beside the caches' recent lines (step 6) |
+| Not in the first target | `memory.library` (O-44): the repair-and-return holes of `docs/ARCH.md` section 15 that need a faulting supervisor stack stay (section 10.8) |
+| Out of scope | the chip's pins (MMUDIS, CIOUT, CBREQ, STATUS, REFILL), burst fills, cycle-exact timing, a 68EC030 |
+| The rule for size and timing | unchanged: 12x (11.75 ns) on all 8 seeds with about 0.5 ns of margin, with the FPU and without; cells reported against 24,288 |
+
+## 2. The registers
+
+### 2.1 The MMU's six registers
+
+Reached only in supervisor state, only with PMOVE (section 4.2).
+
+| Register | Bits | Kept when written | Layout |
+|---|---|---|---|
+| TC | 32 | `$83FFFFFF` (chip: R01 to R04) | 31 E; 25 SRE; 24 FCL; 23 to 20 PS; 19 to 16 IS; 15 to 12 TIA; 11 to 8 TIB; 7 to 4 TIC; 3 to 0 TID. Bits 30 to 26 read as 0 |
+| CRP, SRP | 64 each | **all 64** (chip: R20, R21, R24; O-49) | first long word: 31 L/U; 30 to 16 limit; 1 and 0 DT (the type). Second long word: 31 to 4 the table address, or the offset when DT is 1. The other bits are kept and returned and mean nothing |
+| TT0, TT1 | 32 each | `$FFFF8777` (chip: R10 to R13) | 31 to 24 address base; 23 to 16 address mask; 15 E; 10 CI; 9 R/W; 8 RWM; 6 to 4 function code base; 2 to 0 function code mask |
+| MMUSR | 16 | `$EE47` (chip: R30) | 15 B; 14 L; 13 S; 11 W; 10 I; 9 M; 6 T; 2 to 0 N |
+
+- **PS** is the page size as a number of address bits: 8 (256 bytes) to 15 (32 KB). The codes 0 to 7 are
+  reserved.
+- **A reset** (the core's `rst`) clears E in TC, in TT0 and in TT1 and changes no other bit of any of the six.
+  The RESET instruction changes nothing. After the FPGA is configured every bit of the six is 0. (The chip
+  powers up with arbitrary values and E clear: R00.)
+- The registers hold what was written also when the write takes the configuration exception (4.2).
+
+### 2.2 CACR and CAAR
+
+| Bit | Name | Kept | What this design does with it |
+|---|---|---|---|
+| 0 | EI | yes | as the 68020's bit today: `cache_en`. In the adapter's default mode it is ignored, in strict mode the instruction cache obeys it (`docs/ADAPTER_SPEC.md` 13.5). Unchanged |
+| 1 | FI | yes | as today: `cache_frz` |
+| 2 | CEI | reads 0 | as today: the pulse `cache_clre` |
+| 3 | CI | reads 0 | as today: the pulse `cache_clr` |
+| 4 | IBE | yes | nothing |
+| 8 | ED | yes | nothing (O-40) |
+| 9 | FD | yes | nothing |
+| 10 | CED | reads 0 | a pulse `cache_dclre`, which the adapter may ignore (its data cache is never stale) |
+| 11 | CD | reads 0 | a pulse `cache_dclr`, the same |
+| 12 | DBE | yes | nothing |
+| 13 | WA | yes | nothing |
+
+All other bits read as 0: all ones written reads back `$00003313`, and `$0808` reads back 0 (chip: R50). A
+reset clears the register. CAAR keeps all 32 bits (chip: R51), as today. In a build without `CR68030` CACR is
+the 68020's (bits 1 and 0 kept).
+
+What exec does with these bits (how it finds a 68030, `CacheControl()`) is not specified by any allowed
+document; it is settled by a boot in simulation (section 13.4).
+
+### 2.3 Everything else
+
+The integer registers, SR, VBR, SFC, DFC, USP, MSP and ISP are the 68020's. MOVEC knows the same eight
+registers; any other code takes the illegal instruction trap as today.
+
+## 3. What a 68030 does not have, and line F
+
+- **CALLM and RTM** take the illegal instruction trap, vector 4, in both states (chip: X74 to X77). This core
+  does that already.
+- **Line F with coprocessor number 0** (the first word is `$F000` to `$F1FF`). The checks are made in this
+  order (chip: X00 to X83; O-49):
+
+| Bits 8 to 6 of the first word | Form | In user state | In supervisor state |
+|---|---|---|---|
+| 000 | general: a command word follows | **privilege violation, vector 8**, whatever the command word and the addressing mode are | the command word is decoded (section 4); anything that is not a valid form of the four instructions takes the line-F trap, vector 11 |
+| 001 | PDBcc, PScc, PTRAPcc | **line-F trap, vector 11** | line-F trap |
+| 010, 011 | PBcc | **line-F trap** | line-F trap |
+| 100, 101 | PSAVE, PRESTORE | privilege violation | line-F trap |
+| 110, 111 | (none) | line-F trap (assumed, Q7) | line-F trap (assumed, Q7) |
+
+- **Other coprocessor numbers.** Number 1 is the FPU when it is built (`docs/FPU_SPEC.md`). For every number
+  that has no coprocessor: the save and restore forms (bits 8 to 6 = 100, 101) take the privilege violation in
+  user state (chip: X69), everything else the line-F trap in both states (chip: X64 to X73). This is the
+  core's rule today (`docs/ARCH.md` section 16).
+- The frame of the privilege violation and of the line-F trap is format `$0` with the instruction's own
+  address, as for every other such trap.
+
+## 4. The four instructions
+
+All are two words: the first word `$F000` + an effective address field, then a command word. **Only control
+alterable addressing modes are valid**: (An), (d16,An), (d8,An,Xn) and the full formats with a base register,
+(xxx).W, (xxx).L. Dn, An, (An)+, -(An), the PC-relative modes and immediate take the line-F trap (chip: X48
+to X59). The order of events in supervisor state: the command word is checked (invalid: line-F trap, nothing
+else happens); the effective address is calculated; the instruction acts. None of the four changes the
+condition codes.
+
+**The function code field** (five bits, in PFLUSH, PLOAD and PTEST):
+
+| Field | The function code is |
+|---|---|
+| 1 0 x x x | the three bits x x x |
+| 0 1 r r r | bits 2 to 0 of data register r r r |
+| 0 0 0 0 0 | SFC |
+| 0 0 0 0 1 | DFC |
+| anything else | invalid: line-F trap (assumed, Q16) |
+
+### 4.1 Command words
+
+| Instruction | Command word | Fields |
+|---|---|---|
+| PMOVE to or from TC, SRP, CRP | `010 ppp w f 0000 0000` | ppp: 000 TC, 010 SRP, 011 CRP. w = 1: register to memory. f: FD, 1 = no flush |
+| PMOVE to or from TT0, TT1 | `000 ppp w f 0000 0000` | ppp: 010 TT0, 011 TT1 |
+| PMOVE to or from MMUSR | `011 000 w 0 0000 0000` | |
+| PLOAD | `0010 00 r 0 000 fffff` | r = 1: PLOADR, 0: PLOADW. fffff: the function code field |
+| PFLUSHA | `0010 01 00 000 00000` | (mode 001; mask and function code field zero) |
+| PFLUSH by function code | `0011 00 00 mmm fffff` | (mode 100) mmm: the mask. The first word's address field is not used |
+| PFLUSH by function code and address | `0011 10 00 mmm fffff` | (mode 110) |
+| PTEST | `100 lll r a rrr fffff` | lll: the level, 0 to 7. r = 1: PTESTR. a = 1: the address register rrr gets the last descriptor's address |
+
+**Invalid, and so the line-F trap in supervisor state** (chip: the cases named; the rest by the same rule,
+assumed, Q16): any other value of ppp in the three PMOVE groups (X20 to X35); FD set in a move from a register
+to memory or in a move to or from MMUSR (X60 to X63); a PMOVE command word with any of bits 7 to 0 set; PLOAD
+with any of bits 8 to 5 set (X42); PFLUSH with a mode other than 001, 100 and 110 (X18, X44, X46), or mode 001
+with a mask or a function code field that is not zero; PTEST of level 0 with a = 1 (X40); PTEST with a = 0 and
+rrr not zero; command words that begin `101`, `110` and `111` and `000 000`, `000 001`, `000 1xx`, `011 001`
+and up (X16, X36, X38).
+
+### 4.2 PMOVE
+
+- **Sizes:** 8 bytes for CRP and SRP (the first long word at the lower address), 4 for TC, TT0 and TT1, 2 for
+  MMUSR.
+- **To memory:** the register's value as section 2.1 keeps it. Nothing else happens.
+- **To a register:** the operand is read (all of it; a bus error in the read leaves the register and the
+  translation cache as they were), the register is loaded with the kept bits, and then:
+  1. **The flush.** A write to TC, CRP, SRP, TT0 or TT1 with FD clear empties the translation cache; with FD
+     set it does not; a write to MMUSR never does (chip: A20 to A2B).
+  2. **The check.** A write to **TC with E set** in the value: the value is valid if PS is 8 to 15 and
+     PS + IS + TIA + TIB + TIC + TID is 32, where the sum of the four index fields stops at the first one
+     that is zero (so `7, 0, 6` counts 7). An invalid value is loaded **with E cleared** and takes the
+     configuration exception (chip: R41 to R48). With E clear in the value nothing is checked (R05, R06, R4A).
+     SRE and FCL are not part of the check (R49). A write to **CRP or SRP with DT = 0**: the register is
+     loaded and the configuration exception is taken (R23, R25). TT0, TT1 and MMUSR are never checked.
+  3. Whether the flush of step 1 is made when step 2 takes the exception: yes (assumed, Q12).
+- **The MMU configuration exception:** vector 56, a frame of format `$2` (`$20E0` in the format word), the
+  stacked PC is the next instruction's address and the frame's address field is the PMOVE's own (chip: R23,
+  R41). It is taken after the instruction, before a trace exception of the same instruction and before an
+  interrupt (choice: the order of `docs/SPEC.md` for instruction-caused exceptions).
+- A new value with E set may be written while E is set. All four instructions work whatever E says.
+- **After every PMOVE to a register, PFLUSH and PLOAD the instruction stream is fetched again** (as after
+  MOVE to SR), so that no instruction word fetched under the old mapping is executed after the instruction
+  that changed it (section 11.3). This costs about 5 clocks and is not visible otherwise.
+
+### 4.3 PLOAD, PFLUSH, PTEST
+
+Section 8, after the search and the translation cache that they act on.
+
+## 5. Translation
+
+### 5.1 Which accesses are translated
+
+Every access of the core has a logical address, a function code (1, 2, 5, 6, or 7; MOVES can give any of 0 to
+7), a direction, and the mark of a read-modify-write (TAS, CAS, CAS2: both the read and the write carry it).
+
+1. **Function code 7 (CPU space) is never translated and never checked.** That is the interrupt acknowledge,
+   and a MOVES with SFC or DFC of 7.
+2. **Transparent translation.** If TT0 or TT1 matches, the physical address is the logical address and nothing
+   is checked: no protection, no table, no entry. A register matches when all four hold:
+   - its E is set;
+   - address bits 31 to 24 equal its base in every bit whose mask bit is 0;
+   - the function code equals its function code base in every bit whose mask bit is 0;
+   - the direction: with RWM set, any access; with RWM clear, a read when R/W is 1 or a write when R/W is 0,
+     **and never an access of a read-modify-write** (chip: T00 to T16 by PTEST; the read-modify-write rule is
+     the manual's, 9.7.3).
+   This works whatever TC's E says.
+3. **TC's E clear:** the physical address is the logical address.
+4. **Otherwise** the access is translated by the translation cache (section 7), which is filled by the table
+   search (section 6).
+
+The reset vectors' two reads and everything else until software sets an E bit are untranslated by rule 3.
+
+### 5.2 An access through the translation cache
+
+For an access that reaches rule 4, with its function code and its logical page (the address without its low
+PS bits):
+
+1. No entry for (function code, page): the tables are searched (section 6), as for a read or as for a write
+   (a read-modify-write access counts as a write, also its read), an entry is made, and the access is looked
+   at again. A miss is not an exception.
+2. The entry has B set: **bus error**.
+3. The access is a write (or part of a read-modify-write) and the entry has WP set: **bus error**. No search
+   is made, even if the tables have changed since (chip: A62).
+4. The access is a write (or part of a read-modify-write) and the entry has M clear: the tables are searched
+   again as for a write, which sets M in memory; the new entry replaces the old one; the access is looked at
+   again (chip: A64). If that search fails, the new entry has B set and rule 2 applies.
+5. Otherwise the physical address is the entry's physical page with the low PS bits of the logical address.
+
+**An access that crosses a page boundary** is translated page by page, in the order of its addresses, and
+each part is done before the next is translated: when the second part faults, the first part has been done
+(a write has reached memory, the first page's M is set), and the bus error names the first byte of the second
+page and the number of bytes that are left (chip: F14 to F16; section 9.5).
+
+### 5.3 What a bus error from the MMU is
+
+An ordinary bus error, vector 2, with a frame of format `$A` or `$B`: sections 9 and 10. Its four causes are
+those that give an entry its B bit (section 6.4), and a write through an entry with WP.
+
+## 6. The table search
+
+### 6.1 The descriptors
+
+Bits 1 and 0 of a descriptor's first long word are its type DT: 0 invalid; 1 a page descriptor; 2 the next
+table has short descriptors (4 bytes each); 3 the next table has long descriptors (8 bytes each). In a table
+of the lowest level, 2 and 3 are an indirect descriptor: the address of a page descriptor of the short (2) or
+long (3) format.
+
+| Descriptor | Bytes | Fields used by the search |
+|---|---|---|
+| Root pointer (CRP, SRP) | 8 | first long word: 31 L/U, 30 to 16 limit, 1 and 0 DT. Second: 31 to 4 the table's address; with DT = 1 the offset (section 6.3, step 1) |
+| Table, short | 4 | 31 to 4 the next table's address; 3 U; 2 WP; 1 and 0 DT |
+| Table, long | 8 | first: 31 L/U; 30 to 16 limit; 8 S; 3 U; 2 WP; 1 and 0 DT. Second: 31 to 4 the next table's address |
+| Page, short | 4 | 31 to 8 the page's address; 6 CI; 4 M; 3 U; 2 WP; 1 and 0 DT |
+| Page, long | 8 | first: 31 L/U and 30 to 16 limit (looked at only in an early termination descriptor); 8 S; 6 CI; 4 M; 3 U; 2 WP; 1 and 0 DT. Second: 31 to 8 the page's address |
+| Indirect, short | 4 | 31 to 2 the address of the page descriptor; 1 and 0 DT |
+| Indirect, long | 8 | first: 1 and 0 DT. Second: 31 to 2 the address |
+| Invalid | 4 or 8 | DT = 0; nothing else is looked at |
+
+Every other bit of a descriptor in memory is neither looked at nor changed. A table's address is taken with
+its low four bits as zeros. A page's address is taken with its low PS bits as zeros (assumed, Q15).
+
+### 6.2 What a search is given and what it gives
+
+Given: a function code, a logical address, whether it is for a write, whether it may write the tables
+(an access and PLOAD: yes; PTEST: no), and for PTEST the number of levels (1 to 7; 7 means to the end).
+
+It gives: a status (the MMUSR bits B, L, S, W, I, M and the number N), the physical address of the last
+descriptor fetched, and, when it has run to an end, what the entry will hold: the physical page, and B, WP,
+M and CI.
+
+### 6.3 The steps
+
+The index fields: the logical address is used from bit 31 − IS downwards; TIA, TIB, TIC and TID up to the
+first that is zero name the bits of each level's index; what is left below them is the page offset (PS bits).
+
+1. **The root** is SRP if TC's SRE is set and bit 2 of the function code is set, otherwise CRP.
+   - DT = 0: the search ends as invalid: I, N = 0 (assumed, Q13).
+   - **DT = 1** (a page): no table is read. The first index field (TIA's) is compared with the root's limit
+     (rule L below), **also when FCL is set** (chip: S057). If it is refused: L and I, N = 0. Otherwise the
+     physical address is the logical address plus the root's second long word with its low PS bits taken as
+     zeros (the low bits: assumed, Q14), N = 0, and **the entry has M set and the status has M** (chip: S055,
+     S058; O-49). The last descriptor's address is 0.
+   - DT = 2 or 3: the first table is at the root's address and has that format.
+2. **With FCL set** the first table is indexed by the function code (eight entries), and the root's limit is
+   not used (chip: S069, S071). Then the index levels follow. Without FCL the root's limit applies to the
+   first index (TIA's).
+3. **At each table:** the descriptor at the table's address + index × 4 or × 8 is fetched (a long descriptor
+   is two long words). N goes up by one and this is now the last descriptor's address. Then by its type:
+4. **DT = 0:** the search ends as invalid: I. Descriptors above it that were marked used stay so (chip: S005,
+   S006).
+5. **A table descriptor** (DT = 2 or 3 with an index level left):
+   - its WP is collected into the status (W);
+   - if it is long and has S set and bit 2 of the function code is clear, the status gets S, and from here on
+     nothing is written into this descriptor or any below it (chip: S062, S064);
+   - **if it is long, its limit is compared with the next level's index (rule L). If it is refused the search
+     ends: L and I, and this descriptor is not changed** (chip: S050, S052; O-49);
+   - otherwise, if the search may write and no S was found so far and its U is clear, its first long word is
+     written back with U set;
+   - if PTEST's level is reached (N equals it), the search stops here with the status so far (no I);
+   - otherwise the next table is at its address, in the format of its DT.
+6. **A page descriptor** (DT = 1) ends the search.
+   - Its WP is collected. If it is long and has S set and bit 2 of the function code is clear: S.
+   - If index levels are left it is an **early termination**. If it is long, its limit is compared with the
+     next level's index (rule L); refused: L and I, the descriptor not changed (chip: S054). The physical
+     address is the descriptor's page address **plus** the logical address's bits below this level's index
+     (the unused indexes and the page offset): a true addition with its carries (chip: S034 to S037).
+     Otherwise the physical address is the page address with the page offset.
+   - If the status has S: the entry gets B; nothing is written.
+   - Otherwise, if the search may write: U is set if clear; **M is set if the search is for a write, no WP
+     was collected anywhere on the way, and M is clear**; both in one write of the first long word, and no
+     write if nothing changes (chip: S010 to S029).
+   - The status gets M if the descriptor's M is set (after that write).
+7. **An indirect descriptor** (DT = 2 or 3 at the lowest level): if PTEST's level is reached the search stops
+   here. Otherwise one more descriptor is fetched from its address, in the format of its DT (N goes up, and
+   that is the last descriptor's address). It must be a page descriptor: then step 6. If it is invalid or
+   another indirect descriptor the search ends as invalid: I (chip: S042, S043). **The indirect descriptor is
+   never written** (chip: S038 to S044).
+8. **A bus error on a descriptor fetch or write-back** ends the search: B and I.
+9. **The search runs to its end under an S violation**, so N and the last descriptor are those of the page
+   descriptor, and the status has S without I (chip: S060 to S065, F48).
+
+**Rule L** (a limit): with L/U set the index must not be below the limit; with L/U clear it must not be above
+it. A short descriptor has no limit.
+
+The search never clears U or M, and writes a descriptor at most once. A search for a read never sets M.
+PTEST's search writes nothing (chip: every step a of group S). The search runs the same with TC's E clear
+(chip: S097 to S099): PLOAD and PTEST work with translation off.
+
+### 6.4 The entry a search makes
+
+Made by an access's miss and by PLOAD; never by PTEST.
+
+| Field | Value |
+|---|---|
+| key | the function code and the logical page |
+| B | the search ended with I, L or B, or the status has S |
+| WP | W of the status |
+| M | M of the status (so: set by a write that was allowed; set already in the descriptor; always for a root of type page) |
+| CI | the page descriptor's CI, or 0 where there is none |
+| physical page | of the physical address above (not meaningful with B) |
+
+## 7. The translation cache, as software sees it
+
+This design's cache has **512 entries, one for each value of the 9 logical address bits just above the page
+offset** (O-39) **[trial: its place among the data path's registers]**. The chip's has 22 that hold any pages.
+What software can see of either, and what this design does:
+
+| Property | The chip | This design |
+|---|---|---|
+| An entry is found by | function code and the 24 upper address bits, less the bits inside the page; the bits the initial shift skips are compared (A51) | the same compare, on the one entry that the 9 bits select |
+| An entry of a failed search (B) stays until flushed, reloaded or replaced; so does WP | yes (A60 to A63, F25) | **the same** |
+| A new entry replaces | an invalid one, or one chosen by a rule not defined (A40, A41) | the entry of the same 9 bits. So two pages whose 9 bits are equal cannot both have an entry, and PTEST of level 0 may report "no entry" where the chip would still have one |
+| PLOAD | removes an entry for the address, then makes the new one | the same |
+| PFLUSHA; PMOVE to TC, CRP, SRP, TT0, TT1 without FD | empty it | the same |
+| PFLUSH by function code and mask | removes the entries of the selected function codes | **may remove more: all entries.** Removing more than asked is always allowed |
+| PFLUSH by function code, mask and address | removes that page's entries in the selected function codes | removes the entry that the address's 9 bits select if its page is that page, whatever its function code (more than asked is allowed), and no other |
+| A reset | does not empty it | **empties it** (choice: section 14) |
+| A block mapped by one early termination descriptor | one entry for each page used (A50) | the same |
+
+**What software may rely on, here as on the chip:** after a flush that covers an entry, the next access
+searches the tables; an access never uses a translation that a flush covering it has removed; without a flush
+an old entry may or may not still be used. A handler that repairs a table must flush or reload the entry.
+
+**The rule for the unit bench** (section 13.2): the physical address or the fault of every access must be one
+that the model allows for the entries that may still exist: the bench keeps the model's cache as "unbounded"
+(every entry stays until flushed) and as "512 by index", and where the two differ both answers are right. The
+vectors are generated so that they do not differ unless a vector says it tests exactly that.
+
+## 8. PTEST, PLOAD and PFLUSH in full
+
+### 8.1 PLOAD
+
+PLOADR and PLOADW search the tables for the effective address (the address itself, not what is stored there)
+with the given function code, as a read's or a write's miss would: the used and modified bits are written by
+the rules of section 6. First an entry for the address is removed, then the new entry is made (section 6.4),
+also when the search failed. MMUSR is not changed (chip: A30). Transparent translation is not looked at: an
+entry is made also for an address that a TT register covers (assumed, Q17).
+
+### 8.2 PFLUSH
+
+| Form | Removes |
+|---|---|
+| PFLUSHA | every entry |
+| by function code and mask | the entries whose function code equals the given one in every bit whose **mask bit is 1** (chip: A10, A11, A14, A15) |
+| by function code, mask and address | of those, the entries for the page of the effective address (A12, A13, A16) |
+
+MMUSR is not changed. Section 7 says what this design removes beyond that.
+
+### 8.3 PTEST
+
+**Level 0** looks the address up and searches nothing. It changes neither the tables nor the translation
+cache.
+
+| MMUSR bit | Level 0 |
+|---|---|
+| T | set if TT0 or TT1 matches the address and function code, as a read for PTESTR and as a write for PTESTW (never as a read-modify-write) |
+| I | set if there is no entry for (function code, page), or the entry has B |
+| B | set if the entry has B |
+| W | set if the entry has WP |
+| M | set if the entry has M |
+| L, S, N | 0 |
+
+So a transparently translated address with no entry gives `$0440` (chip: T00). With T set the manual calls
+the other bits undefined; with I set it calls W and M undefined, and the chip shows M in some entries of
+failed searches (`$8600`) and not in others (`$8400`). **Here: an entry with B reports B and I and nothing
+else; no entry reports I alone** (choice). A comparison with the chip's files masks M and W when I is set.
+
+**Levels 1 to 7** search the tables without writing them (section 6) and stop after that many descriptors.
+MMUSR gets the status: B, L, S, W, I, M and N as section 6.3 sets them; T is 0 (the transparent registers are
+not looked at; assumed, Q17). N is the number of descriptors fetched (chip: open point 9): the level of an
+early termination or of an invalid descriptor; one more for an indirection and for the function code table;
+0 for a root of type page and for a limit that refuses at the root; never more than the level asked for.
+
+**With an address register** (a = 1, levels 1 to 7 only): the register gets the physical address of the last
+descriptor fetched (of a long one: its first long word). When no descriptor was fetched the manual gives 0
+for a root of type page (chip: S055a) and nothing for a limit that refuses at a root of type table, where the
+chip returned `$00000005` (S046a, S048a; the function code asked with was 5). **Here: 0 in both** (choice;
+assumed, Q5); a comparison with the chip's files does not look at the register in that case.
+
+## 9. Bus errors and their frames
+
+### 9.1 The causes
+
+| Cause | From |
+|---|---|
+| An access through an entry with B (an invalid descriptor, a limit, a supervisor-only page reached by a user access, a bus error in the search) | the MMU block |
+| A write, or any access of a read-modify-write, through an entry with WP | the MMU block |
+| The bus error input of the port (the Amiga's BERR, an access to CPU space that the adapter refuses) | the adapter, as today |
+
+The core cannot tell them apart and need not: a handler asks PTEST. All arrive at the core's ports in place
+of the acknowledge. **A fault of the MMU is decided before the access leaves the block:** nothing that faults
+enters the SDRAM write buffer, the Chip RAM queue or a bus cycle.
+
+### 9.2 The frames
+
+The 68020's formats, as today (`docs/ARCH.md` section 15), with the fields a handler written for the chip
+uses. Offsets from the stack pointer.
+
+| Offset | Field | `$A` (32 bytes) | `$B` (92 bytes) |
+|---|---|---|---|
+| +`$00` | SR | yes | yes |
+| +`$02` | PC | yes | yes |
+| +`$06` | format and vector offset | `$A008` | `$B008` |
+| +`$0A` | special status word | yes | yes |
+| +`$0C` | image of stage C | yes | yes |
+| +`$0E` | image of stage B | yes | yes |
+| +`$10` | fault address (a data fault) | yes | yes |
+| +`$18` | data output buffer | yes | yes |
+| +`$24` | address of stage B | no: it is PC + 4 | yes |
+| +`$2C` | data input buffer | no | yes |
+| +`$36` | bits 15 to 12: the version | no | 2 for a frame of the 68030 build (1 in the 68020 build; the chip's own is `$F`) |
+| the rest | internal | 4 words | 30 words: the record of section 10.4 |
+
+**The special status word:**
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 15 | FC | the word of stage C was needed and its fetch faulted |
+| 14 | FB | the same for stage B |
+| 13 | RC | stage C's image in the frame is not to be used: RTE fetches the word again |
+| 12 | RB | the same for stage B |
+| 8 | DF | a data cycle faulted: RTE runs it again unless the handler clears the bit |
+| 7 | RM | the data cycle belongs to a read-modify-write |
+| 6 | RW | 1: the data cycle is a read |
+| 5, 4 | SIZE | of the data cycle, what is left of it: 01 a byte, 10 a word, 11 three bytes, 00 a long word |
+| 2 to 0 | | the function code of the data cycle |
+
+Bits 11 to 9 and 3 are not defined by the manual; the chip sets them (`docs/spec/mmu-chip.md` 7.1). **Here
+they are 0**, and a comparison with the chip's files masks them. For a fetch fault the low byte is not
+defined either (the chip leaves an old value there); here it is 0.
+
+**Stage C and stage B** are the two words of the instruction stream behind the last one the instruction has
+taken: stage C at the stage B address − 2, stage B at the stage B address. In a data fault's frame of the
+chip both images hold the words and RC and RB are clear (every data fault the probe took). **Here:** an image
+is written with its word and its rerun bit is clear if the core holds that word when the fault is taken;
+otherwise its rerun bit is set, which the manual allows at any time (assumed, Q1).
+
+### 9.3 Which frame, and which PC
+
+| Fault | Format | Stacked PC | The chip | Chip's cases |
+|---|---|---|---|---|
+| A read, or a write that is not the instruction's last access, or any cycle of TAS, CAS, CAS2 | `$B` | the instruction | the same | F00 to F02, F09 to F12, F33 to F38 |
+| A write that is the instruction's last access (the instruction is over) | `$A` | the next instruction to run | the same for MOVE, ADDQ, ADDX and MOVES; **`$B` at the instruction for the last write of MOVEM** | F03 to F08, F13, F35, F36, F39; F37 |
+| The same while a trace exception of that instruction is pending | `$B` | the next instruction | **`$B` at the instruction** | F46 |
+| A fetch fault on a word the running instruction needs | `$B` | the instruction | the same | (F18) |
+| A fetch fault on the first word of the next instruction (the one before it is over) | `$B` | **that next instruction** (the address that faulted) | `$B` at the instruction before, or `$A` at it when that instruction is one word long | F18, F22, F41 |
+| An address error | `$B` | as `docs/SPEC.md` D-28 | | |
+
+The three places in bold are differences from the chip (section 14, D-3 to D-5). In each the handler's two
+ways out (repair, or complete) end with the same result as on the chip.
+
+A write is "the instruction's last access" when the core has nothing more to do for the instruction but wait
+for that write. As today the core does not wait for it, so instructions that touch no memory may have run by
+the time the fault arrives; the stacked PC is where execution stands. **With trace on (T1, or T0 at a change
+of flow) the core waits for an instruction's last write before the instruction ends**, so the fault belongs
+to that instruction and its trace exception is taken after it (10.6). That wait is the only clock cost of
+this section, and only under trace.
+
+### 9.4 The order of exceptions
+
+A bus error is taken before a trace exception and before an interrupt that wait at the same place (chip:
+F45 to F47, the bus error first). The pending trace is kept through the bus error (section 10.6).
+
+**A double bus fault** (the core halts, `halted`): a bus error or an address error from the moment a bus
+error, an address error or a reset is taken until its frame is written, its vector read and the first word of
+its handler fetched; and a bus error or address error on one of RTE's own reads of a bus fault frame. **A
+fault on the fetch of the instruction that RTE returns to is not a double fault** (today it is, and halts at
+379 of 670 points of the restart sweep's row e).
+
+### 9.5 A fault in the second part of an access that crosses a page boundary
+
+(Section 5.2.) The block ends the access with the bus error and tells the core how many bytes were done
+(1 to 3). The frame's fault address is the access's address plus that number, its SIZE is what is left, its
+data output buffer is the whole value of a write as the instruction gave it (chip: F15), and for a read the
+bytes already read are kept in the frame's record. Then:
+
+- **DF left set, a write:** RTE runs the rest again, the bytes that are left at the frame's address. The first
+  part is not written a second time.
+- **DF left set, a read:** the instruction is run again and makes the whole read again.
+- **DF cleared, a write:** nothing more is written (assumed, Q2).
+- **DF cleared, a read:** the value is the bytes already read, then the low bytes of the data input buffer for
+  the rest, as a read of the remaining size alone would take them (chip: F29, F30 for the size; the split:
+  assumed, Q2).
+
+## 10. The continuation after a fault
+
+### 10.1 What must work
+
+The eight rows of `docs/STUDY_68030.md` 4.6.1, each seen on the chip (`docs/spec/mmu-chip.md` 7.3). For this
+core as it is, the restart sweep (`tb/restart`) shows a and b working and c, d and e never ending or halting.
+
+| Row | Case | What the core must do |
+|---|---|---|
+| a | one faulted read; the handler puts the value in the data input buffer and clears DF | the instruction goes on with the value: a byte or a word from the buffer's low end |
+| b | one faulted write; the handler clears DF | the write is not made; the program goes on |
+| c | several faulted reads in one instruction, each completed, the page left invalid | one bus error for each, each with the instruction's PC; the instruction ends with all the values |
+| d | a faulted write with more accesses behind it, each completed | one bus error for each write, in the order of the writes; nothing is written twice |
+| e | a faulted instruction fetch; the handler puts the word into the image of the stage whose fault bit is set and clears its rerun bit | the word from the frame is used; the next word that faults is a new bus error; code in an invalid page runs to its end |
+| f | RC and RB in a data fault's frame | clear when the images hold the words (9.2) |
+| g | TAS, CAS or CAS2 with DF cleared | the instruction is taken as done: nothing more is read or written, the stacked condition codes are left as they are (assumed, Q3), execution goes on behind it |
+| h | a traced instruction with a fault | the bus error, and after RTE the trace exception with the next instruction's address and the traced instruction's own in its frame |
+
+And the handler's other way, **repair and return** (DF and the rerun bits left as they are): the faulted
+cycle is made again. That works today at 1,590 of 1,662 points; what the continuation changes in it is said
+in 10.8.
+
+### 10.2 The two ways, and the choice
+
+The study named two ways to close rows c, d and e:
+
+1. **Continue as the chip does:** the fault saves the place in the instruction and the working registers
+   into the long frame's internal words, and RTE takes them back.
+2. **Per instruction:** each instruction with several accesses counts the accesses done and skips them on
+   the second run.
+
+**Chosen: the first way's contract, built on this core's restart: the instruction is run again from its
+start, and what it had already done is replayed from a record in the frame.** The frame's internal words
+carry, for the instruction in progress, how many data accesses it has done, the values it has read, and the
+instruction words it has taken. RTE loads that record; the instruction starts again as any instruction
+starts; its first accesses are answered from the record and not made; from the first access that is not in
+the record it runs as always. The second way is kept for one thing only: the instructions that move a list
+of registers and could outgrow the record (10.5).
+
+Why not the second way alone. The restart sweep showed that two of the causes are not instructions: a memory
+indirect address whose pointer and operand both fault, and the instruction stream, which is every
+instruction (the study's 4.6.2). A count per instruction also does not keep values: CMPM and ADDX with both
+operands faulting need the first operand's value at the second fault. 70 of the 248 forms of the sweep, in 15
+of its 29 classes, would each need microcode of their own, in a flow ROM bank with about 28 free words.
+
+Why not the first way as the chip builds it (the sequencer's place and registers saved, and a jump back into
+the middle of the instruction). In this core the first step of an instruction is not a word of the flow ROM:
+it is made from the entry ROM, the early decode and the built-in address steps (`docs/ARCH.md` 3.2), and the
+successor of every word is read while the word runs. A way back into the middle would be a second entry into
+the paths that three timing rounds have restructured (`docs/ARCH.md` sections 12, 13, 18, 19), would have to
+carry every temporary of the core and of the FPU (its operand registers and its own sequencer), and would
+make every waiting word of 996 flow words a place to resume, each to be tested. The replay needs none of
+that: the instruction's own flow is not changed, nothing enters it in the middle, and the one new mechanism
+sits at two narrow places, the data port's unit and the instruction stream. It is also what the core does
+today for one read (the data input buffer taken once by the instruction run again), made general.
+
+What the replay rests on: **an instruction run again with the same inputs makes the same accesses in the
+same order.** Its inputs are the registers, the condition codes, the instruction words and the values read.
+The registers are as at the start because an instruction changes none before its last access, except the
+address registers of (An)+ and -(An), which the undo log puts back (as today), and the register lists of
+10.5. The condition codes are put back from the record. The words and the values come from the record.
+
+### 10.3 The rules
+
+**While an instruction runs** the core counts its data accesses (NA), keeps the values of its reads (up to
+six long words) and keeps the words it has taken from the stream (up to eleven). All three start empty at
+every instruction's start. The condition codes at the instruction's start are kept (five flip-flops).
+
+**When a bus error is taken inside an instruction** (frame `$B`), the record is written into the frame's
+internal words: NA, the values, the words, the condition codes of the start, and for a page-crossing read
+the bytes already read. NA counts the accesses before the faulted one. The stacked SR is the SR at the
+fault, as today.
+
+**RTE of a frame `$B` of version 2** reads the special status word and the record, and then:
+
+| The frame says | RTE does |
+|---|---|
+| DF = 1, a write (RW = 0), RM = 0 | runs the write again from the frame (address, size, function code, data output buffer); a fault on it is a new bus error with the same record. Then the write counts as done: NA + 1 |
+| DF = 1, a read, RM = 0 | nothing: the instruction will make the read |
+| DF = 0, a write, RM = 0 | the write counts as done: NA + 1 |
+| DF = 0, a read, RM = 0 | the value (the data input buffer, with the bytes already read in front of it for a page-crossing read) becomes the next value of the record; the read counts as done: NA + 1 |
+| RM = 1, DF = 1 | the record is dropped: the whole instruction runs again from nothing (chip: F27) |
+| RM = 1, DF = 0 | **the instruction is taken as done**: execution goes on behind it, at the continuation address of the record; the record is dropped (chip: F40) |
+| RC = 0 | stage C's image is the stream word at the stage B address − 2 |
+| RB = 0 | stage B's image is the stream word at the stage B address |
+| a rerun bit set | that word is fetched (again) |
+
+Then the SR and the PC are loaded from the frame and the instruction at the PC starts **with the record
+armed**: its condition codes are those of the record; the stream gives it the record's words and then the
+stage images before anything is fetched; its first NA data accesses are not made: a read is answered with
+the record's next value, a write is dropped. After that everything is as always, and the record goes on
+growing in case the instruction faults again.
+
+An interrupt or a trace exception that is taken before that instruction starts leaves the frame's work
+undone: the record is dropped and the instruction, when it runs, starts from nothing. (Today the same event
+drops the single substituted read.) An interrupt taken there returns to the same PC, so nothing is lost but
+the completed accesses, which fault again.
+
+**A frame `$A`** carries no record: the instruction before it is over. RTE runs its write again if DF is set
+and takes the stage images by their rerun bits; execution goes on at the stacked PC.
+
+**A fetch fault on the first word of the next instruction** is a frame `$B` with an empty record, the PC of
+that instruction, the stage B address = PC + 2 and FC set; FB is set too when stage B's word lies in the
+same long word (it has faulted with it). **A fetch fault on a later word of an instruction** is the same
+with the record's words in front: the stage B address is the address of the missing word + 2.
+
+### 10.4 The record
+
+Thirty internal words of the long frame hold it. Software must not read it; the layout is this core's and is
+fixed by the session that builds it. Its contents:
+
+| Item | Size | What |
+|---|---|---|
+| NA | 6 bits | data accesses of the instruction that are done |
+| NV, values | 3 bits, 6 long words | the values of the reads among them, in order |
+| NW, words | 4 bits, 11 words | the instruction's words taken so far, from the PC upwards |
+| condition codes | 5 bits | X, N, Z, V, C at the instruction's start |
+| bytes done, partial value | 2 bits, 1 long word | of a page-crossing access (9.5) |
+| trace pending | 1 bit | 10.6 |
+| the other address | 1 long word | the continuation address for row g; the traced instruction's address for 10.6 |
+| list position | 5 bits | 10.5 |
+
+That is 12 + 11 + 2 + 2 + 2 words and 26 bits: 30 words with the bits in two of them. The version number 2
+in the word at +`$36` says that the record is there; RTE of a long frame with another version takes the
+format error as today.
+
+**Six values and eleven words are enough** for every instruction but those of 10.5: the longest instruction
+is eleven words (a MOVE with two memory indirect operands), and the most reads before the last access are
+four (MOVEP.L from memory; three for a MOVE between two memory indirect operands, for FMOVE of an extended
+value, two for CAS2, CMP2, CMPM, ADDX and a five-byte bit field). **To be counted, not trusted:** the session
+that builds it lists the reads of every flow from the microcode source and fails its build if one exceeds the
+record.
+
+### 10.5 The register lists
+
+MOVEM from memory, FMOVEM from memory and FRESTORE read more long words than the record holds and put each
+into its place at once (MOVEM: up to 16 registers; FMOVEM: up to 8 registers of three long words). For them
+the record holds a **list position** instead of the values: how many whole registers are done. Run again
+with the record armed, the instruction skips that many registers without reading or loading them and goes on
+with the next, **at the address the frame's fault address gives** (so a base register that the list has
+already loaded is not used again: the hole of `docs/ARCH.md` section 15 closes). The values of a register
+that was only partly read (FMOVEM: one or two of three long words) are in the record as ordinary values.
+MOVEM to memory, FMOVEM to memory, FSAVE and the pushes of an exception frame are writes: NA alone says how
+many are done.
+
+### 10.6 Trace
+
+- A bus error inside a traced instruction: the instruction is run again by the rules above and its trace
+  exception is taken when it ends, as for any instruction (chip: F45, F47).
+- A fault of a traced instruction's last write (9.3): the instruction is over. The frame is `$B` with the
+  next instruction's PC, **trace pending** set and the traced instruction's address in the record. After RTE
+  (the write run again, or dropped) the trace exception is taken before the next instruction, with that PC
+  and that instruction address (chip: F46, where the chip's frame has the instruction's PC: D-4).
+- A handler that clears T1 and T0 in the stacked SR switches the pending trace off: RTE looks at the trace
+  bits of the SR it loads.
+
+### 10.7 What a handler sees differently from today's core
+
+| | Today (`docs/ARCH.md` section 15) | With the continuation |
+|---|---|---|
+| RC, RB in a data fault | always set | clear with the images written, or set for a word the core does not hold |
+| Stage images | not written, not read | written; taken by RTE when the rerun bit is clear |
+| Version | 1 | 2 |
+| A completed read | taken once by the instruction run again, lost if an interrupt comes first | kept in the record for the rest of the instruction |
+| TAS, CAS, CAS2 with DF cleared | run again | taken as done |
+| A write fault under trace | the trace is lost | both exceptions |
+| The fetch of RTE's target faults | halt | a bus error |
+| The special status word's bits 13, 12 of an address error | set | as before (an address error's frame is not for returning) |
+
+### 10.8 What stays as it is
+
+- **The supervisor stack must be valid.** A bus error in the pushes of an exception frame, in RTE's own
+  reads, or in RTS, RTD or RTR of a faulting supervisor stack is handled as today, with the holes of
+  `docs/ARCH.md` section 15 (the stack pointer 2 to 6 bytes low, RTD's displacement, RTE under the new SR).
+  Both target programs require a valid supervisor stack; the holes belong to step 7 (O-44).
+- LINK.L whose second displacement word faults, and UNLK: as today (the record does not hold register A5 or
+  A7).
+- Devices: an instruction run again does not repeat reads or writes that are in the record. That is better
+  than today, where it repeats them all.
+- STOP, RESET, the interrupt acknowledge and the reset vectors: as today.
+
+### 10.9 Its test
+
+`tb/restart`, as it is, is the regression: with the continuation its columns "never ends" and "halt" are
+empty in the rows of the completing handler, and its "wrong end" points are those of 10.8 and no others. It
+gets three additions: the frames are checked against section 9 (the stage images, RC, RB, the version); a
+handler in the chip's manner (it fills only the stage whose fault bit is set, as the probe's `h_compl` does);
+and the chip's cases F29 to F47 as programs, compared with the chip's lines in every field that section 9
+defines.
+
+## 11. How the rest of the design meets the MMU
+
+### 11.1 MOVES
+
+MOVES makes its access with SFC or DFC as the function code. That code selects the transparent register
+match, the root (bit 2 with SRE), the function code table and the entry, and it is the code in the special
+status word (chip: F12, F13, F48). A function code of 7 is CPU space and is not translated. Function codes
+0, 3 and 4 are translated like any other (the chip does not treat them specially in any case recorded).
+
+### 11.2 TAS, CAS, CAS2
+
+Their cycles carry `d_rmw`. For the MMU the read counts as a write: a write-protected page faults at the
+read (chip: F10), an entry with M clear is searched again before the read, and a transparent register with
+RWM clear does not match. In the frame RM is set and RW says which cycle faulted. RTE: section 10.3.
+
+### 11.3 The prefetch and the branch predictor
+
+- **The sequential prefetch** may run into a page that is not mapped. The block answers such a fetch with the
+  port's bus error, and the core takes it only if execution arrives there (chip: F19 to F21).
+- **A search made for a prefetch sets used bits** for a page the program may never execute. The chip's
+  prefetch does the same. Allowed.
+- **A fetch for a guessed jump target whose page has no entry is not searched for** [trial]: the core marks a
+  guess on the instruction port (a new output, `i_spec`), the block answers a guessed fetch that misses the
+  translation cache as a miss of the guess (the core fetches again when the jump is real). So a wrong guess
+  sets no used bit and costs no search. If the trial shows that the mark costs time on the port, the fallback
+  is to search for guesses too, which software can see only in used bits.
+- **Guesses and the queue end when the mapping changes:** PMOVE to a register, PFLUSH and PLOAD end with a
+  refill of the stream (4.2), which also ends every guess. A handler's RTE is a change of flow already.
+- **The predictor's rule that ROM space is never guessed** is a rule on the address the core fetches, the
+  logical one. It stays so. With a ROM remapped to RAM (MuFastRom) the rule costs guesses in that range and
+  nothing else; with RAM mapped into the ROM's logical range it is as safe as before, because a guess that is
+  wrong is always found out when the jump executes.
+- The supervisor bit is part of every fetch already; with the MMU it is function code 6 or 2 for the
+  translation.
+
+### 11.4 The FPU
+
+Every operand of the FPU goes over the core's data port and is translated like any other access. Rule 2 of
+the FPU's overlap (`docs/STUDY_FPU_PIPE.md` 4.1, when A18 is built) and the record meet in one place: an FPU
+instruction run again with the record armed gets its operand words from the record, so the FPU must not have
+kept words of the first run: the fault entry resets the FPU's operand state, as the restart does today
+(`docs/FPU_ARCH.md` 10.3). FMOVEM and FRESTORE: section 10.5. FSAVE: NA. The coprocessor number of the MMU is
+0 and of the FPU 1; they share the line-F dispatch and nothing else.
+
+### 11.5 Interrupts
+
+The interrupt acknowledge is a CPU space cycle and is not translated. Interrupts are taken between
+instructions as today; the vector and the frame's pushes are translated accesses with function code 5.
+Section 10.3 says what an interrupt does to an armed record.
+
+### 11.6 Reset
+
+`rst` clears the E bits (2.1), CACR, empties the translation cache, and leaves the other MMU bits. The RESET
+instruction changes nothing in the MMU. The two reads of the reset vectors and all fetches after them are
+untranslated until software sets an E bit. The Amiga's reset reaches the core as `rst` (through the adapter),
+so a reset of the machine always ends translation, **also with MapROM kept across it**.
+
+### 11.7 The adapter: MapROM, the overlay, autoconfig, the boards
+
+Everything behind the block is physical and does not change: the address decoder, the overlay, MapROM
+(`docs/ADAPTER_SPEC.md` section 11), autoconfig, the control board, the boot ROM, the 16 MB at `$08000000`,
+the IDE board and its ROM in the SDRAM. A logical address reaches them only after translation. The Zorro II
+boards are in exec's lists and get identity mappings from the target programs.
+
+- **The control board's registers and the IDE board's registers must never be cached**, and are not: the
+  adapter caches the SDRAM only. A cache inhibit bit changes nothing.
+- **The Chip RAM write queue** holds physical addresses. A write enters it only after it is translated and
+  allowed.
+- **The debug channel** is not translated and not affected.
+
+### 11.8 The caches
+
+Physical, always coherent, never larger (O-40, and the owner on 22 December 2026). So:
+
+- CACR's 68030 bits and the CI bits are kept and reported and change nothing (2.2).
+- **Every access is checked by the MMU**, also one that the chip would have served from its data cache
+  without a check (chip: F50). Stricter than the chip, on purpose.
+- **A remapped page never returns the old page's data** (chip: F51 shows that the chip does until its cache
+  is cleared).
+- The table search reads and writes the tables through the data path, so tables that a program has just
+  written are read correctly and a used bit that the search sets is seen by the program's next read.
+
+## 12. The MMU block
+
+A new module between the core's two ports and the adapter's decoder and caches. The core's addresses are
+logical; everything behind the block is physical.
+
+### 12.1 What it holds
+
+The six registers; the two transparent compares for each port; the translation cache (two block RAMs); the
+table search; the choice between the core's data access and the search's own accesses; the fault answers.
+
+### 12.2 Its ports
+
+| Side | Signals | |
+|---|---|---|
+| Core, instruction | the instruction port of `docs/INTERFACE.md`, and `i_spec` (a guessed fetch) | [trial] for `i_spec` |
+| Core, data | the data port of `docs/INTERFACE.md`, and `d_part` (2 bits, with `d_berr`: bytes of the access already done) | |
+| Core, control | a register port: a strobe with a register number, a direction, 64 bits each way, an "invalid value" answer (for the configuration exception); a command port for PFLUSH (kind, function code, mask, address), PLOAD (function code, address, write) and PTEST (function code, address, write, level), with a "done" answer and for PTEST the descriptor's address; MMUSR is the block's | the core waits for "done"; a search takes as long as it takes |
+| Adapter | both ports again, with physical addresses | unchanged for the adapter |
+
+The core's part is microcode for the four instructions in the second flow ROM bank (which must then exist
+also in a build without the FPU), the decode of section 3, the configuration exception, and the refill.
+
+### 12.3 The simple form (step 5) [trial]
+
+With every E bit clear the block is a wire: both ports pass in the request's own clock as today, and no clock
+is lost (case 1 of the study's 6.3; the trial is the proof). With an E bit set every request is held for one
+clock while the transparent compares and the translation cache answer; a hit passes with the physical
+address in the next clock, a miss starts the search. So with translation on every fetch after a change of
+flow, every data read and every write costs one clock more (estimated 3 % to 13 % of the clocks per
+instruction; to be measured on the five profiler loads, O-41).
+
+### 12.4 The search over the data path
+
+The search holds the access that missed, takes the data path when the core's data port is idle, and makes
+its own reads and writes with physical addresses and function code 5 through the data cache, the write
+buffer and the Chip RAM queue (11.8). It is not locked against the Amiga's DMA: no other bus master writes
+page tables. A search for the instruction port waits for the data port. Estimated 20 to 45 clocks for three
+levels with the tables in the data cache (the chip: about 45 of its clocks).
+
+### 12.5 The faster form (step 6) [trial]
+
+Translations beside the caches' recent lines (the study's 4.2). Not specified here; it changes no behaviour
+of this document, only clocks. It is specified after step 5 has been measured.
+
+### 12.6 Size
+
+Counted in the study, not synthesised: about 1,500 cells (1,100 to 2,100) and 2 block RAMs for the MMU, on
+18,940 to 19,120 cells of today's full build with the FPU and the IDE disk (5,168 left of 24,288). **The
+continuation is not in that count.** Estimated here, from its parts and not from a design: the record's
+stores (16 words and 8 long words of LUT RAM), three counters, the compare and the choice at the data port's
+input and at the stream, about 250 to 450 cells and 40 to 70 flow words in the second bank. Every session
+reports what it took.
+
+## 13. Verification and the acceptance list
+
+### 13.1 The reference model
+
+`tools/mmu/mmu_model.py`: sections 2 and 4 to 8 as a program (the registers, the configuration exception, the
+search, the entries, the access rule, the four instructions' effects), with the translation cache's policy as
+a parameter ("unbounded", "512 by index", "22 entries"). `tools/mmu/test_chip.py` runs every recorded case of
+the chip's groups R, S, A, T and Z through it and compares field by field; the groups X and F are compared
+against the tables of sections 3, 4 and 9. Every difference is listed with its reason in
+`tools/mmu/README.md`; none is hidden. The chip's files are never edited.
+
+### 13.2 The unit bench of the block
+
+The block alone in Verilator beside the model: vectors from `tools/mmu/gen_vectors.py` in `tests/mmu/vec/`
+(register writes, table images, a sequence of searches, accesses, flushes, loads and tests, with the expected
+MMUSR, descriptor addresses, physical addresses, faults and the table memory after each step), and random
+sequences from the same generator. **Must-fail checks:** each rule of the model has a switch that breaks it
+(`tools/mmu/mutants.py`); every switch must fail at least one of the chip's cases or one vector, and the
+bench is run against each as a broken reference to show that the vectors notice.
+
+### 13.3 The core
+
+- `make -C tb` as today for the 68020 build (nothing may change), and again for the 68030 build with every E
+  bit clear: the same results but for CACR, CALLM and RTM, coprocessor number 0 and the frames' version.
+- The MMU instructions' decode and exceptions against the chip's group X and R cases.
+- `tb/restart` with section 10.9's additions.
+- The chip's cases as programs on the whole core with the block: groups S, A, T and F, compared with the
+  chip's lines field by field (the probe's own source built for the bench).
+- Random programs under an identity mapping and under a scattered mapping, compared with the same programs
+  untranslated: the same register and memory results.
+
+### 13.4 The whole design
+
+- `make -C tb adapter`, `a7`, `ide` and the FPU's benches in the 68030 build, with translation off and under
+  an identity mapping set up by a small program before the test.
+- **A Kickstart boot in simulation** in the 68030 build (the owner's ROM image by path, never committed):
+  exec must report a 68030 in `AttnFlags` and, with the FPU, the 68882; the boot must reach the same point
+  as the 68020 build.
+- Clocks per instruction on the five profiler loads: translation off (must equal the 68020 build), on with
+  the simple form, and later with the faster form.
+
+### 13.5 The acceptance list
+
+**In simulation** (this is "the 68030 has passed its simulation acceptance", after which the owner may make
+it the default build):
+
+1. 13.1 to 13.4 all pass, with the must-fail checks.
+2. Timing: 12x on all 8 seeds with about 0.5 ns of margin, with the FPU and without, with the IDE disk; cells
+   reported against 24,288.
+3. The clocks per instruction with translation off equal the 68020 build's on every load.
+4. The second probe's program runs to its end on the core in simulation, and its answers equal the model's.
+
+**On the board, by the owner** (the target set of `docs/STUDY_68030.md` 2.7; each is a black box):
+
+| # | Program | Passed when |
+|---|---|---|
+| 1 | Kickstart 3.1 and 3.2 | boot to Workbench; `ShowConfig` or SysInfo names a 68030 with an MMU (and the 68882) |
+| 2 | The first and the second MMU probe | run to END; the answers equal the owner's A1200 in every field that sections 14 and 15 do not list |
+| 3 | `mmu.library` 47.x with `68030.library` | `MuScan` prints the memory map; no enforcer hit, no crash |
+| 4 | MuForce | starts; a deliberate read of address 0 is reported and the program goes on |
+| 5 | MuGuardianAngel | starts; a deliberate write past an allocation is reported |
+| 6 | MuFastZero, MuFastRom, MuMove4K | each starts and the system stays up; `MuScan` shows the change |
+| 7 | MuProtectModules, MuRedox, MuOmniSCSIPatch, MuLockLib | each starts and the system stays up |
+| 8 | WHDLoad with its MMU use on (the default on a 68030) | three installed games of the owner's choice start, play and quit back to Workbench; one of them with a snapshot or a resident debugger key if the owner uses one |
+| 9 | AIBB 6.5 and SysInfo | run to the end; the numbers recorded beside the 68020 build's |
+| 10 | The IDE disk (row A12) under `mmu.library` | a file copy with a checksum |
+
+Not in the list: `memory.library` (O-44), HyperCache (O-43), Enforcer and CyberGuard (other authors' MMU
+tools: they may be tried, their failure is recorded and does not fail the acceptance).
+
+## 14. Choices, and differences from the owner's chip
+
+Every place where this design, by decision, does not do what the owner's MC68030RC50C does. None is known to
+matter to the target set; each is checked against it on the board.
+
+| # | Subject | The chip | Here | Why |
+|---|---|---|---|---|
+| D-1 | The translation cache | 22 entries, any pages | 512 by index (section 7) | O-39 |
+| D-2 | PFLUSH by function code | exactly the selected entries | may remove all, or the indexed entry whatever its function code | removing more is always allowed; no search of 512 entries |
+| D-3 | A fetch fault on the next instruction's first word | `$B` (or `$A`) with the PC of the instruction before, which is over | `$B` with the PC of the instruction that could not be fetched | this core has no pipeline whose state would be the previous instruction's; both return correctly by RTE, and PC = the faulted address is what a handler expects to print |
+| D-4 | A traced instruction's last write faults | `$B` at the instruction, the instruction continued after RTE | `$B` at the next instruction with the trace pending in the record | the instruction is over in this core; the write and the trace both happen, in the same order |
+| D-5 | MOVEM's last write faults | `$B` at the instruction | `$A` at the next instruction, like any last write | one rule for every instruction |
+| D-6 | Undefined bits of the special status word (11 to 9, 3; the low byte of a fetch fault) | set by rules not documented | 0 | not defined by the manual |
+| D-7 | RC, RB in a data fault | always clear | clear when the word is held, else set | the manual allows both (assumed, Q1) |
+| D-8 | The frame's version nibble and internal words | `$F`, the chip's own | 2, this core's record | internal; a frame cannot be carried between the two anyway |
+| D-9 | A reset | leaves the translation cache | empties it | a stale entry after a reset can only do harm |
+| D-10 | After configuration | registers arbitrary, E clear | registers 0 | an FPGA starts from its bitstream |
+| D-11 | The data cache and CI | a cache hit is not checked by the MMU; a remapped page can return old data; CI inhibits | every access is checked; never old data; CI does nothing | O-40 |
+| D-12 | PTEST level 0 on an entry of a failed search | B, I and sometimes M | B and I | undefined by the manual |
+| D-13 | PTEST with an address register when no descriptor was fetched at a refusing root limit | `$00000005` seen | 0 | undefined by the manual (assumed, Q5) |
+| D-14 | Timing of a search, of a flush, of a PMOVE | the chip's | this design's | out of scope |
+| D-15 | A used bit set for a prefetched page | the chip's prefetch depth (two words) | this core's queue depth | both prefetch; the depth is not specified |
+| D-16 | The stacked SR's condition codes in a `$B` frame, and after TAS/CAS taken as done | the chip's internal state | the codes at the fault; left as the handler leaves them | (assumed, Q3) |
+
+## 15. What is assumed until the second probe has run
+
+The second probe (`tools/mmu/probe2`, O-48) asks the eleven open questions of `docs/spec/mmu-chip.md` section
+10 and eight more that this specification raised. **The build does not wait for it.** Each row says what is
+built meanwhile and what an answer would change; none changes the structure of the block or of the
+continuation.
+
+| Q | Question | Assumed here | If the chip says otherwise |
+|---|---|---|---|
+| Q1 | RC and RB in data fault frames of more instruction shapes; are the images always the words? | the manual's contract (9.2) | nothing: both are allowed |
+| Q2 | A page-crossing access completed by the handler: what the chip takes for the rest | 9.5 | the mux of 9.5 |
+| Q3 | The condition codes after TAS, CAS taken as done, and in the frame | the frame's SR as left by the handler | one line in RTE |
+| Q4 | Rows c and d with more than two faults, and MOVEM from memory with the base in the list | 10.3, 10.5 | a difference would be recorded in section 14 |
+| Q5 | The address register of PTEST when no descriptor was fetched | 0 | a constant |
+| Q6 | M and W of PTEST level 0 with I set | not reported | two gates |
+| Q7 | Line F, number 0, bits 8 to 6 = 110, 111, and the remaining general-form command words | the line-F trap (the privilege check first only for the general, save and restore forms) | the decode table |
+| Q8 | Long descriptors' limits with L/U in each direction at every level | rule L | the compare |
+| Q9 | N in the cases not yet seen (indirection after a function code table, seven levels asked for with four present) | the count of descriptors fetched | the counter |
+| Q10 | Is an entry made by a search with E clear usable after E is set? | yes (an entry is an entry) | the flush of 4.2 already empties it on the PMOVE that sets E without FD |
+| Q11 | PLOAD of an address that already has an entry with B | removed and made again | nothing else is possible |
+| Q12 | Does a PMOVE that takes the configuration exception flush? | yes, unless FD | one gate |
+| Q13 | A root with DT = 0 that got there with E clear, then a search | invalid: I, N = 0 | one case of step 1 |
+| Q14 | Low bits in a root of type page's offset, and in a table address | taken as zeros | the mask |
+| Q15 | Low bits (below PS) in a page descriptor's address | taken as zeros | the mask |
+| Q16 | The rest of the command words (4.1's "assumed") | the line-F trap | the decode table |
+| Q17 | PTEST levels 1 to 7 and PLOAD on an address a TT register covers | the search is made; T is 0 | one gate |
+| Q18 | The stacked condition codes in a last write's `$A` frame (the instruction's own result, or not yet) | the instruction's result | nothing a handler can use |
+| Q19 | MOVEM to memory with the base in the list, completed write by write | 10.3 | recorded in section 14 |
+
+## 16. The build, in sessions
+
+Each session ends with its test passing, the 68020 build unchanged (`make -C tb` and the timing of the
+default build), a log entry and a commit. Sizes are estimates.
+
+| # | Session | Builds | Ends when |
+|---|---|---|---|
+| S1 | (done here) | this document, the model, the vectors, the second probe | the model agrees with the chip's cases; the must-fail checks fail |
+| S2 | The timing trial (branch `a20-trial`, step 3) | throw-away logic in the address paths | a number: the cost of the block as a wire, and of a compare of both ports' addresses, at 12x on 8 seeds. It settles the paragraphs marked [trial] |
+| S3 | The 68030 personality | `CR68030`: CACR and CAAR, the decode of section 3, the MMU instructions' decode with a stub block (registers only), the configuration exception, the second flow bank without the FPU | 13.3's first two points; the chip's groups R and X as programs; a Kickstart boot in simulation reports a 68030 |
+| S4 | The block: registers, transparent translation, the translation cache, the search | `rtl/mmu/`, alone | 13.2 with all vectors and the must-fail runs; synthesised alone: cells and block RAMs |
+| S5 | The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
+| S6 | The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e | the restart sweep's row e without a halt; the chip's F18 to F22, F41 to F44 |
+| S7 | The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace | the restart sweep by 10.9; the chip's F29 to F47; the FPU's fault tests |
+| S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
+| S9 | The faster form (step 6) | translations beside the caches' lines | the same tests; the clocks per instruction |
+| S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
+
+S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
+holes (step 7) are a session after S10, if `memory.library` is ever wanted.
+
+## 17. Questions for the owner
+
+In the log entry of this session, with a recommendation each (O-110 and up).
