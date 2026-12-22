@@ -14,6 +14,19 @@ WAITS ?= 0
 REFS  ?= $(wildcard $(ROOT)/tests/ref/random-*.t68.gz)
 # XDEF=+define+NAME: a trial of the pipeline study (docs/PIPELINE_STUDY.md); use a clean build/ for it
 XDEF ?=
+# CPU=030: the same benches for the core as a 68030 (docs/MMU_SPEC.md section 16, session S3: CR68030, with the
+# registers-only MMU stub inside), built in build/tb030; `make CPU=030 ref opmap directed smoke`, and `make mmu-rx`
+CPU  ?= 020
+BD   := build/tb
+CSRC := rtl/cr68020.v
+ifeq ($(CPU),030)
+# (exc.s: its line F word in user state is one of coprocessor number 7 and type 110; number 0 is the 68030's own, see mmu-rx)
+DASF := --defsym CPU030=1
+B    := $(ROOT)/build/tb030
+BD   := build/tb030
+XDEF += +define+CR68030 +define+CR68030_STUB
+CSRC := rtl/cr68020.v rtl/cr_mmu_stub.v
+endif
 VFLAGS := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020 $(XDEF)
 all: $(B)/tb_core $(B)/tb_ref
 
@@ -24,18 +37,25 @@ $(B)/tb_ref: tb_ref.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/tools/ucode/ucode.py
 	mkdir -p $(B)/ref
 	cd $(ROOT) && python3 tools/ucode/ucode.py
 	cd $(ROOT) && verilator --cc --exe --build $(VFLAGS) --public-flat-rw \
-	  rtl/cr68020.v tb/tb_ref.cpp --Mdir build/tb/ref -o ../tb_ref >/dev/null
+	  $(CSRC) tb/tb_ref.cpp --Mdir $(BD)/ref -o ../tb_ref >/dev/null
 
 # the test bench must be run from the repository root (the ROM images are read from rtl/gen)
 ref: $(B)/tb_ref
 	mkdir -p $(ROOT)/build/ref
 	for f in $(REFS); do python3 select.py $(SCOPE) $$f; done > $(ROOT)/build/ref/$(SCOPE).t68
+ifeq ($(CPU),030)
+	# (a 68030: a word of line F with coprocessor number 0 and type 000 is privileged in user state, MMU_SPEC section 3;
+	# ref030.py passes if those records, and no others, differ from the 68020 reference)
+	cd $(ROOT) && ($(B)/tb_ref build/ref/$(SCOPE).t68 -w $(WAITS) $(ARGS) > build/ref/$(SCOPE).030.out || true)
+	python3 mmu_rx/ref030.py $(ROOT)/build/ref/$(SCOPE).t68 $(ROOT)/build/ref/$(SCOPE).030.out
+else
 	cd $(ROOT) && $(B)/tb_ref build/ref/$(SCOPE).t68 -w $(WAITS) $(ARGS)
+endif
 
 $(B)/tb_core: tb_core.cpp $(ROOT)/rtl/cr68020.v $(wildcard $(ROOT)/rtl/gen/*)
 	mkdir -p $(B)/obj
 	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
-	  -Irtl --top-module cr68020 rtl/cr68020.v tb/tb_core.cpp --Mdir build/tb/obj -o ../tb_core >/dev/null
+	  -Irtl --top-module cr68020 $(XDEF) $(CSRC) tb/tb_core.cpp --Mdir $(BD)/obj -o ../tb_core >/dev/null
 
 $(S)/smoke.bin: $(ROOT)/tests/smoke/smoke.s
 	mkdir -p $(S)
@@ -54,13 +74,13 @@ opmap: $(B)/tb_ref
 	mkdir -p $(ROOT)/build/ref
 	python3 opmap_check.py gen > $(ROOT)/build/ref/opmap.t68
 	cd $(ROOT) && $(B)/tb_ref build/ref/opmap.t68 -c > build/ref/opmap.out
-	python3 opmap_check.py check $(ROOT)/build/ref/opmap.out
+	python3 opmap_check.py check $(ROOT)/build/ref/opmap.out $(if $(filter 030,$(CPU)),--030)
 
 # directed program tests (tests/directed): the log of the core must equal Musashi's
-D := $(ROOT)/build/directed
+D := $(ROOT)/build/directed$(if $(filter 030,$(CPU)),030)
 $(D)/%.bin: $(ROOT)/tests/directed/%.s
 	mkdir -p $(D)
-	m68k-elf-as -m68020 $< -o $(D)/$*.o
+	m68k-elf-as -m68020 $(DASF) $< -o $(D)/$*.o
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
 	m68k-elf-objcopy -O binary $(D)/$*.elf $@
 
@@ -341,3 +361,41 @@ fpu-broken:
 .PHONY: restart
 restart:
 	sh restart/run.sh
+
+# ---------------------------------------------------------------------------
+# The 68030 personality (docs/MMU_SPEC.md section 16, session S3):  make mmu-rx
+#   the chip's groups R and X (tests/mmu/chip, the first probe's recorded answers) and the bench's own group S as
+#   one program on the core as a 68030 with the registers-only MMU stub, with and without wait states; then the
+#   must-fail checks: every field of the log changed in turn, and the same program on the core as a 68020.
+RX := $(ROOT)/build/mmu_rx
+.PHONY: mmu-rx
+mmu-rx:
+	$(MAKE) CPU=030 $(ROOT)/build/tb030/tb_core
+	$(MAKE) CPU=020 $(ROOT)/build/tb/tb_core
+	mkdir -p $(RX)
+	python3 mmu_rx/rx_prog.py gen $(RX)/rx.s
+	m68k-elf-as -m68030 $(RX)/rx.s -o $(RX)/rx.o
+	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(RX)/rx.o -o $(RX)/rx.elf 2>/dev/null
+	m68k-elf-objcopy -O binary $(RX)/rx.elf $(RX)/rx.bin
+	cd $(ROOT) && build/tb030/tb_core $(RX)/rx.bin -x 0 > $(RX)/rx.core
+	cd $(ROOT) && build/tb030/tb_core $(RX)/rx.bin -x 3 > $(RX)/rx.core3
+	python3 mmu_rx/rx_prog.py check $(RX)/rx.core
+	python3 mmu_rx/rx_prog.py check $(RX)/rx.core3
+	python3 mmu_rx/rx_prog.py mutants $(RX)/rx.core
+	cd $(ROOT) && (build/tb/tb_core $(RX)/rx.bin -x 0 > $(RX)/rx.core020 || true)
+	! python3 mmu_rx/rx_prog.py check $(RX)/rx.core020 > $(RX)/rx.check020 && tail -1 $(RX)/rx.check020 && echo "mmu-rx: the core as a 68020 fails the same program, as it must"
+
+# ---------------------------------------------------------------------------
+# A Kickstart on the core, in a small model of an Amiga 500 (tb/kick/tb_kick.cpp; docs/MMU_SPEC.md section 16, S3):
+#   make kick KICK=/path/to/kickstart.rom [CPU=030] [KFPU=1] [KARGS="clocks=N chip=KB"]
+# The ROM is outside the repository and is read by its path; it is never copied.  KSHA: the SHA-256 it must have.
+KICK ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
+KSHA ?= 8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee
+KDIR := build/kick$(CPU)$(if $(KFPU),fpu)
+.PHONY: kick
+kick:
+	test "$$(shasum -a 256 < $(KICK) | cut -d' ' -f1)" = "$(KSHA)"
+	mkdir -p $(ROOT)/$(KDIR)
+	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17" \
+	  -Irtl --top-module cr68020 $(XDEF) $(if $(KFPU),+define+CR68020_FPU) $(CSRC) $(if $(KFPU),rtl/cr_fpu.v) tb/kick/tb_kick.cpp --Mdir $(KDIR)/obj -o ../tb_kick >/dev/null
+	cd $(ROOT) && $(KDIR)/tb_kick $(KICK) $(KARGS)

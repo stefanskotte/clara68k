@@ -31,6 +31,19 @@
 `endif
 // (timing round of 20 December 2026: the stream's copies of the stall logic's inputs are in both builds)
 `define ST(x) x
+// With CR68030 defined the core is a 68030 (docs/MMU_SPEC.md, session S3): CACR has the 68030's bits, the words
+// $F000 to $F03F are the MMU instructions, and the MMU itself is a block outside (its ports are below; with
+// CR68030_STUB too the registers-only block cr_mmu_stub.v stands inside, for the benches of the core alone).
+// Without the define nothing of it is there: SM(x) is then nothing.
+`ifdef CR68030
+`define SM(x) x
+`define CR_BANK2
+`else
+`define SM(x)
+`endif
+`ifdef CR68020_FPU
+`define CR_BANK2
+`endif
 `ifndef CR_PRED
 `define CR_PRED 1
 `endif
@@ -81,16 +94,71 @@ module cr68020 #(
     output reg         cache_clr,
     output reg         cache_clre,
     output reg  [31:0] cache_caar,
+`ifdef CR68030
+    // 68030: one-clock pulses when MOVEC writes CACR with bit 11 (clear the data cache) or bit 10 (clear an entry)
+    output reg         cache_dclr,
+    output reg         cache_dclre,
+`ifndef CR68030_STUB
+    // 68030: the MMU's control port (docs/INTERFACE.md, "The 68030 build").  The address of a command is on d_addr.
+    output reg         mmu_go,     // one clock: do what the other outputs say
+    output wire [1:0]  mmu_op,     // 0 PMOVE to a register, 1 PFLUSH, 2 PLOAD, 3 PTEST
+    output wire [2:0]  mmu_reg,    // 0 TC, 1 TT0, 2 TT1, 3 MMUSR, 4 SRP, 5 CRP (also selects mmu_rdata)
+    output wire        mmu_fd,     // PMOVE: the translation cache is not to be flushed
+    output wire [63:0] mmu_wdata,  // PMOVE: the value, right-justified
+    output wire [2:0]  mmu_mode,   // PFLUSH: 1 all, 4 by function code, 6 and by address; PTEST: the level
+    output wire [2:0]  mmu_mask,   // PFLUSH: the function code mask
+    output wire [2:0]  mmu_fc,     // the command's function code
+    output wire        mmu_rw,     // PLOAD, PTEST: 1 for a read
+    input  wire [63:0] mmu_rdata,  // the register mmu_reg names, right-justified
+    input  wire        mmu_done,   // one clock, at least one clock after mmu_go
+    input  wire        mmu_cfg,    // with and after mmu_done: the value is refused (configuration exception)
+    input  wire [31:0] mmu_daddr,  // after mmu_done of PTEST: the address of the last descriptor fetched
+`endif
+`endif
     // debug / test bench
     output reg         dbg_insn,   // one clock per instruction started
     output reg  [31:0] dbg_pc
 );
 
 `include "gen/ufields.vh"
+`ifdef CR68030
+`ifdef CR68020_FPU
+`include "gen/predecode_030_fpu.vh"
+`else
+`include "gen/predecode_030.vh"
+`endif
+`else
 `ifdef CR68020_FPU
 `include "gen/predecode_fpu.vh"
 `else
 `include "gen/predecode.vh"
+`endif
+`endif
+`ifdef CR68030
+    // ------------------------------------------------------------------
+    // 68030: the MMU instructions (what stands between the MMU and the microcode is near the end)
+    // ------------------------------------------------------------------
+    localparam [9:0] UA_MMX = 10'd992;    // MMX_ENTRY in tools/ucode/ucode.py: the address routine's returns
+`ifdef CR68030_STUB
+    reg         mmu_go;
+    wire [1:0]  mmu_op;
+    wire [2:0]  mmu_reg, mmu_mode, mmu_mask, mmu_fc;
+    wire        mmu_fd, mmu_rw, mmu_done, mmu_cfg;
+    wire [63:0] mmu_wdata, mmu_rdata;
+    wire [31:0] mmu_daddr;
+`endif
+    reg         pm_line;      // the instruction is one of $F000 to $F03F (it changes with `ir`)
+    reg  [15:0] pm_ek;        // its command word
+    reg         pm_rd;        // its first word is followed by something else: the trap, or the flow without an address
+    reg         pm_bad;       // ... the trap
+    reg         pm_bsy;       // the MMU has not answered yet
+    reg         pm_lo;        // PMOVE from CRP or SRP: the lower half is next
+    reg  [2:0]  pm_fcd;       // the function code from a data register
+    reg  [63:0] pm_wd;        // PMOVE to a register: the value
+    reg  [31:0] pm_q;         // what a flow word reads from the MMU (the source DQ)
+    wire        pm_on;        // an MMU instruction's own flow is running (not an exception's)
+    wire [9:0]  pm_xb;        // where the address routine returns to
+    wire [15:0] pm_iw;        // the command word as the flow wants it in `ew`
 `endif
 `ifdef CR68020_FPU
     // ------------------------------------------------------------------
@@ -501,6 +569,10 @@ module cr68020 #(
     wire        rox_x;        // X after a rotate through X
     reg  [2:0]  sfc, dfc;
     reg  [1:0]  cacr;
+`ifdef CR68030
+    reg  [4:0]  cacr_x;       // 68030: CACR's bits 13, 12, 9, 8 and 4
+    wire [31:0] cacr_rd = (ew[1:0] == 2'd2) ? {18'd0, cacr_x[4:3], 2'd0, cacr_x[2:1], 3'd0, cacr_x[0], 4'd0} : 32'd0;
+`endif
     assign cache_en = cacr[0];
     assign cache_frz = cacr[1];
     reg  [15:0] mm_mask;
@@ -554,12 +626,12 @@ module cr68020 #(
 `endif
 `endif
 `ifdef CR68020_FPU
-            XBUS_CTL:    xstat = {29'd0, ctl_q};
+            XBUS_CTL:    xstat = {29'd0, ctl_q} `SM(| cacr_rd);
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
             XBUS_SSW:    xstat = {16'd0, ssw_q};
 `else
             XBUS_CTL:    xstat = (ew[1:0] == 2'd0) ? {29'd0, sfc} : (ew[1:0] == 2'd1) ? {29'd0, dfc}
-                                 : {30'd0, cacr};
+                                 : {30'd0, cacr} `SM(| cacr_rd);
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
             // special status word: a data fault with the port's own registers, which nothing has
             // changed since; else a fetch fault (FC) or an odd address; RC and RB are always set
@@ -614,9 +686,9 @@ module cr68020 #(
             3'd1:    resq = mul_p[63:32];
             3'd2:    resq = sh_res;
 `ifdef CR68020_FPU
-            3'd3:    resq = fp_line ? fp_q : dv_q;
+            3'd3:    resq = `SM(pm_line ? pm_q :) fp_line ? fp_q : dv_q;
 `else
-            3'd3:    resq = dv_q;
+            3'd3:    resq = `SM(pm_line ? pm_q :) dv_q;
 `endif
             default: resq = dv_rem;
         endcase
@@ -1123,10 +1195,18 @@ module cr68020 #(
     // word has it when it enters IRD, as before.  The pair may be fetched again while the word
     // waits in IRD, so pd is taken once (pdw).
     (* ram_style = "block" *) reg [17:0] prom [0:1023];
+`ifdef CR68030
+`ifdef CR68020_FPU
+    initial $readmemh("rtl/gen/prom_030_fpu.hex", prom);
+`else
+    initial $readmemh("rtl/gen/prom_030.hex", prom);
+`endif
+`else
 `ifdef CR68020_FPU
     initial $readmemh("rtl/gen/prom_fpu.hex", prom);
 `else
     initial $readmemh("rtl/gen/prom.hex", prom);
+`endif
 `endif
     reg  [17:0] pa0, pa1;
     reg  [35:0] pr0, pr1, pr2, pr3;       // {wfact, class}
@@ -1412,9 +1492,9 @@ module cr68020 #(
             COND_Z:       cs_s = CS_Z;
             COND_N:       cs_s = CS_N;
 `ifdef CR68020_FPU
-            COND_C:       cnd_s = fp_line ? fp_tq : cc_c;
+            COND_C:       cnd_s = `SM(pm_on ? mmu_cfg :) fp_line ? fp_tq : cc_c;
 `else
-            COND_C:       cnd_s = cc_c;
+            COND_C:       cnd_s = `SM(pm_on ? mmu_cfg :) cc_c;
 `endif
             COND_V:       cnd_s = cc_v;
             COND_MMEMPTY: cnd_s = (u_sp == SP_MMNEXT) ? mm_le1 : mm_zero;   // (the word's own step counted)
@@ -1423,9 +1503,9 @@ module cr68020 #(
             COND_EW8:     cs_s = CS_EW8;
 `ifdef CR68020_FPU
             // (in RTE: frame $9.  FMOVE to memory: an enabled exception has happened.  FSAVE: the FPU is in its reset state.)
-            COND_ROX:     cnd_s = fp_line ? (ir[8] ? fp_null : fp_any) : ~ir[13] ? (din[15:12] == 4'd9) : (ir[4:3] == 2'd2);
+            COND_ROX:     cnd_s = `SM(pm_on ? ~pm_ek[15] :) fp_line ? (ir[8] ? fp_null : fp_any) : ~ir[13] ? (din[15:12] == 4'd9) : (ir[4:3] == 2'd2);
 `else
-            COND_ROX:     cnd_s = (ir[4:3] == 2'd2);
+            COND_ROX:     cnd_s = `SM(pm_on ? ~pm_ek[15] :) (ir[4:3] == 2'd2);
 `endif
             COND_RRW:     cnd_s = rsw[5];                   // RTE: the frame's write is to be rerun
             COND_FB12:    cnd_s = din[12];
@@ -1457,9 +1537,9 @@ module cr68020 #(
 `endif
             COND_M:       cnd_s = sr_m;
 `ifdef CR68020_FPU
-            COND_RSTBUSY: cnd_s = (rst_cnt[7:1] != 7'd0) | fp_more;   // (not zero in the next clock)
+            COND_RSTBUSY: cnd_s = (rst_cnt[7:1] != 7'd0) | fp_more `SM(| pm_bsy);   // (not zero in the next clock)
 `else
-            COND_RSTBUSY: cnd_s = (rst_cnt[7:1] != 7'd0);   // (not zero in the next clock)
+            COND_RSTBUSY: cnd_s = (rst_cnt[7:1] != 7'd0) `SM(| pm_bsy);   // (not zero in the next clock)
 `endif
             COND_EW10:    cs_s = CS_EW10;
             COND_EW15:    cs_s = CS_EW15;
@@ -1499,9 +1579,9 @@ module cr68020 #(
             COND_Z:       cond_o = cc_z;
             COND_N:       cond_o = cc_n;
 `ifdef CR68020_FPU
-            COND_C:       cond_o = fp_line ? cnd_q : cc_c;
+            COND_C:       cond_o = `SM(pm_line ? cnd_q :) fp_line ? cnd_q : cc_c;
 `else
-            COND_C:       cond_o = cc_c;
+            COND_C:       cond_o = `SM(pm_line ? cnd_q :) cc_c;
 `endif
             COND_V:       cond_o = cc_v;
             COND_MMEMPTY: cond_o = (mm_mask == 16'd0);
@@ -1509,9 +1589,9 @@ module cr68020 #(
             COND_RFAB:    cond_o = (din[15:13] == 3'b101);   // RTE: format $A or $B
             COND_EW8:     cond_o = ew[8];
 `ifdef CR68020_FPU
-            COND_ROX:     cond_o = (fp_line | ~ir[13]) ? cnd_q : (ir[4:3] == 2'd2);
+            COND_ROX:     cond_o = `SM(pm_line ? cnd_q :) (fp_line | ~ir[13]) ? cnd_q : (ir[4:3] == 2'd2);
 `else
-            COND_ROX:     cond_o = (ir[4:3] == 2'd2);
+            COND_ROX:     cond_o = `SM(pm_line ? cnd_q :) (ir[4:3] == 2'd2);
 `endif
             COND_RRW:     cond_o = rsw[5];                   // RTE: the frame's write is to be rerun
             COND_FB12:    cond_o = din[12];
@@ -1544,9 +1624,9 @@ module cr68020 #(
 `endif
             COND_M:       cond_o = sr_m;
 `ifdef CR68020_FPU
-            COND_RSTBUSY: cond_o = fp_line ? cnd_q : (rst_cnt != 8'd0);
+            COND_RSTBUSY: cond_o = `SM(pm_line ? cnd_q :) fp_line ? cnd_q : (rst_cnt != 8'd0);
 `else
-            COND_RSTBUSY: cond_o = (rst_cnt != 8'd0);
+            COND_RSTBUSY: cond_o = `SM(pm_line ? cnd_q :) (rst_cnt != 8'd0);
 `endif
             COND_EW10:    cond_o = ew[10];
             COND_EW15:    cond_o = ew[15];
@@ -1611,6 +1691,19 @@ module cr68020 #(
     // decode (the dispatch waits for that anyway).
     wire        ird_load;
     reg  [71:0] erom [0:1023];
+`ifdef CR68030
+    // (68030: the second bank serves the MMU instructions too, and is there without the FPU)
+    reg  [71:0] from [0:2047];
+`ifdef CR68020_FPU
+    wire        fp_bank = (fp_line | pm_line) & ~exf;
+    initial $readmemh("rtl/gen/erom_030_fpu.hex", erom);
+    initial $readmemh("rtl/gen/from_030_fpu.hex", from);
+`else
+    wire        fp_bank = pm_line & ~exf;
+    initial $readmemh("rtl/gen/erom_030.hex", erom);
+    initial $readmemh("rtl/gen/from_030.hex", from);
+`endif
+`else
 `ifdef CR68020_FPU
     // Two banks: the second one serves line F, coprocessor 1, until an exception begins.  The address routine and the first
     // words of the exceptions stand in both at the same addresses.
@@ -1623,12 +1716,13 @@ module cr68020 #(
     initial $readmemh("rtl/gen/erom.hex", erom);
     initial $readmemh("rtl/gen/from.hex", from);
 `endif
+`endif
     reg  [71:0] xe_q;
     reg  [71:0] x0, x1;       // flow ROM outputs (slow: straight from the block RAM)
     reg  [71:0] xq;           // the chosen word of the pair, registered for the decode clock
     always @(posedge clk) begin
         xe_q <= erom[ird[15:6]];
-`ifdef CR68020_FPU
+`ifdef CR_BANK2
         x0   <= from[{fp_bank, ua_n[9:1], 1'b0}];
         x1   <= from[{fp_bank, ua_n[9:1], 1'b1}];
 `else
@@ -1698,6 +1792,7 @@ module cr68020 #(
 `ifdef CR68020_FPU
             fp_row <= 1'b0; fp_line <= 1'b0;
 `endif
+            `SM(pm_line <= 1'b0;)
             eakr <= 3'd0; isz <= 2'd2; xbase <= 10'd0; dterm <= 10'd0; dabs <= 1'b0; eargo <= 1'b0;
             flt_r <= 1'b0; fmid <= 1'b0; f_data <= 1'b0; f_ae <= 1'b0;
         end else begin
@@ -1781,10 +1876,10 @@ module cr68020 #(
 `ifdef CR68020_FPU
                 // (an FP instruction: to the words for its direction, and for one word or more)
                 // (the same block: two entries for FMOVEM, and one for a store that may have to trap)
-                if (first & earr) xbase <= fp_row ? {UA_FPX[9:3], (fp_cl[2] & fp_cl[1]) ? {1'b1, ew[13], 1'b0} : (ew[15:10] == 6'b011111) ? 3'd5
+                if (first & earr) xbase <= `SM(pm_line ? pm_xb :) fp_row ? {UA_FPX[9:3], (fp_cl[2] & fp_cl[1]) ? {1'b1, ew[13], 1'b0} : (ew[15:10] == 6'b011111) ? 3'd5
                                                      : {1'b0, ew[13], ew[13] ? ~ew[15] & fp_ena : (fp_x3 | fp_x2)}} : {ua_c[9:1], ua_c[0] ^ cond_t};
 `else
-                if (first & earr) xbase <= {ua_c[9:1], ua_c[0] ^ cond_t};
+                if (first & earr) xbase <= `SM(pm_line ? pm_xb :) {ua_c[9:1], ua_c[0] ^ cond_t};
 `endif
                 if (w1_exc) begin
                     av <= 1'b0; first <= 1'b0; earr <= 1'b0;
@@ -1816,6 +1911,7 @@ module cr68020 #(
 `ifdef CR68020_FPU
                         fp_row <= (irs[15:6] == 10'h3C8); fp_line <= (irs[15:9] == 7'h79);
 `endif
+                        `SM(pm_line <= (irs[15:6] == 10'h3C0);)
                         brd_w <= (ird[7:0] == 8'h00); brd_l <= (ird[7:0] == 8'hFF); dbf_r <= pd[53];
                         w1_exc_r <= ~d_valid | d_priv; w1_alt_r <= d_alt; w1_priv_r <= d_priv;
                         earr <= use_ear | use_earm; auto2 <= use_idx;
@@ -1845,6 +1941,18 @@ module cr68020 #(
                 ua_r <= fp_bad ? UA_EXC[9:0] : fp_dn3 ? UA_FPD : UA_FPW; ph <= 2'd3; frc <= 1'b1; av <= 1'b0; opi <= 1'b0;
                 `ST(opi_s <= 1'b0;)
                 if (fp_bad) begin tp <= 1'b0; t0q <= 1'b0; exf <= 1'b1; end
+            end
+`endif
+`ifdef CR68030
+            // 68030: the same for an MMU instruction: a command word that is not one of the four instructions in a
+            // valid form goes to the line F trap, PFLUSHA and PFLUSH without an address to their flow.
+`ifndef CR68020_FPU
+            if (ph == 2'd3) ph <= 2'd2;
+`endif
+            if (pm_rd) begin
+                ua_r <= pm_bad ? UA_EXC[9:0] : (UA_MMX + 10'd6); ph <= 2'd3; frc <= 1'b1; av <= 1'b0; opi <= 1'b0;
+                `ST(opi_s <= 1'b0;)
+                if (pm_bad) begin tp <= 1'b0; t0q <= 1'b0; exf <= 1'b1; end
             end
 `endif
             // trace and stop state changed by the word in its ALU clock
@@ -2287,8 +2395,10 @@ module cr68020 #(
             zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_sz <= 2'd2;
             vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0; srsh_v <= 1'b0;
             cache_clr <= 1'b0; cache_clre <= 1'b0;
+            `SM(cacr_x <= 5'd0; cache_dclr <= 1'b0; cache_dclre <= 1'b0;)
         end else begin
             cache_clr <= 1'b0; cache_clre <= 1'b0;
+            `SM(cache_dclr <= 1'b0; cache_dclre <= 1'b0;)
             // exception processing that is abandoned for a bus error leaves the SR as it found it
             if (ld_disp | flt_r) srsh_v <= 1'b0;
             else if (run & (sets_q | seti_q) & ~srsh_v) begin
@@ -2305,6 +2415,7 @@ module cr68020 #(
 `else
             if (w1_exc & act) vec <= w1_priv ? 8'd8 : 8'd4;
 `endif
+            `SM(if (pm_rd & pm_bad) vec <= 8'd11;)
             if (flt_r) vec <= (~df_p & pc0) ? 8'd3 : 8'd2;
             if (run) begin
                 r <= res;
@@ -2337,9 +2448,9 @@ module cr68020 #(
                 if (seti_q) begin sr_i <= ilv; vec <= iberr_r ? 8'd24 : avec_r ? {5'b00011, ilv} : din[7:0]; end
                 if (clrm_q) sr_m <= 1'b0;
 `ifdef CR68020_FPU
-                if (veck_q) vec <= (u_k[4:0] == 5'd0) ? {5'b00110, fp_vl} : {3'b000, u_k[4:0]};      // (0: what the FPU says)
+                if (veck_q) vec <= `SM((pm_line & (u_k[4:0] == 5'd0)) ? 8'd56 :) (u_k[4:0] == 5'd0) ? {5'b00110, fp_vl} : {3'b000, u_k[4:0]};      // (0: what the FPU says)
 `else
-                if (veck_q) vec <= {3'b000, u_k[4:0]};
+                if (veck_q) vec <= `SM((pm_line & (u_k[4:0] == 5'd0)) ? 8'd56 :) {3'b000, u_k[4:0]};
 `endif
                 if (vectrap_q) vec <= {4'h2, ir[3:0]};
                 if (ctlw_q) begin
@@ -2347,6 +2458,10 @@ module cr68020 #(
                     if (~ew[11] & (ew[1:0] == 2'd1)) dfc <= r0[2:0];
                     if (~ew[11] & (ew[1:0] == 2'd2)) begin cacr <= r0[1:0]; cache_clr <= r0[3]; cache_clre <= r0[2]; end
                     if (ew[11] & (ew[1:0] == 2'd2)) cache_caar <= r0;
+`ifdef CR68030
+                    // (68030: IBE, ED, FD, DBE and WA are kept and reported and change nothing; CED and CD are pulses)
+                    if (~ew[11] & (ew[1:0] == 2'd2)) begin cacr_x <= {r0[13:12], r0[9:8], r0[4]}; cache_dclr <= r0[11]; cache_dclre <= r0[10]; end
+`endif
                 end
             end
         end
@@ -2409,11 +2524,11 @@ module cr68020 #(
                 case (u_sp)
 `ifdef CR68020_FPU
                     // (FMOVEM with its list in a register, FMOVE.P with its k-factor there: that register's number goes where a flow word can name it)
-                    SP_EWLD:   begin ew <= ird; fp_ek <= ird; if (first) iw <= (fp_row & ird[14] & (ird[15] | (&ird[13:10]))) ? {1'b0, ird[6:4], ird[11:0]} : ird; end
+                    SP_EWLD:   begin ew <= ird; fp_ek <= ird; if (first) iw <= `SM(pm_line ? pm_iw :) (fp_row & ird[14] & (ird[15] | (&ird[13:10]))) ? {1'b0, ird[6:4], ird[11:0]} : ird; end
                     // commands to the FPU: the list's next register; a step of FSAVE or FRESTORE
                     SP_FCDATA: if (fp_line) ew <= fp_c_fc;
 `else
-                    SP_EWLD:   begin ew <= ird; if (first) iw <= ird; end
+                    SP_EWLD:   begin ew <= ird; if (first) iw <= `SM(pm_line ? pm_iw :) ird; end
 `endif
                     SP_EWRST:  ew <= iw;
                     SP_XSLD:   begin xs <= xn_s; ew <= ird; end
@@ -2764,6 +2879,75 @@ module cr68020 #(
     always @(posedge clk) if (run & ~(imm_use & (u_src == IMM_ONEHOT))) onehot <= 32'd1 << bitn;
 
     wire _unused = &{1'b0, u_last, mul_p, 1'b0};
+`ifdef CR68030
+    // ------------------------------------------------------------------
+    // 68030: the MMU instructions' side of the MMU (docs/MMU_SPEC.md sections 3, 4 and 12.2)
+    // ------------------------------------------------------------------
+    // The command word is checked in the first word's ALU clock (it was latched at the end of the operand clock):
+    // the next clock sends the flow to the line F trap, or to the flow of a form that has no address.  The
+    // microcode (mm_flows in tools/ucode/ucode.py) says what its special functions mean here.
+    wire [2:0]  pm_top = pm_ek[15:13], pm_ppp = pm_ek[12:10];
+    wire        pm_first = run & first & pm_line;
+    // (the control alterable modes)
+    wire        pm_ea   = (mc == 4'd2) | (mc == 4'd5) | (mc == 4'd6) | (mc == 4'd7) | (mc == 4'd8);
+    // (the function code field: immediate, a data register, SFC or DFC)
+    wire        pm_fcf  = pm_ek[4] | pm_ek[3] | (pm_ek[2:1] == 2'd0);
+    wire        pm_low0 = (pm_ek[7:0] == 8'd0);
+    wire        pm_noea = (pm_top == 3'd1) & ((pm_ppp == 3'd1) | (pm_ppp == 3'd4));    // PFLUSHA, PFLUSH by function code
+    reg         pm_ok;
+    always @* begin
+        case (pm_top)
+            // PMOVE of TT0, TT1; of TC, SRP, CRP; of MMUSR.  The FD bit with a move to memory is not an instruction.
+            3'd0:    pm_ok = pm_low0 & (pm_ppp[2:1] == 2'b01) & ~(pm_ek[9] & pm_ek[8]) & pm_ea;
+            3'd2:    pm_ok = pm_low0 & ((pm_ppp == 3'd0) | (pm_ppp[2:1] == 2'b01)) & ~(pm_ek[9] & pm_ek[8]) & pm_ea;
+            3'd3:    pm_ok = pm_low0 & (pm_ppp == 3'd0) & ~pm_ek[8] & pm_ea;
+            // PLOAD; PFLUSH all, by function code, by function code and address
+            3'd1:    pm_ok = (pm_ppp == 3'd0) ? (pm_ek[8:5] == 4'd0) & pm_fcf & pm_ea
+                           : (pm_ek[9:8] == 2'd0) & ((pm_ppp == 3'd1) ? pm_low0 : (pm_ppp == 3'd4) ? pm_fcf
+                                                     : (pm_ppp == 3'd6) ? pm_fcf & pm_ea : 1'b0);
+            // PTEST: no address register with level 0, and none named without the A bit
+            3'd4:    pm_ok = ~((pm_ppp == 3'd0) & pm_ek[8]) & ~(~pm_ek[8] & (pm_ek[7:5] != 3'd0)) & pm_fcf & pm_ea;
+            default: pm_ok = 1'b0;
+        endcase
+    end
+    assign      pm_on = pm_line & ~exf;
+    // the entry in the block at UA_MMX: 0 to 2 PMOVE to a register (long word, two, word), 3 to 5 from one, 6 a command
+    wire        pm_r64 = (pm_top == 3'd2) & pm_ppp[1];
+    wire [2:0]  pm_code = (pm_ek[15] | pm_ek[13] & ~pm_ek[14]) ? 3'd6
+                        : (pm_top == 3'd3) ? (pm_ek[9] ? 3'd5 : 3'd2)
+                        : pm_ek[9] ? (pm_r64 ? 3'd4 : 3'd3) : (pm_r64 ? 3'd1 : 3'd0);
+    assign      pm_xb = {UA_MMX[9:3], pm_code};
+    // PTEST's address register where the code EW_R reads it; the rest as it is (the A bit, the data register of the function code)
+    assign      pm_iw = {1'b1, ird[7:5], ird[11:0]};
+    wire        pm_go_n = run & pm_on & (u_sp == SP_FCDATA);
+    assign      mmu_op   = pm_ek[15] ? 2'd3 : (pm_top != 3'd1) ? 2'd0 : (pm_ppp == 3'd0) ? 2'd2 : 2'd1;
+    assign      mmu_reg  = (pm_top == 3'd3) ? 3'd3 : (pm_top == 3'd0) ? (pm_ppp[0] ? 3'd2 : 3'd1) : pm_ppp[1] ? {2'b10, pm_ppp[0]} : 3'd0;
+    assign      mmu_fd   = pm_ek[8];
+    assign      mmu_rw   = pm_ek[9];
+    assign      mmu_mode = pm_ppp;
+    assign      mmu_mask = pm_ek[7:5];
+    assign      mmu_fc   = pm_ek[4] ? pm_ek[2:0] : pm_ek[3] ? pm_fcd : pm_ek[0] ? dfc : sfc;
+    assign      mmu_wdata = pm_wd;
+    always @(posedge clk) begin
+        pm_rd  <= pm_first & (~pm_ok | pm_noea) & ~hrst;
+        pm_bad <= ~pm_ok;
+        if (sgo & first & (u_sp == SP_EWLD)) pm_ek <= ird;
+        if (pm_first) pm_lo <= 1'b0;
+        if (run & pm_on & (u_sp == SP_DIVHI)) begin pm_wd <= {pm_wd[31:0], r0}; pm_lo <= 1'b1; end
+        if (run & pm_on & (u_sp == SP_FCPROG)) pm_fcd <= r0[2:0];
+        mmu_go <= pm_go_n & ~hrst;
+        if (hrst) pm_bsy <= 1'b0;
+        else if (pm_go_n) pm_bsy <= 1'b1;
+        else if (mmu_done) pm_bsy <= 1'b0;
+        // (the register's number has stood since the first word, and a flow word reads this two clocks after `pm_lo` changes)
+        pm_q <= pm_ek[15] ? mmu_daddr : (pm_r64 & ~pm_lo) ? mmu_rdata[63:32] : mmu_rdata[31:0];
+    end
+`ifdef CR68030_STUB
+    cr_mmu_stub u_mmu (.clk(clk), .rst(rst), .go(mmu_go), .op(mmu_op), .rsel(mmu_reg), .fd(mmu_fd), .wdata(mmu_wdata),
+        .mode(mmu_mode), .mask(mmu_mask), .fc(mmu_fc), .rw(mmu_rw), .addr(d_addr),
+        .rdata(mmu_rdata), .done(mmu_done), .cfg(mmu_cfg), .daddr(mmu_daddr));
+`endif
+`endif
 endmodule
 
 // ----------------------------------------------------------------------

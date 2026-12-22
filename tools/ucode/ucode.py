@@ -109,6 +109,10 @@ FPX_ENTRY = 1008                                 # FPU: where the address routin
 FPA_ENTRY = 1015                                 # FPU: FMOD or FREM abandoned for an interrupt (UA_FPA)
 FPD_ENTRY = 1022                                 # FPU: FMOVE to Dn with an exception enabled (UA_FPD)
 FPW_ENTRY = 1023                                 # FPU: the last word of an FP instruction (UA_FPW in cr68020.v)
+MMX_ENTRY = 992                                  # 68030: where the address routine returns to in an MMU instruction (UA_MMX, a block of 8)
+# 68030: every word of line F with coprocessor number 0 and type 000 is privileged, whatever its mode and its
+# command word (docs/MMU_SPEC.md section 3)
+PRIV_WORDS_030 = sorted(set(PRIV_WORDS + list(range(0xF000, 0xF040))))
 RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY = 2, 4, 6, 8, 10
 EAR_BASE, IR50_BASE = 16, 64                     # EAR: 48 words (no read, read, update only)
 # the full-format trees' first tables (8 words each), entered straight from a first word
@@ -279,7 +283,7 @@ class Flow:
         return rom + (self.upper.image() if hasattr(self, 'upper') else [])
 
 
-def build(fpu=False):
+def build(fpu=False, m030=False):
     F = Flow()
     w = F.w
     SZ = ['B', 'W', 'L']
@@ -918,9 +922,14 @@ def build(fpu=False):
     def eas(dn, mem, idx, imm):
         """A table by mode class for rows that latch an extension word first."""
         return F.tab(dn, 'unimpl', mem, mem, mem, mem, idx, mem, mem, mem, idx, imm, *(['unimpl'] * 4))
-    if fpu:
+    if fpu or m030:
         G = Flow()
+    if fpu:
         fp_rows = fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL)
+    if m030:
+        mm_flows(G)
+    # the rows whose flow stands in the second bank
+    upper = lambda r: bool((fpu and r >> 3 == 0xF200 >> 9) or (m030 and r == 0xF000 >> 6))
 
     E = [None] * 1024           # entry rows
     P = [('NONE', 0)] * 1024    # predecode: (eak, isz)
@@ -943,6 +952,13 @@ def build(fpu=False):
             e = dict(sp='VECK', k=10 + NOTRACE, next='exc0', vclass='ANY')
         elif fpu and r >> 3 == 0xF200 >> 9:                         # FPU: coprocessor 1
             P[r], e = fp_rows[om]
+        elif m030 and r == 0xF000 >> 6:                             # 68030: the MMU instructions (mm_flows)
+            # The command word is latched and the core checks it (cr68020.v, mm_ok): it leaves for the line F trap,
+            # or for the flow of a form without an address, before the word behind this one acts.  Every other form
+            # has a control alterable mode: the address routine runs and returns into the block at MMX_ENTRY.
+            # (EAS and a 'next' only so that the first word is one the early decode already has.)
+            P[r] = ('AD', 2)
+            e = dict(sp='EWLD', cons='C1', sz='L', vclass='ANY', ear=1, disp='EAS', next='mm_done')
         elif line == 0xF:
             e = dict(sp='VECK', k=11 + NOTRACE, next='exc0', vclass='ANY')
         elif line == 0 and b8:                                      # BTST/BCHG/BCLR/BSET Dn,<ea>; MOVEP
@@ -1202,11 +1218,11 @@ def build(fpu=False):
                 P[r] = ('RD', 2)
                 # (with the FPU: ANY, so that the FP rows can share the first word.  The only mode more is An,
                 # and the table sends it to the illegal instruction trap.)
-                e = dict(sp='EWLD', cons='C1', sz='L', vclass='ANY' if fpu else 'DATA', ear=1, disp='EAS',
+                e = dict(sp='EWLD', cons='C1', sz='L', vclass='ANY' if fpu or m030 else 'DATA', ear=1, disp='EAS',
                          next=eas('ml_r', 'ml_m', 'ml_x', 'ml_i'))
             elif r == 0x4C40 >> 6:                                  # DIVU.L, DIVS.L
                 P[r] = ('RD', 2)
-                e = dict(sp='EWLD', cons='C1', sz='L', vclass='ANY' if fpu else 'DATA', ear=1, disp='EAS',
+                e = dict(sp='EWLD', cons='C1', sz='L', vclass='ANY' if fpu or m030 else 'DATA', ear=1, disp='EAS',
                          next=eas('dv_r', 'dv_m', 'dv_x', 'dv_i'))
             elif r in (0x4C80 >> 6, 0x4CC0 >> 6):                   # MOVEM memory to registers
                 lng = r == 0x4CC0 >> 6
@@ -1274,7 +1290,7 @@ def build(fpu=False):
         E[r] = e if e is not None else ILL
 
     for r, e in enumerate(E):
-        if fpu and r >> 3 == 0xF200 >> 9: continue
+        if upper(r): continue
         if isinstance(e.get('next'), tuple) and e['next'] not in F.entry_pairs:
             F.entry_pairs.append(e['next'])
     # The core inverts the B operand on its way into the operand register (S-polish), so a word that
@@ -1284,16 +1300,71 @@ def build(fpu=False):
     for lab, f in list(F.words.items()) + [('row %03x' % r, e) for r, e in enumerate(E)]:
         assert not (f.get('binv') and f.get('sp') in RAWB), lab
     F.place()
-    if fpu:
+    if fpu or m030:
         G.place_beside(F)
     erom = []
     for r in range(1024):
         f = dict(E[r])
         nx = f.pop('next', None)
-        v = enc(f, EW) | ((G if fpu and r >> 3 == 0xF200 >> 9 else F).target(nx) << FPOS['next'][0])
+        v = enc(f, EW) | ((G if upper(r) else F).target(nx) << FPOS['next'][0])
         erom.append(v)
-    if fpu: F.upper = G
+    if fpu or m030: F.upper = G
     return F, erom, P
+
+
+# ------------------------------------------------------------------ the 68030's MMU instructions (docs/MMU_SPEC.md 4)
+def mm_flows(G):
+    """The flows of PMOVE, PFLUSH, PLOAD and PTEST ($F000 to $F03F), in the second bank of the flow ROM.  The core
+    reads that bank while such an instruction runs and no exception is being processed.
+
+    The core has checked the command word in the first word's ALU clock.  A word that is not one of the four
+    instructions in a valid form never comes here (line F trap).  PFLUSHA and PFLUSH without an address come to
+    MMX_ENTRY + 6 at once.  For every other form the address routine has left the address in MAR and returns into
+    the block at MMX_ENTRY, to the entry the core has worked out from the command word:
+      0 PMOVE to TC, TT0 or TT1    1 PMOVE to CRP or SRP    2 PMOVE to MMUSR
+      3 PMOVE from TC, TT0, TT1    4 PMOVE from CRP or SRP  5 PMOVE from MMUSR
+      6 PFLUSH, PLOAD, PTEST
+    In these rows some codes mean something else:
+      special functions  DIVHI   to a register: hand the MMU the long word that is this word's result (the second one
+                                 makes the first the upper half); from CRP or SRP: the next source is the lower half
+                         FCDATA  start the operation of the command word: the PMOVE to a register, or the command
+                         FCPROG  the function code is this word's result (the form with a data register)
+                         VECK    with k = 0: vector 56, the MMU configuration exception
+      special source     DQ      the register PMOVE stores; in PTEST: the address of the last descriptor
+      conditions         RSTBUSY the MMU has not finished;  C  it refuses the value (configuration exception)
+                         ROX     the command is not PTEST"""
+    w = G.w
+    MAR4 = dict(asel='MAR', bsel='IMM', src='K', k=4, fn='SUM', mar='ALU')
+    DQ = dict(bsel='XBUS', src='DQ', fn='PASSB')
+    w('mm_done', last=1)
+    # After a PMOVE to a register, PFLUSH and PLOAD the words already fetched are fetched again (MMU_SPEC 4.1): they
+    # were translated as things stood before.
+    w('mm_refill', asel='SPC', bsel='ZERO', fn='SUM', sz='L', sp='REDIR', last=1)
+    # PMOVE to a register: one long word, two, or a word
+    w('mm_r32', at=MMX_ENTRY + 0, bus='READ', sz='L', next='mm_g')
+    w('mm_r64', at=MMX_ENTRY + 1, bus='READ', sz='L', next='mm_h1')
+    w('mm_h1', bsel='DIN', fn='PASSB', sz='L', sp='DIVHI', next='mm_h2')
+    w('mm_h2', bus='READ', sz='L', next='mm_g', **MAR4)
+    w('mm_r16', at=MMX_ENTRY + 2, bus='READ', sz='W', next='mm_g')
+    w('mm_g', bsel='DIN', fn='PASSB', sz='L', sp='DIVHI', next='mm_go')
+    w('mm_go', sp='FCDATA', next='mm_wt')
+    w('mm_wt', cond='RSTBUSY', next=('mm_ck', 'mm_wt'))
+    # (the configuration exception is taken when the instruction is over: frame $2 with the next instruction's address)
+    w('mm_ck', sp='VECK', k=0, cond='C', next=('mm_refill', 'exc2'))
+    # PMOVE from a register
+    w('mm_w32', at=MMX_ENTRY + 3, dsel='RES', bus='WRITE', sz='L', last=1, **DQ)
+    w('mm_w64', at=MMX_ENTRY + 4, dsel='RES', bus='WRITE', sz='L', sp='DIVHI', next='mm_x1', **DQ)
+    w('mm_x1', sz='L', next='mm_w32', **MAR4)
+    w('mm_w16', at=MMX_ENTRY + 5, dsel='RES', bus='WRITE', sz='W', last=1, **DQ)
+    # PFLUSH, PLOAD, PTEST.  The command word is in `ew` again, with PTEST's address register in bits 15 to 12.
+    w('mm_c0', at=MMX_ENTRY + 6, sp='EWRST', next='mm_c1')
+    w('mm_c1', rb='EW_D0', bsel='RFB', fn='PASSB', sz='L', sp='FCPROG', next='mm_c2')
+    w('mm_c2', sp='FCDATA', next='mm_cw')
+    w('mm_cw', cond='RSTBUSY', next=('mm_c3', 'mm_cw'))
+    w('mm_c3', cond='ROX', next=('mm_c4', 'mm_refill'))
+    w('mm_c4', cond='EW8', next=('mm_done', 'mm_c5'))
+    w('mm_c5', wa='EW_R', we=1, sz='L', last=1, **DQ)
+    w('mm_x7', at=MMX_ENTRY + 7, last=1)                                       # (no command word leads here)
 
 
 # ------------------------------------------------------------------ the FPU's instructions (docs/FPU_ARCH.md 10.3)
@@ -1530,15 +1601,17 @@ def write(outdir):
 def write_files(outdir):
     # with the FPU first: the ufields.vh it writes is then replaced by the plain core's, and must be the same
     vh = []
-    for fpu in (True, False):
-        write_set(outdir, fpu)
+    for m030, fpu in ((True, True), (True, False), (False, True), (False, False)):
+        write_set(outdir, fpu, m030)
         vh.append(open(os.path.join(outdir, 'ufields.vh')).read())
-    assert vh[0] == vh[1], 'the FPU must not change the codes'
+    assert len(set(vh)) == 1, 'the FPU and the 68030 must not change the codes'
 
 
-def write_set(outdir, fpu):
-    F, erom, P = build(fpu)
-    S = '_fpu.hex' if fpu else '.hex'
+def write_set(outdir, fpu, m030=False):
+    # (the 68030's files: erom_030.hex, from_030.hex, prom_030.hex, predecode_030.vh, and the four with _030_fpu)
+    F, erom, P = build(fpu, m030)
+    S0 = ('_030' if m030 else '') + ('_fpu' if fpu else '')
+    S = S0 + '.hex'
     with open(os.path.join(outdir, 'erom' + S), 'w') as f:
         f.write(''.join('%018x\n' % (v & ((1 << UW) - 1)) for v in erom))
     with open(os.path.join(outdir, 'from' + S), 'w') as f:
@@ -1557,7 +1630,7 @@ def write_set(outdir, fpu):
                 % (RESET_ENTRY, EXC_ENTRY, INT_ENTRY, TRACE_ENTRY, BERR_ENTRY))
         f.write('localparam UA_EAR = %d; localparam UA_FTN = %d; localparam UA_FTR = %d;\n'
                 % (EAR_BASE, FTN_BASE, FTR_BASE))
-    with open(os.path.join(outdir, 'predecode%s.vh' % ('_fpu' if fpu else '')), 'w') as f:
+    with open(os.path.join(outdir, 'predecode%s.vh' % S0), 'w') as f:
         f.write('// generated by tools/ucode/ucode.py -- do not edit\n')
         f.write('// early decode: the fields of the rows\' first micro-words and their validity classes (the\n')
         f.write('// row class ROM, prom.hex, says which one a row has), the privileged operation words\n')
@@ -1690,7 +1763,7 @@ def write_set(outdir, fpu):
             '(%s)' % ' & '.join(('' if ch == '1' else '~') + 't[%d]' % (5 - i) for i, ch in enumerate(c) if ch != '?') for c in cubes(brds, 6)))
         f.write('// the privileged operation words\n')
         f.write('function pre_privx(input [15:0] w);\n  (* parallel_case *) casez (w)\n')
-        f.write('    %s: pre_privx = 1\'b1;\n' % ', '.join("16'b" + c for c in cubes(PRIV_WORDS, 16)))
+        f.write('    %s: pre_privx = 1\'b1;\n' % ', '.join("16'b" + c for c in cubes(PRIV_WORDS_030 if m030 else PRIV_WORDS, 16)))
         f.write('    default: pre_privx = 1\'b0;\n  endcase\nendfunction\n')
         # (equations again, not a case table: yosys makes a ROM of a table, finds the register in front
         # of its address (pvc) and moves that register behind the table, so the table's logic lands at
@@ -1704,9 +1777,9 @@ def write_set(outdir, fpu):
                 for c in cubes(on, 5)) or "1'b0"))
         f.write('    vmask = (mc <= 4\'d12) ? m[mc] : 1\'b0;\n  end\nendfunction\n')
     n_e = sum(1 for r in range(1024) if erom[r] != erom[0x3FF] and (r >> 6) not in (0xA,))
-    print(('with the FPU: ' if fpu else '') + 'flow words used: %d, highest address %d; entry rows with microcode: %d of 1024'
+    print(('68030: ' if m030 else '') + ('with the FPU: ' if fpu else '') + 'flow words used: %d, highest address %d; entry rows with microcode: %d of 1024'
           % (len(F.words), max(F.addr.values()), n_e))
-    if fpu: print('    bank of line F: %d words of its own, %d copies' % (len(F.upper.words), len(F.upper.raw)))
+    if fpu or m030: print('    bank of line F: %d words of its own, %d copies' % (len(F.upper.words), len(F.upper.raw)))
 
 
 if __name__ == '__main__':

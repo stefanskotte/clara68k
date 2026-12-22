@@ -6,7 +6,7 @@ compared with tests/ref/opmap.txt.
 
     python3 tb/opmap_check.py gen  > build/ref/opmap.t68
     build/tb/tb_ref build/ref/opmap.t68 -c > build/ref/opmap.out
-    python3 tb/opmap_check.py check build/ref/opmap.out [--fpu]
+    python3 tb/opmap_check.py check build/ref/opmap.out [--fpu] [--030]
 
 Each word is followed by zero extension words.  The class is taken from
 the first exception vector: 4 illegal, 8 privileged, 10 A-line, 11
@@ -74,10 +74,14 @@ def gen():
 VEC = {4: "illegal", 8: "priv", 10: "linea", 11: "linef"}
 
 
-def check(path, fpu=False):
+def check(path, fpu=False, m030=False):
     cls = load_map()
     if fpu:
         cls.update((w, with_fpu(w)) for w in range(0xF200, 0xF400))
+    if m030:
+        # The core as a 68030 (docs/MMU_SPEC.md section 3): line F, coprocessor 0, type 000 is privileged whatever
+        # its mode; in supervisor state the command word of zero that follows here is no MMU instruction: line F.
+        cls.update((w, ("linef", "priv")) for w in range(0xF000, 0xF040))
     names = set(c for p in cls.values() for c in p)
     bad, later, n = [], {}, 0
     for line in open(path):
@@ -109,4 +113,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "gen":
         gen()
     else:
-        sys.exit(check(sys.argv[2], "--fpu" in sys.argv))
+        sys.exit(check(sys.argv[2], "--fpu" in sys.argv, "--030" in sys.argv))
