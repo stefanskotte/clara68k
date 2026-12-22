@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""tb/mmu/mutants.py: the must-fail runs of the MMU block's unit bench (docs/MMU_SPEC.md 13.2; session S4).
+
+rtl/mmu/cr_mmu.v with one rule broken at a time, as tb/mutants.sh does for the core: a text of the file (it must
+be there exactly once) is replaced, the bench is built from the changed file, and the vectors or the traffic
+test must notice.  The names are the rules of tools/mmu/mmu_model.py where the block has the rule; the rules of
+the ports and of the sequencing, which the model does not have, are named x_*.
+
+From the repository root:  python3 tb/mmu/mutants.py [-j N] [name-pattern]      (exit status 1 if one is not noticed)
+"""
+import concurrent.futures
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SRC = open(os.path.join(ROOT, 'rtl/mmu/cr_mmu.v')).read()
+VEC = ['tests/mmu/vec/chip.vec', 'tests/mmu/vec/directed.vec', 'tests/mmu/vec/random.vec']
+WB = "x_addr <= last; x_wdata <= d0 | 32'h8; x_we <= 1'b1; x_req <= 1'b1; aftpg <= 1'b0;"
+IND = "else begin ind <= 1'b1; tlong <= dt == 2'd3; m_st <= W_ADDR; end"
+FLUSH = "if (k_reg != R_MMUSR && !k_fd) begin"
+TTRW = "(t[8] || (!rmw && t[9] != we))"
+MBIT = "((wr_w && !wp_n) ? 32'h10 : 32'h0)"
+WHIT = "wire        w_hit   = q_v && q_tag == wla[31:17] && q_fc == wfc;"
+DFLT = "if (w_hit && (q_b || (wr_w && q_wp))) begin"
+LIM = "d0[31] ? idxr < d0[30:16] : idxr > d0[30:16]"
+
+M = [   # name, the text, its replacement
+    # the registers
+    ('tc_keep', "k_wdata[63:32] & 32'h83FFFFFF", "k_wdata[63:32]"),
+    ('tt_keep', "R_TT0: tt0 <= k_wdata[63:32] & 32'hFFFF8777;", "R_TT0: tt0 <= k_wdata[63:32];"),
+    ('mmusr_keep', "k_wdata[47:32] & 16'hEE47", "k_wdata[47:32]"),
+    ('rp_keeps_all', "R_CRP: begin crp <= k_wdata;", "R_CRP: begin crp <= k_wdata & 64'hFFFF0003FFFFFFF0;"),
+    ('tc_check_needs_e', "k_inv <= tcv[31] && !tc_ok;", "k_inv <= !tc_ok;"),
+    ('tc_ps_checked', "tc_ok = tcv[23] && tcsum == 7'd32;", "tc_ok = tcsum == 7'd32;"),
+    ('tc_sum_32', "tc_ok = tcv[23] && tcsum == 7'd32;", "tc_ok = tcv[23];"),
+    ('tc_sum_stops', "(tcv[11:8]  == 4'd0 ? 7'd0 :", "(1'b0 ? 7'd0 :"),
+    ('cfg_clears_e', "tc <= {tcv[31] && tc_ok, tcv[30:0]};", "tc <= tcv;"),
+    ('rp_dt0_exception', "R_CRP: begin crp <= k_wdata; k_inv <= k_wdata[33:32] == 2'd0; end", "R_CRP: begin crp <= k_wdata; end"),
+    ('rp_dt0_loaded', "R_CRP: begin crp <= k_wdata;", "R_CRP: begin if (k_wdata[33:32] != 2'd0) crp <= k_wdata;"),
+    ('flush_on_pmove', FLUSH, "if (1'b0) begin"),
+    ('fd_no_flush', FLUSH, "if (k_reg != R_MMUSR) begin"),
+    ('mmusr_no_flush', FLUSH, "if (!k_fd) begin"),
+    ('reset_e', "tc[31] <= 1'b0; tt0[15] <= 1'b0; tt1[15] <= 1'b0;", "tt0[15] <= 1'b0; tt1[15] <= 1'b0;"),
+    ('reset_tt_e', "tc[31] <= 1'b0; tt0[15] <= 1'b0; tt1[15] <= 1'b0;", "tc[31] <= 1'b0;"),
+    ('reset_empties', "m_st <= S_CLR; clr_cnt <= 9'd0; clr_k <= 1'b0;\n            d_gate", "m_st <= S_IDLE;\n            d_gate"),
+    # transparent translation, and what is not translated
+    ('tt_e', "tt_m = t[15] && ", "tt_m = "),
+    ('tt_addr_mask', "((a ^ t[31:24]) & ~t[23:16])", "(a ^ t[31:24])"),
+    ('tt_fc', "((fc ^ t[6:4]) & ~t[2:0]) == 3'd0", "1'b1"),
+    ('tt_fc_mask', "((fc ^ t[6:4]) & ~t[2:0])", "(fc ^ t[6:4])"),
+    ('tt_rw', TTRW, "(t[8] || !rmw)"),
+    ('tt_rmw_needs_rwm', TTRW, "(t[8] || t[9] != we)"),
+    ('fc7_untranslated', "wire        d_fc7   = cd_fc == 3'd7;", "wire        d_fc7   = 1'b0;"),
+    ('e_clear_identity', "wire       tc_e  = tc[31];", "wire       tc_e  = 1'b1;"),
+    # the search
+    ('sre', "(tc[25] && wfc[2]) ? srp : crp", "crp"),
+    ('fcl', "if (tc[24]) begin atfc", "if (1'b0) begin atfc"),
+    ('root_limit', "else if (lim_ref) begin bL", "else if (1'b0) begin bL"),
+    ('fcl_no_root_limit', "if (tc[24]) begin atfc", "if (tc[24] && !lim_ref) begin atfc"),
+    ('rootpage_limit', "if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; end", "if (1'b0) begin bL <= 1'b1; bI <= 1'b1; end"),
+    ('rootpage_limit_fcl', "if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; end", "if (lim_ref && !tc[24]) begin bL <= 1'b1; bI <= 1'b1; end"),
+    ('rootpage_m', "pg <= 1'b1; rootpg <= 1'b1; m <= 1'b1;", "pg <= 1'b1; rootpg <= 1'b1;"),
+    ('rootpage_low_bits', "wire [31:0] phys   = {dsel[31:15], dsel[14:8] & ~pgm, 8'd0}", "wire [31:0] phys   = (rootpg ? dsel : {dsel[31:15], dsel[14:8] & ~pgm, 8'd0})"),
+    ('limit_before_u', "if (plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end",
+     "if (plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; if (!sv_n && upd && !d0[3]) begin " + WB + " stopl <= 1'b1; m_st <= W_WB; end else m_st <= W_FIN; end"),
+    ('limit_lower', LIM, "d0[31] ? 1'b0 : idxr > d0[30:16]"),
+    ('limit_upper', LIM, "d0[31] ? idxr < d0[30:16] : 1'b0"),
+    ('et_limit', "if (!islast && plong && lim_ref) begin", "if (1'b0) begin"),
+    ('et_add', "+ (wla & lowm);", "| (wla & lowm);"),
+    ('indirect_one', "(ind && dt != 2'd1)", "(1'b0)"),
+    ('indirect_unwritten', IND, "else begin ind <= 1'b1; tlong <= dt == 2'd3; if (upd && !sv && !d0[3]) begin " + WB + " stopl <= 1'b0; m_st <= W_WB; end else m_st <= W_ADDR; end"),
+    ('indirect_format', IND, "else begin ind <= 1'b1; tlong <= plong; m_st <= W_ADDR; end"),
+    ('indirect_low_bits', "ind ? {dsel[31:2], 2'b00}", "ind ? {dsel[31:4], 4'b0000}"),
+    ('table_address_bits', ": {dsel[31:4], 4'b0000} + (tlong", ": {dsel[31:3], 3'b000} + (tlong"),
+    ('u_written', "if (!sv_n && upd && !d0[3]) begin", "if (1'b0) begin"),
+    ('u_written_page', "d0 | 32'h8 | (", "d0 | ("),
+    ('m_written', MBIT, "32'h0"),
+    ('wp_no_m', MBIT, "(wr_w ? 32'h10 : 32'h0)"),
+    ('read_no_m', MBIT, "(!wp_n ? 32'h10 : 32'h0)"),
+    ('wp_tables', "wire        wp_n   = wp || d0[2];", "wire        wp_n   = wp || (d0[2] && dt == 2'd1);"),
+    ('s_long', "wire        sv_n   = sv || (plong && d0[8] && !wfc[2]);", "wire        sv_n   = sv;"),
+    ('s_short_has_none', "wire        sv_n   = sv || (plong && d0[8] && !wfc[2]);", "wire        sv_n   = sv || (d0[8] && !wfc[2]);"),
+    ('s_no_write', "if (!sv_n && upd && nd_pg != d0) begin", "if (upd && nd_pg != d0) begin"),
+    ('s_runs_to_end', "wp <= wp_n; sv <= sv_n;", "wp <= wp_n; sv <= sv_n; if (sv_n && !sv) begin bI <= 1'b1; m_st <= W_FIN; end else"),
+    ('s_entry_b', "wire        e_b    = bI || sv;", "wire        e_b    = bI;"),
+    ('n_fetches', "else begin n <= n + 3'd1; last <= ea_r; m_st <= W_DESC; end", "else begin n <= n + (ind ? 3'd0 : 3'd1); last <= ea_r; m_st <= W_DESC; end"),
+    ('last_descriptor', "d1 <= ad_rdata; n <= n + 3'd1; last <= ea_r;", "d1 <= ad_rdata; n <= n + 3'd1; last <= x_addr;"),
+    ('ptest_no_write', "src <= SRC_PTEST; upd <= 1'b0;", "src <= SRC_PTEST; upd <= 1'b1;"),
+    ('ptest_level', "wire        lstop  = n >= level;", "wire        lstop  = 1'b0;"),
+    ('search_e_clear', "if (dt == 2'd0) begin bI", "if (dt == 2'd0 || !tc_e) begin bI"),
+    ('search_berr', "W_RD0: if (ad_berr) begin x_req <= 1'b0; bB <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end", "W_RD0: if (ad_berr) begin x_req <= 1'b0; bI <= 1'b1; m_st <= W_FIN; end"),
+    ('page_size', "wire [6:0] pgm  = {", "wire [6:0] pgm  = 7'h7F | {"),
+    # the translation cache
+    ('ptest_no_entry', "tlb_we = src != SRC_PTEST;", "tlb_we = 1'b1;"),
+    ('pload_entry', "tlb_we = src != SRC_PTEST;", "tlb_we = src != SRC_PTEST && src != SRC_PLOAD;"),
+    ('pload_mmusr', "SRC_PLOAD: begin k_done", "SRC_PLOAD: begin mmusr <= {bB, bL, sv, 1'b0, wp, bI, m, 6'd0, n}; k_done"),
+    ('key_fc', WHIT, "wire        w_hit   = q_v && q_tag == wla[31:17];"),
+    ('key_all_bits', WHIT, "wire        w_hit   = q_v && q_tag[10:0] == wla[27:17] && q_fc == wfc;"),
+    ('key_page', "tlb_ix = la[16:8];", "tlb_ix = {5'd0, la[19:16]};"),
+    ('b_stays', DFLT, "if (w_hit && q_b) begin m_st <= W_INIT; end else if (w_hit && wr_w && q_wp) begin"),
+    ('wp_stays', DFLT, "if (w_hit && wr_w && q_wp) begin m_st <= W_INIT; end else if (w_hit && q_b) begin"),
+    ('wp_faults_write', DFLT, "if (w_hit && q_b) begin"),
+    ('m_second_search', "end else if (!w_hit || (wr_w && !q_m)) begin", "end else if (!w_hit) begin"),
+    ('pflush_ea_page', "tlb_we = w_pgeq;", "tlb_we = 1'b1;"),
+    ('pflush_ea_any_fc', "tlb_we = w_pgeq;", "tlb_we = w_hit;"),
+    ('pflush_all', "OP_FLA, OP_FLF: begin", "OP_FLA: begin"),
+    ('generation', "wire        q_v   = tlb_q[49:46] == gen;", "wire        q_v   = tlb_q[49:46] != 4'd0;"),
+    ('pt0_t', "q_m, 2'b00, tt_w, 6'd0};", "q_m, 2'b00, 1'b0, 6'd0};"),
+    ('pt0_i', "!w_hit || q_b, w_hit", "w_hit && q_b, w_hit"),
+    ('pt0_wm', "w_hit && !q_b && q_wp, !w_hit", "1'b0, !w_hit"),
+    ('pt0_b_alone', "w_hit && !q_b && q_m, 2'b00", "w_hit && q_m, 2'b00"),
+    # accesses
+    ('rmw_as_write', "wire        wr_w    = wwr || wrmw;", "wire        wr_w    = wwr;"),
+    ('cross_first_done', "split <= d_ident ? d_cross16 : d_crossp;", "split <= 1'b0;"),
+    ('cross_fault_addr', "p2 <= 1'b1; x_part <= d_n1[1:0];", "p2 <= 1'b1; x_part <= 2'd0;"),
+    ('cross_bytes_read', "x_bs[2] ? p1s[23:16] : ad_rdata[23:16]", "ad_rdata[23:16]"),
+    # the ports and the sequencing (the traffic test)
+    ('x_iok', "assign ci_ack   = (ai_ack && iok) || x_iflt;", "assign ci_ack   = ai_ack || x_iflt;"),
+    ('x_i_same', "if (!i_same || (ai_ack && iok)) begin x_ireq", "if (ai_ack && iok) begin x_ireq"),
+    ('x_kill', "if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; end  // no fetch", "if (1'b0) begin end  // no fetch"),
+    ('x_i_grant', "wire        i_grant = !d_new && !w_sel && !tlb_we;", "wire        i_grant = 1'b1;"),
+    ('x_gate_at_e', "d_gate <= !(tcv[31] && tc_ok);", ";"),
+    ('x_noack', "assign cd_ack   = ad_ack && !x_noack;", "assign cd_ack   = ad_ack;"),
+    ('x_walk_berr', "assign cd_berr  = (ad_berr && !x_walk) || x_dberr;", "assign cd_berr  = ad_berr || x_dberr;"),
+    ('x_cross16', "if (d_ident && !(d_cross16 && !d_fc7)) begin", "if (d_ident) begin"),
+    ('x_spec', "else if (i_hit || (il_spec && SPEC_NOSEARCH != 0)) i_st <= I_FLTP;", "else if (i_hit) i_st <= I_FLTP;"),
+    ('x_i_fault', "if (e_b) i_st <= I_FLTP;", "if (1'b0) i_st <= I_FLTP;"),
+]
+
+
+def one(m):
+    name, old, new = m
+    if SRC.count(old) != 1:
+        return name, 'TEXT NOT FOUND ONCE (%d)' % SRC.count(old), False
+    d = os.path.join(ROOT, 'build/mmu/mut', name)
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, 'cr_mmu.v'), 'w').write(SRC.replace(old, new))
+    env = dict(os.environ, VOPT='-O1', COPT='-O1')
+    if subprocess.run(['tb/mmu/build.sh', d, d], cwd=ROOT, env=env, capture_output=True).returncode:
+        return name, 'NOT BUILT', False
+    exe = os.path.join(d, 'tb_mmu')
+    why = []
+    try:
+        r = subprocess.run([exe, '-w', '2', '-s', '7'] + VEC, cwd=ROOT, capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            why.append('the vectors (%s)' % ', '.join('%s %s' % (x.split()[0], x.split(':')[1].strip().split('   ')[0])
+                                                    for x in r.stdout.splitlines() if 'FAIL' in x and x[0] != 't'))
+    except subprocess.TimeoutExpired:
+        why.append('the vectors (no end)')
+    for w in ('2', '9'):            # short waits, then long ones if the short ones saw nothing
+        try:
+            r = subprocess.run([exe, '-w', w, '-s', '7', '-x', '300000'], cwd=ROOT, capture_output=True, text=True, timeout=600)
+            if r.returncode:
+                x = re.search(r'FAIL \((\d+); first: (.*?)( at clock|\))', r.stdout)
+                why.append('the traffic test (%s)' % (x.group(2) if x else 'fails'))
+                break
+        except subprocess.TimeoutExpired:
+            why.append('the traffic test (no end)')
+            break
+    return name, ('noticed by ' + ' and '.join(why)) if why else 'NOT NOTICED', bool(why)
+
+
+def main():
+    a = sys.argv[1:]
+    j = 3
+    if '-j' in a:
+        i = a.index('-j'); j = int(a[i + 1]); del a[i:i + 2]
+    pat = a[0] if a else '.'
+    todo = [m for m in M if re.search(pat, m[0])]
+    miss = 0
+    with concurrent.futures.ThreadPoolExecutor(j) as ex:
+        for name, text, ok in ex.map(one, todo):
+            print('%-20s %s' % (name, text), flush=True)
+            miss += not ok
+    print('mutants: %d runs, %d not noticed: %s' % (len(todo), miss, 'PASS' if not miss else 'FAIL'))
+    return 1 if miss else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

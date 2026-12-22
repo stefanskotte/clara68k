@@ -79,6 +79,7 @@ static void sample() {
 static void cycle() {
     top->clk = 0; top->eval();
     sample();
+    if ((o.cd_ack || o.cd_berr) && !top->cd_req) proto("an answer on the core's data port with no request");
     bool d_ans = top->ad_ack || top->ad_berr;           // the answer that is on the port in this clock
     bool nack = false, nberr = false; u32 nrdata = top->ad_rdata;
     bool niack = false, niberr = false;
@@ -173,14 +174,19 @@ static DRes daccess(bool we, u32 addr, int size, u32 wdata, u32 fc, bool rmw) {
 static std::vector<u32> seen_pages;
 static int ifetch(u32 la, bool super, u32 &phys, bool &stale) {
     stale = false;
+    bool only_guesses = true; long s0 = searches_acc;
     int decoys = rnd() % 4;
     for (int d = 0; d <= decoys; d++) {
         bool real = d == decoys;
+        if (real && only_guesses && searches_acc != s0) proto("a guessed fetch was searched for");
         u32 a = la;
         bool spec = false;
         if (!real) {
-            if (rnd() & 1) { a = seen_pages.empty() ? rnd() : seen_pages[rnd() % seen_pages.size()] + (rnd() & 0xFC); spec = true; }
-            else spec = false;                          // the real address, shown for a while and left again
+            if (rnd() & 1) {                           // a guess: a page seen before, or one near it (it may have no entry)
+                a = seen_pages.empty() ? rnd() : seen_pages[rnd() % seen_pages.size()] + (rnd() & 0xFC);
+                if (rnd() & 1) a += ((rnd() % 129) - 64) << 8;
+                spec = true;
+            } else { spec = false; only_guesses = false; }   // the real address, shown for a while and left again
         }
         top->ci_req = 1; top->ci_addr = a >> 2; top->ci_super = super; top->ci_spec = spec;
         int hold = real ? LIMIT : 1 + rnd() % 6;
@@ -286,12 +292,15 @@ static long xclocks = 0;
 static bool x_on;                       // TC's E as the core has set it
 static std::map<u32, unsigned char> shadow;
 static bool x_tt(u32 la) { return (la >> 24) == 0x40; }
-static bool x_xlate(u32 la, bool write, u32 &phys) {       // false: a bus error
+static std::vector<bool> x_alt(4096, false);       // the page has been mapped to its second place
+static bool x_old_on; static u32 x_old_p = ~0u;      // the mapping before the command that is on its way
+static u32 x_ppage(u32 p, bool alt) { return alt ? 0x02000000u + (p << 12) : 0x01000000u + ((p ^ 0x5A5) << 12); }
+static bool x_xlate(u32 la, bool write, u32 &phys, bool old = false) {       // false: a bus error
     phys = la;
-    if (x_tt(la) || !x_on) return true;
+    if (x_tt(la) || !(old ? x_old_on : x_on)) return true;
     u32 p = la >> 12;
     if (p >= 4096 || p % 13 == 5 || (write && p % 11 == 3)) return false;
-    phys = 0x01000000u + ((p ^ 0x5A5) << 12) + (la & 0xFFF);
+    phys = x_ppage(p, x_alt[p] != (old && p == x_old_p)) + (la & 0xFFF);
     return true;
 }
 static u32 x_addr() {
@@ -313,7 +322,94 @@ static int stress() {
     command(0, 4, false, false, 0, 0, 0, 0, 0x4000810700000000ULL);
     command(0, 0, false, false, 0, 0, 0, 0, 0x80C0AA0000000000ULL);
     x_on = true;
-    long bad = 0, nfetch = 0, nacc = 0, nflt = 0, ncmd = 0, nsplit = 0; std::string first;
+    std::fill(x_alt.begin(), x_alt.end(), false);
+    long bad0 = 0; std::string first0;
+    {   // PFLUSH with an address removes the entry of that page and leaves another page's entry in the same place
+        // of the translation cache (section 7): the vectors have no such pair
+        command(4, 0, false, false, 1, 0, 0, 0x00003000, 0);
+        command(3, 0, false, false, 1, 7, 0, 0x00003000 + (512u << 12), 0);
+        command(5, 0, false, false, 1, 0, 0, 0x00003000, 0);
+        if ((u32)(getreg(1) >> 32) & 0x0400) { bad0++; first0 = "PFLUSH with an address removed another page's entry"; }
+        command(3, 0, false, false, 5, 7, 0, 0x00003004, 0);
+        command(5, 0, false, false, 1, 0, 0, 0x00003000, 0);
+        if (!((u32)(getreg(1) >> 32) & 0x0400)) { bad0++; first0 = "PFLUSH with an address left the page's entry"; }
+        // TC's sum of fields stops at the first index field that is zero, also at the second (4.2): the vectors
+        // have the stop at the third and fourth only
+        command(0, 0, false, false, 0, 0, 0, 0, 0x80C5F05000000000ULL);
+        if (o.k_inv) { bad0++; first0 = "a TC with TIB zero and TIC not zero was refused"; }
+        command(0, 0, false, false, 0, 0, 0, 0, 0x80C0AA0000000000ULL);
+        // A fetch that starts while the data port or a search has the translation cache waits for it, and is
+        // then answered from its own entry: the entry is made, the page's descriptor is changed with no flush
+        // (so a search would give another answer than the entry), and a fetch is started in each clock of a
+        // data access that needs a search.
+        const u32 P = 0x10, Q = 0x11;
+        command(4, 0, false, false, 2, 0, 0, P << 12, 0);
+        wr32(0x00201000 + 4 * P, x_ppage(P, true) | 1);
+        for (int delay = 0; delay < 40 && !bad0; delay++) {
+            command(3, 0, false, false, 1, 7, 0, Q << 12, 0);
+            top->cd_req = 1; top->cd_we = 0; top->cd_addr = Q << 12; top->cd_size = 2; top->cd_fc = 1; top->cd_rmw = 0;
+            bool dd = false, id = false;
+            bool iup = delay == 0;
+            if (iup) { top->ci_req = 1; top->ci_addr = (P << 12) >> 2; top->ci_super = 0; top->ci_spec = 0; }     // (in the access's first clock)
+            for (int t = 0; t < 400 && !(dd && id); t++) {
+                bool dclr = false, iclr = false;
+                settle();
+                if (!dd && t >= 1 && (o.cd_ack || o.cd_berr)) { dd = true; dclr = true; }
+                if (!id && iup && t >= delay && t >= 1 && o.ci_ack) {
+                    id = true; iclr = true;
+                    if (o.ci_berr || !i_acked || i_ack_addr != x_ppage(P, false) >> 2) {
+                        bad0++; first0 = "a fetch beside a data access's search was not answered from its entry (started " + std::to_string(delay) + " clocks after)";
+                    }
+                }
+                cycle();
+                if (dclr) top->cd_req = 0;
+                if (iclr) top->ci_req = 0;
+                if (t + 1 == delay) { top->ci_req = 1; top->ci_addr = (P << 12) >> 2; top->ci_super = 0; top->ci_spec = 0; iup = true; }
+            }
+            if (!(dd && id)) { bad0++; first0 = "a fetch beside a data access got no answer"; }
+            cycle(); settle();
+        }
+        wr32(0x00201000 + 4 * P, x_ppage(P, false) | 1);
+        command(1, 0, false, false, 0, 0, 0, 0, 0);
+        // No fetch goes on with the translation of before a command: the page has its entry and is being
+        // fetched (the adapter may make it wait), its descriptor is changed and PFLUSHA is given.  An answer
+        // later than the clock after the command's end is by the new descriptor.
+        bool alt = false;
+        for (int k = 0; k < 60 && !bad0; k++) {
+            int delay = k % 4;
+            command(4, 0, false, false, 2, 0, 0, P << 12, 0);
+            top->ci_req = 1; top->ci_addr = (P << 12) >> 2; top->ci_super = 0; top->ci_spec = 0;
+            bool id = false, kd = false, kup = false; int tdone = 0;
+            for (int t = 0; t < 1200 && !(id && kd); t++) {      // (a PFLUSHA can take 512 clocks: section 7's clearing)
+                bool iclr = false, kclr = false;
+                settle();
+                if (kup && !kd && o.k_done) { kd = true; kclr = true; tdone = t; }
+                if (!id && t >= 1 && o.ci_ack) {
+                    id = true; iclr = true;
+                    bool isnew = !o.ci_berr && i_acked && i_ack_addr == x_ppage(P, alt) >> 2;      // (the descriptor as it is now)
+                    bool isold = !o.ci_berr && i_acked && i_ack_addr == x_ppage(P, !alt) >> 2;
+                    bool either = kup && (!kd || t <= tdone + 1);
+                    if (either ? !(isnew || isold) : !isnew) {
+                        if (getenv("XDBG")) printf("DBG k %d t %d kup %d kd %d tdone %d berr %d acked %d addr %X alt %d\n", k, t, (int)kup, (int)kd, tdone, (int)o.ci_berr, (int)i_acked, i_ack_addr << 2, (int)alt);
+                        bad0++; first0 = "a fetch went on with the translation of before a PFLUSHA";
+                    }
+                }
+                cycle();
+                if (iclr) top->ci_req = 0;
+                if (kclr) top->k_req = 0;
+                if (t == delay && !kup) {
+                    alt = !alt; wr32(0x00201000 + 4 * P, x_ppage(P, alt) | 1); kup = true;
+                    top->k_req = 1; top->k_op = 1; top->k_reg = 0; top->k_fd = 0; top->k_wr = 0; top->k_fc = 0; top->k_mask = 0;
+                    top->k_level = 0; top->k_addr = 0; top->k_wdata = 0;
+                }
+            }
+            if (!(id && kd)) { bad0++; first0 = "a fetch beside a PFLUSHA: no end"; if (getenv("XDBG")) printf("DBG noend k %d id %d kd %d kup %d\n", k, (int)id, (int)kd, (int)kup); }
+            top->ci_req = 0; top->k_req = 0; cycle(); settle(); cycle(); settle();
+        }
+        wr32(0x00201000 + 4 * P, x_ppage(P, false) | 1);
+        command(1, 0, false, false, 0, 0, 0, 0, 0);
+    }
+    long bad = bad0, nfetch = 0, nacc = 0, nflt = 0, ncmd = 0, nsplit = 0; std::string first = first0;
     auto fail = [&](const std::string &w) { bad++; if (first.empty()) first = w + " at clock " + std::to_string(clocks); };
     // the instruction port's driver
     u32 ia = x_addr() & ~3u; bool isup = false; int iage = 0; bool ireq = false; long iwait = 0;
@@ -330,12 +426,13 @@ static int stress() {
             iwait++;
             if (iwait > LIMIT) { fail("a fetch got no answer"); iwait = 0; }
             if (o.ci_ack && iage >= 1) {
-                u32 ph; bool ok = x_xlate(ia, false, ph);
-                bool okold = true; u32 phold = ia;      // (the other mapping, while a PMOVE to TC is on its way)
-                if (i_either) { bool s = x_on; x_on = !s; okold = x_xlate(ia, false, phold); x_on = s; }
+                bool on_now = x_on; if (i_either && kstate == 1) x_on = knew_on;    // (the new mapping is the one after the command)
+                u32 ph; bool ok = x_xlate(ia, false, ph); x_on = on_now;
+                bool okold = true; u32 phold = ia;      // (the mapping before, while a command that changes it is on its way)
+                if (i_either) okold = x_xlate(ia, false, phold, true);
                 bool good = ok ? (!o.ci_berr && i_acked && i_ack_addr == ph >> 2) : (o.ci_berr && !i_acked);
                 bool goodold = i_either && (okold ? (!o.ci_berr && i_acked && i_ack_addr == phold >> 2) : (o.ci_berr && !i_acked));
-                if (!good && !goodold) fail("a fetch of " + hex(ia) + " was answered wrongly");
+                if (!good && !goodold) { if (getenv("XDBG") && bad < 6) printf("DBG clk %ld ia %X ok %d ph %X acked %d ackaddr %X berr %d either %d kstate %d kop %d kla %X on %d alt %d iage %d\n", clocks, ia, ok, ph, (int)i_acked, i_ack_addr << 2, (int)o.ci_berr, (int)i_either, kstate, kop, kla, (int)x_on, (int)x_alt[(ia >> 12) & 4095], iage); fail("a fetch of " + hex(ia) + " was answered wrongly"); }
                 nfetch++; iwait = 0;
                 u32 r = rnd() % 8;
                 if (r == 0) n_ireq = false;
@@ -347,8 +444,18 @@ static int stress() {
         
         if (kstate == 0) {
             if (c < xclocks && rnd() % 40 == 0 && (dstate == 0 || dwe)) {       // with no access, or behind a write still on its way
-                kop = rnd() % 8; kla = x_addr(); kstate = 1; k_set = true; kwait = 0;
+                kop = rnd() % (dstate == 0 ? 11 : 8); kla = x_addr(); kstate = 1; k_set = true; kwait = 0;
+                x_old_on = x_on; x_old_p = ~0u; knew_on = x_on;
                 if (kop == 6 || kop == 7) { knew_on = kop == 6 ? !x_on : x_on; i_either = true; }
+                if (kop >= 8) {                         // the program maps a page to its other place, then flushes or loads it
+                    u32 p = rnd() % 4096; if ((rnd() & 1) && (ia >> 12) < 4096) p = ia >> 12;     // often the page that is being fetched
+                    if (p >= 0x1FF && p < 0x210) p += 0x100;
+                    kla = (p << 12) | (rnd() & 0xFFF);
+                    if (p % 13 != 5) {
+                        x_alt[p] = !x_alt[p]; x_old_p = p; i_either = true;
+                        wr32(0x00201000 + 4 * p, x_ppage(p, x_alt[p]) | (p % 11 == 3 ? 4 : 0) | 1);
+                    }
+                }
             }
         } else if (kstate == 1) {
             if (++kwait > LIMIT) { fail("a command got no answer"); kwait = 0; }
@@ -414,12 +521,12 @@ static int stress() {
         ia = n_ia;
         top->ci_req = ireq; top->ci_addr = ia >> 2; top->ci_super = isup; top->ci_spec = 0;
         if (d_set) { top->cd_req = 1; top->cd_we = dwe; top->cd_addr = dla; top->cd_size = dsize == 1 ? 0 : dsize == 2 ? 1 : dsize == 4 ? 2 : 3;
-                     top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); top->cd_fc = (rnd() & 1) ? 5 : 1; top->cd_rmw = drmw; }
+                     top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); { static const int fcs[4] = {1, 5, 2, 6}; top->cd_fc = fcs[rnd() & 3]; } top->cd_rmw = drmw; }
         if (d_clr) { top->cd_req = 0; top->cd_rmw = 0; }
         if (k_set) {
-            static const int ops[8] = {1, 1, 3, 4, 5, 5, 0, 0};          // PFLUSHA x2, PFLUSH ea, PLOAD, PTEST 0, PTEST 7, PMOVE TC x2
+            static const int ops[11] = {1, 1, 3, 4, 5, 5, 0, 0, 1, 3, 4};  // PFLUSHA x2, PFLUSH ea, PLOAD, PTEST 0, PTEST 7, PMOVE TC x2; after a change of the tables: PFLUSHA, PFLUSH ea, PLOAD
             top->k_req = 1; top->k_op = ops[kop]; top->k_reg = 0; top->k_fd = kop == 7 && (rnd() & 1); top->k_wr = rnd() & 1;
-            top->k_fc = 1; top->k_mask = 7; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
+            top->k_fc = kop >= 8 ? ((rnd() & 1) ? 5 : 2) : 1; top->k_mask = 7; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
             top->k_wdata = knew_on ? 0x80C0AA0000000000ULL : 0x00C0AA0000000000ULL;
         }
         if (k_clr) top->k_req = 0;
@@ -468,7 +575,9 @@ int main(int argc, char **argv) {
             while (ss >> w) t.push_back(w);
             long pr = protocol;
             timed_out = false;
+            u32 sr0 = (u32)(getreg(1) >> 32);
             std::string got = step(t);
+            if (t[0] != "ptest" && t[0] != "reg" && t[0] != "new" && (u32)(getreg(1) >> 32) != sr0) proto("MMUSR was changed by a step that is not PTEST or PMOVE");
             if (got == "-") { skipped++; continue; }
             steps++;
             bool fail = false; std::string why;

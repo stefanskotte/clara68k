@@ -343,8 +343,9 @@ module cr_mmu #(
                 else i_st <= I_WANT;
             end
             I_OWN: begin
-                iok <= i_same;
+                // an answer of the next clock is the core's only if it shows this address now; one answer ends the request
                 if (!i_same || (ai_ack && iok)) begin x_ireq <= 1'b0; iok <= 1'b0; i_st <= I_IDLE; end
+                else iok <= 1'b1;
             end
             I_WANT: if (!i_same) i_st <= I_IDLE;        // (the sequencer below takes it from here to I_WALKING)
             I_WALKING: ;                                // until the search ends

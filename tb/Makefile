@@ -341,3 +341,11 @@ fpu-broken:
 .PHONY: restart
 restart:
 	sh restart/run.sh
+
+# The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec
+# and the traffic test; mmu-mutants: the must-fail runs (tb/mmu/mutants.py).
+.PHONY: mmu mmu-mutants
+mmu:
+	cd .. && tb/mmu/run.sh
+mmu-mutants:
+	cd .. && python3 tb/mmu/mutants.py -j 3
