@@ -23,6 +23,7 @@
 //        tb_mmu [-w N] [-s SEED] -x CLOCKS                    the traffic test (below)
 #include "Vcr_mmu.h"
 #include "verilated.h"
+#include "Vcr_mmu___024root.h"      // (one look at the block's state, in the traffic test: see there)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -444,7 +445,11 @@ static int stress() {
         
         if (kstate == 0) {
             if (c < xclocks && rnd() % 40 == 0 && (dstate == 0 || dwe)) {       // with no access, or behind a write still on its way
-                kop = rnd() % (dstate == 0 ? 11 : 8); kla = x_addr(); kstate = 1; k_set = true; kwait = 0;
+                // A descriptor is changed only when no search is on its way: a search reads a descriptor and writes
+                // it back with U set, and a program's write to the table would wait at the data port for it.  The
+                // bench writes the memory directly, so it looks at the block's state (the one place it does).
+                bool quiet = top->rootp->cr_mmu__DOT__m_st == 0;
+                kop = rnd() % (dstate == 0 && quiet ? 11 : 8); kla = x_addr(); kstate = 1; k_set = true; kwait = 0;
                 x_old_on = x_on; x_old_p = ~0u; knew_on = x_on;
                 if (kop == 6 || kop == 7) { knew_on = kop == 6 ? !x_on : x_on; i_either = true; }
                 if (kop >= 8) {                         // the program maps a page to its other place, then flushes or loads it

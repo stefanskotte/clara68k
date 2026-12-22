@@ -22,8 +22,6 @@ IND = "else begin ind <= 1'b1; tlong <= dt == 2'd3; m_st <= W_ADDR; end"
 FLUSH = "if (k_reg != R_MMUSR && !k_fd) begin"
 TTRW = "(t[8] || (!rmw && t[9] != we))"
 MBIT = "((wr_w && !wp_n) ? 32'h10 : 32'h0)"
-WHIT = "wire        w_hit   = q_v && q_tag == wla[31:17] && q_fc == wfc;"
-DFLT = "if (w_hit && (q_b || (wr_w && q_wp))) begin"
 LIM = "d0[31] ? idxr < d0[30:16] : idxr > d0[30:16]"
 
 M = [   # name, the text, its replacement
@@ -32,11 +30,11 @@ M = [   # name, the text, its replacement
     ('tt_keep', "R_TT0: tt0 <= k_wdata[63:32] & 32'hFFFF8777;", "R_TT0: tt0 <= k_wdata[63:32];"),
     ('mmusr_keep', "k_wdata[47:32] & 16'hEE47", "k_wdata[47:32]"),
     ('rp_keeps_all', "R_CRP: begin crp <= k_wdata;", "R_CRP: begin crp <= k_wdata & 64'hFFFF0003FFFFFFF0;"),
-    ('tc_check_needs_e', "k_inv <= tcv[31] && !tc_ok;", "k_inv <= !tc_ok;"),
-    ('tc_ps_checked', "tc_ok = tcv[23] && tcsum == 7'd32;", "tc_ok = tcsum == 7'd32;"),
-    ('tc_sum_32', "tc_ok = tcv[23] && tcsum == 7'd32;", "tc_ok = tcv[23];"),
-    ('tc_sum_stops', "(tcv[11:8]  == 4'd0 ? 7'd0 :", "(1'b0 ? 7'd0 :"),
-    ('cfg_clears_e', "tc <= {tcv[31] && tc_ok, tcv[30:0]};", "tc <= tcv;"),
+    ('tc_check_needs_e', "k_inv <= tcv[31] && !tc_okr;", "k_inv <= !tc_okr;"),
+    ('tc_ps_checked', "tps <= tcv[23];", "tps <= 1'b1;"),
+    ('tc_sum_32', "wire        tc_ok = tps && ({1'b0, ts1} + {1'b0, ts2}) == 7'd32;", "wire        tc_ok = tps;"),
+    ('tc_sum_stops', "(tcv[11:8]  == 4'd0 ? 6'd0 :", "(1'b0 ? 6'd0 :"),
+    ('cfg_clears_e', "tc <= {tcv[31] && tc_okr, tcv[30:0]};", "tc <= tcv;"),
     ('rp_dt0_exception', "R_CRP: begin crp <= k_wdata; k_inv <= k_wdata[33:32] == 2'd0; end", "R_CRP: begin crp <= k_wdata; end"),
     ('rp_dt0_loaded', "R_CRP: begin crp <= k_wdata;", "R_CRP: begin if (k_wdata[33:32] != 2'd0) crp <= k_wdata;"),
     ('flush_on_pmove', FLUSH, "if (1'b0) begin"),
@@ -96,21 +94,21 @@ M = [   # name, the text, its replacement
     ('ptest_no_entry', "tlb_we = src != SRC_PTEST;", "tlb_we = 1'b1;"),
     ('pload_entry', "tlb_we = src != SRC_PTEST;", "tlb_we = src != SRC_PTEST && src != SRC_PLOAD;"),
     ('pload_mmusr', "SRC_PLOAD: begin k_done", "SRC_PLOAD: begin mmusr <= {bB, bL, sv, 1'b0, wp, bI, m, 6'd0, n}; k_done"),
-    ('key_fc', WHIT, "wire        w_hit   = q_v && q_tag == wla[31:17];"),
-    ('key_all_bits', WHIT, "wire        w_hit   = q_v && q_tag[10:0] == wla[27:17] && q_fc == wfc;"),
+    ('key_fc', "wire        eq_f    = q_fc == wfc;", "wire        eq_f    = 1'b1;"),
+    ('key_all_bits', "gA  <= q_v && q_tag[14:11] == wla[31:28];", "gA  <= q_v;"),
     ('key_page', "tlb_ix = la[16:8];", "tlb_ix = {5'd0, la[19:16]};"),
-    ('b_stays', DFLT, "if (w_hit && q_b) begin m_st <= W_INIT; end else if (w_hit && wr_w && q_wp) begin"),
-    ('wp_stays', DFLT, "if (w_hit && wr_w && q_wp) begin m_st <= W_INIT; end else if (w_hit && q_b) begin"),
-    ('wp_faults_write', DFLT, "if (w_hit && q_b) begin"),
-    ('m_second_search', "end else if (!w_hit || (wr_w && !q_m)) begin", "end else if (!w_hit) begin"),
+    ('b_stays', "gFl <= q_b || q_wpw;", "gFl <= q_wpw;"),
+    ('wp_stays', "gFl <= q_b || q_wpw;", "gFl <= q_b;"),
+    ('wp_faults_write', "wire        q_wpw   = wr_w && q_wp;", "wire        q_wpw   = 1'b0;"),
+    ('m_second_search', "!q_wpw && !(wr_w && !q_m);", "!q_wpw;"),
     ('pflush_ea_page', "tlb_we = w_pgeq;", "tlb_we = 1'b1;"),
     ('pflush_ea_any_fc', "tlb_we = w_pgeq;", "tlb_we = w_hit;"),
     ('pflush_all', "OP_FLA, OP_FLF: begin", "OP_FLA: begin"),
     ('generation', "wire        q_v   = tlb_q[49:46] == gen;", "wire        q_v   = tlb_q[49:46] != 4'd0;"),
-    ('pt0_t', "q_m, 2'b00, tt_w, 6'd0};", "q_m, 2'b00, 1'b0, 6'd0};"),
-    ('pt0_i', "!w_hit || q_b, w_hit", "w_hit && q_b, w_hit"),
-    ('pt0_wm', "w_hit && !q_b && q_wp, !w_hit", "1'b0, !w_hit"),
-    ('pt0_b_alone', "w_hit && !q_b && q_m, 2'b00", "w_hit && q_m, 2'b00"),
+    ('pt0_t', "rm, 2'b00, tt_w, 6'd0};", "rm, 2'b00, 1'b0, 6'd0};"),
+    ('pt0_i', "!w_hit || rb, w_hit", "w_hit && rb, w_hit"),
+    ('pt0_wm', "w_hit && !rb && rwp, !w_hit", "1'b0, !w_hit"),
+    ('pt0_b_alone', "w_hit && !rb && rm, 2'b00", "w_hit && rm, 2'b00"),
     # accesses
     ('rmw_as_write', "wire        wr_w    = wwr || wrmw;", "wire        wr_w    = wwr;"),
     ('cross_first_done', "split <= d_ident ? d_cross16 : d_crossp;", "split <= 1'b0;"),
@@ -119,13 +117,15 @@ M = [   # name, the text, its replacement
     # the ports and the sequencing (the traffic test)
     ('x_iok', "assign ci_ack   = (ai_ack && iok) || x_iflt;", "assign ci_ack   = ai_ack || x_iflt;"),
     ('x_i_same', "if (!i_same || (ai_ack && iok)) begin x_ireq", "if (ai_ack && iok) begin x_ireq"),
-    ('x_kill', "if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; end  // no fetch", "if (1'b0) begin end  // no fetch"),
+    ('x_kill', "if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; i_try <= 1'b0; end  // no fetch", "if (1'b0) begin end  // no fetch"),
     ('x_i_grant', "wire        i_grant = !d_new && !w_sel && !tlb_we;", "wire        i_grant = 1'b1;"),
-    ('x_gate_at_e', "d_gate <= !(tcv[31] && tc_ok);", ";"),
+    ('x_gate_at_e', "d_gate <= !(tcv[31] && tc_okr);", ";"),
+    ('x_try_verdict', "|| x_req || (x_try && v_go);", "|| x_req || x_try;"),
+    ('x_k_second_clock', "if (k_req && !k_rdy) begin", "if (1'b0) begin"),
     ('x_noack', "assign cd_ack   = ad_ack && !x_noack;", "assign cd_ack   = ad_ack;"),
     ('x_walk_berr', "assign cd_berr  = (ad_berr && !x_walk) || x_dberr;", "assign cd_berr  = ad_berr || x_dberr;"),
     ('x_cross16', "if (d_ident && !(d_cross16 && !d_fc7)) begin", "if (d_ident) begin"),
-    ('x_spec', "else if (i_hit || (il_spec && SPEC_NOSEARCH != 0)) i_st <= I_FLTP;", "else if (i_hit) i_st <= I_FLTP;"),
+    ('x_spec', "wire        iv_flt  = i_hit || (il_spec && SPEC_NOSEARCH != 0);", "wire        iv_flt  = i_hit;"),
     ('x_i_fault', "if (e_b) i_st <= I_FLTP;", "if (1'b0) i_st <= I_FLTP;"),
 ]
 

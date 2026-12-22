@@ -16,8 +16,10 @@
 //     registers.  No clock is lost.
 //   - TC's E set, the data port: function code 7 or a transparent match passes one clock later (the
 //     compare is on flip-flops); an access through the translation cache passes two clocks later (the
-//     block RAM is read in the request's first clock, compared in the second, and the request leaves
-//     from registers in the third); a miss starts the search.
+//     block RAM is read in the request's first clock; its answer is late in the second, where it goes
+//     only into registers: the address as for a hit and the compare in parts; the request leaves in
+//     the third as an AND of registers); a miss starts the search a clock after that.
+//   - A command is taken in the third clock of k_req (the check of a TC value has two clocks).
 //   - TC's E set, the instruction port: the same, always from the block's own address register, and an
 //     acknowledge reaches the core only for the address it showed in the clock before (`iok`).
 //   - Every output to the adapter is a register or one choice between a register and the core's
@@ -114,11 +116,20 @@ module cr_mmu #(
 
     // the check of a value for TC (4.2): PS is 8 to 15 and PS + IS + the index fields up to the first zero is 32
     wire [31:0] tcv   = k_wdata[63:32] & 32'h83FFFFFF;
-    wire [6:0]  tcsum = {3'd0, tcv[23:20]} + {3'd0, tcv[19:16]} + {3'd0, tcv[15:12]}
-                      + (tcv[15:12] == 4'd0 ? 7'd0 : {3'd0, tcv[11:8]}
-                      + (tcv[11:8]  == 4'd0 ? 7'd0 : {3'd0, tcv[7:4]}
-                      + (tcv[7:4]   == 4'd0 ? 7'd0 : {3'd0, tcv[3:0]})));
-    wire        tc_ok = tcv[23] && tcsum == 7'd32;
+    // The sum has two clocks of its own: the fields in two halves, then the compare.  A command is taken in the
+    // third clock of k_req (`k_rdy`), and the core holds its operands, so `tc_okr` is then the check of the value.
+    reg  [5:0]  ts1 = 6'd0, ts2 = 6'd0;
+    reg         tps = 1'b0, tc_okr = 1'b0, k_seen = 1'b0, k_rdy = 1'b0;
+    wire        tc_ok = tps && ({1'b0, ts1} + {1'b0, ts2}) == 7'd32;
+    always @(posedge clk) begin
+        ts1 <= {2'd0, tcv[23:20]} + {2'd0, tcv[19:16]} + {2'd0, tcv[15:12]};
+        ts2 <= tcv[15:12] == 4'd0 ? 6'd0 : {2'd0, tcv[11:8]}
+             + (tcv[11:8]  == 4'd0 ? 6'd0 : {2'd0, tcv[7:4]}
+             + (tcv[7:4]   == 4'd0 ? 6'd0 : {2'd0, tcv[3:0]}));
+        tps <= tcv[23];
+        tc_okr <= tc_ok;
+        k_seen <= k_req; k_rdy <= k_req && k_seen;
+    end
 
     // ---- the layout that TC names ----------------------------------------------------------------------------
     wire [3:0] t_is = tc[19:16], t_a = tc[15:12], t_b = tc[11:8], t_c = tc[7:4], t_d = tc[3:0];
@@ -173,9 +184,9 @@ module cr_mmu #(
     // ---- state ------------------------------------------------------------------------------------------------
     localparam [4:0] S_IDLE = 5'd0, S_DLOOK = 5'd1, S_DOWN = 5'd2, S_D2 = 5'd3, S_DFLT = 5'd4, S_K1 = 5'd5, S_K2 = 5'd6,
                      S_KDONE = 5'd7, S_CLR = 5'd8, W_INIT = 5'd9, W_IS = 5'd10, W_PRE = 5'd11, W_ROOT = 5'd12,
-                     W_ADDR = 5'd13, W_RD0 = 5'd14, W_A1 = 5'd15, W_RD1 = 5'd16, W_DESC = 5'd17, W_WB = 5'd18, W_FIN = 5'd19;
+                     W_ADDR = 5'd13, W_RD0 = 5'd14, W_A1 = 5'd15, W_RD1 = 5'd16, W_DESC = 5'd17, W_WB = 5'd18, W_FIN = 5'd19, S_DCHK = 5'd20, S_K3 = 5'd21;
     localparam [1:0] SRC_D = 2'd0, SRC_I = 2'd1, SRC_PLOAD = 2'd2, SRC_PTEST = 2'd3;
-    localparam [2:0] I_IDLE = 3'd0, I_LOOK = 3'd1, I_OWN = 3'd2, I_WANT = 3'd3, I_WALKING = 3'd4, I_FLTP = 3'd5, I_FLT = 3'd6;
+    localparam [2:0] I_IDLE = 3'd0, I_LOOK = 3'd1, I_OWN = 3'd2, I_WANT = 3'd3, I_WALKING = 3'd4, I_FLTP = 3'd5, I_FLT = 3'd6, I_CHK = 3'd7;
 
     reg [4:0]  m_st = S_CLR;
     reg [8:0]  clr_cnt = 9'd0;
@@ -192,6 +203,13 @@ module cr_mmu #(
     reg [3:1]  x_bs = 3'd0;
     reg [31:8] p1s = 24'd0;
     reg        split = 1'b0, p2 = 1'b0;
+    // The translation cache's verdict.  The memory's output is late in its clock, so nothing depends on it but
+    // the address registers' data inputs and the compare's parts below, each small enough for two levels of
+    // logic and each a register.  The address and the choice are loaded as for a hit in every case, and the
+    // request leaves in the next clock as `x_try && v_go` (`i_try && iv_go`).
+    reg        x_try = 1'b0, i_try = 1'b0;
+    reg        gA = 1'b0, gB = 1'b0, gP = 1'b0, gCr = 1'b0, gC = 1'b0, gFl = 1'b0, rb = 1'b0, rwp = 1'b0, rm = 1'b0;
+    reg        iA = 1'b0, iB = 1'b0, iCr = 1'b0, iC = 1'b0;
 
     // the address in hand: of a search, of a command, of an access's part
     reg [31:0] wla = 32'd0;
@@ -234,8 +252,23 @@ module cr_mmu #(
     wire [31:0] d_wsh   = d_n2 == 3'd1 ? {8'd0, cd_wdata[31:8]} : d_n2 == 3'd2 ? {16'd0, cd_wdata[31:16]} : {24'd0, cd_wdata[31:24]};
     wire        d_new   = m_st == S_IDLE && !d_gate && cd_req && tc_e;      // the first clock of a request to be translated
 
-    wire        w_hit   = q_v && q_tag == wla[31:17] && q_fc == wfc;
-    wire        w_pgeq  = q_v && q_tag == wla[31:17];                       // the same page, whatever the function code
+    // the compare with the address in hand, in registered parts: valid in the clock after the memory's answer
+    wire        eq_p    = q_tag[2:0] == wla[19:17];
+    wire        eq_f    = q_fc == wfc;
+    wire        q_wpw   = wr_w && q_wp;                                     // a write to a protected page
+    always @(posedge clk) begin
+        gA  <= q_v && q_tag[14:11] == wla[31:28];
+        gB  <= q_tag[10:3] == wla[27:20];
+        gP  <= eq_p;
+        gCr <= eq_p && eq_f;
+        gC  <= eq_p && eq_f && !q_b && !q_wpw && !(wr_w && !q_m);           // 5.2 rule 5 (rules 1 and 4: a search)
+        gFl <= q_b || q_wpw;                                                // rules 2 and 3
+        rb  <= q_b; rwp <= q_wp; rm <= q_m;
+    end
+    wire        w_hit   = gA && gB && gCr;
+    wire        w_pgeq  = gA && gB && gP;                                   // the same page, whatever the function code
+    wire        v_go    = gA && gB && gC;
+    wire        v_flt   = w_hit && gFl;
     wire [31:8] w_pa    = {q_pp[23:7], (wla[14:8] & pgm) | (q_pp[6:0] & ~pgm)};
     wire        wr_w    = wwr || wrmw;                                      // a read-modify-write counts as a write (5.2)
 
@@ -243,7 +276,16 @@ module cr_mmu #(
     wire [2:0]  i_fc    = {ci_super, 2'b10};
     wire        tt_i    = tt_m(tt0, i_fc, ci_addr[29:22], 1'b0, 1'b0) || tt_m(tt1, i_fc, ci_addr[29:22], 1'b0, 1'b0);
     wire        i_same  = ci_req && ci_addr == il_addr && ci_super == il_super;
-    wire        i_hit   = q_v && q_tag == il_addr[29:15] && q_fc == {il_super, 2'b10};
+    wire        eq_ip   = q_tag[2:0] == il_addr[17:15] && q_fc == {il_super, 2'b10};
+    always @(posedge clk) begin
+        iA  <= q_v && q_tag[14:11] == il_addr[29:26];
+        iB  <= q_tag[10:3] == il_addr[25:18];
+        iCr <= eq_ip;
+        iC  <= eq_ip && !q_b;
+    end
+    wire        i_hit   = iA && iB && iCr;                                  // (as w_hit: in the clock after the answer)
+    wire        iv_go   = iA && iB && iC;
+    wire        iv_flt  = i_hit || (il_spec && SPEC_NOSEARCH != 0);
     wire [29:6] i_pa    = {q_pp[23:7], (il_addr[12:6] & pgm) | (q_pp[6:0] & ~pgm)};
     wire        w_sel   = m_st == S_D2 || m_st == S_K1;
     wire        i_grant = !d_new && !w_sel && !tlb_we;
@@ -262,7 +304,7 @@ module cr_mmu #(
     wire [31:0] shn    = shx[31:0];
     wire        islast = atfc ? nlev == 3'd0 : ({1'b0, lvl} + 3'd1) >= nlev;
     wire [1:0]  dt     = d0[1:0];
-    wire        lim_ref = d0[31] ? idxr < d0[30:16] : idxr > d0[30:16];     // rule L
+    wire        lim_ref = d0[31] ? idxr < d0[30:16] : idxr > d0[30:16];     // rule L (Q8)
     wire        wp_n   = wp || d0[2];
     wire        sv_n   = sv || (plong && d0[8] && !wfc[2]);
     wire [31:0] nd_pg  = d0 | 32'h8 | ((wr_w && !wp_n) ? 32'h10 : 32'h0);
@@ -287,7 +329,7 @@ module cr_mmu #(
             tlb_we = 1'b1;
             tlb_wa = clr_cnt;
             tlb_wd = 50'd0;
-        end else if (m_st == S_K2 && kop == OP_FLE) begin
+        end else if (m_st == S_K3 && kop == OP_FLE) begin
             tlb_we = w_pgeq;
             tlb_wd = 50'd0;
         end else if (m_st == W_FIN)
@@ -295,13 +337,13 @@ module cr_mmu #(
     end
 
     // ---- the ports ------------------------------------------------------------------------------------------------
-    assign ai_req   = tc_e ? x_ireq : ci_req;
+    assign ai_req   = tc_e ? (x_ireq || (i_try && iv_go)) : ci_req;
     assign ai_addr  = tc_e ? x_iaddr : ci_addr;
     assign ai_super = ci_super;
     assign ci_ack   = (ai_ack && iok) || x_iflt;
     assign ci_berr  = (ai_berr && iok) || x_iflt;
 
-    assign ad_req   = (cd_req && d_gate) || x_req;
+    assign ad_req   = (cd_req && d_gate) || x_req || (x_try && v_go);
     assign ad_addr  = {x_ownr ? x_addr[31:8] : cd_addr[31:8], x_lowr ? x_addr[7:0] : cd_addr[7:0]};
     assign ad_we    = x_walk ? x_we : cd_we;
     assign ad_size  = x_ownr ? x_size : cd_size;
@@ -326,7 +368,7 @@ module cr_mmu #(
 
         // -- the instruction port (only with TC's E set; otherwise it is a wire) --
         if (!tc_e) begin
-            i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1;
+            i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1; i_try <= 1'b0;
         end else case (i_st)
             I_IDLE: begin
                 x_iflt <= 1'b0; iok <= 1'b0;
@@ -336,10 +378,16 @@ module cr_mmu #(
                     else if (i_grant) i_st <= I_LOOK;
                 end
             end
-            I_LOOK: begin
+            I_LOOK: begin                               // the memory's answer: only into registers
+                x_iaddr <= {i_pa, il_addr[5:0]};
                 if (!i_same) i_st <= I_IDLE;
-                else if (i_hit && !q_b) begin x_iaddr <= {i_pa, il_addr[5:0]}; x_ireq <= 1'b1; i_st <= I_OWN; end
-                else if (i_hit || (il_spec && SPEC_NOSEARCH != 0)) i_st <= I_FLTP;
+                else begin i_try <= 1'b1; i_st <= I_CHK; end
+            end
+            I_CHK: begin                                // with a hit the request is with the adapter in this clock
+                i_try <= 1'b0;
+                if (!i_same) i_st <= I_IDLE;
+                else if (iv_go) begin x_ireq <= 1'b1; iok <= 1'b1; i_st <= I_OWN; end
+                else if (iv_flt) i_st <= I_FLTP;
                 else i_st <= I_WANT;
             end
             I_OWN: begin
@@ -377,7 +425,9 @@ module cr_mmu #(
                     end
                 end else begin
                     d_gate <= !tc_e;
-                    if (k_req) begin
+                    if (k_req && !k_rdy) begin
+                        // (the operands' first two clocks)
+                    end else if (k_req) begin
                         wla <= k_addr; wfc <= k_fc; wwr <= k_wr; wrmw <= 1'b0; kop <= k_op;
                         k_inv <= 1'b0;
                         chg <= !(k_op == OP_PTEST || (k_op == OP_REG && k_reg == R_MMUSR));
@@ -385,9 +435,9 @@ module cr_mmu #(
                             OP_REG: begin
                                 case (k_reg)
                                     R_TC: begin
-                                        tc <= {tcv[31] && tc_ok, tcv[30:0]};
-                                        k_inv <= tcv[31] && !tc_ok;
-                                        d_gate <= !(tcv[31] && tc_ok);
+                                        tc <= {tcv[31] && tc_okr, tcv[30:0]};
+                                        k_inv <= tcv[31] && !tc_okr;
+                                        d_gate <= !(tcv[31] && tc_okr);
                                     end
                                     R_MMUSR: mmusr <= k_wdata[47:32] & 16'hEE47;
                                     R_SRP: begin srp <= k_wdata; k_inv <= k_wdata[33:32] == 2'd0; end
@@ -407,7 +457,7 @@ module cr_mmu #(
                                 else begin gen <= gen + 4'd1; k_done <= 1'b1; m_st <= S_KDONE; end
                             end
                             OP_FLE: m_st <= S_K1;
-                            OP_PLOAD: begin src <= SRC_PLOAD; upd <= 1'b1; level <= 3'd7; d_gate <= 1'b0; m_st <= W_INIT; end
+                            OP_PLOAD: begin /* no look at TT0 and TT1 (Q17) */ src <= SRC_PLOAD; upd <= 1'b1; level <= 3'd7; d_gate <= 1'b0; m_st <= W_INIT; end
                             OP_PTEST: begin
                                 src <= SRC_PTEST; upd <= 1'b0; level <= k_level;
                                 if (k_level == 3'd0) m_st <= S_K1;
@@ -426,18 +476,23 @@ module cr_mmu #(
             end
 
             // the translation cache's answer for the part in hand (wla, wfc)
+            // (the memory's answer goes only into registers: the compare's parts, and the address as for a hit)
             S_DLOOK: begin
-                if (w_hit && (q_b || (wr_w && q_wp))) begin         // 5.2 rules 2 and 3
-                    x_dberr <= 1'b1; m_st <= S_DFLT;
-                end else if (!w_hit || (wr_w && !q_m)) begin        // rules 1 and 4
-                    m_st <= W_INIT;
-                end else begin                                      // rule 5
-                    x_addr <= {w_pa, wla[7:0]};
-                    x_ownr <= 1'b1; x_lowr <= p2; x_req <= 1'b1;
-                    x_size <= !split ? cd_size : p2 ? szc(d_n2) : szc(d_n1);
-                    x_wsel <= split && !p2; x_wdata <= d_wsh; x_noack <= split && !p2;
-                    x_bs <= p2 ? {1'b1, d_n2 <= 3'd2, d_n2 == 3'd1} : 3'd0;
-                    m_st <= S_DOWN;
+                x_addr <= {w_pa, wla[7:0]};
+                x_ownr <= 1'b1; x_lowr <= p2; x_try <= 1'b1;
+                x_size <= !split ? cd_size : p2 ? szc(d_n2) : szc(d_n1);
+                x_wsel <= split && !p2; x_wdata <= d_wsh; x_noack <= split && !p2;
+                x_bs <= p2 ? {1'b1, d_n2 <= 3'd2, d_n2 == 3'd1} : 3'd0;
+                m_st <= S_DCHK;
+            end
+            // with a hit the request is with the adapter in this clock (x_try && v_go) and stays (x_req)
+            S_DCHK: begin
+                x_try <= 1'b0;
+                if (v_go) begin x_req <= 1'b1; m_st <= S_DOWN; end
+                else begin
+                    x_ownr <= 1'b0; x_lowr <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
+                    if (v_flt) begin x_dberr <= 1'b1; m_st <= S_DFLT; end
+                    else m_st <= W_INIT;
                 end
             end
             // the access, or a part of it, is with the adapter
@@ -465,16 +520,17 @@ module cr_mmu #(
 
             // PTEST of level 0 and PFLUSH with an address: one look
             S_K1: m_st <= S_K2;
-            S_K2: begin
+            S_K2: m_st <= S_K3;                                     // (the compare's parts are registered)
+            S_K3: begin
                 if (kop == OP_PTEST) begin                          // 8.3 (an entry with B: B and I and nothing else; Q6)
-                    mmusr <= {w_hit && q_b, 3'b000, w_hit && !q_b && q_wp, !w_hit || q_b, w_hit && !q_b && q_m, 2'b00, tt_w, 6'd0};
+                    mmusr <= {w_hit && rb, 3'b000, w_hit && !rb && rwp, !w_hit || rb, w_hit && !rb && rm, 2'b00, tt_w, 6'd0};
                     k_a <= 32'd0;
                 end
                 k_done <= 1'b1; m_st <= S_KDONE;
             end
             S_KDONE: begin
                 x_chg <= chg;
-                if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; end  // no fetch goes on with what was
+                if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; i_try <= 1'b0; end  // no fetch goes on with what was
                 m_st <= S_IDLE;
             end
             S_CLR: begin
@@ -604,8 +660,8 @@ module cr_mmu #(
             m_st <= S_CLR; clr_cnt <= 9'd0; clr_k <= 1'b0;
             d_gate <= 1'b1;
             x_req <= 1'b0; x_ownr <= 1'b0; x_lowr <= 1'b0; x_walk <= 1'b0; x_we <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
-            x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0;
-            i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1;
+            x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0; x_try <= 1'b0;
+            i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1; i_try <= 1'b0;
             k_done <= 1'b0; x_chg <= 1'b1;
         end
     end
