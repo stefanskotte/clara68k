@@ -1,5 +1,12 @@
 # Log (newest first)
 
+## 22 December 2026: the owner's answer to O-100 (documents only)
+
+Recorded by the coordinator session. **O-100 is answered yes**: "yes, take the extra clock on the IDE". The IDE board's
+inputs go behind registers (remedy 3 of `docs/TRIAL_68030.md`), one clock more for every access to its registers, in
+every build with the IDE board. It is built as a step of its own (branch `o100-ide`), before the MMU's parts are added.
+O-101, O-102, O-110, O-111 and O-114 stay open.
+
 ## 22 December 2026: the 68030's timing trial (step 3 of STUDY_68030.md 8.2; branch a20-trial)
 
 **Goal (the owner's task).** The owner's decision of 22 December 2026, in these words: "can you start work
