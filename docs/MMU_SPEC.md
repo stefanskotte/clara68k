@@ -569,7 +569,8 @@ Why not the second way alone. The restart sweep showed that two of the causes ar
 indirect address whose pointer and operand both fault, and the instruction stream, which is every
 instruction (the study's 4.6.2). A count per instruction also does not keep values: CMPM and ADDX with both
 operands faulting need the first operand's value at the second fault. 70 of the 248 forms of the sweep, in 15
-of its 29 classes, would each need microcode of their own, in a flow ROM bank with about 28 free words.
+of its 29 classes, would each need microcode of their own (the first flow ROM bank has 28 words free, so all of it would go to
+the second).
 
 Why not the first way as the chip builds it (the sequencer's place and registers saved, and a jump back into
 the middle of the instruction). In this core the first step of an instruction is not a word of the flow ROM:
