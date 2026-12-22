@@ -94,6 +94,15 @@ module b64_dcache (
     input  wire [31:0] d_wdata,
     input  wire [22:0] d_sda,            // the decoder's long word address in the SDRAM
     input  wire        start,            // an access to the SDRAM waits at the data port
+`ifdef B64_MMU
+    // the 68030 timing trial (docs/TRIAL_68030.md): the recent lines are kept by the core's own (logical) address
+    input  wire        map_chg,          // the map of addresses changes: the recent lines are emptied
+    input  wire        lany,             // an access of the core waits whose address is logical: the recent lines or nothing
+    input  wire [31:8] c_hi,             // the core's address
+    input  wire [2:0]  k_fc,             // ... and the function code that belongs to the key
+    input  wire        x_ok, x_wok,      // the access may join the recent lines; and may be written through them
+    output reg         lmiss,            // one clock: the recent lines did not answer the logical access
+`endif
     input  wire        any,              // (A9) an access waits there, wherever it goes: `start` without the address decoder
     output wire        ack_nx,           // acknowledge it in the next clock: an access taken earlier ...
     output wire        wr_ok,            // ... or a write (`start` with d_we) in this very clock, if there is one (A9)
@@ -220,6 +229,25 @@ module b64_dcache (
     // when a fill puts another one with the same index there, which has the same entry: the fill's own
     // line overwrites it.
     localparam RB = 4;
+`ifdef B64_MMU
+    // (trial) An entry: may be written through, the function code, the core's address bits 31-8, the line in the
+    // SDRAM (for a write).  The valid bits are flip-flops, so that a change of the map empties them in one clock.
+    reg  [44:0] rl_mem [0:(1<<RB)-1];
+    reg  [44:0] rl_q;
+    reg  [15:0] rl_v = 16'd0;
+    reg         rl_vq, lq, weq;
+    reg  [23:0] la_q;
+    reg  [2:0]  fc_q;
+    reg         rl_we;
+    reg  [RB-1:0] rl_wa;
+    reg  [44:0] rl_wd;
+    wire [20:0] hl      = (st == S_T2) ? sda0[22:2] : cur[22:2];
+    wire [44:0] rl_rd = rl_mem[d_addr[3+RB:4]];
+    always @(posedge clk) if (rl_we) rl_mem[rl_wa] <= rl_wd;
+    wire        rhit = rl_vq && rl_q[43:17] == {fc_q, la_q};
+    wire        lw_no = lq && weq && !(rl_q[44] && wb_room);     // a logical write that the entry cannot take
+    initial lmiss = 1'b0;
+`else
     reg  [21-RB:0] rl_mem [0:(1<<RB)-1];  // valid, and the line's other bits
     reg  [21-RB:0] rl_q;
     reg         rl_we;
@@ -229,6 +257,7 @@ module b64_dcache (
     wire [21-RB:0] rl_rd = rl_mem[d_addr[3+RB:4]];
     always @(posedge clk) if (rl_we) rl_mem[rl_wa] <= rl_wd;
     wire        rhit = rl_q == {1'b1, sda0[22:2+RB]};
+`endif
     reg         dt_mr;                    // the registered tag is the line's
     always @(posedge clk) dt_mr <= dt_qr == {1'b1, cur[22:12]};
 
@@ -239,7 +268,11 @@ module b64_dcache (
 
     wire        can     = st == S_IDLE && !flushing;
     wire        take_w  = start && d_we && can && wb_room;
+`ifdef B64_MMU
+    wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q && !lw_no;
+`else
     wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q;
+`endif
     // a read over two long words is complete: the first one is in `xa`, the second in the memory's register
     wire        x_hit   = (st == S_T2 && dt_mr && cross_q && !xl_q) || (st == S_T3 && (dt_mr || fault[3]));
     wire        fill1   = st == S_FILL && rd_beat && !cross_q && !acked;   // the long word wanted comes first
@@ -270,13 +303,29 @@ module b64_dcache (
         else begin dt_we = st == S_FT; dt_wa = cur[11:2]; dt_wd = {1'b1, cur[22:12]}; end
         // the recent lines: the line of an ordinary hit, or the line just filled
         // (in S_T2 `cur` may be the second line already; the hit is the first one's)
+`ifdef B64_MMU
+        rl_we = (((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2])) && x_ok;
+        rl_wa = hl[RB-1:0];
+        // (the second line of an access over two is the next one: its key is the next address if the lines'
+        // low bits wrap)
+        rl_wd = {x_wok, fc_q, (st != S_T2 && pass2 && hl[RB-1:0] == {RB{1'b0}}) ? la_q + 24'd1 : la_q, hl[20:RB]};
+`else
         rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2]);
         rl_wa = flushing ? fl_cnt[RB-1:0] : hl[RB-1:0];
         rl_wd = {!flushing, hl[20:RB]};
+`endif
     end
 
     always @(posedge clk) begin
         wb_push <= 1'b0;
+`ifdef B64_MMU
+        lmiss <= 1'b0;
+        // the valid bits of the recent lines: the line of a hit or of a fill, if it may join; a fill that may not
+        // takes the entry of the line it replaces away
+        if (rl_we) rl_v[rl_wa] <= 1'b1;
+        else if (st == S_FT && !fault[2]) rl_v[hl[RB-1:0]] <= 1'b0;
+        if (map_chg || flushing) rl_v <= 16'd0;
+`endif
         rsel <= chk_hit || (st == S_T2 && dt_mr && !cross_q);
         sda1 <= sda0 + 23'd1;
         if (flushing) begin fl_cnt <= fl_cnt + 10'd1; if (&fl_cnt) flushing <= 1'b0; end
@@ -291,16 +340,27 @@ module b64_dcache (
             sda0 <= d_sda; be1_q <= d_be8[3:0]; w1_q <= d_w64[31:0]; lw1 <= d_addr[13:2] + 12'd1;
             end_q <= d_end; cross_q <= d_cross; xl_q <= d_cross && d_addr[3:2] == 2'b11;
             pass2 <= 1'b0; acked <= 1'b0; again <= 1'b0; rl_q <= rl_rd;
+`ifdef B64_MMU
+            rl_vq <= rl_v[d_addr[3+RB:4]]; la_q <= c_hi; fc_q <= k_fc; lq <= lany; weq <= d_we;
+`endif
             if (take_w) wb_push <= 1'b1;
             // (A9) The state goes on for every access, and `ours` says in the next clock whether it is one
             // for this module; if not, the state comes back with nothing done.  So the address decoder is
             // not in front of the state either.  (No access is over in less than two clocks, so the
             // next one finds the state idle again.)
+`ifdef B64_MMU
+            ours <= start || lany;
+            if (any && !flushing) begin
+                if (!d_we || lany) st <= S_CHK;
+                else if (wb_room && d_cross) st <= S_WR2;
+            end
+`else
             ours <= start;
             if (any && !flushing) begin
                 if (!d_we) st <= S_CHK;
                 else if (wb_room && d_cross) st <= S_WR2;
             end
+`endif
         end
         S_WR2: begin                                             // the second long word of a write
             wb_push <= ours; wb_din <= {sda0 + 23'd1, be1_q, w1_q};
@@ -310,6 +370,16 @@ module b64_dcache (
         // every input of this choice is a register
         S_CHK:
             if (!ours) st <= S_IDLE;
+`ifdef B64_MMU
+            // (trial) a logical access: a recent line answers it (a write goes into the write buffer with the
+            // entry's line), or the MMU is told
+            else if (lq) begin
+                if (chk_hit) begin
+                    if (weq) begin wb_push <= 1'b1; wb_din[58:42] <= rl_q[16:0]; end
+                end else lmiss <= 1'b1;
+                st <= S_IDLE;
+            end
+`endif
             else if (cross_q) begin                                   // (the memories read the second long word now)
                 st <= conf_x ? S_XW : S_T1;
             end else if (!conf) st <= rhit ? S_IDLE : S_T1;      // (a recent line: acknowledged with `rot`)
@@ -340,6 +410,9 @@ module b64_dcache (
 
         if (rst) begin
             st <= S_IDLE; wb_push <= 1'b0; flushing <= 1'b1; fl_cnt <= 10'd0; rsel <= 1'b0;
+`ifdef B64_MMU
+            lmiss <= 1'b0; rl_v <= 16'd0;
+`endif
         end
     end
 endmodule

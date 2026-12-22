@@ -184,6 +184,29 @@ module b64_top #(
     wire [1:0]  d_size;
     wire [2:0]  d_fc;
     wire        i_ack, i_berr, d_ack, d_berr, d_avec;
+`ifdef B64_MMU
+    // (the 68030 timing trial, docs/TRIAL_68030.md: thrown away)  c_*: the data port as the core drives it, with
+    // logical addresses.  d_*: what the adapter sees: the core's access, or the stand-in MMU's (b64_mmu.v).
+    wire        c_req, c_we, c_rmw, c_ack, c_berr;
+    wire [31:0] c_addr, c_wdata;
+    wire [1:0]  c_size;
+    wire [2:0]  c_fc;
+    wire        m_own, m_desc, m_req_r, m_we, c_en, lgc, ack_blk, m_cberr, x_ok, x_wok, lmiss, mmu_act, mmu_chg;
+    wire [31:0] m_addr, m_wdata, m_rdata;
+    wire        m_rd;
+    wire [14:0] nmask;
+    wire        xi_req, xi_super, xi_done, xi_berr, xi_same, xi_id, x_bus, x_sd;
+    wire [31:2] xi_addr, xi_pq;
+    wire [31:8] xi_pa;
+    wire [22:0] x_sda;
+    assign d_addr  = m_own ? m_addr : c_addr;                 // the choice in front of the data port
+    assign d_we    = m_desc ? m_we : c_we;
+    assign d_size  = m_desc ? 2'd2 : c_size;
+    assign d_wdata = m_desc ? m_wdata : c_wdata;
+    assign d_fc    = m_desc ? 3'b101 : c_fc;
+    assign d_rmw   = c_rmw && !m_desc;
+    assign d_req   = (c_req && c_en) || m_req_r;
+`endif
     wire [2:0]  ipl;
     wire        ipl_gate, ipl7;
     // no interrupt is shown while an access that can take a request away is in progress (b64_ports.v).
@@ -199,8 +222,13 @@ module b64_top #(
     ) core (
         .clk(clk), .rst(core_rst),
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
+`ifdef B64_MMU
+        .d_req(c_req), .d_we(c_we), .d_addr(c_addr), .d_size(c_size), .d_wdata(c_wdata), .d_fc(c_fc),
+        .d_rmw(c_rmw), .d_ack(c_ack), .d_rdata(d_rdata), .d_berr(c_berr), .d_avec(d_avec),
+`else
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
+`endif
         .ipl(ipl_core), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar));
@@ -220,7 +248,12 @@ module b64_top #(
 `endif
     b64_zorro u_zorro (
         .clk(clk), .amiga_rst(amiga_rst), .cfgin_n(cfgin_n | (PLAIN != 0)), .cfgout_n(cfgout_n),
+`ifdef B64_MMU
+        // (remedy 2) the boards take what the core shows: the last address byte is never translated, and a descriptor's access never comes here
+        .rd_a(c_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(c_addr[7:1]), .wr_byte(ac_wr_byte),
+`else
         .rd_a(d_addr[7:1]), .rd_w(ac_rd_w), .wr(ac_wr), .wr_a(d_addr[7:1]), .wr_byte(ac_wr_byte),
+`endif
         .acfg_on(acfg_on), .z2_on(z2_on), .z2_base(z2_base), .z2_mbs(z2_mbs), .z2_map(z2_map),
 `ifdef B64_IDE
         .rom_ok(fl_ok), .ide_on(ide_on), .ide_base(ide_base),
@@ -237,7 +270,11 @@ module b64_top #(
 `else
         .start(ctl_start),
 `endif
+`ifdef B64_MMU
+        .d_addr({d_addr[15:8], c_addr[7:0]}), .d_size(c_size), .d_we(c_we), .d_wdata(c_wdata[15:0]),
+`else
         .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata[15:0]),
+`endif
         .d_done(d_ack | d_berr), .ld(ctl_ld), .ld_data(ctl_ld_data),
         .maprom_load(maprom_load), .maprom_on(maprom_on), .strict(mode_strict), .vec(rst_vec), .chg(ctl_chg),
         .fault(tb_fault[25:20]));
@@ -269,8 +306,46 @@ module b64_top #(
     (* keep *) reg        dz_ideon = 1'b0;
     always @(posedge clk) begin dz_ide <= ide_base; dz_ideon <= ide_on; end
     // an access to the adapter's own 64 KB (sel_own) is the IDE board's if its address is that board's
+`ifdef B64_MMU
+    assign ide_hit = dz_ideon && (m_own ? m_addr[23:16] == dz_ide : c_addr[23:16] == dz_ide);
+`else
     assign ide_hit = dz_ideon && d_addr[23:16] == dz_ide;
 `endif
+`endif
+`ifdef B64_MMU
+    // (remedy 2 of the trial) Two decoders, one on the core's address and one on the MMU's (a register), and the
+    // choice behind them: the core's address reaches its decoder as in the 68020.  A descriptor of the search is
+    // never read from the adapter's own boards: there it reads as zero.
+    wire        c_bus, c_sd, c_own, c_acfg, c_iack, c_none, c_sdw, c_chipq, c_ami;
+    wire        n_bus, n_sd, n_own, n_acfg, n_iack, n_none, n_sdw, n_chipq, n_ami;
+    wire [22:0] c_sda, n_sda;
+    b64_decode #(.PLAIN(PLAIN)) u_ddec (
+        .addr(c_addr), .we(c_we), .fc(c_fc),
+        .z2_map(dz_map), .z2_base(dz_base), .acfg_on(dz_acfg), .io_on(dz_ion), .io_base(dz_io),
+`ifdef B64_IDE
+        .ide_on(dz_ideon), .ide_base(dz_ide),
+`endif
+        .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
+        .sel_bus(c_bus), .sel_sdram(c_sd), .sel_own(c_own), .sel_acfg(c_acfg), .sel_iack(c_iack), .sel_none(c_none), .sdw(c_sdw), .chipq(c_chipq), .ami(c_ami), .sd_addr(c_sda));
+    b64_decode #(.PLAIN(PLAIN)) u_mdec (
+        .addr(m_addr), .we(d_we), .fc(d_fc),
+        .z2_map(dz_map), .z2_base(dz_base), .acfg_on(dz_acfg), .io_on(dz_ion), .io_base(dz_io),
+`ifdef B64_IDE
+        .ide_on(dz_ideon), .ide_base(dz_ide),
+`endif
+        .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
+        .sel_bus(n_bus), .sel_sdram(n_sd), .sel_own(n_own), .sel_acfg(n_acfg), .sel_iack(n_iack), .sel_none(n_none), .sdw(n_sdw), .chipq(n_chipq), .ami(n_ami), .sd_addr(n_sda));
+    assign d_bus   = m_own ? n_bus : c_bus;
+    assign d_sd    = m_own ? n_sd : c_sd;
+    assign d_own   = m_own ? n_own && !m_desc : c_own;
+    assign d_acfg  = m_own ? n_acfg && !m_desc : c_acfg;
+    assign d_iack  = m_own ? n_iack : c_iack;
+    assign d_none  = m_own ? n_none || (m_desc && (n_own || n_acfg)) : c_none;
+    assign d_sdw   = m_own ? n_sdw : c_sdw;
+    assign d_chipq = m_own ? n_chipq : c_chipq;
+    assign d_ami   = m_own ? n_ami : c_ami;
+    assign d_sda   = m_own ? n_sda : c_sda;
+`else
     b64_decode #(.PLAIN(PLAIN)) u_ddec (
         .addr(d_addr), .we(d_we), .fc(d_fc),
         .z2_map(dz_map), .z2_base(dz_base), .acfg_on(dz_acfg), .io_on(dz_ion), .io_base(dz_io),
@@ -279,6 +354,7 @@ module b64_top #(
 `endif
         .maprom_load(maprom_load | (tb_fault[25] & maprom_on)), .maprom_on(maprom_on), .vec(rst_vec),
         .sel_bus(d_bus), .sel_sdram(d_sd), .sel_own(d_own), .sel_acfg(d_acfg), .sel_iack(d_iack), .sel_none(d_none), .sdw(d_sdw), .chipq(d_chipq), .ami(d_ami), .sd_addr(d_sda));
+`endif
 
     // -------------------------------------------------------- cache control
     // The map of addresses to the SDRAM changes when a board is configured or reset and when
@@ -287,7 +363,36 @@ module b64_top #(
     // (b64_ctl.v; docs/ADAPTER_ARCH.md R-17), or earlier.
     reg         map_chg = 1'b0;
     wire [9:0]  cache_ev;                 // for the bench only
+`ifdef B64_MMU
+    always @(posedge clk) map_chg <= amiga_rst | ac_wr | ctl_chg | mmu_chg;
+    // the stand-in MMU.  Its registers are written and read by data accesses with function code 4 at $FCxxxxxx
+    // (the trial's hook: the core has no PMOVE); nothing in the regressions makes one.
+    wire        m_hook = c_req && c_fc == 3'b100 && c_addr[31:24] == 8'hFC;
+    reg         m_hook_q = 1'b0;
+    always @(posedge clk) m_hook_q <= m_hook && !core_rst;
+    (* keep_hierarchy *) b64_mmu u_mmu (
+        .clk(clk), .rst(core_rst),
+        .reg_wr_i(m_hook && !m_hook_q && c_we), .reg_sel(c_addr[5:2]), .reg_wd_i(c_wdata), .reg_rd(m_rdata),
+        .c_req(c_req), .c_we(c_we), .c_rmw(c_rmw), .c_addr(c_addr), .c_fc(c_fc),
+        .lmiss(lmiss), .p_ack(d_ack), .p_berr(d_berr), .p_rdata(d_rdata),
+        .m_own(m_own), .m_desc(m_desc), .m_req_r(m_req_r), .m_addr(m_addr), .m_we(m_we), .m_wdata(m_wdata),
+        .c_en(c_en), .lgc(lgc), .ack_blk(ack_blk), .m_cberr(m_cberr), .x_ok(x_ok), .x_wok(x_wok),
+        .xi_req(xi_req), .xi_addr(xi_addr), .xi_super(xi_super), .xi_done(xi_done), .xi_berr(xi_berr), .xi_pa(xi_pa),
+        .xi_same(xi_same), .xi_id(xi_id),
+        .mmu_act(mmu_act), .mmu_chg(mmu_chg), .nmask(nmask));
+    assign m_rd = m_hook_q;
+    // the place of a translated fetch (the instruction cache's register of its physical address)
+    b64_decode #(.PLAIN(PLAIN)) u_xdec (
+        .addr({xi_pq, 2'b00}), .we(1'b0), .fc(3'b110),
+        .z2_map(z2_map), .z2_base(z2_base), .acfg_on(1'b0), .io_on(1'b0), .io_base(8'd0),
+`ifdef B64_IDE
+        .ide_on(1'b0), .ide_base(8'd0),
+`endif
+        .maprom_load(1'b0), .maprom_on(maprom_on), .vec(1'b0),
+        .sel_bus(x_bus), .sel_sdram(x_sd), .sel_own(), .sel_acfg(), .sel_iack(), .sel_none(), .sdw(), .chipq(), .ami(), .sd_addr(x_sda));
+`else
     always @(posedge clk) map_chg <= amiga_rst | ac_wr | ctl_chg;
+`endif
 
     // ---------------------------------------------------------------- ports
     wire        ab_req, ab_we, ab_done, ab_ok_nx, ab_berr, ab_iack, ab_avec, ab_stl;
@@ -310,7 +415,11 @@ module b64_top #(
     wire [19:0] ide_dbg;
     b64_ide u_ide (
         .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
+`ifdef B64_MMU
+        .start(ctl_start && ide_hit), .d_addr({d_addr[15:8], c_addr[7:0]}), .d_size(c_size), .d_we(c_we), .d_wdata(c_wdata),
+`else
         .start(ctl_start && ide_hit), .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata),
+`endif
         .ld(ide_ld), .ld_data(ide_ld_data),
         .x_want(ide_xw), .x_addr(ide_xa), .x_beat(ide_xb), .x_data(sd_rd_data),
         .sd_starting(sdc_starting), .sd_present(sdc_present), .sd_sectors(sdc_sectors),
@@ -351,6 +460,12 @@ module b64_top #(
         .d_own(d_own), .ctl_start(ctl_start), .ctl_ld(ctl_ld), .ctl_ld_data(ctl_ld_data),
 `endif
         .ab_req(ab_req), .ab_addr(ab_addr), .ab_size(ab_size), .ab_we(ab_we), .ab_wdata(ab_wdata), .ab_fc(ab_fc),
+`ifdef B64_MMU
+        .c_req(c_req), .c_we(c_we), .c_hi(c_addr[31:8]), .k_fc(c_fc & {3{mmu_act}}), .lgc(lgc), .ack_blk(ack_blk), .m_cberr(m_cberr),
+        .x_ok(x_ok), .x_wok(x_wok), .m_rd(m_rd), .m_rdata(m_rdata), .c_ack(c_ack), .c_berr(c_berr), .lmiss(lmiss),
+        .mmu_act(mmu_act), .nmask(nmask), .xi_req(xi_req), .xi_addr(xi_addr), .xi_super(xi_super), .xi_done(xi_done),
+        .xi_berr(xi_berr), .xi_pa(xi_pa), .xi_same(xi_same), .xi_id(xi_id), .xi_pq(xi_pq), .xd_bus(x_bus), .xd_sd(x_sd), .xd_sda(x_sda),
+`endif
         .ab_iack(ab_iack), .ab_stl(ab_stl), .ipl_gate(ipl_gate), .ab_done(ab_done), .ab_ok_nx(ab_ok_nx), .ab_berr(ab_berr), .ab_avec(ab_avec), .ab_rdata(ab_rdata));
 
     // ----------------------------------------------------------- bus master

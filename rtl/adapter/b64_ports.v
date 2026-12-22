@@ -121,6 +121,31 @@ module b64_ports (
     input  wire [13:0] x_rd_addr,        // the long word inside the ROM's 64 KB at $0900000 of the SDRAM
     output wire        x_rd_beat,        // one clock: the long word is on sd_rd_data
 `endif
+`ifdef B64_MMU
+    // the 68030 timing trial (docs/TRIAL_68030.md).  The d_* inputs above are what top chose: the core's
+    // access or the MMU's.  These are the core's own, and what goes between the caches and the MMU.
+    input  wire        c_req, c_we,      // the core's request, as it drives it
+    input  wire [31:8] c_hi,             // ... its (logical) address
+    input  wire [2:0]  k_fc,             // ... its function code, zero while nothing is translated
+    input  wire        lgc,              // the core's address is logical: only the data cache's recent lines may answer
+    input  wire        ack_blk,          // the access at the port is the MMU's own: no acknowledge for the core
+    input  wire        m_cberr,          // one clock: the MMU refuses the core's access
+    input  wire        x_ok, x_wok,      // the access at the port may join the recent lines; and may be written through them
+    input  wire        m_rd,             // the read is of an MMU register (the trial's hook)
+    input  wire [31:0] m_rdata,
+    output reg         c_ack, c_berr,    // the core's acknowledge and error
+    output wire        lmiss,            // one clock: the recent lines did not answer the core's logical access
+    input  wire        mmu_act,
+    input  wire [14:0] nmask,
+    output wire        xi_req,           // the instruction cache asks for a fetch's translation
+    output wire [31:2] xi_addr,
+    output wire        xi_super,
+    input  wire        xi_done, xi_berr, xi_same, xi_id,
+    input  wire [31:8] xi_pa,
+    output wire [31:2] xi_pq,            // the fetch's physical address (a register), and where it belongs
+    input  wire        xd_bus, xd_sd,
+    input  wire [22:0] xd_sda,
+`endif
     // the bus master
     output reg         ab_req,
     output reg  [23:0] ab_addr,
@@ -189,12 +214,18 @@ module b64_ports (
     wire       fr_hit = fault[24] && fr_v && fr_rom && fr_a == {d_size, d_addr[23:0]};
     initial begin
         d_ack = 1'b0; d_berr = 1'b0; d_avec = 1'b0; ab_req = 1'b0; sd_rd_req = 1'b0; ac_wr = 1'b0;
+`ifdef B64_MMU
+        c_ack = 1'b0; c_berr = 1'b0;
+`endif
     end
 
     // ---- the SDRAM: the caches, and the read channel they share (the data port first)
     wire        away    = fault[12] && !own;                   // (a fault: fast RAM stops while the bus is away)
     wire        d_new   = x_idle && d_req && !d_ack && !d_berr;
     wire        dc_start = d_new && d_sd && !away;
+`ifdef B64_MMU
+    wire        lany    = x_idle && c_req && !d_ack && !d_berr && lgc;    // (no address in it)
+`endif
     wire        dc_ack_nx, dc_wr_ok, dc_rsel, dc_ld, dc_rd_want, ic_rd_want;
     wire [31:0] dc_rot, dc_ld_data;
     wire [22:0] dc_rd_addr, ic_rd_addr;
@@ -223,6 +254,17 @@ module b64_ports (
     b64_dcache u_dc (
         .clk(clk), .rst(rst),
         .d_addr(d_addr), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata), .d_sda(d_sda),
+`ifdef B64_MMU
+        .map_chg(map_chg), .lany(lany), .c_hi(c_hi), .k_fc(k_fc), .x_ok(x_ok), .x_wok(x_wok), .lmiss(lmiss),
+        .start(dc_start), .any((d_new && !away) || lany), .ack_nx(dc_ack_nx), .wr_ok(dc_wr_ok), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),
+        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
+        .rd_want(dc_rd_want), .rd_addr(dc_rd_addr), .rd_go(d_go), .rd_beat(d_beat), .rd_done(d_beat && sd_rd_done),
+        .rd_idx(sd_rd_idx), .rd_data(sd_rd_data),
+        .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
+        .busy(dc_busy),
+        .ev_fast(dc_ev_fast), .ev_hit(dc_ev_hit), .ev_fill(dc_ev_fill), .ev_upd(dc_ev_upd),
+        .fault({fault[27:25], fault[19], fault[7]}));
+`else
         .start(dc_start), .any(d_new && !away), .ack_nx(dc_ack_nx), .wr_ok(dc_wr_ok), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
         .rd_want(dc_rd_want), .rd_addr(dc_rd_addr), .rd_go(d_go), .rd_beat(d_beat), .rd_done(d_beat && sd_rd_done),
@@ -231,6 +273,7 @@ module b64_ports (
         .busy(dc_busy),
         .ev_fast(dc_ev_fast), .ev_hit(dc_ev_hit), .ev_fill(dc_ev_fill), .ev_upd(dc_ev_upd),
         .fault({fault[27:25], fault[19], fault[7]}));
+`endif
     assign d_rdata = dc_rsel ? dc_rot : d_od;
 
     wire        ib_want, ib_super;
@@ -244,7 +287,11 @@ module b64_ports (
     reg         wl_q = 1'b0, wl_xl;
     reg  [3:0]  wl_idx;
     always @(posedge clk) begin
+`ifdef B64_MMU
+        wl_q <= ((d_req && d_we && d_sd) || (c_req && c_we && lgc)) && !rst; wl_xl <= d_wxl; wl_idx <= d_addr[7:4];
+`else
         wl_q <= d_req && d_we && d_sd && !rst; wl_xl <= d_wxl; wl_idx <= d_addr[7:4];
+`endif
     end
     b64_icache u_ic (
         .clk(clk), .rst(rst),
@@ -260,6 +307,10 @@ module b64_ports (
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .ev_fast(ic_ev_fast), .ev_hit(ic_ev_hit), .ev_fill(ic_ev_fill), .ev_one(ic_ev_one), .ev_inv(ic_ev_inv),
         .ev_poi(ic_ev_poi),
+`ifdef B64_MMU
+        .mmu_act(mmu_act), .nmask(nmask), .xi_req(xi_req), .xi_addr(xi_addr), .xi_super(xi_super), .xi_done(xi_done),
+        .xi_berr(xi_berr), .xi_pa(xi_pa), .xi_same(xi_same), .xi_id(xi_id), .xi_pq(xi_pq), .x_bus(xd_bus), .x_sd(xd_sd), .x_sda(xd_sda),
+`endif
         .fault({fault[28], fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
 
     // (A9) The autoconfig word through a register: the address stands from the clock before `x_acf`, and the
@@ -314,6 +365,9 @@ module b64_ports (
 
     always @(posedge clk) begin
         d_ack <= d_ack_nx; d_berr <= 1'b0; d_avec <= 1'b0; ac_wr <= 1'b0;
+`ifdef B64_MMU
+        c_ack <= d_ack_nx && !ack_blk; c_berr <= m_cberr && !rst;
+`endif
 
         // ---------------------------------------------------- the read channel
         if (sd_rd_done) sd_rd_req <= 1'b0;
@@ -337,6 +391,9 @@ module b64_ports (
         x_bus  <= x_bus ? !((ab_done && ab_for == F_D) || x_cpu) : (d_new && !d_queue && (d_bus || d_iack) && !fr_hit);
         x_cpu  <= d_new && d_cpu;
         if (x_cpu) d_berr <= 1'b1;
+`ifdef B64_MMU
+        if (x_cpu && !ack_blk) c_berr <= 1'b1;
+`endif
 `else
         x_bus  <= x_bus ? !(ab_done && ab_for == F_D) : (d_new && !d_queue && (d_bus || d_iack) && !fr_hit);
 `endif
@@ -346,7 +403,11 @@ module b64_ports (
         x_flt  <= d_new && fr_hit && !d_queue;
         ac_wr  <= d_new && d_acfg && d_we && !d_addr[0];
         if (x_idle) d_iq <= d_iack;
+`ifdef B64_MMU
+        if (x_zero) d_od <= m_rd ? m_rdata : 32'd0;              // nothing there (the trial's hook: an MMU register)
+`else
         if (x_zero) d_od <= 32'd0;                               // nothing there
+`endif
         if (x_acf)
             d_od <= (d_size == 2'd0) ? {24'd0, d_addr[0] ? 8'hFF : ac_rd_q[15:8]} :
                     (d_size == 2'd1) ? {16'd0, ac_rd_q} : {ac_rd_q, 16'hFFFF};
@@ -357,6 +418,9 @@ module b64_ports (
             d_od <= ab_rdata;                                    // (A10) not asked whether it is there yet: nobody looks before the acknowledge
             if (ab_done && ab_for == F_D) begin
                 d_berr <= ab_berr; d_avec <= d_iq && ab_avec && !ab_berr;
+`ifdef B64_MMU
+                if (!ack_blk) c_berr <= ab_berr;
+`endif
                 if (fr_rom) begin fr_v <= !ab_berr; fr_a <= {d_size, d_addr[23:0]}; fr_d <= ab_rdata; end
             end
         end
@@ -404,6 +468,9 @@ module b64_ports (
         if (rst) begin
             x_bus <= 1'b0; x_zero <= 1'b0; x_own <= 1'b0; x_acf <= 1'b0; x_flt <= 1'b0;
             ab_req <= 1'b0; q_wp <= 4'd0; q_rp <= 4'd0;
+`ifdef B64_MMU
+            c_ack <= 1'b0; c_berr <= 1'b0;
+`endif
             sd_rd_req <= 1'b0; ac_wr <= 1'b0;
         end
     end

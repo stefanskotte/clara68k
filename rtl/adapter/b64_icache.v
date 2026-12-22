@@ -113,12 +113,26 @@ module b64_icache (
     input  wire [20:0] s3_la,
     // test bench: events, and rules that can be taken away
     output wire        ev_fast, ev_hit, ev_fill, ev_one, ev_inv, ev_poi,
+`ifdef B64_MMU
+    // the 68030 timing trial (docs/TRIAL_68030.md)
+    input  wire        mmu_act,          // something is translated: a fetch that the recent lines do not have asks the MMU
+    input  wire [14:0] nmask,            // the bits of a line's number inside a page (all, while nothing is translated)
+    output wire        xi_req,           // the translation of i_aq is wanted (until xi_done)
+    output wire [31:2] xi_addr,
+    output wire        xi_super,
+    input  wire        xi_done, xi_berr, // one clock: here it is; or the fetch is refused
+    input  wire        xi_same, xi_id,   // the page's index bits are the same in both addresses and it may be cached; the page is mapped onto itself
+    input  wire [31:8] xi_pa,
+    output wire [31:2] xi_pq,            // the fetch's physical address, and where it belongs (the decoder, from this register)
+    input  wire        x_bus, x_sd,
+    input  wire [22:0] x_sda,
+`endif
     input  wire [6:0]  fault             // [0] no snoop  [1] cache_clr ignored  [2] strict mode ignored
                                          // [3] a poisoned fill is kept  [4] hits are not held during a write
                                          // [5] cache_clre ignored  [6] a write does not stop the next line's look-up
 );
     localparam [3:0] I_IDLE = 4'd0, I_TAG = 4'd1, I_T2 = 4'd2, I_NXT = 4'd3, I_FW = 4'd4, I_FILL = 4'd5, I_FT = 4'd6,
-                     I_RW = 4'd7, I_R1 = 4'd8, I_BUS = 4'd9, I_ZERO = 4'd10, I_CLR = 4'd11, I_CLRE = 4'd12;
+                     I_RW = 4'd7, I_R1 = 4'd8, I_BUS = 4'd9, I_ZERO = 4'd10, I_CLR = 4'd11, I_CLRE = 4'd12, I_XB = 4'd13;
     reg  [3:0]  ist = I_CLR;
     reg  [31:2] i_aq;                    // the fetch the state machine works on
     reg         i_sq;
@@ -137,10 +151,29 @@ module b64_icache (
     reg  [31:0] ic_mem [0:4095];
     reg  [31:0] ic_q;
     wire        ic_we = ist == I_FILL && rd_beat;
+`ifdef B64_MMU
+    // (trial) xl: the fetch waits for its translation.  xl2: the clock in which the decoder has the physical address.
+    // xq: the fetch in progress is a translated one.  xdi: ... of a page whose index bits differ: the memories are
+    // then addressed with the physical ones.
+    reg         xl = 1'b0, xl2 = 1'b0, xq = 1'b0, xdi = 1'b0, xq_ok, xq_id, i_kq;
+    reg  [31:2] i_pq;
+    wire        i_ks = i_super;
+    wire        xok  = !xq || xq_ok;
+    wire        xid  = !xq || xq_id;
+    assign xi_req = xl && !xl2;
+    assign xi_addr = i_aq;
+    assign xi_super = i_sq;
+    assign xi_pq = i_pq;
+    always @(posedge clk) begin
+        ic_q <= ic_mem[{xdi ? i_sdq[11:6] : i_addr[13:8], i_addr[7:2]}];
+        if (ic_we) ic_mem[{i_sdq[11:2], rd_idx}] <= rd_data;
+    end
+`else
     always @(posedge clk) begin
         ic_q <= ic_mem[i_addr[13:2]];
         if (ic_we) ic_mem[{i_aq[13:4], rd_idx}] <= rd_data;
     end
+`endif
     assign i_rdata = ib_sel ? ib_data : ic_q;
 
     reg  [11:0] it_mem [0:1023];
@@ -165,8 +198,19 @@ module b64_icache (
     reg  [1:0]  im_next = 2'd0;
     reg  [27:0] in_la;
     reg         in_v = 1'b0;
+`ifdef B64_MMU
+    // (remedy 1 of the trial) The address space is not a bit of the compare: each line has "for both spaces" (it was
+    // noted with nothing translated) and its space, and i_super meets them beside the address compare, not before it.
+    reg  [3:0]  im_s, im_a, im_id;       // the address space of each line; for both; its look-ahead is allowed
+    reg         in_s, in_a, in_id, nx_s, nx_ps, add_s, add_id;
+    reg  [4:0]  hitq;                    // which line the fast hit was (the clock after it)
+    wire [3:0]  im_sp  = im_v & (im_a | ~(im_s ^ {4{i_super}}));
+    wire [3:0]  im_hit = {im_sp[3] && im_la[3] == i_la, im_sp[2] && im_la[2] == i_la,
+                          im_sp[1] && im_la[1] == i_la, im_sp[0] && im_la[0] == i_la};
+`else
     wire [3:0]  im_hit = {im_v[3] && im_la[3] == i_la, im_v[2] && im_la[2] == i_la,
                           im_v[1] && im_la[1] == i_la, im_v[0] && im_la[0] == i_la};
+`endif
 
     // The look-up of the next line (A8: 3 clocks).  It starts with every acknowledge of a fetch from
     // the cache, and the line can be hit in the third clock after that one:
@@ -185,8 +229,14 @@ module b64_icache (
     reg         nxv1 = 1'b0, nxv2 = 1'b0, nxv3 = 1'b0, nxv4 = 1'b0;
     reg         it_m, in_m, is_m;
     wire        in_ve  = in_v || (nxv4 && in_m && in_ok);
+`ifdef B64_MMU
+    wire        in_hit = in_ve && (in_a || in_s == i_super) && in_la == i_la;
+    assign it_ra = nxv1 ? nx_pre[9:0] : xl2 ? x_sda[11:2] : i_addr[13:4];   // (the look-ahead first: xl2 waits for it)
+    wire        nx_idk = nxv1 && hitq != 5'd0 && (hitq & {in_id, im_id}) == 5'd0;   // the line hit was not mapped onto itself: no look-ahead
+`else
     wire        in_hit = in_ve && in_la == i_la;
     assign it_ra = nxv1 ? nx_pre[9:0] : i_addr[13:4];
+`endif
     always @(posedge clk) begin
         it_m <= it_qr == {1'b1, i_sdq[22:12]};
         in_m <= it_qr == nx_tag;
@@ -200,7 +250,12 @@ module b64_icache (
     wire        clre_p   = cache_clre && !fault[5];
     wire        i_hold   = clr_pend || clre_pend || clr_p || clre_p || ist == I_CLR || ist == I_CLRE;
 
-    wire [9:0]  drop_idx = (ist == I_CLRE) ? clre_idx : i_aq[13:4];   // a line that a fill replaces, or a cleared entry
+`ifdef B64_MMU
+    wire [9:0]  drop_idx = (ist == I_CLRE) ? clre_idx : i_sdq[11:2];
+`else
+    wire [9:0]  drop_idx = (ist == I_CLRE) ? clre_idx : i_aq[13:4];
+`endif
+    //   // a line that a fill replaces, or a cleared entry
     wire        drop_now = ((ist == I_FW || ist == I_FILL) && !fw_t) || ist == I_CLRE;
     // ---- a write that the cache has not yet followed
     wire        wr_act_i = !fault[4] && !fault[0] &&
@@ -236,10 +291,17 @@ module b64_icache (
     wire        nx_killp = ((wr_act_p || it_we) && !fault[6]) || clr_p || map_chg;
     wire        nx_kill  = ((wr_act_n || it_we) && !fault[6]) || clr_p || map_chg;
 
+`ifdef B64_MMU
+    assign bus_want  = ist == I_BUS && !xl;
+    assign bus_addr  = xq ? i_pq : i_aq;
+    assign bus_super = i_sq;
+    assign rd_want   = (ist == I_FW || ist == I_RW) && !xl;
+`else
     assign bus_want  = ist == I_BUS;
     assign bus_addr  = i_aq;
     assign bus_super = i_sq;
     assign rd_want   = ist == I_FW || ist == I_RW;
+`endif
     assign rd_addr   = i_sdq;
     assign rd_n      = (ist == I_RW) ? 2'd0 : 2'd3;
     assign ev_fast   = i_fast;
@@ -257,7 +319,11 @@ module b64_icache (
 
     // the tags' write port: the snoop first, then the state machine
     always @(*) begin
+`ifdef B64_MMU
+        it_we = 1'b0; it_wa = i_sdq[11:2]; it_wd = 12'd0;
+`else
         it_we = 1'b0; it_wa = i_aq[13:4]; it_wd = 12'd0;
+`endif
         if (sn_wr) begin it_we = 1'b1; it_wa = s3_la[9:0]; end
         else if ((ist == I_FW || ist == I_FILL) && !fw_t) it_we = 1'b1;
         else if (ist == I_FT && ft_ok) begin it_we = 1'b1; it_wd = {1'b1, i_sdq[22:12]}; end
@@ -273,16 +339,26 @@ module b64_icache (
     // same clock: its line takes the place after.
     reg         add_q = 1'b0, add_no;
     reg  [27:0] add_la;
+`ifdef B64_MMU
+    wire        add_f  = ist == I_FT && (!ft_ok || !sn_wr) && ft_ok && !norec && xok;
+    wire        add_n  = (i_fast && in_hit && !(|im_hit) && !drop_now && !add_f) ||
+                         (ist == I_NXT && i_live && !wr_act_i && !i_hold && it_m && hits_on && xok);
+`else
     wire        add_f  = ist == I_FT && (!ft_ok || !sn_wr) && ft_ok && !norec;
     wire        add_n  = (i_fast && in_hit && !(|im_hit) && !drop_now && !add_f) ||
                          (ist == I_NXT && i_live && !wr_act_i && !i_hold && it_m && hits_on);
+`endif
     wire [1:0]  im_nxq = im_next + {1'b0, add_q};
 
     // The acknowledge (A9: one equation.  Spread over the states below it was the longest chain of
     // lookups in the adapter.)  What the states ask for comes from registers and the memories' side; it
     // meets the six compares of the core's address last.
     wire        ak_line  = (ist == I_NXT && !wr_act_i && !i_hold && it_m && hits_on) || (ist == I_R1 && rd_beat && r1_ok) ||
+`ifdef B64_MMU
+                           (ist == I_BUS && bus_done) || (ist == I_ZERO && !xl) || ist == I_XB;
+`else
                            (ist == I_BUS && bus_done) || ist == I_ZERO;                    // the long word of i_aq
+`endif
     wire        ak_beat  = ist == I_FILL && rd_beat && r1_ok;                              // the long word of the burst
     wire        ak_aq    = (ak_line && i_addr[3:2] == i_aq[3:2]) || (ak_beat && i_addr[3:2] == rd_idx);
     wire        ak_fast  = !i_hold && hits_on && !wr_act_i;
@@ -294,10 +370,28 @@ module b64_icache (
 
         // ---- the next line's look-up: tag read, registered, compared, noted
         nxv1 <= 1'b0;
+`ifdef B64_MMU
+        nxv2 <= nxv1 && !nx_killp && !nx_idk;
+        hitq <= i_fast ? {in_hit, im_hit} : 5'd0;
+`else
         nxv2 <= nxv1 && !nx_killp;
+`endif
         nxv3 <= nxv2 && !nx_kill && !nx_chg;
         nxv4 <= nxv3 && !nx_kill;
         nx_pre <= i_la + 28'd1; nx_psl <= i_sda[22:2];
+`ifdef B64_MMU
+        nx_ps <= i_ks;
+        if (nxv1) begin
+            nx_la <= nx_pre; nx_tag <= {1'b1, nx_psl[20:10] + {10'd0, &nx_psl[9:0]}}; nx_okr <= (nx_pre[14:0] & nmask) != 15'd0;
+            nx_s <= nx_ps;
+        end
+        if (nxv4) in_v <= in_m && in_ok;
+        if (nxv3 && !nx_kill) begin in_la <= nx_la; in_ok <= nx_okr; in_v <= 1'b0; in_s <= nx_s; in_a <= !mmu_act; in_id <= 1'b1; end
+
+        // ---- fast hits
+        if (i_fast) begin
+            nxv1 <= 1'b1;
+`else
         if (nxv1) begin
             nx_la <= nx_pre; nx_tag <= {1'b1, nx_psl[20:10] + {10'd0, &nx_psl[9:0]}}; nx_okr <= nx_pre[14:0] != 15'd0;
         end
@@ -307,12 +401,33 @@ module b64_icache (
         // ---- fast hits
         if (i_fast) begin
             nxv1 <= 1'b1;
+`endif
             if (in_hit && !(|im_hit) && !drop_now) in_v <= 1'b0;     // the line joins the recent ones: add_q
         end
 
         // ---- the state machine
         if ((ist == I_FW || ist == I_FILL) && !sn_wr) fw_t <= 1'b1;
         if ((ist == I_FW || ist == I_FILL || ist == I_FT || ist == I_RW || ist == I_R1) && poi_now) poi <= 1'b1;
+`ifdef B64_MMU
+        // (trial) A fetch that waits for its translation: the state stays where the logical address sent it and does
+        // nothing there; with the physical address it is set again.
+        if (xl && ist != I_IDLE) begin
+`ifdef A20_DBG
+            if (xl2) $display("ic xl2 aq=%h pq=%h sd=%d bus=%d sda=%h live=%d ok=%d ist=%d", {i_aq,2'b00}, {i_pq,2'b00}, x_sd, x_bus, x_sda, i_live, xq_ok, ist);
+`endif
+            if (xl2 && nxv1) ;                                   // the tag memory is busy with the look-ahead
+            else if (xl2) begin
+                i_sdq <= x_sda; xl <= 1'b0; xl2 <= 1'b0; xq <= 1'b1; xdi <= !xq_ok;
+                if (!i_live) ist <= I_IDLE;
+                else if (x_sd) ist <= hits_on ? I_TAG : I_RW;
+                else ist <= x_bus ? I_BUS : I_ZERO;
+            end else if (xi_done) begin
+                i_pq <= {xi_pa, i_aq[7:2]}; xq_ok <= xi_same; xq_id <= xi_id;
+                if (xi_berr) begin ist <= I_XB; xl <= 1'b0; end
+                else xl2 <= 1'b1;
+            end
+        end else
+`endif
         case (ist)
         I_IDLE: begin
             if (clr_pend) begin clr_pend <= 1'b0; clr_cnt <= 10'd0; ist <= I_CLR; end
@@ -322,6 +437,9 @@ module b64_icache (
             // enables.  nxv1: the tag memory is busy.)
             else if (i_req && !i_ack && !wr_act_i && !clr_p && !clre_p && !nxv1) begin
                 i_aq <= i_addr; i_sq <= i_super; i_sdq <= i_sda; norec <= 1'b0; poi <= 1'b0;
+`ifdef B64_MMU
+                xl <= mmu_act; xq <= 1'b0; xdi <= 1'b0; i_kq <= i_ks;
+`endif
                 if (i_sd)       ist <= hits_on ? I_TAG : I_RW;
                 else            ist <= i_bus ? I_BUS : I_ZERO;
             end
@@ -333,7 +451,11 @@ module b64_icache (
         I_NXT: begin
             if (!i_live || wr_act_i || i_hold) ist <= I_IDLE;    // (i_hold: a clear waits; it goes first)
             else if (it_m && hits_on) begin                      // an ordinary hit
+`ifdef B64_MMU
+                nxv1 <= xid;
+`else
                 nxv1 <= 1'b1;
+`endif
                 ist <= I_IDLE;                                   // (the line joins the recent ones: add_q)
             end else if (fills_on && !it_m) begin fw_t <= 1'b0; poi <= 1'b0; ist <= I_FW; end
             else begin poi <= 1'b0; ist <= I_RW; end
@@ -344,7 +466,11 @@ module b64_icache (
             if (rd_beat) ib_data <= rd_data;                     // (whether the core takes it or not: only
             if (i_beat) begin                                    // the acknowledge depends on its address)
                 ib_sel <= 1'b1;
+`ifdef B64_MMU
+                nxv1 <= xid;
+`else
                 nxv1 <= 1'b1;
+`endif
             end
             if (rd_done) ist <= I_FT;
         end
@@ -371,6 +497,13 @@ module b64_icache (
             if (i_live) ib_sel <= 1'b1;
             ist <= I_IDLE;
         end
+`ifdef B64_MMU
+        I_XB: begin                                              // the MMU refuses the fetch: a bus error
+            ib_data <= 32'd0;
+            if (i_live) begin ib_sel <= 1'b1; i_berr <= 1'b1; end
+            ist <= I_IDLE;
+        end
+`endif
         // clearing: all tags, or one
         I_CLR: if (!sn_wr) begin
             clr_cnt <= clr_cnt + 10'd1;
@@ -383,6 +516,11 @@ module b64_icache (
         // ---- the line of a hit joins the recent ones (see add_q), and the line just filled
         add_q  <= add_n;
         add_la <= i_la;
+`ifdef B64_MMU
+        add_s  <= i_ks; add_id <= (ist != I_NXT) || xid;
+        if (add_f) begin im_s[im_nxq] <= i_kq; im_a[im_nxq] <= !mmu_act; im_id[im_nxq] <= xid; end
+        if (add_q) begin im_s[im_next] <= add_s; im_a[im_next] <= !mmu_act; im_id[im_next] <= add_id; end
+`endif
         add_no <= rst || (s1_v && !fault[0] && im_la[im_next][9:0] == s1_la[9:0]);
         if (add_f) begin im_la[im_nxq] <= i_aq[31:4]; im_v[im_nxq] <= 1'b1; end
         im_next <= im_nxq + {1'b0, add_f};
@@ -413,6 +551,9 @@ module b64_icache (
         if (rst) begin
             ist <= I_CLR; clr_cnt <= 10'd0; clr_pend <= 1'b0; clre_pend <= 1'b0; im_v <= 4'd0; in_v <= 1'b0;
             nxv1 <= 1'b0; nxv2 <= 1'b0; nxv3 <= 1'b0; nxv4 <= 1'b0; i_ack <= 1'b0; ib_sel <= 1'b0;
+`ifdef B64_MMU
+            xl <= 1'b0; xl2 <= 1'b0; xq <= 1'b0; xdi <= 1'b0;
+`endif
         end
     end
 endmodule
