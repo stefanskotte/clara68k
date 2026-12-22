@@ -1,5 +1,161 @@
 # Log (newest first)
 
+## 22 December 2026: the IDE board's inputs behind registers (the owner's answer to O-100; branch `o100-ide`)
+
+**Goal (the coordinator's task).** The owner answered O-100 on 22 December 2026: "yes, take the extra clock on
+the IDE". Build it as lasting RTL, written anew for `main` (the trial's RTL on `a20-trial` is thrown away and
+was not read): the IDE board's inputs behind registers, one clock more for every access to the board, in every
+build with the board; nothing of the trial's MMU logic; the builds without the board the same to the netlist.
+With a test of the new timing that fails when the change is broken, the regressions, the bench's speeds before
+and after, and the four builds of `syn/a19` placed on 8 seeds each.
+
+**Results, in short.**
+
+| Item | Result |
+|---|---|
+| The RTL | `rtl/adapter/b64_ide.v` takes the port's start, address, size, write flag and write data through 52 flip-flops and works from those. One step at a register is answered 5 clocks after its start (4 before), a long word 8 (7), a read of the ROM 6 + L (5 + L). `DBG_REV` is 5 in the builds with the board (`b=50`, `b=51`) |
+| Builds without the board | The same source text: `b64_top.v` without `B64_IDE` is identical before and after, as the preprocessor gives it (also with `CR68020_FPU` and with `B64_FAULTS`), and `b64_ide.v` is in no such build's file list. They were not synthesised again |
+| The test of the timing | `tb/ide/tb_ide_time.cpp`, 2,199 checks, passes. With the registers passed by (fault bit 23) 1,519 of them fail; with a start taken during the core's reset (bit 24) 25 fail. In the whole design the bench counts every access's clocks: 677,290 accesses in the acceptance run, the fastest 5 clocks; with bit 23 the run fails |
+| `make -C tb ide` | passes: the model 32,987 and 25,493 checks, lide.rom's code 76; the RTL beside the model 0 mismatches in 2,776,620, 2,198,120 and 2,126,927 accesses and in lide.rom's 330,648 on two cards, 0 rules broken; the whole design 27 of 27 runs |
+| `make -C tb ide-mutants` | passes: 14 of 14 of the model's; 20 of 20 fault bits on the RTL, and 2 of 2 of the new ones by the count of clocks; 10 of 10 runs of the whole design as they must be (8 fault bits found, bit 23 among them; 2 runs without a fault pass) |
+| `make -C tb adapter` | passes: 238 of 238 runs, and the decoder's own test |
+| `make -C tb a7` | passes: 15 of 15 and 76 of 76 runs |
+| The bench's speeds | 300 sectors read: 10,539,800 clocks (1,212 KB/s) before, 10,653,213 (1,199 KB/s) after, 1.08 % slower. 258 sectors written: 11,137,034 (986 KB/s) before, 11,201,170 (980 KB/s) after, 0.58 % slower |
+| The four builds, 12x, seeds 1 to 8 | **All 32 placements meet 11.75 ns. The rule of about 0.5 ns on all eight is kept by the two builds without the FPU (1.33 and 0.99 ns) and not by the two with it (0.29 and 0.21 ns, one placement of eight each, both on paths inside the core).** Table below; question O-160 |
+
+**The four builds** (`syn/a19/build.sh`: `yowasp-yosys` `synth_ecp5 -abc9` through `syn/synth.sh`,
+`yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --freq 85.13 --placer-heap-timingweight 30`, seeds 1 to
+8; "present" is revision 4, `docs/IDE_SPEC.md` section 12):
+
+| Build | Seeds 1 to 8 (ns) | Worst | Margin | Mean | Cells (left of 24,288) | Flip-flops | Present: worst, margin, cells |
+|---|---|---|---|---|---|---|---|
+| No FPU, falling edge | 9.99 10.03 10.42 9.76 10.02 10.40 10.09 10.19 | 10.42 | 1.33 | 10.11 | 13,546 (10,742) | 5,970 | 10.15, 1.60, 13,442 |
+| No FPU, rising edge | 10.32 10.76 10.19 9.97 9.71 10.00 9.71 10.52 | 10.76 | 0.99 | 10.15 | 13,513 (10,775) | 5,954 | 9.91, 1.84, 13,656 |
+| FPU, falling edge | 10.29 10.55 10.20 10.28 9.99 11.46 9.69 10.65 | **11.46** | **0.29** | 10.39 | 19,135 (5,153) | 8,072 | 10.96, 0.79, 18,940 |
+| FPU, rising edge | 10.76 11.54 9.88 10.21 10.37 9.75 10.09 10.82 | **11.54** | **0.21** | 10.43 | 19,049 (5,239) | 8,056 | 10.81, 0.94, 19,120 |
+
+Block RAMs 33 and 48 of 56, multipliers 4 and 8 of 28, as before. 52 flip-flops more in every build. The best
+placements (seeds 4, 7, 7, 6) were packed and their pins checked in the bitstreams (`build/a19/`, not handed
+over; no flash image was made).
+
+- **The two slow placements are decided inside the core**, with nothing of the board on the path: seed 6 of
+  the falling-edge build from the microcode word's function field (`u_fn`) through the ALU to the dispatch
+  flag `dgo` (8 levels, 9.1 ns of wire, two connections of 3.36 and 2.51 ns); seed 2 of the rising-edge build
+  from `ird_v` to `eaddr` (5 levels, 9.4 ns of wire, 3.42 and 3.16 ns). The same kind of placement gave
+  12.01 ns once in revision 3.
+- **No deciding path of the 16 placements with the FPU touches the board**, its card side or the flash loader
+  (in revision 4 the board's logic in the clock of a request decided one). Without the FPU four of the
+  falling-edge build's eight are decided by paths between the board's own registers (the geometry's carry
+  chain, the range check), at 9.99 to 10.42 ns.
+- **The change did not make the full build faster, and this netlist is no better than the last one.** For
+  information only, not for the rule: seeds 9 to 16 of the falling-edge build with the FPU were placed for
+  the design before the change (an export of commit 53d9027; its netlist has the recorded 18,940 cells) and
+  after it, alternately, with the same commands. Before: 10.30 10.02 9.92 10.45 10.10 10.10 10.41 10.57.
+  After: 9.87 10.28 10.88 10.20 10.49 10.67 10.63 9.80. Over 16 seeds: before, mean 10.21 ns, worst 10.96;
+  after, mean 10.37 ns, worst 11.46, the next 10.88. The difference of 0.16 ns in the mean is inside what one
+  netlist differs from the next (the worst of eight of the builds with the FPU was 11.12 and 10.85 ns in the
+  first build with the board, 10.46 and 12.01 in revision 3, 10.96 and 10.81 in revision 4) and too small for
+  16 placements to tell from chance. Seeds 9 to 16 of the rising-edge build were not placed.
+- What the registers are for is the 68030 with its MMU: there the path they cut was the full build's slowest
+  (`docs/TRIAL_68030.md`: 11.36 ns without them, 11.05 with them). Nothing of that can be shown on this
+  branch, which has no MMU.
+
+**What was read.** `CLAUDE.md`; this log's newest entries; `docs/TRIAL_68030.md` and `docs/IDE_SPEC.md` in
+full; rows A12, A19 and A20 of `docs/PLAN.md`; `docs/INTERFACE.md` (the data port's timing) and
+`docs/ADAPTER_SPEC.md` section 15.1 (the revisions); `rtl/adapter/b64_ide.v` in full, `b64_top.v`, the lines
+of `b64_ports.v` that start an access to the adapter's own boards; `tb/Makefile`, `tb/ide/` (README, Makefile,
+`top.sh`, `ide_unit.v`, `tb_ide.cpp`, the head of `sdcard_model.h`), parts of `tb/adapter/tb_adapter.cpp` and
+`run.sh`, the head of `tb/a7/a7.mk`; `syn/a19/build.sh` and `deliver.sh`, `syn/synth.sh`, `syn/a7/pick.py`,
+`syn/report.py`; four declarations in `rtl/cr68020.v` (`u_fn`, `ird_v`, `dgo`, `eaddr`), to name the slow
+paths. **No manual was opened and nothing was fetched from the web.** Musashi ran as a black box inside
+`make -C tb/ide` (lide.rom's code on the model); its source was not read. WinUAE was not run. `lide.rom` was
+used by path, as data, by the benches (they check its SHA-256); it was not disassembled and nothing of it is
+in this repository. **The branch `a20-trial` was not read**: the change is written from
+`docs/TRIAL_68030.md`'s description of remedy 3. Nothing under `~/Devel/base64_gateware020/` was opened,
+listed or searched, and no text about that project was seen. Of the main checkout only the tools in its
+`.venv` were used. Nothing under `~/Devel/cleanroom-68020-bitstreams/` was read or changed.
+
+**What was made** (branch `o100-ide`; not merged, not pushed).
+- `rtl/adapter/b64_ide.v`: the ports of the data port's inputs are now `p_start`, `p_addr`, `p_size`, `p_we`,
+  `p_wdata`; they are taken into registers in every clock (no enable: the port holds its outputs until the
+  acknowledge), and the board's logic, unchanged, works from the copies. The start's register is held clear
+  by the core's reset, so a start in a clock of that reset is not taken, as before. A second fault input for
+  the bench (bits 23 and 24). `rtl/adapter/b64_top.v`: the new port names, the fault bits, `DBG_REV` 5 for the
+  builds with the board; all of it inside `` `ifdef B64_IDE ``.
+- `tb/ide/tb_ide_time.cpp` (new) and its targets in `tb/ide/Makefile` (`rtl` runs it, `rtl-mutants` tries bits
+  23 and 24 on it); `tb/ide/ide_unit.v` (the new ports, the fault input 24 bits wide); `tb/ide/top.sh`
+  (`mutants`: bit 23 on the whole design); `tb/adapter/tb_adapter.cpp` (with `TB_IDE`: the count of every
+  access's clocks and its two checks; the `S` line's `b` expected as revision 5); `tb/ide/README.md`.
+- `syn/a19/build.sh`: `JOBS=n` (place at most n seeds at a time) and `STEP=synth`, `place` or `pack`, for a
+  shared machine; without them it does what it did. Its comment and `syn/a19/deliver.sh` (the README it
+  writes for a tester) say revision 5, `b=50` and `b=51`; `deliver.sh` was not run.
+- `docs/IDE_SPEC.md` (revision 5: the head, section 2 "The time of an access", section 11, section 12),
+  `docs/ADAPTER_SPEC.md` section 15.1 (revision 5 in the list), `docs/PLAN.md` (rows A12, A19, A20), this
+  entry.
+
+**How the test of the timing works.** `N` is the number of clocks from the clock of the port's start to the
+clock of the board's answer. (A) every kind of access, read and written, with its answer and its `N`, among
+them IDENTIFY's block and a sector written and read back through the data register by long words; (B) 720
+accesses back to back, the next start in the very clock of the answer and one clock after it, each with
+another address, size and data, the port's outputs scrambled whenever no access runs; (C) one clock of the
+core's reset at each clock of five kinds of access, the clock of the start included: no answer when the
+reset fell before the answer, a register written exactly when the reset fell in the clock of its step or
+later (the second clock after the start; it was the first), no request for the ROM left standing, the next
+accesses answered as usual; a longer reset with a start in its last clock (not taken) and in the clock
+after it (taken); (D) the RESET line with the core's reset in the middle of a block of data. It passed at
+its first run; that it can fail was then shown by the two fault bits.
+
+**The speeds, before and after** (the acceptance program on the whole design, the bench's card; "before" is
+an export of commit 53d9027 built in `build/`, and reproduces this log's figures of revision 4 to the clock):
+
+| | Before | After |
+|---|---|---|
+| A card that counts in blocks: 300 sectors read; 258 written; read again; written again | 10,539,800; 11,137,034; 10,318,250; 11,137,615 clocks | 10,653,213; 11,201,170; 10,431,679; 11,201,854 clocks |
+| A card that counts in bytes, waits on the Amiga bus (before: the ROM from `lide=`; after: from a flash image) | 10,541,673; 11,138,590; 10,320,067; 11,139,189 | 10,654,928; 11,202,736; 10,433,473; 11,203,229 |
+| The whole run of the first | 104,420,371 clocks | 105,023,887 clocks: 603,516 more, for 677,290 accesses to the board |
+
+The written figure after the change, 11,201,170, is to the clock what the trial measured for its remedy 3.
+With the board absent or idle the test ROM and the profiler's five loads take the same clocks as the build
+without the board, to the clock (bench c 32,659, cc 86,708, copy 33,851, os 129,940, fp 60,413 and 60,411).
+
+**How the runs were done on the shared machine** (at most two heavy processes, with `nice`). The repository's
+scripts start eight compilers, eight simulations or all seeds at once, so: wrappers for `verilator` and
+`xargs` in this worktree's ignored `.venv/bin` (one compile job, one run at a time); `make -C tb ide` and
+`make -C tb ide-mutants` were run as their three parts each, with a copy of `tb/ide/top.sh` in `build/` whose
+runs are queued and done one at a time and which differs in nothing else; `syn/a19/build.sh` with `STEP=` and
+`JOBS=1`. `make -C tb adapter` and `make -C tb a7` were run as they are, through the wrappers. Every job was
+started detached and waited for. One thing was stopped by hand: the shell of this session's own list of
+regressions, after it had started the adapter's regression, so that it would not start `make -C tb a7` a
+second time beside the run of it that was already going in the free slot; the adapter's regression itself ran
+on to its end.
+
+**What was not done.**
+- Nothing ran on a board. No bitstream was handed over, no flash image was made, no folder was made or
+  changed under `~/Devel/cleanroom-68020-bitstreams/`.
+- The builds without the board were not synthesised or placed again (their source text is the same).
+- The 14x builds were not placed. Seeds 9 to 16 were placed for one of the four builds only.
+- Nothing was done about the two slow placements: their paths are in the core, which is another session's
+  work today (question O-162).
+- The change was not tried with anything translated: this branch has no MMU.
+- `make -C tb prof`, `fpu`, `restart`, `ref` and the WinUAE sets were not run: the core is not changed. (The
+  five profiler loads ran inside the IDE regression.)
+
+**Should the tester's files be renewed? No, not for this change.** The tester's four `a19` files are revision
+4. Revision 5 does nothing that a test on the board could show: the same answers, the same disk, about 1 %
+less speed in simulation, where the card decides anyway. It exists for the timing of the later 68030 build.
+A renewal would cost the tester a reload and would make what was already seen with revision 4 a result about
+other RTL. And two of revision 5's four builds do not keep the margin rule on all eight seeds (O-160). The
+next files that go to the tester for another reason (a fault found on the board, or the 68030 build) carry
+this change by themselves, with `b=50` or `b=51` or higher on the serial line; `deliver.sh` is ready for it.
+
+**Open questions for the owner.**
+
+| | Question | Recommendation |
+|---|---|---|
+| O-160 | With the change the two builds with the FPU keep 0.29 and 0.21 ns on one placement of eight each (all 32 meet 11.75 ns); the rule asks for about 0.5 ns on all eight, and revision 4 kept it. Both paths are inside the core, nothing of the IDE board is on them, and over 16 seeds the build before the change is 0.16 ns better in the mean, which cannot be told from chance. May the change go to `main` like this? | **Yes.** The change is asked for by the 68030's timing (remedy 3 of the trial) and does what it was built to do: the board is off the full build's deciding paths. The miss is the core's own spread of placements, which revision 3 had too (12.01 ns). Keeping the change out would not bring the margin back for the 68030, which needs it. A file for the tester is in any case a placement with more than a nanosecond to spare (O-81's way) |
+| O-161 | Should the tester get revision 5 files now? | **No** (the paragraph above): nothing to see on a board, and the tester's revision 4 results stay results about the files they were made with |
+| O-162 | The core's long connections decide the worst placements of the full build (here `u_fn` to `dgo` and `ird_v` to `eaddr`; in revision 3 a path of the same kind at 12.01 ns), and the 68030 adds about 2,500 cells to a chip that is 79 % full. Should a structural step on these core paths be part of the 68030's build (session S3 works in the core now), before the MMU's cells come in? | **Yes, as part of the timing measurement after each step that O-101's recommendation already asks for**: the first step that misses the rule on a core path gets a structural remedy for that path, not another seed. Not in this branch: the core is another session's today |
+
 ## 22 December 2026: the owner's answer to O-100 (documents only)
 
 Recorded by the coordinator session. **O-100 is answered yes**: "yes, take the extra clock on the IDE". The IDE board's

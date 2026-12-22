@@ -33,6 +33,12 @@ every write (CMD13) and reports a write that the card says failed as a failed wr
 Amiga side sees) and 7 (what goes to the card), the checks in section 11, size, timing and speed in section
 12. The specification's 7.2.4, 7.3.2.3 and 7.3.3.1 were read again for it.
 
+**Revision 5, 22 December 2026** (the owner's answer to O-100: "yes, take the extra clock on the IDE"): the
+board takes the data port's inputs through registers, and every access to it is answered one clock later.
+Nothing else changes: not what an access answers, not the disk, not the card's side. Section 2 ("The time of
+an access") says what was built and why, section 11 what checks it, section 12 the size, the timing and the
+speed.
+
 ## 1. The board in the autoconfig chain
 
 | | Board 3: IDE |
@@ -79,6 +85,42 @@ One rule decides whether an access is the ROM's or a register's, and it has no s
 - A **long word** access is two word accesses, at `o` and at `o + 2`, the first in the upper half. For the data
   register that is two different words (the autoconfig registers' "second word is `$FFFF`" does not apply).
 - Every access is acknowledged; there is no bus error on this board.
+
+**The time of an access** (as built, `rtl/adapter/b64_ide.v`; revision 5, 22 December 2026, the owner's answer
+to O-100). The data port waits for the board's answer however long it takes, and the board uses that:
+
+- **The port's inputs go behind registers first.** The start of an access, the address's low 16 bits, the
+  size, the write flag and the write data (52 flip-flops) are taken in every clock, and all of the board's
+  logic works from those copies, one clock after the port. The registers have no enable: the port holds its
+  outputs until the acknowledge (`docs/INTERFACE.md`), so the copies stand for the whole access, and nobody
+  looks at them when no access runs. Which board an access belongs to (the compare of address bits 23 to 16
+  with the board's place) is still decided in the clock of the request, in `b64_top.v`: one gate in front of
+  the start's register.
+- **Why.** Without the registers the core's address, size and write data ran from the core's own registers
+  across the chip and through the board's decode of a step within one clock, and most of that path is wire.
+  In the fullest build (FPU and IDE) it was the slowest path of one placement in eight, and with the 68030's
+  MMU in the design it left 0.39 ns where the rule asks for about 0.5 (`docs/TRIAL_68030.md`, remedy 3). It
+  is in every build with the board, with the 68020 as with the later 68030: one form to test.
+- **The price: one clock for every access to the board**, ROM or register, read or write. No other access is
+  touched. In clocks from the clock in which the port starts the access to the clock of the board's answer
+  (the port's acknowledge to the core is one clock after that, as before):
+
+  | Access | Clocks | Before revision 5 |
+  |---|---|---|
+  | One step: a byte or a word at the task file or the second channel; a byte or a word written to the ROM | 5 | 4 |
+  | Two steps: a long word at the task file or the second channel, or written to the ROM | 8 | 7 |
+  | A byte of the ROM read (also a word or a long word at an odd address) | 6 + L | 5 + L |
+  | A long word of the ROM read | 10 + 2L | 9 + 2L |
+
+  `L` is the SDRAM's time for the ROM's long word, from the clock in which the board asks to the clock in
+  which the word is there.
+- **"A status change is there in the clock of the access that causes it"** (section 3) holds as before: the
+  step that writes a command or takes a block's last word sets BSY in its own clock, and the next access's
+  step is at least four clocks later.
+- **The core's reset** drops an access that is under way, as before. An access that the port starts in a clock
+  in which the core's reset is active is not taken (the start's register is held clear by it), as before. A
+  register of the task file is written in the clock of its step, which is now the second clock after the
+  port's start and was the first: a reset that falls before that clock leaves the register as it was.
 
 ## 3. The task file
 
@@ -519,12 +561,25 @@ file shows `$71` and `$04` afterwards, **the routine returns 0 ("good")**, and t
 `sdc=40`. The bench also requires the debug channel's count of write errors to be the number of status reads
 that showed one (2 in each run). 27 of 27 runs of the whole design pass.
 
+**Revision 5 (22 December 2026): the time of an access.** The checks above compare answers and have no
+clock, or count whole runs; none of them would notice an access that is answered a clock sooner or later.
+Two checks count:
+
+| Check | Result |
+|---|---|
+| `make -C tb/ide rtl`, new part: `tb/ide/tb_ide_time.cpp`, the board alone, clocks from the start of an access to its answer | 2,199 checks pass. Every kind of access with its answer and its clocks (section 2's table; IDENTIFY's block, a sector written and read back by long words); 720 accesses back to back, the next start in the very clock of the answer and one clock after it, the port's outputs scrambled between accesses; one clock of the core's reset at every clock of five kinds of access (no answer when the reset fell before it, a register written exactly when the reset fell in the clock of its step or later, the next accesses as usual); a start in the last clock of a longer reset (not taken) and in the clock after it (taken); RESET in the middle of a block |
+| The same bench with the change broken on purpose (`make -C tb/ide rtl-mutants`) | Fault bit 23 (the registers passed by, which is the board before revision 5): 1,519 of the 2,199 checks fail. Fault bit 24 (a start in a clock of the core's reset is taken): 25 fail. The tests beside the model notice neither, as expected: they have no clock |
+| The whole design: the adapter's bench counts the clocks of every access to the board (`tb/adapter/tb_adapter.cpp`); none may be answered sooner than 5 clocks after its start, and every byte or word written must be answered in exactly 5 | In the acceptance run 677,290 accesses, the fastest 5 clocks, 596 bytes and words written, all in 5. With fault bit 23 the run fails (`sh tb/ide/top.sh mutants`) |
+| The checks of revision 4, run again | `make -C tb/ide rtl`: no difference to the model in 2,776,620, 2,198,120 and 2,126,927 accesses and in lide.rom's 330,648 on each of two cards, the same counts as in revision 4. `tb/ide/top.sh`: 27 of 27 runs; with the board absent or idle the test ROM's and the five loads' clocks are those of the build without the board, to the clock, as before |
+
 **Not shown: a partition mounted.** The acceptance program has no exec: it gives the driver's routines
 stand-ins for the four exec calls they use and calls them directly. The driver's task, its mounter and
 AmigaDOS do not run, so nothing reads a partition table. That needs Kickstart, which is the board's test. **Not
 shown either:** anything on hardware; the card's protocol against the SD Association's text (section 7).
 
 ## 12. Size and timing
+
+(The newest measurement, revision 5 with the board's inputs behind registers, is at the end of this section.)
 
 **Measured, 21 December 2026** (`syn/a19/build.sh`, 12x, 11.75 ns, eight placements each):
 
@@ -622,3 +677,66 @@ clocks show was not looked into; the likely reason is that the driver takes long
 at the disk again between its two commands, and the status read of the last command falls behind the
 routine's return. A real card is busy for milliseconds after a write, and there the 352 clocks are added
 once a command: about 0.003 % of a command of 256 sectors. Reads are not changed.
+
+**Measured on 22 December 2026, revision 5** (the board's inputs behind registers; `syn/a19/build.sh`, 12x,
+11.75 ns, eight placements each, seeds 1 to 8; beside it revision 4, the table above):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, the eight seeds | Mean | Margin of the slowest | Revision 4: cells, range, margin |
+|---|---|---|---|---|---|---|---|---|
+| Without the FPU, falling edge | 13,546 of 24,288 | 5,970 | 33 of 56 | 4 of 28 | 9.76 to 10.42 ns | 10.11 | 1.33 ns | 13,442; 9.58 to 10.15; 1.60 |
+| Without the FPU, rising edge | 13,513 | 5,954 | 33 | 4 | 9.71 to 10.76 ns | 10.15 | 0.99 ns | 13,656; 9.43 to 9.91; 1.84 |
+| With the FPU, falling edge | 19,135 | 8,072 | 48 | 8 | 9.69 to **11.46 ns** | 10.39 | **0.29 ns** | 18,940; 9.78 to 10.96; 0.79 |
+| With the FPU, rising edge | 19,049 | 8,056 | 48 | 8 | 9.75 to **11.54 ns** | 10.43 | **0.21 ns** | 19,120; 9.81 to 10.81; 0.94 |
+
+Every seed, in order 1 to 8: without the FPU, falling 9.99 10.03 10.42 9.76 10.02 10.40 10.09 10.19; rising
+10.32 10.76 10.19 9.97 9.71 10.00 9.71 10.52; with the FPU, falling 10.29 10.55 10.20 10.28 9.99 11.46 9.69
+10.65; rising 10.76 11.54 9.88 10.21 10.37 9.75 10.09 10.82.
+
+- **All 32 placements meet 11.75 ns. The rule (all eight seeds with about 0.5 ns to spare) is kept by the two
+  builds without the FPU and is not kept by the two with it**: one placement of eight in each has 0.29 and
+  0.21 ns. In revision 4 all four builds kept it. No seed was added or left out to change that.
+- **Neither slow placement has anything of the board on its path.** Seed 6 of the falling-edge build: from
+  the function field of the core's microcode word (`u_fn`) through the ALU's logic to the flag of the core's
+  dispatch decision (`dgo`): 8 levels; 9.1 of the 11.46 ns are wire, two connections of 3.36 and 2.51 ns.
+  Seed 2 of the rising-edge build: from the instruction register's valid flag (`ird_v`) to the register with
+  the entry of the addressing routine (`eaddr`): 5 levels; 9.4 of 11.54 ns are wire, two connections of 3.42
+  and 3.16 ns. This is what revision 3 showed with one placement
+  at 12.01 ns: with the FPU and the board the chip is 79 % full, and now and then a placement comes out with
+  long connections inside the core.
+- **The board is off the deciding paths of the full build**: of its 16 placements none is decided by a path
+  that touches the board, the card's side or the flash loader (in revision 4 the board's logic in the clock
+  of a request decided one of eight, at 9.78 ns). Without the FPU the board's own inner paths decide four of
+  the falling-edge build's eight (the geometry's carry chain, 9.99 and 10.19 ns; the range check into the
+  block's size, 10.02 and 10.42 ns): they are between the board's own registers and not at its inputs.
+- **Size**: 52 flip-flops more in every build, exactly the registers. The cell count moved by -143 to +195,
+  which is the mapper's spread from one netlist to the next. **Left of the chip, with the FPU: 5,153 cells of
+  24,288 (21 %), 8 of 56 block RAMs, 20 of 28 multipliers.**
+- **For information only, not for the rule: seeds 9 to 16** of the falling-edge build with the FPU, of
+  revision 4 (commit 53d9027; its netlist came out with the recorded 18,940 cells) and of revision 5, placed
+  alternately with the same commands. Revision 4: 10.30 10.02 9.92 10.45 10.10 10.10 10.41 10.57. Revision 5:
+  9.87 10.28 10.88 10.20 10.49 10.67 10.63 9.80. Over all 16 seeds revision 4 has a mean of 10.21 ns and a
+  worst of 10.96; revision 5 a mean of 10.37 ns and a worst of 11.46, with that one placement above 10.88.
+  **So the registers did not make the full build's worst paths shorter, and this netlist places on average
+  0.16 ns slower than the last one**: that is inside what one netlist differs from the next (the worst of
+  eight of the builds with the FPU was 11.12 and 10.85 ns in the first build, 10.46 and 12.01 in revision 3,
+  10.96 and 10.81 in revision 4), and too small a difference for 16 placements to tell apart from chance.
+  What the registers are for is the 68030 with its MMU, where this path was the slowest of the full build
+  (`docs/TRIAL_68030.md`: 11.36 ns without them, 11.05 with them).
+- **The files** of this measurement (`build/a19/`, seeds 4, 7, 7 and 6: 9.76, 9.71, 9.69 and 9.75 ns) were
+  packed and their pins checked in the bitstreams; they were not handed over and no flash image was made.
+  The tester's files are revision 4.
+
+**Speed in revision 5.** Simulated as before (the driver's own routines on the core, the bench's card), the
+same program on the design before and after the change:
+
+| | Before (revision 4) | After (revision 5) | |
+|---|---|---|---|
+| 300 sectors read, first time | 10,539,800 clocks, 1,212 KB/s | 10,653,213 clocks, 1,199 KB/s | 1.08 % slower |
+| 258 sectors written | 11,137,034 clocks, 986 KB/s | 11,201,170 clocks, 980 KB/s | 0.58 % slower |
+| 300 sectors read, second time | 10,318,250 clocks, 1,238 KB/s | 10,431,679 clocks, 1,224 KB/s | 1.10 % slower |
+| 258 sectors written, second time | 11,137,615 clocks | 11,201,854 clocks | 0.58 % slower |
+
+A card that counts in bytes, with waits on the Amiga bus: 10,541,673 and 11,138,590 clocks before, 10,654,928
+and 11,202,736 after. The whole acceptance run makes 677,290 accesses to the board and is 603,516 clocks
+longer (104,420,371 clocks before, 105,023,887 after): a clock for an access, and none where the driver waits
+for the card anyway. The card's clock still sets the speed, not the registers.
