@@ -296,7 +296,9 @@ first that is zero name the bits of each level's index; what is left below them 
    - otherwise, if the search may write and no S was found so far and its U is clear, its first long word is
      written back with U set;
    - if PTEST's level is reached (N equals it), the search stops here with the status so far (no I);
-   - otherwise the next table is at its address, in the format of its DT.
+   - otherwise the next table is at its address, in the format of its DT. The address is bits 31 to 4 of
+     the descriptor: the used bit that the search has just written into its copy is not part of it (the
+     trial's finding 5; a table of the trial's stand-in was once looked for 8 bytes too high).
 6. **A page descriptor** (DT = 1) ends the search.
    - Its WP is collected. If it is long and has S set and bit 2 of the function code is clear: S.
    - If index levels are left it is an **early termination**. If it is long, its limit is compared with the
@@ -364,7 +366,12 @@ an old entry may or may not still be used. A handler that repairs a table must f
 its index). With the usual tables (no FCL, SRE clear) a page that supervisor and user code both touch, or that
 is read as data and fetched as program, is searched for again each time the function code changes. That is
 correct and may be slow; it is measured in step 5 with the profiler loads, and the index is the first thing to
-change if it shows (question O-110).
+change if it shows (question O-110). **The timing trial has seen it** (`docs/TRIAL_68030.md` section 8,
+finding 4): with the page number alone as the index, a program's code and its data in one page took turns in
+one entry and every access was a table search; the trial's stand-in flipped the two top index bits with
+function code bits 0 and 2. O-110 is not answered, so the rule above stands and the vectors hold it; in the
+block the index is one function of the function code and the address (section 12.7), so that it can change
+in one place, with the model's `_ix` and the vectors.
 
 **The rule for the unit bench** (section 13.2): the block's translation cache is the model's `idx512` exactly:
 which entry a load replaces and what each flush removes are as this section says, so the vectors' answers
@@ -851,6 +858,37 @@ continuation is not in that count.** Estimated here, from its parts and not from
 stores (16 words and 8 long words of LUT RAM), three counters, the compare and the choice at the data port's
 input and at the stream, about 250 to 450 cells and 40 to 70 flow words in the second bank. Every session
 reports what it took.
+
+### 12.7 What the timing trial found, and where each finding belongs
+
+The eight findings of `docs/TRIAL_68030.md` section 8, and the three remedies of its section 5. The trial's
+RTL is thrown away; this is what lasts of it for the sessions that build.
+
+| # | Finding | Belongs to | State |
+|---|---|---|---|
+| 1 | An ordinary hit of the instruction cache needs the **physical** index at its memories: the logical address at the address pins is right only for a page whose index bits (13 to 8, with pages below 16 KB) are the same in both addresses | the faster form (12.5, S9) | In the simple form everything behind the block has physical addresses only, so it does not arise. S9: a choice on those bits, and a line of such a page is not noted in the recent lines |
+| 2 | The data cache's recent lines have logical keys in the faster form and **must be emptied when the translation changes**: valid bits in flip-flops, not in the table | 12.5, S9 | The block gives one pulse for "the translation has changed" (every write of TC, CRP, SRP, TT0, TT1, every PFLUSH and PLOAD, a reset): `x_chg` |
+| 3 | An access over two lines: the recent-line entry of the second line has the first line's logical address plus one line | 12.5, S9 | |
+| 4 | The translation cache's index should take in the function code | section 7, O-110 | **Not decided.** The block's index is one function (`tlb_ix` in `rtl/mmu/cr_mmu.v`) |
+| 5 | A table address is a descriptor's bits 31 to 4 | 6.3 step 5 | In the specification (6.1) and now said in 6.3; the block takes the address from the descriptor as fetched |
+| 6 | The instruction cache's tag memory has two askers in the faster form (the look-ahead, and the translated fetch that comes back): the second waits | 12.5, S9 | |
+| 7 | Descriptors are not read from the adapter's own boards (they read as zero there) | 12.4, O-102 | **Not decided.** The block marks its own accesses on the adapter's side (`ad_walk`), so that either answer can be built in S5 |
+| 8 | **The last address byte is never translated** (the smallest page is 256 bytes), so what needs only address bits 7 to 0 can take them from the core without waiting | 12.2, 12.3 | The block's own address register is bits 31 to 8; bits 7 to 0 of the adapter's side are the core's own in every case but the block's own accesses (descriptors) and the second part of an access that crosses a page, and there they are zeros or a descriptor's offset |
+
+Besides the eight, the trial's section 8 says why its stand-in was slow: a translated write did not note its
+line in the data cache's recent lines. That is for 12.5 (S9).
+
+**The remedies** (the trial's section 5), for S5, which puts the block into the design:
+
+- **Remedy 1** (the instruction cache: the address space beside the compare, the look-ahead given up a clock
+  later) belongs to the faster form.
+- **Remedy 2** (the data port's choice behind two decoders, not in front of one): the block therefore gives the
+  parts of the choice as outputs of their own, all from registers: its address register, "the address is the
+  block's" (`x_own`), "the access is the search's own" (`ad_walk`), beside the chosen signals. S5 may decode the
+  core's address and the block's separately and choose behind the decoders. The adapter's own boards may take
+  the core's size, write flag, write data and last address byte without a choice only if O-102 is answered
+  yes; until then the chosen signals are used.
+- **Remedy 3** (the IDE board behind registers) is O-100, with the owner; nothing of it is built.
 
 ## 13. Verification and the acceptance list
 
