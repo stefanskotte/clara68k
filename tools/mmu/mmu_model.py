@@ -40,6 +40,11 @@ RULES = {
     'cfg_clears_e':       'a refused TC is loaded with E clear',
     'rp_dt0_exception':   'a root pointer of type 0 takes the configuration exception',
     'rp_dt0_loaded':      'and is loaded all the same',
+    'dt0_ptest_zero':     'with a root pointer of type 0, PTEST of levels 1 to 7 gives MMUSR 0 and does not write its address register (chip)',
+    'ptest_a_fc':         'PTEST\'s address register holds the function code when a table root\'s search fetched no descriptor (chip)',
+    'fail_m_none':        'a failed search that fetched no descriptor leaves an entry with M (chip)',
+    'fail_m_bit4':        'a failed search leaves an entry with M as bit 4 of the last descriptor it fetched (chip)',
+    'pt0_m_with_b':       'PTEST of level 0 shows M also of an entry with B (chip)',
     'flush_on_pmove':     'PMOVE to TC, CRP, SRP, TT0, TT1 empties the translation cache',
     'fd_no_flush':        'not with FD',
     'mmusr_no_flush':     'PMOVE to MMUSR never flushes',
@@ -144,7 +149,9 @@ class Res:
 
     def __init__(self):
         self.st = 0             # MMUSR bits and N
-        self.last = 0           # physical address of the last descriptor fetched; 0 if none was (section 8.3)
+        self.last = 0           # physical address of the last descriptor fetched; if none was: section 8.3
+        self.none = False       # the root pointer has type 0: PTEST answers nothing (section 8.3)
+        self.ld0 = None         # the first long word of the last descriptor fetched
         self.fail = False       # the entry gets B
         self.wp = False
         self.m = False
@@ -370,11 +377,14 @@ class MMU:
 
         if dt == 0 or (not tc & TC_E and not self.ok('search_e_clear')):
             r.st, r.fail = M_I, True
+            r.none = dt == 0
+            r.m = self.ok('fail_m_none')
             return r
         if dt == 1:                     # the root is a page: no table
             idx = index(0, pos)[0] if ti else 0
             if (not (tc & TC_FCL) or self.ok('rootpage_limit_fcl')) and self.ok('root_limit') and self._refused(lu, lim, idx):
                 r.st, r.fail = M_L | M_I, True
+                r.m = self.ok('fail_m_none')
                 return r
             r.phys = (la + (root[1] & ~pmask)) & M32
             if self.ok('rootpage_m'):
@@ -385,6 +395,8 @@ class MMU:
 
         ta = root[1] & ~15
         long = dt == 3
+        if self.ok('ptest_a_fc'):
+            r.last = fc & 7             # what the chip leaves when no descriptor is fetched (Q05.1 to Q05.3)
         levels = ([-1] if fcl else []) + list(range(len(ti)))
         wp = sv = False
         k = 0
@@ -412,6 +424,7 @@ class MMU:
             d0, d1 = d
             n += 1
             r.last = ea
+            r.ld0 = d0
             t = d0 & 3
             if t == 0:
                 st |= M_I
@@ -432,6 +445,7 @@ class MMU:
                 d0, d1 = d
                 n += 1 if self.ok('n_fetches') else 0
                 r.last = ea
+                r.ld0 = d0
                 t = d0 & 3
                 if t != 1 and self.ok('indirect_one'):
                     st |= M_I
@@ -502,6 +516,11 @@ class MMU:
         if wp:
             st |= M_W
         r.wp = wp
+        if r.fail:                      # M of the entry of a failed search (section 6.3; S043, S046b, Q06.3)
+            if r.ld0 is None:
+                r.m = self.ok('fail_m_none')
+            else:
+                r.m = bool(r.ld0 & 0x10) and self.ok('fail_m_bit4')
         r.st = st | min(n, 7)
         return r
 
@@ -546,7 +565,7 @@ class MMU:
             self.atc.flush(self._sel(fc, mask))
 
     def ptest(self, rd, fc, la, level):
-        """Sets MMUSR. Returns the address for PTEST's address register (0: no descriptor was fetched)."""
+        """Sets MMUSR. Returns the value for PTEST's address register; None: the register is not written."""
         if level == 0:
             st = 0
             if self.tt_match(fc, la, not rd) and self.ok('pt0_t'):
@@ -555,7 +574,7 @@ class MMU:
             if e is None:
                 st |= M_I if self.ok('pt0_i') else 0
             elif e.b:
-                st |= M_B | M_I
+                st |= M_B | M_I | (M_M if e.m and self.ok('pt0_m_with_b') else 0)
             elif self.ok('pt0_wm'):
                 st |= (M_W if e.wp else 0) | (M_M if e.m else 0)
             self.mmusr = st
@@ -563,6 +582,9 @@ class MMU:
         r = self.search(fc, la, not rd, level, not self.ok('ptest_no_write'))
         if not self.ok('ptest_no_entry'):
             self._enter(fc, la, r)
+        if r.none and self.ok('dt0_ptest_zero'):
+            self.mmusr = 0
+            return None
         self.mmusr = r.st & MMUSR_KEEP
         return r.last
 

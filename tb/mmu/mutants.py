@@ -108,7 +108,16 @@ M = [   # name, the text, its replacement
     ('pt0_t', "rm, 2'b00, tt_w, 6'd0};", "rm, 2'b00, 1'b0, 6'd0};"),
     ('pt0_i', "!w_hit || rb, w_hit", "w_hit && rb, w_hit"),
     ('pt0_wm', "w_hit && !rb && rwp, !w_hit", "1'b0, !w_hit"),
-    ('pt0_b_alone', "w_hit && !rb && rm, 2'b00", "w_hit && rm, 2'b00"),
+    ('pt0_m_with_b', "w_hit && rm, 2'b00", "w_hit && !rb && rm, 2'b00"),
+    # what the second probe settled (22 December 2026)
+    ('dt0_ptest_zero', "mmusr <= r0 ? 16'd0 : {bB", "mmusr <= 1'b0 ? 16'd0 : {bB"),
+    ('x_dt0_not_written', "k_aw <= !r0;", "k_aw <= 1'b1;"),
+    ('x_aw_level0', "k_a <= 32'd0; k_aw <= 1'b0;", "k_a <= 32'd0; k_aw <= 1'b1;"),
+    ('ptest_a_fc', "last <= {29'd0, wfc};", "last <= 32'd0;"),
+    ('fail_m_none', "fm <= 1'b1; r0 <= 1'b0;", "fm <= 1'b0; r0 <= 1'b0;"),
+    ('fail_m_bit4', "fm <= d0[4];", "fm <= 1'b0;"),
+    ('x_fail_m_last', "fm <= d0[4];", ";"),
+    ('x_fail_m_entry', "e_b ? fm : m, ci", "m, ci"),
     # accesses
     ('rmw_as_write', "wire        wr_w    = wwr || wrmw;", "wire        wr_w    = wwr;"),
     ('cross_first_done', "split <= d_ident ? d_cross16 : d_crossp;", "split <= 1'b0;"),

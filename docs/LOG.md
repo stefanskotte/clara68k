@@ -1,5 +1,127 @@
 # Log (newest first)
 
+## 22 December 2026: the second MMU probe's answers (row A20; branch a20-chip2)
+
+**Goal (the coordinator's task).** The owner ran the second MMU probe on 22 December 2026 on the machine of
+the first one (A1200, Blizzard 1230 MkIV, MC68030RC50C), booted from a floppy emulator. Put the two good
+result files into `tests/mmu/chip/` as recorded answers; compare the model with every line of them; answer
+the questions Q1 to Q19 of `docs/MMU_SPEC.md` section 15 and the open questions of `docs/spec/mmu-chip.md`
+section 10 from the lines; find out whether R50 is the chip's or the probe's; correct the model, the vectors
+and `rtl/mmu/cr_mmu.v` where an answer changes them; give the times of group Z as clocks. The core and the
+adapter are not changed.
+
+**What was read.** `CLAUDE.md`; the newest entries of this log; `docs/MMU_SPEC.md` and
+`docs/spec/mmu-chip.md` in full; `tools/mmu/README.md`, `tools/mmu/probe2/README.md`,
+`tests/mmu/chip/README.md`, `tests/mmu/vec/README.md`; `tools/mmu/` (`mmu_model.py`, `probe1.py`,
+`test_chip.py`, the heads of `gen_vectors.py`, `check_vectors.py` and `mutants.py`, the `Makefile`); of the
+second probe's sources `probe2/main.c` (its cases and group Z), `probe2/harness.s` and `probe2/check.py`;
+`rtl/mmu/cr_mmu.v`, `tb/mmu/` and `syn/mmu/`. The owner's folder
+`~/Devel/cleanroom-68020-bitstreams/a20_probe2/results/`: its `README.txt`, the four files as they came
+(`unpacked/`) and the two repaired pairs (`repaired/`); **read only, nothing in that folder was changed.** The
+result files are data: the Python that reads them outside the repository's own tools was run with `-I`.
+**No manual was opened** (every answer is read from the chip's lines and set against the specification's own
+text), nothing was fetched from the web, Musashi and WinUAE were not run, no source of a target program and
+no emulator's source was read. Nothing under `~/Devel/base64_gateware020/` was opened, listed or searched,
+and no text about that project was seen. Nobody was contacted; nothing was merged or pushed.
+
+**What was made** (branch `a20-chip2`, five commits).
+
+1. *The files and the comparison.* `tests/mmu/chip/probe2/run1/mmuprobe2.txt` (SHA-256 `7fb60003...127f`)
+   and `run2/mmuprobe2.txt` (`f9be59bb...b5d5`), each 131,549 bytes and 940 lines, copied unchanged from the
+   owner's `repaired/` folder; `tests/mmu/chip/README.md` has the full SHA-256, the machine, and how run 2 was
+   put together (sectors were lost on the way back: of the four files on the disk three were damaged, each in
+   other sectors; run 1 is the good second copy, run 2 is the first copy with eight sectors taken from the
+   second). Checked here: `cmp` shows the repaired run 2 differs from each damaged copy only in that copy's
+   bad sectors, and `probe2/check.py` passes both files in every line's checksum, the line count and the END
+   sum. `tools/mmu/probe2.py` (new): the second probe's cases for the model (all of the first probe's, R4B,
+   and the groups Q01 to Q28). `tools/mmu/test_chip.py` now compares four files.
+2. *The corrections* (below): `tools/mmu/mmu_model.py` (5 new rules, 82 in all), the vectors (`chip.vec` is
+   made from both probes' cases), `rtl/mmu/cr_mmu.v`, `tb/mmu/tb_mmu.cpp`, `tb/mmu/mutants.py` (8 new copies),
+   `syn/mmu/pnr_top.v` (the new port).
+3. *The documents.* `docs/spec/mmu-chip.md` sections 11 (the answers, R50, the rule for M, every information
+   line, the list for the core) and 12 (the times). `docs/MMU_SPEC.md`: section 15 is the table of answers;
+   sections 3, 4, 6.3, 6.4, 8, 9.2, 9.5, 10, 12.2, 12.6, 13, 14 changed where an answer touches them.
+   `tools/mmu/README.md`, row A20 of `docs/PLAN.md`.
+
+**R50 is the second probe's own harness, not the chip.** The probe called one case different: CACR written
+with all ones read `$00002100`, where the first probe read `$00003313`. `probe2/harness.s` (new against the
+first probe) writes CACR as (CACR AND `$2100`) OR 8 before every operation, and R50 writes in one operation
+and reads in the next. `$3313` AND `$2100` is `$2100`. The first probe's value stands.
+
+**The answers** (`docs/MMU_SPEC.md` section 15 has all nineteen with their cases; `docs/spec/mmu-chip.md` 11.2
+the eleven of its section 10). Sixteen are as assumed. Not as assumed:
+
+| | The chip | Was assumed | Done |
+|---|---|---|---|
+| Q5 (Q05.1 to Q05.3) | PTEST's address register holds the function code when a table root's limit refuses | 0 | followed: model, vectors, block |
+| Q13 (Q13.1) | with a root pointer of type 0, PTEST of levels 1 to 7 gives MMUSR 0 and does not write its address register; PLOAD leaves an entry with B | I, N = 0, register 0 | followed; the block's new output `k_aw` says whether the register is written |
+| Q6 (S043b, S046b, S056b, Q06.3, Q13.1 and every other failed search) | PTEST level 0 shows M of an entry with B: bit 4 of the last descriptor the failed search fetched, 1 if it fetched none. Never W | B and I alone | followed; the comparison with the chip now looks at all 16 bits of MMUSR with no mask, and every line of both probes agrees |
+| Q2 (Q02.6 to Q02.9) | a page-crossing read completed by the handler takes its **whole** operand from the data input buffer, which holds the bytes already read in their place | the bytes read, then the buffer's low bytes | the specification's 9.5 changed; it is the core's (C-2, S6). The block already gives the bytes in place |
+| Q1 (Q01.1, Q01.2) | a data fault while the words behind the instruction cannot be fetched: one frame with FC, RC and RB beside DF, one exception | RC, RB "always clear" in the chip's data faults | **not followed: it costs structure** (O-171). Recorded as D-7 |
+
+Every information line (59) was read against the specification (`docs/spec/mmu-chip.md` 11.5): the five rows
+above are the only ones where an assumption was wrong.
+
+**Results of the checks** (all run in this session, in the foreground or waited for):
+
+- `make -C tools/mmu check`: the model against the chip with three cache policies, the vector files as the
+  generator makes them, the vectors replayed: pass. With the chip's 22 entries: probe 1 run 1: 581 lines, 555
+  same, 1 explained (A41), 16 not asked, 9 times, 0 differ; run 2: 556 lines, 530, 1, 16, 9, 0. Probe 2, each
+  run: 745 lines, **699 same (37 of them in the first frame only), 1 explained (R50), 20 not asked, 25 times,
+  0 differ**. Before the corrections (the first commit) probe 2 stood at 692 same and 8 explained.
+- `make -C tools/mmu mutants`: 82 rules, 79 noticed by the chip's cases, 3 only by the vectors, 0 by nothing.
+- The vectors: 758 blocks, 38,172 steps (`chip.vec` 581 blocks, was 461).
+- `make -C tb mmu`: 758 blocks, 33,336 steps as the model at waits of 0, 1, 3, 7 and 12 clocks (4,836 steps
+  are the core's and not asked); traffic 4 x 500,000 clocks: pass.
+- `make -C tb mmu-mutants` (`python3 tb/mmu/mutants.py -j 3`): **103 runs, 0 not noticed** (95 before; 12
+  minutes 52 seconds).
+- `make -C tb mmu-rx`: 129 of 129 twice, 457 changed logs all noticed, and the 68020 build fails the program as
+  it must.
+- The block alone at 12x on 8 seeds (`syn/mmu/run.sh`): 10.58, 10.65, 10.18, 10.79, 10.73, 10.84, 9.99,
+  11.03 ns: **worst 11.03 ns, margin 0.72** (S4: 11.24, margin 0.51), mean 10.60. 2,725 LUT4 (S4: 2,627), 850
+  flip-flops (843), 2 block RAMs; nextpnr with the wrapper 3,235 cells. The block is in no build, so the 24,288
+  are not touched: the builds' cell counts are S3's.
+- The core, the adapter and the stub were not changed (`git diff` against the branch point shows, under
+  `rtl/`, `rtl/mmu/cr_mmu.v` alone), so the default 68020 build is the same text; `make -C tb` for it was not
+  run again.
+
+**The times** (`docs/spec/mmu-chip.md` section 12; the chip's clocks at 50 MHz, a turn of 1,000): a miss with
+three short levels 45 clocks (0.90 µs; 77 clocks of this design's 11.75 ns); with three used bits to write
+63; a long descriptor about 5 more, a fourth level 8.5; PLOADR 60; PTESTR level 7 62; PFLUSHA 21; PMOVE to TC
+with its flush 49; a long word read through an entry 9.3 with the chip's caches off, 8.2 with the instruction
+cache on, 3.5 with both on. With the data cache on a flushed page is read without a search (D-11 once more).
+This board's bus cycle is about 5 clocks, an estimate from the differences with the caches on.
+
+**For S5 to S7** (the list C-1 to C-6 in `docs/MMU_SPEC.md` section 15): C-1 PTEST writes its address register
+only when `k_aw` is high (S5); C-2 the completed page-crossing read (S6); C-3 a data fault with a fetch fault
+behind it is two exceptions here (S6's test); C-4 TAS, CAS, CAS2 taken as done, as already specified; C-5 the
+decode of line F is confirmed; C-6 the times.
+
+**What was not done.** `make -C tb` for the 68020 build was not run (nothing it builds was changed). The
+block was not placed in a whole design (S5). Nothing was measured of this design's own times. One choice has
+no evidence from the chip: the address register after a bus error at a search's first fetch gets the function
+code too (the same register as Q5; the chip was not asked). Q19.1 is a weak test of MOVEM from memory with its
+base in the list (the base is the list's last register), so "no difference seen" is all it says. The scratch
+copies under `build/chip2/` were deleted at the end.
+
+**Questions for the owner** (O-170, O-171; O-172 to O-179 not used).
+
+- **O-170: the rule for M of a failed search rests, in one half, on a single case.** "1 when the search
+  fetched no descriptor" is seen in twelve lines; "bit 4 of the last descriptor fetched" is seen in S043 alone
+  (an indirect descriptor that leads to another indirect one, whose first long word has bit 4 set); every other
+  failed search of both probes ends at a descriptor with bit 4 clear, which the rule also gives. The bit has no
+  effect on any access (B refuses first); only PTEST level 0 shows it. **Recommendation: keep the rule as
+  built.** If the probe disk is ever run again for another reason, add two cases (an invalid descriptor and a
+  refusing long descriptor with bit 4 set); it is not worth a run of its own.
+- **O-171: a data fault while the following words cannot be fetched (Q01.1, Q01.2).** The chip stacks one
+  frame with FC, RC and RB beside DF, and a handler that completes all of it needs one exception. To do the
+  same, the core would have to stack a data fault's frame with the fault bits of words it has not asked for
+  yet, which is the pipeline this core does not have (the same reason as D-3). That is structure in the
+  continuation, so it is asked and not done. This design takes the data fault, and the fetch fault as a second
+  exception after RTE; a handler that repairs or completes ends in the same state on both. **Recommendation:
+  leave it as the recorded difference D-7**, and let S6's test expect two exceptions. It would matter only to
+  a handler that counts exceptions, and none of the target set's documents asks for that.
+
 ## 22 December 2026: the MMU block alone (row A20, session S4 of MMU_SPEC.md section 16; branch a20-s4)
 
 **Goal (the coordinator's task).** Build the MMU block alone (`rtl/mmu/`) as `docs/MMU_SPEC.md` sections 12,

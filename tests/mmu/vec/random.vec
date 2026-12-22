@@ -300,7 +300,7 @@ pload r 2 CF328412
 xl w 5 C36C8059 -> berr
 acc w 1 CF3283FE 2 59C57AE7 -> berr CF3283FE 2 0 0
 poke 1036E8 11A
-ptest r 5 CF32868A 7 -> 8400 0
+ptest r 5 CF32868A 7 -> 8400 5
 ptest r 3 59245418 5 -> 4401 1000F0
 pload r 5 1C8678E5
 reg tc 80889340 0 0 -> 0
@@ -311,7 +311,7 @@ pload r 0 592457FF
 xl m 4 C36C87FD -> berr
 xl r 4 1C8673FC -> berr
 xl w 5 1C8673FD -> berr
-ptest w 2 CF3A834B 6 -> 8400 0
+ptest w 2 CF3A834B 6 -> 8400 2
 xl r 5 C36483FD -> berr
 pload r 0 CF3286D0
 chk 1036E8 11A
@@ -2383,7 +2383,7 @@ acc w 5 89FEDF15 4 1A095640 -> berr 89FEDF15 4 0 0
 acc r 5 877D5ED3 2 0 -> berr 877D5ED3 2 0 0
 pflushf 5 0
 acc r 1 C7E4B7D9 4 0 -> berr C7E4B7D9 4 0 0
-ptest r 1 9A5FFFE 7 -> 4400 0
+ptest r 1 9A5FFFE 7 -> 4400 1
 xl r 5 858D205F -> berr
 xl r 1 C7E4D1DA -> berr
 reg mmusr F2C1 0 0 -> 0
@@ -2392,14 +2392,14 @@ pflushe 5 7 9A517A4
 xl r 5 C7E40920 -> berr
 acc w 5 858D02C6 2 FBCDE4D5 -> berr 858D02C6 2 0 0
 xl w 5 88FE7904 -> berr
-ptest w 4 89FE051C 7 -> 4400 0
+ptest w 4 89FE051C 7 -> 4400 4
 poke 100090 7FFFFD06
 xl w 6 83D11053 -> berr
 pflushe 3 0 9A5D370
 xl r 5 89FEFFFF -> berr
 xl r 2 858D6C34 -> berr
 poke 100B6C 102101
-ptest w 5 9A59FF7 7 -> 4400 0
+ptest w 5 9A59FF7 7 -> 4400 5
 chk 100048 1000A
 chk 100050 7FFF000A
 chk 100090 7FFFFD06
@@ -3741,7 +3741,7 @@ get tc -> 80F85400 0
 reset
 reg tc 80F85400 0 0 -> 0
 get tc -> 80F85400 0
-ptest r 3 A7D667 3 -> 8400 0
+ptest r 3 A7D667 3 -> 8400 3
 xl r 5 53C004 -> berr
 acc r 2 A83FAE 4 0 -> berr A83FAE 4 0 0
 xl w 4 98FFFF -> berr
@@ -3770,13 +3770,13 @@ xl w 1 A7D2A7 -> berr
 ptest w 0 996C84 0 -> 0400 0
 poke 100140 100187
 xl w 5 A7238E -> berr
-ptest r 6 53FFFD 3 -> 8400 0
-ptest w 5 53FFFF 1 -> 8400 0
+ptest r 6 53FFFD 3 -> 8400 6
+ptest w 5 53FFFF 1 -> 8400 5
 xl r 1 1A7FFFE -> berr
 acc r 3 198FFFF 4 0 -> berr 198FFFF 4 0 0
 acc mr 7 996B8C 4 0 -> ok 0
 acc w 4 A7CEF3 1 63AC5DA4 -> berr A7CEF3 1 0 0
-ptest r 1 98E046 2 -> 8400 0
+ptest r 1 98E046 2 -> 8400 1
 pflushe 1 7 81CBFFFE
 xl w 5 1535D35 -> berr
 xl r 5 81CBC400 -> berr
@@ -4313,7 +4313,7 @@ xl w 5 D6AE17FD -> berr
 pflushf 5 0
 acc r 1 D6AE1097 1 0 -> ok 33
 poke 180098 2905E08
-ptest r 6 38325CA3 7 -> 4400 0
+ptest r 6 38325CA3 7 -> 4400 6
 pload w 0 869E1FFD
 pload r 5 4CE00880
 acc w 4 4CE00AAF 4 B76D434D -> berr 4CE00AAF 4 0 0
@@ -4602,7 +4602,7 @@ xl r 7 777F898C -> ok 777F898C
 pload w 5 4EE4EB8D
 pflushe 5 4 4EE50FFD
 xl w 6 4EC4FEDF -> berr
-ptest r 1 428FAFFD 0 -> 8400 0
+ptest r 1 428FAFFD 0 -> 8600 0
 pflusha
 poke 100090 7FFF000F
 xl r 1 4386B222 -> berr
@@ -5079,7 +5079,7 @@ xl w 7 E541BFFF -> ok E541BFFF
 pload w 5 9B0B5FFD
 pload w 4 9B4B7FFD
 acc w 7 9B4B7FFE 4 B1FEA36B -> ok 0
-ptest r 5 954D3123 7 -> 4400 0
+ptest r 5 954D3123 7 -> 4400 5
 xl w 5 954D32BF -> berr
 xl r 1 304BC636 -> berr
 xl r 6 E5019D9D -> berr
@@ -5089,7 +5089,7 @@ pload r 4 E5019572
 pload r 2 E5019FFE
 xl w 3 E501D4FB -> berr
 xl r 5 E5018569 -> berr
-ptest r 1 1DAA6009 6 -> 4400 0
+ptest r 1 1DAA6009 6 -> 4400 1
 xl r 5 9B4B7FF6 -> ok 400B7FF6
 chk 1000D8 7FFF000B
 chk 100120 7FFF000A
@@ -6485,13 +6485,13 @@ reg srp 120002 1000C0 0 -> 0
 get srp -> 120002 1000C0
 reg tc 82C85151 0 0 -> 0
 get tc -> 82C85151 0
-ptest r 6 80CB09A2 7 -> 4400 0
+ptest r 6 80CB09A2 7 -> 4400 6
 ptest r 1 C09B98DB 0 -> 0400 0
 reg tt0 C07F8107 0 1 -> 0
 get tt0 -> C07F8107 0
 acc r 0 C08DF36A 4 0 -> ok 378F2F44
 acc r 3 C0DEA6 4 0 -> ok E60397E3
-ptest r 6 C0DFFD 7 -> 4400 0
+ptest r 6 C0DFFD 7 -> 4400 6
 xl r 5 C0D690 -> berr
 pflushf 3 7
 xl w 2 80C3320C -> ok 80C3320C
@@ -6508,7 +6508,7 @@ acc w 6 C08DFD7F 1 C7D32686 -> ok 0
 acc r 1 C0BB94A4 2 0 -> ok 130C
 xl m 0 80C34F36 -> ok 80C34F36
 pflushe 6 7 C08DF848
-ptest r 4 80C3345C 1 -> 4400 0
+ptest r 4 80C3345C 1 -> 4400 4
 xl m 5 C0D32C -> berr
 poke 1007D0 1CFC07
 acc w 5 80CB16DE 4 1D5496FF -> ok 0
@@ -8077,7 +8077,7 @@ reg tc 81807A70 0 0 -> 0
 get tc -> 81807A70 0
 acc r 5 2AEDE8FF 2 0 -> berr 2AEDE8FF 2 0 0
 xl w 1 329AAD5A -> berr
-ptest r 7 2AEFE9FF 2 -> 8400 0
+ptest r 7 2AEFE9FF 2 -> 8400 7
 acc w 3 2AEFE910 4 42263A74 -> berr 2AEFE910 4 0 0
 pflusha
 xl w 3 FBBEC0D -> berr
@@ -8096,13 +8096,13 @@ pflushe 5 0 329AADFA
 ptest r 0 329AAD14 3 -> 8400 0
 acc mw 2 A56F90FE 1 115001E9 -> berr A56F90FE 1 0 0
 xl r 5 3BC84CFD -> berr
-ptest w 4 3BC84A84 1 -> 8400 0
+ptest w 4 3BC84A84 1 -> 8400 4
 pflushe 1 7 3BC84AFD
 pflushf 5 7
-ptest r 2 A56D9151 7 -> 8400 0
+ptest r 2 A56D9151 7 -> 8400 2
 acc r 4 3B7517AD 1 0 -> berr 3B7517AD 1 0 0
 xl w 7 3BCA4B4A -> ok 3BCA4B4A
-ptest r 2 3B7517FE 2 -> 8400 0
+ptest r 2 3B7517FE 2 -> 8400 2
 pflusha
 poke 1046E8 149
 pflushf 1 0
@@ -8111,7 +8111,7 @@ acc w 1 2AEFE946 4 9873EC8A -> berr 2AEFE946 4 0 0
 pload w 5 3BCA4B93
 xl r 5 A56D907C -> berr
 pflushe 2 4 3B7517FD
-ptest r 2 2AEFE806 7 -> 8400 0
+ptest r 2 2AEFE806 7 -> 8400 2
 xl w 2 A56D91FE -> berr
 xl w 5 A56F9006 -> berr
 xl r 4 3BCA4B0E -> berr
@@ -8293,7 +8293,7 @@ acc r 7 C606D7D8 1 0 -> ok D7
 xl r 5 EEF431FB -> berr
 xl w 3 C606EB4C -> berr
 xl w 5 C7067FFF -> berr
-ptest w 7 6AE5AA8B 7 -> 4400 0
+ptest w 7 6AE5AA8B 7 -> 4400 7
 xl w 4 EFF4D5AC -> berr
 acc mr 5 EFF4A161 4 0 -> berr EFF4A161 4 0 0
 reg crp 2AFFFE 100040 0 -> 0
@@ -8301,7 +8301,7 @@ get crp -> 2AFFFE 100040
 reg crp 2A0002 100040 0 -> 0
 get crp -> 2A0002 100040
 xl r 0 EFF4A6F4 -> berr
-ptest r 1 6754E08C 1 -> 4400 0
+ptest r 1 6754E08C 1 -> 4400 1
 acc w 1 5EB0FFFD 2 B75A7290 -> berr 5EB0FFFD 2 0 0
 pflushf 7 7
 reg mmusr C184 0 0 -> 0
@@ -8316,7 +8316,7 @@ poke 100FA0 FDFF808
 xl r 5 EFF4FFFF -> berr
 acc r 5 C6067FFE 4 0 -> berr C6067FFE 4 0 0
 xl w 5 57ACE3F0 -> berr
-ptest w 5 5FB0868D 7 -> 4400 0
+ptest w 5 5FB0868D 7 -> 4400 5
 xl r 5 EFF45A58 -> berr
 xl m 1 EEF448D2 -> berr
 xl m 6 C6063F03 -> berr
@@ -8327,14 +8327,14 @@ acc w 5 C7067FFF 4 54BB215B -> berr C7067FFF 4 0 0
 xl w 2 5FB0F25F -> berr
 pload r 1 56AC72B4
 acc r 5 57AC23BE 4 0 -> berr 57AC23BE 4 0 0
-ptest r 3 C606FFFE 6 -> 4400 0
+ptest r 3 C606FFFE 6 -> 4400 3
 xl r 1 57AC991B -> berr
 pload w 6 6754FFFE
 acc r 1 57AC7FFF 4 0 -> berr 57AC7FFF 4 0 0
 xl m 3 6754DA65 -> berr
 xl m 6 56AC4DA1 -> berr
 acc r 5 57ACB699 1 0 -> berr 57ACB699 1 0 0
-ptest r 5 57ACA9BC 4 -> 4400 0
+ptest r 5 57ACA9BC 4 -> 4400 5
 xl r 5 6754FFFD -> berr
 xl m 0 C7067FFD -> berr
 chk 100FA0 FDFF808
@@ -8390,9 +8390,9 @@ xl r 1 C0E89FFE -> berr
 ptest w 2 C070931F 7 -> 0001 101C64
 xl r 4 C0F21C66 -> berr
 acc w 4 6D8633 4 C29415D6 -> berr 6D8633 4 0 0
-ptest r 1 C0C8AFFE 1 -> 4400 0
+ptest r 1 C0C8AFFE 1 -> 4400 1
 xl w 5 C0D20FFE -> berr
-ptest r 5 C0C8A4A0 2 -> 4400 0
+ptest r 5 C0C8A4A0 2 -> 4400 5
 reg tc 80D8C000 0 0 -> 1
 get tc -> D8C000 0
 reg tc 80C8C000 0 0 -> 0
@@ -8411,7 +8411,7 @@ get tc -> D8C000 0
 reg tc 80C8C000 0 0 -> 0
 get tc -> 80C8C000 0
 xl m 2 C0F2074E -> berr
-ptest r 5 C0E89489 2 -> 4400 0
+ptest r 5 C0E89489 2 -> 4400 5
 pload r 5 6A2FFD
 xl r 6 6A39F0 -> ok 4000C9F0
 pflushe 7 4 4A2FFE
@@ -8876,7 +8876,7 @@ reg crp 80010002 100040 0 -> 0
 get crp -> 80010002 100040
 pload r 6 8F83735A
 acc r 5 BCA359C7 4 0 -> berr BCA359C7 4 0 0
-ptest w 5 2FE09CF 6 -> 4400 0
+ptest w 5 2FE09CF 6 -> 4400 5
 ptest r 4 BCA37FCC 7 -> 0402 100234
 xl w 7 BCA34994 -> ok BCA34994
 xl r 5 253E1FFF -> berr
@@ -8887,7 +8887,7 @@ acc r 0 2FE0FDB 4 0 -> berr 2FE0FDB 4 0 0
 acc w 3 392A012E 4 A435D627 -> berr 392A012E 4 0 0
 pflusha
 poke 102628 102860
-ptest w 4 253E1E2D 7 -> 4400 0
+ptest w 4 253E1E2D 7 -> 4400 4
 pflushf 3 3
 poke 1042E8 5
 pflushe 6 7 396A3705
@@ -9279,7 +9279,7 @@ poke 109984 1607F6
 acc r 0 B9AFC915 4 0 -> berr B9AFC915 4 0 0
 ptest w 6 B9AFC98E 4 -> 0004 160734
 acc r 4 4C86EB6 4 0 -> ok F61314C4
-ptest r 2 9885243 3 -> 4400 0
+ptest r 2 9885243 3 -> 4400 2
 xl r 5 98854FD -> berr
 pload w 0 988546D
 xl w 1 71AB54A6 -> berr
@@ -9296,7 +9296,7 @@ pload w 0 4C86D05
 xl w 5 71A9549D -> ok 4000119D
 acc r 3 4C86E22 4 0 -> berr 4C86E22 4 0 0
 xl r 7 98853FE -> ok 98853FE
-ptest w 2 B9ADC97C 3 -> 4400 0
+ptest w 2 B9ADC97C 3 -> 4400 2
 poke 160760 FC05
 pflushe 7 7 4C86D44
 chk 100048 14060A
@@ -11383,13 +11383,13 @@ reg mmusr 4319 0 0 -> 0
 get mmusr -> 4201 0
 acc r 2 A455FDFC 4 0 -> berr A455FDFC 4 0 0
 xl r 4 98A144E9 -> berr
-ptest w 7 A9B843BE 6 -> 4400 0
-ptest r 5 A475FDEA 5 -> 4400 0
+ptest w 7 A9B843BE 6 -> 4400 7
+ptest r 5 A475FDEA 5 -> 4400 5
 xl m 5 A9B84C04 -> ok A9B84C04
 pflushe 0 4 98814DD6
 acc w 1 98A1475E 2 8B92502A -> berr 98A1475E 2 0 0
 pflushe 4 3 A9985B00
-ptest r 7 B8E6B3EA 4 -> 4400 0
+ptest r 7 B8E6B3EA 4 -> 4400 7
 acc r 1 A9B84505 4 0 -> berr A9B84505 4 0 0
 xl w 2 988143D3 -> berr
 acc mr 3 442FDFFF 1 0 -> berr 442FDFFF 1 0 0
@@ -13189,7 +13189,7 @@ pflushf 1 3
 reg tt1 CA008150 0 1 -> 0
 get tt1 -> CA008150 0
 acc w 4 846630DA 2 8DCD9527 -> berr 846630DA 2 0 0
-ptest r 6 C1299E6F 1 -> 8400 0
+ptest r 6 C1299E6F 1 -> 8400 6
 pflushf 6 7
 acc r 2 C2B9FFFD 4 0 -> berr C2B9FFFD 4 0 0
 acc mw 5 CB67FFFF 4 43CB8261 -> berr CB67FFFF 4 0 0
@@ -13199,10 +13199,10 @@ xl r 1 CA67D520 -> berr
 xl m 3 C129FFFF -> berr
 xl w 7 846606F5 -> ok 846606F5
 xl m 5 84667FFD -> berr
-ptest r 3 C12987B2 0 -> 8400 0
+ptest r 3 C12987B2 0 -> 8600 0
 xl r 7 85667FFD -> ok 85667FFD
 ptest w 5 C129FFFF 0 -> 0400 0
-ptest r 1 CA67FFFD 0 -> 8400 0
+ptest r 1 CA67FFFD 0 -> 8600 0
 xl w 7 CB678F9E -> ok CB678F9E
 acc w 5 CB67663F 1 49FE2642 -> berr CB67663F 1 0 0
 xl w 5 C1295C3B -> berr
@@ -15041,7 +15041,7 @@ xl r 6 5A2F36 -> ok 401A2F36
 acc w 7 80D5E1AA 2 901B9E56 -> ok 0
 xl w 4 5A015E -> ok 401A015E
 xl w 5 8095FAFC -> ok 40003AFC
-ptest w 6 802E225F 6 -> 4400 0
+ptest w 6 802E225F 6 -> 4400 6
 xl w 6 8095C8B9 -> ok 4000C8B9
 xl r 1 80ADEAEA -> berr
 pflushf 5 7
@@ -15135,19 +15135,19 @@ reg srp 1C0003 100040 0 -> 0
 get srp -> 1C0003 100040
 reg tc 80C08435 0 0 -> 0
 get tc -> 80C08435 0
-ptest w 3 1D474B8F 2 -> 4400 0
+ptest w 3 1D474B8F 2 -> 4400 3
 xl m 7 1D472BB5 -> ok 1D472BB5
 acc r 1 1D673F2F 1 0 -> berr 1D673F2F 1 0 0
 pflushe 0 7 E61EF38C
 ptest w 1 E63F06C8 0 -> 0400 0
-ptest r 5 E63EF1BE 4 -> 4400 0
+ptest r 5 E63EF1BE 4 -> 4400 5
 xl r 7 1D474E50 -> ok 1D474E50
 acc w 6 FCAF6363 2 8E199739 -> berr FCAF6363 2 0 0
 acc r 1 E63EF0BA 2 0 -> berr E63EF0BA 2 0 0
 xl w 6 826A5FFE -> berr
 xl r 5 E63EE97E -> ok E63EE97E
 acc r 5 7CD59202 1 0 -> berr 7CD59202 1 0 0
-ptest w 5 FCAF68DF 7 -> 4400 0
+ptest w 5 FCAF68DF 7 -> 4400 5
 acc r 7 E61EF172 1 0 -> ok 9B
 ptest w 6 E63F0905 0 -> 0440 0
 acc w 7 7CD59B35 4 75585A0F -> ok 0
@@ -15172,8 +15172,8 @@ xl r 5 7CD5946F -> berr
 acc w 5 824A5FAF 4 1DDA1464 -> berr 824A5FAF 4 0 0
 pflushe 5 7 826A646C
 pload r 1 824A5EAA
-ptest w 3 E61EF3A2 3 -> 4400 0
-ptest w 6 7CD5814A 2 -> 4400 0
+ptest w 3 E61EF3A2 3 -> 4400 3
+ptest w 6 7CD5814A 2 -> 4400 6
 pflushe 1 3 1D47482E
 xl r 0 7CD59D65 -> berr
 poke 100B38 40003101
@@ -15738,7 +15738,7 @@ acc w 6 F8969D 2 C892DF9C -> berr F8969D 2 0 0
 xl r 5 C07EB266 -> ok 40000766
 reg srp 80000002 100050 1 -> 0
 get srp -> 80000002 100050
-ptest r 2 C07CB162 7 -> 4400 0
+ptest r 2 C07CB162 7 -> 4400 2
 xl r 7 1C2396 -> ok 1C2396
 pload r 6 C07CB178
 xl r 1 1C237A -> berr
@@ -16184,7 +16184,7 @@ reg tc 8298F000 0 0 -> 0
 get tc -> 8298F000 0
 xl w 7 8058423F -> ok 8058423F
 acc r 2 80644338 4 0 -> ok 12BF0ADF
-ptest r 2 A588FC 1 -> 4400 0
+ptest r 2 A588FC 1 -> 4400 2
 xl r 5 80644513 -> berr
 xl m 5 8064454B -> berr
 pflusha
@@ -16296,7 +16296,7 @@ xl r 0 A66F2A48 -> berr
 acc r 5 A66EFFFF 2 0 -> berr A66F0000 1 1 5B
 xl r 5 79D99898 -> berr
 pflusha
-ptest r 4 79D91100 3 -> 4400 0
+ptest r 4 79D91100 3 -> 4400 4
 pload w 4 A66E9D4F
 pload w 5 F575C00A
 xl m 7 F575FFFE -> ok F575FFFE
@@ -16310,15 +16310,15 @@ pflushe 6 7 79D94170
 reg tt0 78008150 0 0 -> 0
 get tt0 -> 78008150 0
 poke 10B4F0 40060005
-ptest r 6 80125381 3 -> 4400 0
+ptest r 6 80125381 3 -> 4400 6
 xl r 0 79D965E2 -> berr
 pflushf 4 4
-ptest r 3 986815E0 7 -> 4400 0
+ptest r 3 986815E0 7 -> 4400 3
 poke 1038B8 1D
 xl r 6 9868FFFD -> berr
 acc mr 6 9968700F 2 0 -> berr 9968700F 2 0 0
 ptest r 5 801246B4 0 -> 0400 0
-ptest r 5 98683641 7 -> 4400 0
+ptest r 5 98683641 7 -> 4400 5
 ptest w 1 9868FFFD 0 -> 0400 0
 ptest r 5 F575FFFD 3 -> 0A03 1038B8
 chk 1000E0 1010F
@@ -16384,7 +16384,7 @@ xl r 5 E0BE917E -> berr
 reg tc FCC06950 0 1 -> 0
 get tc -> 80C06950 0
 pflushe 1 3 29A8F0C7
-ptest r 5 369D1627 7 -> 4400 0
+ptest r 5 369D1627 7 -> 4400 5
 xl r 0 CBCE6EA1 -> berr
 acc r 5 369D1349 4 0 -> berr 369D1349 4 0 0
 pflushf 0 3
@@ -16468,12 +16468,12 @@ reg srp 81710002 100040 0 -> 0
 get srp -> 81710002 100040
 reg tc 80C09560 0 0 -> 0
 get tc -> 80C09560 0
-ptest r 5 8DEA652B 3 -> 4400 0
+ptest r 5 8DEA652B 3 -> 4400 5
 poke 1013DC 40007402
 ptest w 1 BE3713C0 7 -> 0401 100630
 xl w 5 A2A64E37 -> berr
 acc r 4 1222BFD2 4 0 -> berr 1222BFD2 4 0 0
-ptest r 3 A2A63FFD 6 -> 4400 0
+ptest r 3 A2A63FFD 6 -> 4400 3
 xl w 6 17D07626 -> berr
 xl w 6 1222AFFF -> berr
 pflushe 0 0 B8EB6FB1
@@ -16487,7 +16487,7 @@ ptest w 6 B8EB620D 0 -> 0400 0
 pflushe 5 4 BE371042
 xl w 5 A2A64FFE -> berr
 acc w 6 1202AFFF 4 15F44BEE -> berr 1202AFFF 4 0 0
-ptest w 3 A2863E86 2 -> 4400 0
+ptest w 3 A2863E86 2 -> 4400 3
 pload r 4 A2A63FFF
 pload w 6 1202AE4F
 xl w 5 B8CB6501 -> ok 40000501
@@ -16497,7 +16497,7 @@ acc r 2 BE3703BB 2 0 -> berr BE3703BB 2 0 0
 xl w 5 B8EB6FFD -> berr
 ptest r 7 BE371EA1 7 -> 0401 100630
 xl w 6 A2A64E75 -> berr
-ptest r 3 1222AFFF 6 -> 4400 0
+ptest r 3 1222AFFF 6 -> 4400 3
 acc r 7 6DAB901A 1 0 -> ok BD
 xl r 1 8DEA685D -> berr
 xl r 4 1222BD23 -> berr
@@ -16510,7 +16510,7 @@ acc w 1 B8CB7810 4 ED220D57 -> berr B8CB7810 4 0 0
 pflushe 2 3 BE370FFF
 poke 101108 5A
 xl r 7 A2A64FFD -> ok A2A64FFD
-ptest r 1 A2A6447A 2 -> 4400 0
+ptest r 1 A2A6447A 2 -> 4400 1
 xl r 1 B8EB667D -> berr
 chk 100604 10084B
 chk 1008D0 7FFF010A
@@ -17054,7 +17054,7 @@ xl w 7 C617CE34 -> ok C617CE34
 ptest w 5 C25BFFFD 0 -> 0400 0
 pload w 6 CA2C9834
 pflushe 1 3 C7183F23
-ptest r 1 C2E2B258 3 -> 4400 0
+ptest r 1 C2E2B258 3 -> 4400 1
 xl w 6 C717FFFD -> berr
 xl r 5 C35B1EFB -> ok 400C9EFB
 acc r 5 CA2C86B2 1 0 -> ok 8A
@@ -17078,7 +17078,7 @@ xl w 5 8CF76299 -> ok 400AE299
 acc r 3 C7177FFD 2 0 -> berr C7177FFD 2 0 0
 xl r 5 C7177615 -> berr
 ptest r 5 C3E23FBF 0 -> 0400 0
-ptest w 2 C7187FFD 7 -> 4400 0
+ptest w 2 C7187FFD 7 -> 4400 2
 acc r 5 C3E23ACE 4 0 -> ok 566BBE3A
 acc w 6 CA2C92E1 2 31CA69C8 -> berr CA2C92E1 2 0 0
 xl r 6 C35C240C -> ok 400B240C
@@ -17091,7 +17091,7 @@ get mmusr -> EE40 0
 xl r 5 C2E28B4A -> ok 40040B4A
 poke 103088 FC01
 pload r 0 C7170DE5
-ptest w 1 C35B830B 1 -> 4400 0
+ptest w 1 C35B830B 1 -> 4400 1
 acc r 1 C718218A 4 0 -> berr C718218A 4 0 0
 acc mr 5 C25BBB46 1 0 -> ok 5B
 ptest r 6 CA2CE57C 6 -> 0802 1031E4
@@ -18584,7 +18584,7 @@ pflusha
 pflushf 1 3
 xl r 5 248FFFD -> ok 40087FFD
 ptest r 5 E30601 6 -> 0803 1011C0
-ptest w 2 D08AAC0 1 -> 4400 0
+ptest w 2 D08AAC0 1 -> 4400 2
 xl w 2 D08F269 -> berr
 ptest r 4 BDD7FFE 7 -> 0803 1004D0
 pflusha
@@ -18755,7 +18755,7 @@ xl r 7 2F9EAB -> ok 2F9EAB
 pload r 5 8DFBF712
 xl r 5 C48CC24E -> ok 4001224E
 ptest r 3 F81E3 4 -> 4C02 1020A8
-ptest w 5 8DFBF382 4 -> 4400 0
+ptest w 5 8DFBF382 4 -> 4400 5
 xl m 0 8DFBEFDF -> ok 40000FDF
 pflushe 5 7 C4ACD124
 acc w 4 2F83CA 1 8D187588 -> berr 2F83CA 1 0 0
@@ -19239,7 +19239,7 @@ acc r 5 EED7BFFE 4 0 -> berr EED7BFFE 4 0 0
 reset
 reg tc 82C042E0 0 0 -> 0
 get tc -> 82C042E0 0
-ptest w 5 EED7A095 7 -> 4400 0
+ptest w 5 EED7A095 7 -> 4400 5
 xl m 5 E53B8FFE -> berr
 xl r 7 6AD34E2A -> ok 6AD34E2A
 pflushe 4 3 E51B8A10
@@ -20612,7 +20612,7 @@ acc r 7 9A6DEE74 1 0 -> ok 8F
 xl r 1 9A6DD8C8 -> berr
 xl r 2 9A6DC588 -> berr
 xl r 0 7F256FFF -> berr
-ptest r 3 7F057FFE 7 -> 4400 0
+ptest r 3 7F057FFE 7 -> 4400 3
 acc w 7 7F0568D0 4 FF2D2F08 -> ok 0
 pload r 2 C7596239
 reg tc 82D041F0 0 1 -> 1
