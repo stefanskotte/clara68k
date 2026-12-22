@@ -1,5 +1,15 @@
 # Log (newest first)
 
+## 22 December 2026: the owner's answers to O-132 to O-134 of the 68060 study (documents only)
+
+Recorded by the coordinator session. The owner, 22 December 2026, asked whether modules with the LFE5U-45F
+should be looked for and whether the M68060 User's Manual may be a permanent allowed source: "yes to both,
+find the 45F modules and prices". So **O-134 is answered yes**: the manual is in `CLAUDE.md`'s allowed sources, in
+the lines the study's entry below proposed. **O-132 is answered yes**: the coordinator looks for modules and
+prices, outside this repository; no target changes. **O-133**: the probe on the real 68060 runs at the
+standard 50 MHz ("we can always go out of spec later when things are 100% solid"), after the 68030 probe. O-130
+and O-131 stay open. Read and run: nothing else.
+
 ## 22 December 2026: a study of the size of a 68060 with FPU and MMU (`docs/STUDY_68060.md`; documents only, branch `a21-060study`)
 
 **Goal (the owner's request, 22 December 2026).** "can you run a study to see how much a 68060 cpu with fpu

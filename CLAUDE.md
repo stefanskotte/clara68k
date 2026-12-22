@@ -80,6 +80,16 @@ may influence this one.
   O-43 to O-45"), for now. If a program fails on the board and its
   documents do not explain why, write the question in `docs/LOG.md`
   again and stop; don't read the sources on your own.
+- For a 68060 (`docs/STUDY_68060.md`, and the later probe of the owner's real chip), since 22 December
+  2026 by the owner's decision (O-134: "yes to both", after "I have added the manual to the m68k-docs"):
+  the **M68060 User's Manual** (Motorola, 1994, covering the MC68060, MC68LC060 and MC68EC060),
+  `~/Devel/m68k-docs/MC68060UM.pdf`, 416 pages, with a text layer, SHA-256
+  `313fd672dfac8f1d1bb580ad61e8e1583a38b07fb4e2891aff7f29ef49d3ef40`, under the same rules as the other
+  Motorola manuals: read it with page ranges, never copy its text, tables or figures into this
+  repository, describe behaviour in your own words. Its appendix C prints lines of the M68060 software
+  package's source: they are not copied. The software package itself (Motorola's, and any processor
+  library built on it) is not an allowed source until the owner says so. The firmware of the owner's
+  68060 card (`~/Devel/bfg9060-fw`) is accelerator gateware and forbidden.
 - Your own general knowledge of digital design and of the 68000 family's
   documented behaviour.
 - Test oracles, used as black boxes to compare results (details below):
