@@ -1,5 +1,123 @@
 # Log (newest first)
 
+## 22 December 2026: a study of the size of a 68060 with FPU and MMU (`docs/STUDY_68060.md`; documents only, branch `a21-060study`)
+
+**Goal (the owner's request, 22 December 2026).** "can you run a study to see how much a 68060 cpu with fpu
+and mmu would require in fpga space - I dont think we can fit it on the ecp5, but it would be interesting to
+guage where it's at". A study only: no lasting RTL, no decision, no change to the plan's order.
+
+**Produced.** `docs/STUDY_68060.md`, nine sections: the answer on one page; three readings of "a 68060"; a
+table per block with how each number was got; the clock; which FPGA; Amiga software; the throwaway
+experiments; the owner's real 68060 as a reference; what is open. Nothing else in the repository changed
+except this entry.
+
+**The numbers** (cells are nextpnr's TRELLIS_COMB; low / middle / high; the LFE5U-25F has 24,288 cells, 56
+block RAMs, 28 multipliers):
+
+| Reading | CPU with FPU and MMU | Whole design with adapter and IDE | Against the chip |
+|---|---|---|---|
+| (a) the real chip's structure | 30,000 / 44,000 / 65,000 cells, 30 block RAMs, 20 multipliers | 37,000 / 51,000 / 72,000 | does not fit: 1.5 / 2.1 / 3.0 times the cells |
+| (b) single issue | 23,000 / 33,000 / 50,000 | 30,000 / 40,000 / 57,000 | does not fit: 1.24 / 1.65 / 2.35 times |
+| (c) a 68060 to programs, on our present structure | 11,200 / 12,600 / 15,500, 24 block RAMs, 8 multipliers | 19,200 / 20,600 / 23,500, about 50 block RAMs | fits on paper, 3,700 cells left on the middle estimate; timing at 12x not shown |
+
+The clock: a cache look-up, a translation cache and a one-clock shifter each measured about 70 MHz placed
+alone, so the real chip's stage-per-clock pipeline would run at 6x or 7x here, or with every stage split at
+12x. Speed estimates (all guesses but our own figure): (a) about a real 68060 at 50 MHz, two to two and a half
+times our design today.
+
+**What was read.**
+- The M68060 User's Manual, `~/Devel/m68k-docs/MC68060UM.pdf` (416 pages, SHA-256
+  `313fd672dfac8f1d1bb580ad61e8e1583a38b07fb4e2891aff7f29ef49d3ef40`, checked), supplied by the owner on
+  22 December 2026. Manual pages read in full: 1-1 to 1-11, 3-1 to 3-5, 4-1 to 4-4, 6-1, 10-1 to 10-4, 10-8
+  to 10-10, C-1 to C-3, C-13. Searched by keyword and read around the hits: 4-4 to 4-30 (the translation
+  caches, the table search, the transparent-translation registers, the flush and probe instructions), 5-1
+  to 5-15 (the caches, the cache control register, the store and push buffers, the branch cache), the
+  classification and timing tables of section 10 (multiply, divide, shifts, bitfields, branches, the FPU's
+  arithmetic), C-4 to C-18 (the instructions and operands left to the software package). The manual prints
+  example source lines of the software package's interface on C-2 and C-3 and of a handler on C-18: they
+  were not needed and nothing of them is in the study. Its text was extracted to the gitignored
+  `build/s060/` and deleted at the end of the session. No text, table or figure of the manual is copied; the
+  study describes in its own words.
+- This repository's documents, for the baseline: `docs/PLAN.md`, the newest log entries, `docs/ARCH.md`,
+  `docs/FPU_ARCH.md`, `docs/ADAPTER_ARCH.md`, `docs/PIPELINE_STUDY.md`, `docs/STUDY_FPU_PIPE.md`,
+  `docs/STUDY_68030.md` section 5, `docs/REPORT.md`, `syn/run.sh`, `syn/synth.sh` (collected by a sub-session
+  of this one, read-only).
+- The MMU libraries' public documents under `~/Devel/m68k-docs/a030-sw/mumanual/` (allowed for the 68030's
+  target set): only a keyword search for the name of their 68060 library, in the read-me and the guide. No
+  source file was opened.
+- Vendor pages, read online on 22 December 2026 through a page reader:
+  `latticesemi.com/Products/FPGAandCPLD/ECP5`, `.../Certus-NX`, `.../CertusPro-NX`; Lattice's migration
+  document for the ECP5 in 256 balls (`view_document?document_id=52245`, a sample of its rows); the family
+  data sheets of Certus-NX (`document_id=52890`) and CertusPro-NX (`document_id=53126`); Gowin's pages for the
+  GW2A and Arora V families (`gowinsemi.com/en/product/detail/38/` and `/60/`); the read-me files of
+  `github.com/wuxx/icesugar-pro`, `github.com/gatecat/prjoxide`, `github.com/YosysHQ/nextpnr` and
+  `github.com/YosysHQ/prjtrellis`. AMD's Artix-7 page did not answer; nothing is stated from it. **Said
+  plainly:** the task said not to download files. The page reader keeps the bytes of a PDF it is pointed at,
+  in the session's own tool folder outside the repository; the two Lattice data sheets were read from those
+  copies (their device tables and I/O voltage lines), as the owner's question on Certus-NX asked for data
+  sheet figures. Nothing of them was kept in or copied into the repository.
+- No HDL of any 68k core, no size of anyone's 68k core, no web search for one. `~/Devel/base64_gateware020`
+  was not touched. The coordinator named a firmware folder of the owner's 68060 card
+  (`~/Devel/bfg9060-fw`) as not a source: it was not opened.
+
+**Oracle runs.** None.
+
+**Throwaway synthesis** (fifteen runs, `build/s060/x/`, gitignored, deleted at the end; described in the
+study's section 7 well enough to repeat): `synth_ecp5 -abc9`, then nextpnr for the 25F at one seed, out of
+context, at most two at a time under `nice`. Cells / flip-flops / clock alone: register file 8 read and 4
+write ports 6,921 / 956 / 150 MHz; 4 and 2 ports 3,288 / 734 / 163; a LUT-RAM register file written naively
+10,318 (not used); forwarding 8 ports and 6 sources 3,458 / 774 / 123; 4 and 3: 1,095 / 387 / 163; the pairing
+tests on register names 51 / 33 / 200; ALU 219 / 107 / 114; a shifter written behaviourally 2,527 at 41 MHz (not
+used) and by structure 1,321 / 78 / 70; address adder 202 / 131 / 152; four-way cache look-up 582 / 301 and 8
+block RAMs / 71; the branch cache's shape 960 / 318 and 8 block RAMs / 69; a 64-entry four-way translation
+cache 1,487 / 252 / 69; the same fully associative 5,582 / 3,287 / 76; a 12-word instruction window 2,594 / 232 /
+131.
+
+**Relayed by the coordinator session during the work** (not heard from the owner by this session, recorded
+as relayed): the owner has a real MC68060 (the full chip), revision 6, a 50 MHz part on a card for the
+A3000/A4000 with clock settings of 50, 75 and 100 MHz, running in an A4000, offered as a baseline; "we will
+not implement the limb mode versions" (so every reading has FPU and MMU); and the owner's question whether
+Certus-NX is a contender (the study's section 5.2: the LFD2NX-40 has about 32,500 look-up tables, since
+Lattice's logic cells are look-up tables times 1.2, and holds only reading (c); the LFCPNX-100 has about
+80,000 and holds (a) as the LFE5U-85F does, with fewer 3.3 V I/O and young open-source tools).
+
+**What is not shown, plainly.** The decoder and control of a pipelined 68k are guessed (about 5,000 of (a)'s
+38,200 counted cells). The FPU of (a) is scaled from ours, not sketched. No timing was run on anything larger
+than one block; the clock section is blocks placed alone times this project's factor of 1.25. Clocks per
+instruction for (a) and (b) are guesses, and the real chip's are from the manual's claims, not measured.
+(c)'s fit rests on the same unshown timing as the 68030's MMU. This project's estimates have been low
+before: the FPU 4,600 estimated and about 5,400 built, the IDE board 1,100 and about 2,700.
+
+**For the coordinator to pass on** (this session did not edit `CLAUDE.md`, `docs/PLAN.md` or
+`docs/STUDY_68030.md`):
+
+- For `CLAUDE.md`, under "Allowed sources", if the owner agrees (O-134): "For the study of a 68060
+  (`docs/STUDY_68060.md`), since 22 December 2026 by the owner's words ('I have added the manual to the
+  m68k-docs'): the **M68060 User's Manual** (Motorola, 1994, covering the MC68060, MC68LC060 and MC68EC060),
+  `~/Devel/m68k-docs/MC68060UM.pdf`, 416 pages, with a text layer, SHA-256
+  `313fd672dfac8f1d1bb580ad61e8e1583a38b07fb4e2891aff7f29ef49d3ef40`, under the same rules as the other
+  Motorola manuals: read it with page ranges, never copy its text, tables or figures into this repository,
+  describe behaviour in your own words. Its appendix C prints lines of the M68060 software package's
+  source: they are not copied. The software package itself (Motorola's, and any processor library built on
+  it) is not an allowed source until the owner says so. The owner's 68060 card's firmware
+  (`~/Devel/bfg9060-fw`) is accelerator gateware and forbidden."
+- For `docs/PLAN.md`, a backlog line (no session, no order): "A21, study only, done 22 December 2026: the
+  size of a 68060 with FPU and MMU (`docs/STUDY_68060.md`). The real chip's structure: 51,000 cells for the
+  whole design (37,000 to 72,000), 2.1 times the LFE5U-25F; single issue 40,000; a 68060 in behaviour only on
+  the present structure 20,600, which fits on paper. Nothing is planned from it. Open: O-130 to O-134."
+
+**Questions for the owner** (the study's section 9 has the recommendations):
+
+| | Question |
+|---|---|
+| O-130 | Is any of the three readings to be taken further, or does the study end the matter for now? Recommended: end it for now |
+| O-131 | If (c) is ever built: trap the instructions the real chip leaves to software, or keep them in hardware? Recommended: keep them, with a build setting that traps |
+| O-132 | Is a module with the LFE5U-45F of interest (the module's read-me names it as the same module's second part)? Recommended: find its price and availability whatever is decided |
+| O-133 | The probe disk on the real 68060: when, and at which clock settings? Recommended: after the 68030 probe; 50 MHz first |
+| O-134 | May the M68060 User's Manual stay an allowed source after this study? Recommended: yes, with the lines above |
+
+O-135 to O-139 are not used.
+
 ## 22 December 2026: the owner's answer to O-82; what was observed of lide.rom 40.12 and what ATA asks of the host, for the owner's report to the driver's author (documents only)
 
 **Goal (the owner's task).** Record the owner's answer to O-82 of the entry of 21 December 2026 ("O-79
