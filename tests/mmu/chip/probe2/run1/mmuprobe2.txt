@@ -1,0 +1,940 @@
+mmuprobe 2, cleanroom-68020, 22 December 2026 ~0DC3
+AttnFlags 8037, exec version 39 ~0A19
+# name | what is asked (chk: the manual settles it; open n: an open point of the study's 2.4.1; 4.6.1 x: a row of that ~266F
+# table) | result | exp: what the manual says as we read it, only where the result differs | verdict ~2387
+# OK as expected; DIFF not as expected; INFO: nothing is promised, the value is wanted. ~1D7C
+# The expectations are the manual as we read it, corrected to what the chip of 20 December 2026 answered. ~23DD
+# The open points: 1 U in an indirect descriptor; 2 a root of type page under FCL; 3 M under WP; 4 U under an S ~2407
+# violation; 5, 6 what TC accepts; 7 the addition of early termination; 8 does PTEST write U or M (step a of ~23C9
+# every case of group S: the tables must be unchanged); 9 what N holds. ~1819
+# NOT RUN, SKIPPED: said why. Every line ends with ~ and the sum of its bytes before that (modulo 65536, in hex). ~2496
+# A complete file ends with END, the number of lines before it and the sum of all their bytes. ~2078
+# T+$x: a place in the program's tables; P+$x: in its pages; W+$x: the logical address $80000000 + x; slot+$x: the ~2369
+# instruction under test. ~0951
+
+# The machine ~0459
+memory 78000020 to 7A000000, attributes 0005 ~0C7D
+memory 00000420 to 00200000, attributes 0703 ~0C61
+program at 78017638, tables at 78040000, pages at 78048000, stack near 78015C34 of 78014C80-78015C80 ~1AC8
+VBR 00000000, CACR 00002001 ~0592
+R00 | the MMU registers as found | TC=03FFFFFF TT0=00000003 TT1=FFFF0777 CRP=2B00BC2A_4FDFFFFF SRP=A460C110_F3B6F57B MMUSR=EE47 | INFO ~23F5
+R08 | chk translation on, with TT0 covering everything below $80000000, a read through the window, and off again | TC read 80C07760 D0=225EFB7C (P+$02124) exc=0 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~4507
+
+# R: the registers. "wrote, read": PMOVE to the register, then PMOVE from it. ~193E
+R01 | chk TC, E clear: every other bit set | wrote 7FFFFFFF read 03FFFFFF exc=0 | OK ~19DA
+R02 | chk TC, E clear: only the unused bits 30 to 26 | wrote 7C000000 read 00000000 exc=0 | OK ~1B4C
+R03 | chk TC, E clear: SRE and FCL | wrote 03000000 read 03000000 exc=0 | OK ~14B4
+R04 | chk TC, E clear: a valid layout | wrote 00C07760 read 00C07760 exc=0 | OK ~171A
+R05 | open 6: TC, E clear, page size code 7 (reserved) | wrote 00707770 read 00707770 exc=0 | OK ~1C0F
+R06 | open 6: TC, E clear, a sum that is not 32 | wrote 00C07750 read 00C07750 exc=0 | OK ~1962
+R07 | chk TC all zero | wrote 00000000 read 00000000 exc=0 | OK ~11A7
+R10 | chk TT0, E clear: every other bit set | wrote FFFF7FFF read FFFF0777 exc=0 | OK ~1A01
+R11 | chk TT0, E clear: only the unused bits | wrote 00007888 read 00000000 exc=0 | OK ~1984
+R12 | chk TT1, E clear: every other bit set | wrote FFFF7FFF read FFFF0777 exc=0 | OK ~1A04
+R13 | chk TT1, E clear: a pattern | wrote 12340543 read 12340543 exc=0 | OK ~156A
+R20 | chk CRP: every bit set (the chip keeps all 64) | wrote FFFFFFFF_FFFFFFFF read FFFFFFFF_FFFFFFFF exc=0 | OK ~2216
+R21 | chk CRP: type 2, the bits the manual calls not alterable written as ones (the chip keeps them) | wrote 8000FFFE_12345670 read 8000FFFE_12345670 exc=0 | OK ~3216
+R22 | chk CRP: type 1 | wrote 7FFF0001_00000000 read 7FFF0001_00000000 exc=0 | OK ~1578
+R23 | chk CRP: type 0 takes the configuration exception, the register is loaded | wrote 12340000_00001230 read 12340000_00001230 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~33B3
+R24 | chk SRP: every bit set (the chip keeps all 64) | wrote FFFFFFFF_FFFFFFFF read FFFFFFFF_FFFFFFFF exc=0 | OK ~222A
+R25 | chk SRP: type 0 takes the configuration exception, the register is loaded | wrote 00000000_00000000 read 00000000_00000000 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~33A5
+R30 | chk MMUSR: written as $FFFF, then as 0 | read EE47 and 0000 exc=0 exc=0 | OK ~17E1
+# TC written with E set, under the cover and with valid root pointers. A configuration exception has the frame ~2793
+# $20E0 (format $2, vector 56), the next instruction's address as PC and the PMOVE's own in the frame. ~20C7
+R40 | chk TC valid: 4 KB, 7 7 6 | wrote 80C07760 read 80C07760 exc=0 | OK ~1364
+R41 | chk TC: the sum is 31 | wrote 80C07750 read 00C07750 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~1C48
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R42 | chk TC: the sum is 33 | wrote 80C07770 read 00C07770 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~1C4F
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R43 | chk TC: page size code 7 (reserved), the sum would be 32 | wrote 80707774 read 00707774 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~281C
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R44 | chk TC: page size code 0 (reserved) | wrote 80008888 read 00008888 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~215D
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R45 | open 5: TC: TIA 0 (the sum cannot be 32 then) | wrote 80FF0000 read 00FF0000 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~2360
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R46 | open 5: TC: TIA 1 and TIB 0 (the sum cannot be 32 then) | wrote 80FF1000 read 00FF1000 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~2606
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R47 | open 5: TC: TIA 2 and TIB 0, 32 KB pages, initial shift 15 | wrote 80FF2000 read 80FF2000 exc=0 | OK ~1D9D
+R48 | chk TC: a zero field between two others (7 0 6: the sum stops at the zero) | wrote 80C07060 read 00C07060 exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~2E98
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R49 | chk TC: SRE and FCL with a valid layout | wrote 83C07760 read 83C07760 exc=0 | OK ~19AF
+R4B | chk TC: 7 0 0 13 with 4 KB pages (all four fields and the page size add up to 32; up to the first zero field they give 19) | wrote 80C0700D read 00C0700D exc=1 [20E0 pc=slot+$04 at=slot+$00] | OK ~3CF9
+  frame: 2700 7803 1B18 20E0 7803 1B14 ~083D
+R4A | open 6: TC, E clear, page size code 7 | wrote 00707774 read 00707774 exc=0 | OK ~1856
+R50 | chk CACR: written as all ones, read; written as $0808, read | read 00002100 and 00000000 exc=0 exc=0 | exp 00003313 and 00000000 | DIFF ~27AE
+R51 | CAAR: as found; written as all ones, read | found 00000000 read FFFFFFFF exc=0 | INFO ~1BA0
+
+# X: what a 68030 does not have, and privilege. Each word is run in supervisor state and in user state; A0 points at ~275F
+# 16 bytes of zero. A line-F word that the 68030 does not have takes vector 11 in ~1A23
+# supervisor state. In user state (the chip, 20 December 2026) the first word's form decides: the general form of ~2696
+# coprocessor 0 and the save and restore forms of any coprocessor take vector 8 (privilege), the conditional forms ~2945
+# (PBcc, PDBcc, PScc, PTRAPcc) and everything else vector 11. CALLM and RTM take vector 4. ~1BEF
+X00 | PBcc (PBBS.W, $F080) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1401
+X01 | PBcc (PBBS.W, $F080) | user: exc=1 [002C pc=slot+$00] | OK ~115F
+X02 | PDBcc ($F048) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1253
+X03 | PDBcc ($F048) | user: exc=1 [002C pc=slot+$00] | OK ~0FB1
+X04 | PScc ($F050) | supervisor: exc=1 [002C pc=slot+$00] | OK ~121B
+X05 | PScc ($F050) | user: exc=1 [002C pc=slot+$00] | OK ~0F79
+X06 | PTRAPcc ($F07C) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1316
+X07 | PTRAPcc ($F07C) | user: exc=1 [002C pc=slot+$00] | OK ~1074
+X08 | PSAVE (A0) ($F110) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1314
+X09 | PSAVE (A0) ($F110) | user: exc=1 [0020 pc=slot+$00] | OK ~105F
+X10 | PRESTORE (A0) ($F150) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1406
+X11 | PRESTORE (A0) ($F150) | user: exc=1 [0020 pc=slot+$00] | OK ~1151
+X12 | PVALID VAL,(A0) ($F010 $2800) | supervisor: exc=1 [002C pc=slot+$00] | OK ~156C
+X13 | PVALID VAL,(A0) ($F010 $2800) | user: exc=1 [0020 pc=slot+$00] | OK ~12B7
+X14 | PVALID A1,(A0) ($F010 $2C01) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1509
+X15 | PVALID A1,(A0) ($F010 $2C01) | user: exc=1 [0020 pc=slot+$00] | OK ~1254
+X16 | PFLUSHR (A0) ($F010 $A000) | supervisor: exc=1 [002C pc=slot+$00] | OK ~14CC
+X17 | PFLUSHR (A0) ($F010 $A000) | user: exc=1 [0020 pc=slot+$00] | OK ~1217
+X18 | PFLUSHS #0,#0 ($F000 $3400) | supervisor: exc=1 [002C pc=slot+$00] | OK ~14D4
+X19 | PFLUSHS #0,#0 ($F000 $3400) | user: exc=1 [0020 pc=slot+$00] | OK ~121F
+X20 | PMOVE (A0),DRP ($F010 $4400) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1533
+X21 | PMOVE (A0),DRP ($F010 $4400) | user: exc=1 [0020 pc=slot+$00] | OK ~127E
+X22 | PMOVE CAL,(A0) ($F010 $5200) | supervisor: exc=1 [002C pc=slot+$00] | OK ~151E
+X23 | PMOVE CAL,(A0) ($F010 $5200) | user: exc=1 [0020 pc=slot+$00] | OK ~1269
+X24 | PMOVE VAL,(A0) ($F010 $5600) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1537
+X25 | PMOVE VAL,(A0) ($F010 $5600) | user: exc=1 [0020 pc=slot+$00] | OK ~1282
+X26 | PMOVE SCC,(A0) ($F010 $5A00) | supervisor: exc=1 [002C pc=slot+$00] | OK ~153A
+X27 | PMOVE SCC,(A0) ($F010 $5A00) | user: exc=1 [0020 pc=slot+$00] | OK ~1285
+X28 | PMOVE AC,(A0) ($F010 $5E00) | supervisor: exc=1 [002C pc=slot+$00] | OK ~14EB
+X29 | PMOVE AC,(A0) ($F010 $5E00) | user: exc=1 [0020 pc=slot+$00] | OK ~1236
+X30 | PMOVE PCSR,(A0) ($F010 $6600) | supervisor: exc=1 [002C pc=slot+$00] | OK ~158A
+X31 | PMOVE PCSR,(A0) ($F010 $6600) | user: exc=1 [0020 pc=slot+$00] | OK ~12D5
+X32 | PMOVE BAD0,(A0) ($F010 $7200) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1548
+X33 | PMOVE BAD0,(A0) ($F010 $7200) | user: exc=1 [0020 pc=slot+$00] | OK ~1293
+X34 | PMOVE BAC0,(A0) ($F010 $7600) | supervisor: exc=1 [002C pc=slot+$00] | OK ~154D
+X35 | PMOVE BAC0,(A0) ($F010 $7600) | user: exc=1 [0020 pc=slot+$00] | OK ~1298
+X36 | a command word of zero ($F010 $0000) | supervisor: exc=1 [002C pc=slot+$00] | OK ~19C8
+X37 | a command word of zero ($F010 $0000) | user: exc=1 [0020 pc=slot+$00] | OK ~1713
+X38 | a command word $E000 ($F010 $E000) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1823
+X39 | a command word $E000 ($F010 $E000) | user: exc=1 [0020 pc=slot+$00] | OK ~156E
+X40 | PTESTR level 0 with an address register ($F010 $8315) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1F83
+X41 | PTESTR level 0 with an address register ($F010 $8315) | user: exc=1 [0020 pc=slot+$00] | OK ~1CCE
+X42 | PFLUSH with mode 000 and a mask ($F000 $20F5 is PLOADW with bits 7 to 5 set) | supervisor: exc=1 [002C pc=slot+$00] | OK ~253F
+X43 | PFLUSH with mode 000 and a mask ($F000 $20F5 is PLOADW with bits 7 to 5 set) | user: exc=1 [0020 pc=slot+$00] | OK ~228A
+X44 | PFLUSH mode 010 ($F000 $2800) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1607
+X45 | PFLUSH mode 010 ($F000 $2800) | user: exc=1 [0020 pc=slot+$00] | OK ~1352
+X46 | PFLUSH mode 111 ($F010 $3C15) | supervisor: exc=1 [002C pc=slot+$00] | OK ~161E
+X47 | PFLUSH mode 111 ($F010 $3C15) | user: exc=1 [0020 pc=slot+$00] | OK ~1369
+X48 | PMOVE TC,D0 ($F000 $4200) | supervisor: exc=1 [002C pc=slot+$00] | OK ~149D
+X49 | PMOVE TC,D0 ($F000 $4200) | user: exc=1 [0020 pc=slot+$00] | OK ~11E8
+X50 | PMOVE TC,A0 ($F008 $4200) | supervisor: exc=1 [002C pc=slot+$00] | OK ~149B
+X51 | PMOVE TC,A0 ($F008 $4200) | user: exc=1 [0020 pc=slot+$00] | OK ~11E6
+X52 | PMOVE TC,(A0)+ ($F018 $4200) | supervisor: exc=1 [002C pc=slot+$00] | OK ~151A
+X53 | PMOVE TC,(A0)+ ($F018 $4200) | user: exc=1 [0020 pc=slot+$00] | OK ~1265
+X54 | PMOVE TC,-(A1) ($F021 $4200) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1519
+X55 | PMOVE TC,-(A1) ($F021 $4200) | user: exc=1 [0020 pc=slot+$00] | OK ~1264
+X56 | PMOVE (d16,PC),TT1 with FD ($F03A $0D00) | supervisor: exc=1 [002C pc=slot+$00] | OK ~18ED
+X57 | PMOVE (d16,PC),TT1 with FD ($F03A $0D00) | user: exc=1 [0020 pc=slot+$00] | OK ~1638
+X58 | PMOVE #0,TT1 with FD ($F03C $0D00) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1769
+X59 | PMOVE #0,TT1 with FD ($F03C $0D00) | user: exc=1 [0020 pc=slot+$00] | OK ~14B4
+X60 | PMOVE MMUSR,(A0) with the FD bit ($F010 $6300) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1B2C
+X61 | PMOVE MMUSR,(A0) with the FD bit ($F010 $6300) | user: exc=1 [0020 pc=slot+$00] | OK ~1877
+X62 | PMOVE TT1,(A0) with the FD bit ($F010 $0F00) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1A80
+X63 | PMOVE TT1,(A0) with the FD bit ($F010 $0F00) | user: exc=1 [0020 pc=slot+$00] | OK ~17CB
+X64 | the 68040's PFLUSH (A0) ($F508) | supervisor: exc=1 [002C pc=slot+$00] | OK ~1691
+X65 | the 68040's PFLUSH (A0) ($F508) | user: exc=1 [002C pc=slot+$00] | OK ~13EF
+X66 | the 68040's PFLUSHA ($F518) | supervisor: exc=1 [002C pc=slot+$00] | OK ~15F3
+X67 | the 68040's PFLUSHA ($F518) | user: exc=1 [002C pc=slot+$00] | OK ~1351
+X68 | the 68040's PTESTR (A0) ($F568) | supervisor: exc=1 [002C pc=slot+$00] | OK ~16AB
+X69 | the 68040's PTESTR (A0) ($F568) | user: exc=1 [0020 pc=slot+$00] | OK ~13F6
+X70 | the 68040's CINVA ($F4D8) | supervisor: exc=1 [002C pc=slot+$00] | OK ~155E
+X71 | the 68040's CINVA ($F4D8) | user: exc=1 [002C pc=slot+$00] | OK ~12BC
+X72 | the 68040's MOVE16 (A0)+,(A1)+ ($F620 $9000) | supervisor: exc=1 [002C pc=slot+$00] | OK ~18A9
+X73 | the 68040's MOVE16 (A0)+,(A1)+ ($F620 $9000) | user: exc=1 [002C pc=slot+$00] | OK ~1607
+X74 | CALLM #0,(A0) ($06D0 $0000) | supervisor: exc=1 [0010 pc=slot+$00] | OK ~1472
+X75 | CALLM #0,(A0) ($06D0 $0000) | user: exc=1 [0010 pc=slot+$00] | OK ~11D0
+X76 | RTM D0 ($06C0) | supervisor: exc=1 [0010 pc=slot+$00] | OK ~122C
+X77 | RTM D0 ($06C0) | user: exc=1 [0010 pc=slot+$00] | OK ~0F8A
+X78 | PMOVE TC,(A0) | user: exc=1 [0020 pc=slot+$00] | OK ~0FC3
+X79 | PMOVE (A0),TT1 with FD (a value of zero) | user: exc=1 [0020 pc=slot+$00] | OK ~1870
+X80 | PMOVE MMUSR,(A0) | user: exc=1 [0020 pc=slot+$00] | OK ~10B9
+X81 | PFLUSHA | user: exc=1 [0020 pc=slot+$00] | OK ~0EA4
+X82 | PLOADR #1,(A0) | user: exc=1 [0020 pc=slot+$00] | OK ~0FB6
+X83 | PTESTR #1,(A0),#0 | user: exc=1 [0020 pc=slot+$00] | OK ~1056
+
+# S: the table search. Each case in four steps from the same tables: a PTESTR #fc,(A0),#7,A1 with MMUSR and ~21E0
+# the address in A1; b PLOADR then PTESTR level 0; c PLOADW then PTESTW level 0; d a long word read (D0, with the ~22DB
+# place in the pages' area that the value names). After each: the descriptors that changed (T+offset:old->new). ~2668
+# Tree unless said otherwise: 4 KB pages, tables of 7, 7 and 6 bits, the address W+$014_3124. ~1D09
+S000a PTESTR 7 | chk a valid page, short descriptors, fc 5 | MMUSR=0003 A1=T+$044C tables unchanged | OK ~2010
+S000b PLOADR, PTESTR 0 | chk a valid page, short descriptors, fc 5 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~29E3
+S000c PLOADW, PTESTW 0 | chk a valid page, short descriptors, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 | OK ~29F1
+S000d read | chk a valid page, short descriptors, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~2B17
+S001a PTESTR 7 | chk a valid page, long descriptors, fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~1F8B
+S001b PLOADR, PTESTR 0 | chk a valid page, long descriptors, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2AD4
+S001c PLOADW, PTESTW 0 | chk a valid page, long descriptors, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~2AE2
+S001d read | chk a valid page, long descriptors, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2C08
+S002a PTESTR 7 | chk a valid page, short, long, short, fc 5 | MMUSR=0003 A1=T+$064C tables unchanged | OK ~1FBA
+S002b PLOADR, PTESTR 0 | chk a valid page, short, long, short, fc 5 | MMUSR=0000 T+$0140:78040243->7804024B T+$0268:7FFFFC02->7FFFFC0A T+$064C:7804A001->7804A009 | OK ~2A42
+S002c PLOADW, PTESTW 0 | chk a valid page, short, long, short, fc 5 | MMUSR=0200 T+$0140:78040243->7804024B T+$0268:7FFFFC02->7FFFFC0A T+$064C:7804A001->7804A019 | OK ~2A50
+S002d read | chk a valid page, short, long, short, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040243->7804024B T+$0268:7FFFFC02->7FFFFC0A T+$064C:7804A001->7804A009 | OK ~2B76
+S003a PTESTR 7 | chk a valid page, long, short, long, fc 5 | MMUSR=0003 A1=T+$0658 tables unchanged | OK ~1F31
+S003b PLOADR, PTESTR 0 | chk a valid page, long, short, long, fc 5 | MMUSR=0000 T+$0240:7FFFFC02->7FFFFC0A T+$0454:78040643->7804064B T+$0658:0000FC01->0000FC09 | OK ~29C9
+S003c PLOADW, PTESTW 0 | chk a valid page, long, short, long, fc 5 | MMUSR=0200 T+$0240:7FFFFC02->7FFFFC0A T+$0454:78040643->7804064B T+$0658:0000FC01->0000FC19 | OK ~29D7
+S003d read | chk a valid page, long, short, long, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC02->7FFFFC0A T+$0454:78040643->7804064B T+$0658:0000FC01->0000FC09 | OK ~2AFD
+S004a PTESTR 7 | chk invalid descriptor, short, in table A, fc 5 | MMUSR=0401 A1=T+$0140 tables unchanged | OK ~21D2
+S004b PLOADR, PTESTR 0 | chk invalid descriptor, short, in table A, fc 5 | MMUSR=8400 tables unchanged | OK ~21AA
+S004c PLOADW, PTESTW 0 | chk invalid descriptor, short, in table A, fc 5 | MMUSR=8400 tables unchanged | OK ~21B5
+S004d read | chk invalid descriptor, short, in table A, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~2F3A
+S005a PTESTR 7 | chk invalid descriptor, short, in table B, fc 5 | MMUSR=0402 A1=T+$0254 tables unchanged | OK ~21DB
+S005b PLOADR, PTESTR 0 | chk invalid descriptor, short, in table B, fc 5 | MMUSR=8400 T+$0140:78040242->7804024A | OK ~20B6
+S005c PLOADW, PTESTW 0 | chk invalid descriptor, short, in table B, fc 5 | MMUSR=8400 T+$0140:78040242->7804024A | OK ~20C1
+S005d read | chk invalid descriptor, short, in table B, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0140:78040242->7804024A | OK ~2E46
+S006a PTESTR 7 | chk invalid descriptor, short, in the page table, fc 5 | MMUSR=0403 A1=T+$044C tables unchanged | OK ~24A9
+S006b PLOADR, PTESTR 0 | chk invalid descriptor, short, in the page table, fc 5 | MMUSR=8400 T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~28EF
+S006c PLOADW, PTESTW 0 | chk invalid descriptor, short, in the page table, fc 5 | MMUSR=8400 T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~28FA
+S006d read | chk invalid descriptor, short, in the page table, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~367F
+S007a PTESTR 7 | chk invalid descriptor, long, in table A, fc 5 | MMUSR=0401 A1=T+$0240 tables unchanged | OK ~2156
+S007b PLOADR, PTESTR 0 | chk invalid descriptor, long, in table A, fc 5 | MMUSR=8400 tables unchanged | OK ~212D
+S007c PLOADW, PTESTW 0 | chk invalid descriptor, long, in table A, fc 5 | MMUSR=8400 tables unchanged | OK ~2138
+S007d read | chk invalid descriptor, long, in table A, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~2EBD
+S008a PTESTR 7 | chk invalid descriptor, long, in table B, fc 5 | MMUSR=0402 A1=T+$0468 tables unchanged | OK ~2165
+S008b PLOADR, PTESTR 0 | chk invalid descriptor, long, in table B, fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~20EE
+S008c PLOADW, PTESTW 0 | chk invalid descriptor, long, in table B, fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~20F9
+S008d read | chk invalid descriptor, long, in table B, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B | OK ~2E7E
+S009a PTESTR 7 | chk invalid descriptor, long, in the page table, fc 5 | MMUSR=0403 A1=T+$0858 tables unchanged | OK ~2426
+S009b PLOADR, PTESTR 0 | chk invalid descriptor, long, in the page table, fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~29DE
+S009c PLOADW, PTESTW 0 | chk invalid descriptor, long, in the page table, fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~29E9
+S009d read | chk invalid descriptor, long, in the page table, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~376E
+S010a PTESTR 7 | chk, c: open 3: WP, short, in A, fc 5 | MMUSR=0803 A1=T+$044C tables unchanged | OK ~1C6C
+S010b PLOADR, PTESTR 0 | chk, c: open 3: WP, short, in A, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~2647
+S010c PLOADW, PTESTW 0 | chk, c: open 3: WP, short, in A, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~2652
+S010d read | chk, c: open 3: WP, short, in A, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040246->7804024E T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~2773
+S011a PTESTR 7 | chk, c: open 3: WP, short, in B, fc 5 | MMUSR=0803 A1=T+$044C tables unchanged | OK ~1C6E
+S011b PLOADR, PTESTR 0 | chk, c: open 3: WP, short, in B, fc 5 | MMUSR=0800 T+$0140:78040242->7804024A T+$0254:78040446->7804044E T+$044C:7804A001->7804A009 | OK ~2649
+S011c PLOADW, PTESTW 0 | chk, c: open 3: WP, short, in B, fc 5 | MMUSR=0800 T+$0140:78040242->7804024A T+$0254:78040446->7804044E T+$044C:7804A001->7804A009 | OK ~2654
+S011d read | chk, c: open 3: WP, short, in B, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040446->7804044E T+$044C:7804A001->7804A009 | OK ~2775
+S012a PTESTR 7 | chk, c: open 3: WP, short, in A and B, fc 5 | MMUSR=0803 A1=T+$044C tables unchanged | OK ~1E23
+S012b PLOADR, PTESTR 0 | chk, c: open 3: WP, short, in A and B, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040446->7804044E T+$044C:7804A001->7804A009 | OK ~2806
+S012c PLOADW, PTESTW 0 | chk, c: open 3: WP, short, in A and B, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040446->7804044E T+$044C:7804A001->7804A009 | OK ~2811
+S012d read | chk, c: open 3: WP, short, in A and B, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040246->7804024E T+$0254:78040446->7804044E T+$044C:7804A001->7804A009 | OK ~2932
+S013a PTESTR 7 | chk, c: open 3: WP, short, in the page, fc 5 | MMUSR=0803 A1=T+$044C tables unchanged | OK ~1F2C
+S013b PLOADR, PTESTR 0 | chk, c: open 3: WP, short, in the page, fc 5 | MMUSR=0800 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A005->7804A00D | OK ~290E
+S013c PLOADW, PTESTW 0 | chk, c: open 3: WP, short, in the page, fc 5 | MMUSR=0800 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A005->7804A00D | OK ~2919
+S013d read | chk, c: open 3: WP, short, in the page, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A005->7804A00D | OK ~2A3A
+S014a PTESTR 7 | chk, c: open 3: WP, short, in A and the page, fc 5 | MMUSR=0803 A1=T+$044C tables unchanged | OK ~20E1
+S014b PLOADR, PTESTR 0 | chk, c: open 3: WP, short, in A and the page, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040442->7804044A T+$044C:7804A005->7804A00D | OK ~2ACB
+S014c PLOADW, PTESTW 0 | chk, c: open 3: WP, short, in A and the page, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040442->7804044A T+$044C:7804A005->7804A00D | OK ~2AD6
+S014d read | chk, c: open 3: WP, short, in A and the page, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040246->7804024E T+$0254:78040442->7804044A T+$044C:7804A005->7804A00D | OK ~2BF7
+S015a PTESTR 7 | chk, c: open 3: WP, short, in B and the page, fc 5 | MMUSR=0803 A1=T+$044C tables unchanged | OK ~20E3
+S015b PLOADR, PTESTR 0 | chk, c: open 3: WP, short, in B and the page, fc 5 | MMUSR=0800 T+$0140:78040242->7804024A T+$0254:78040446->7804044E T+$044C:7804A005->7804A00D | OK ~2ACD
+S015c PLOADW, PTESTW 0 | chk, c: open 3: WP, short, in B and the page, fc 5 | MMUSR=0800 T+$0140:78040242->7804024A T+$0254:78040446->7804044E T+$044C:7804A005->7804A00D | OK ~2AD8
+S015d read | chk, c: open 3: WP, short, in B and the page, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040446->7804044E T+$044C:7804A005->7804A00D | OK ~2BF9
+S016a PTESTR 7 | chk, c: open 3: WP, short, in all three, fc 5 | MMUSR=0803 A1=T+$044C tables unchanged | OK ~1FA2
+S016b PLOADR, PTESTR 0 | chk, c: open 3: WP, short, in all three, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040446->7804044E T+$044C:7804A005->7804A00D | OK ~2994
+S016c PLOADW, PTESTW 0 | chk, c: open 3: WP, short, in all three, fc 5 | MMUSR=0800 T+$0140:78040246->7804024E T+$0254:78040446->7804044E T+$044C:7804A005->7804A00D | OK ~299F
+S016d read | chk, c: open 3: WP, short, in all three, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040246->7804024E T+$0254:78040446->7804044E T+$044C:7804A005->7804A00D | OK ~2AC0
+S017a PTESTR 7 | chk, c: open 3: WP, long, in A, fc 5 | MMUSR=0803 A1=T+$0858 tables unchanged | OK ~1BED
+S017b PLOADR, PTESTR 0 | chk, c: open 3: WP, long, in A, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~273E
+S017c PLOADW, PTESTW 0 | chk, c: open 3: WP, long, in A, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2749
+S017d read | chk, c: open 3: WP, long, in A, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~286A
+S018a PTESTR 7 | chk, c: open 3: WP, long, in B, fc 5 | MMUSR=0803 A1=T+$0858 tables unchanged | OK ~1BEF
+S018b PLOADR, PTESTR 0 | chk, c: open 3: WP, long, in B, fc 5 | MMUSR=0800 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC01->0000FC09 | OK ~2740
+S018c PLOADW, PTESTW 0 | chk, c: open 3: WP, long, in B, fc 5 | MMUSR=0800 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC01->0000FC09 | OK ~274B
+S018d read | chk, c: open 3: WP, long, in B, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC01->0000FC09 | OK ~286C
+S019a PTESTR 7 | chk, c: open 3: WP, long, in A and B, fc 5 | MMUSR=0803 A1=T+$0858 tables unchanged | OK ~1DA4
+S019b PLOADR, PTESTR 0 | chk, c: open 3: WP, long, in A and B, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC01->0000FC09 | OK ~28FD
+S019c PLOADW, PTESTW 0 | chk, c: open 3: WP, long, in A and B, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC01->0000FC09 | OK ~2908
+S019d read | chk, c: open 3: WP, long, in A and B, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC01->0000FC09 | OK ~2A29
+S020a PTESTR 7 | chk, c: open 3: WP, long, in the page, fc 5 | MMUSR=0803 A1=T+$0858 tables unchanged | OK ~1EA4
+S020b PLOADR, PTESTR 0 | chk, c: open 3: WP, long, in the page, fc 5 | MMUSR=0800 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC05->0000FC0D | OK ~29FC
+S020c PLOADW, PTESTW 0 | chk, c: open 3: WP, long, in the page, fc 5 | MMUSR=0800 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC05->0000FC0D | OK ~2A07
+S020d read | chk, c: open 3: WP, long, in the page, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC05->0000FC0D | OK ~2B28
+S021a PTESTR 7 | chk, c: open 3: WP, long, in A and the page, fc 5 | MMUSR=0803 A1=T+$0858 tables unchanged | OK ~2059
+S021b PLOADR, PTESTR 0 | chk, c: open 3: WP, long, in A and the page, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC05->0000FC0D | OK ~2BB9
+S021c PLOADW, PTESTW 0 | chk, c: open 3: WP, long, in A and the page, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC05->0000FC0D | OK ~2BC4
+S021d read | chk, c: open 3: WP, long, in A and the page, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC05->0000FC0D | OK ~2CE5
+S022a PTESTR 7 | chk, c: open 3: WP, long, in B and the page, fc 5 | MMUSR=0803 A1=T+$0858 tables unchanged | OK ~205B
+S022b PLOADR, PTESTR 0 | chk, c: open 3: WP, long, in B and the page, fc 5 | MMUSR=0800 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC05->0000FC0D | OK ~2BBB
+S022c PLOADW, PTESTW 0 | chk, c: open 3: WP, long, in B and the page, fc 5 | MMUSR=0800 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC05->0000FC0D | OK ~2BC6
+S022d read | chk, c: open 3: WP, long, in B and the page, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC05->0000FC0D | OK ~2CE7
+S023a PTESTR 7 | chk, c: open 3: WP, long, in all three, fc 5 | MMUSR=0803 A1=T+$0858 tables unchanged | OK ~1F1A
+S023b PLOADR, PTESTR 0 | chk, c: open 3: WP, long, in all three, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC05->0000FC0D | OK ~2A82
+S023c PLOADW, PTESTW 0 | chk, c: open 3: WP, long, in all three, fc 5 | MMUSR=0800 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC05->0000FC0D | OK ~2A8D
+S023d read | chk, c: open 3: WP, long, in all three, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC07->7FFFFC0F T+$0468:7FFFFC07->7FFFFC0F T+$0858:0000FC05->0000FC0D | OK ~2BAE
+S024a PTESTR 7 | chk short, U set everywhere, fc 5 | MMUSR=0003 A1=T+$044C tables unchanged | OK ~1D1D
+S024b PLOADR, PTESTR 0 | chk short, U set everywhere, fc 5 | MMUSR=0000 tables unchanged | OK ~1CD5
+S024c PLOADW, PTESTW 0 | chk short, U set everywhere, fc 5 | MMUSR=0200 T+$044C:7804A009->7804A019 | OK ~1C18
+S024d read | chk short, U set everywhere, fc 5 | D0=225EFB7C (P+$02124) exc=0 tables unchanged | OK ~1E09
+S025a PTESTR 7 | chk short, M set in the page descriptor, fc 5 | MMUSR=0203 A1=T+$044C tables unchanged | OK ~2126
+S025b PLOADR, PTESTR 0 | chk short, M set in the page descriptor, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A011->7804A019 | OK ~2AFB
+S025c PLOADW, PTESTW 0 | chk short, M set in the page descriptor, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A011->7804A019 | OK ~2B06
+S025d read | chk short, M set in the page descriptor, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A011->7804A019 | OK ~2C2D
+S026a PTESTR 7 | chk short, U everywhere and M set, fc 5 | MMUSR=0203 A1=T+$044C tables unchanged | OK ~1EE1
+S026b PLOADR, PTESTR 0 | chk short, U everywhere and M set, fc 5 | MMUSR=0200 tables unchanged | OK ~1E99
+S026c PLOADW, PTESTW 0 | chk short, U everywhere and M set, fc 5 | MMUSR=0200 tables unchanged | OK ~1EA4
+S026d read | chk short, U everywhere and M set, fc 5 | D0=225EFB7C (P+$02124) exc=0 tables unchanged | OK ~1FCB
+S027a PTESTR 7 | chk long, U set everywhere, fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~1C9A
+S027b PLOADR, PTESTR 0 | chk long, U set everywhere, fc 5 | MMUSR=0000 tables unchanged | OK ~1C58
+S027c PLOADW, PTESTW 0 | chk long, U set everywhere, fc 5 | MMUSR=0200 T+$0858:0000FC09->0000FC19 | OK ~1B9F
+S027d read | chk long, U set everywhere, fc 5 | D0=225EFB7C (P+$02124) exc=0 tables unchanged | OK ~1D8C
+S028a PTESTR 7 | chk long, M set in the page descriptor, fc 5 | MMUSR=0203 A1=T+$0858 tables unchanged | OK ~20A3
+S028b PLOADR, PTESTR 0 | chk long, M set in the page descriptor, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC11->0000FC19 | OK ~2BEE
+S028c PLOADW, PTESTW 0 | chk long, M set in the page descriptor, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC11->0000FC19 | OK ~2BF9
+S028d read | chk long, M set in the page descriptor, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC11->0000FC19 | OK ~2D20
+S029a PTESTR 7 | chk long, U everywhere and M set, fc 5 | MMUSR=0203 A1=T+$0858 tables unchanged | OK ~1E5E
+S029b PLOADR, PTESTR 0 | chk long, U everywhere and M set, fc 5 | MMUSR=0200 tables unchanged | OK ~1E1C
+S029c PLOADW, PTESTW 0 | chk long, U everywhere and M set, fc 5 | MMUSR=0200 tables unchanged | OK ~1E27
+S029d read | chk long, U everywhere and M set, fc 5 | D0=225EFB7C (P+$02124) exc=0 tables unchanged | OK ~1F4E
+S030a PTESTR 7 | early termination, short in A, fc 5 | MMUSR=0001 A1=T+$0140 tables unchanged | OK ~1DC4
+S030b PLOADR, PTESTR 0 | early termination, short in A, fc 5 | MMUSR=0000 T+$0140:78048001->78048009 | OK ~1C99
+S030c PLOADW, PTESTW 0 | early termination, short in A, fc 5 | MMUSR=0200 T+$0140:78048001->78048019 | OK ~1CA7
+S030d read | early termination, short in A, fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0140:78048001->78048009 | OK ~1DCD
+S031a PTESTR 7 | early termination, short in B, fc 5 | MMUSR=0002 A1=T+$0254 tables unchanged | OK ~1DCD
+S031b PLOADR, PTESTR 0 | early termination, short in B, fc 5 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:78048001->78048009 | OK ~2213
+S031c PLOADW, PTESTW 0 | early termination, short in B, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78048001->78048019 | OK ~2221
+S031d read | early termination, short in B, fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0140:78040242->7804024A T+$0254:78048001->78048009 | OK ~2347
+S032a PTESTR 7 | early termination, long in A, fc 5 | MMUSR=0001 A1=T+$0240 tables unchanged | OK ~1D47
+S032b PLOADR, PTESTR 0 | early termination, long in A, fc 5 | MMUSR=0000 T+$0240:7FFFFC01->7FFFFC09 | OK ~1CCA
+S032c PLOADW, PTESTW 0 | early termination, long in A, fc 5 | MMUSR=0200 T+$0240:7FFFFC01->7FFFFC19 | OK ~1CD8
+S032d read | early termination, long in A, fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0240:7FFFFC01->7FFFFC09 | OK ~1DFE
+S033a PTESTR 7 | early termination, long in B, fc 5 | MMUSR=0002 A1=T+$0468 tables unchanged | OK ~1D56
+S033b PLOADR, PTESTR 0 | early termination, long in B, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC09 | OK ~22FF
+S033c PLOADW, PTESTW 0 | early termination, long in B, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC19 | OK ~230D
+S033d read | early termination, long in B, fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC09 | OK ~2433
+S034a PTESTR 7 | early termination, open 7: short in A, ones under the index, fc 5 | MMUSR=0001 A1=T+$0140 tables unchanged | OK ~2803
+S034b PLOADR, PTESTR 0 | early termination, open 7: short in A, ones under the index, fc 5 | MMUSR=0000 T+$0140:7804B001->7804B009 | OK ~26EC
+S034c PLOADW, PTESTW 0 | early termination, open 7: short in A, ones under the index, fc 5 | MMUSR=0200 T+$0140:7804B001->7804B019 | OK ~26FA
+S034d read | early termination, open 7: short in A, ones under the index, fc 5 | D0=225EBB7C (P+$06124) exc=0 T+$0140:7804B001->7804B009 | OK ~2820
+S035a PTESTR 7 | early termination, open 7: short in B, ones under the index, fc 5 | MMUSR=0002 A1=T+$0254 tables unchanged | OK ~280C
+S035b PLOADR, PTESTR 0 | early termination, open 7: short in B, ones under the index, fc 5 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:7804B001->7804B009 | OK ~2C66
+S035c PLOADW, PTESTW 0 | early termination, open 7: short in B, ones under the index, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:7804B001->7804B019 | OK ~2C74
+S035d read | early termination, open 7: short in B, ones under the index, fc 5 | D0=225EBB7C (P+$06124) exc=0 T+$0140:78040242->7804024A T+$0254:7804B001->7804B009 | OK ~2D9A
+S036a PTESTR 7 | early termination, open 7: long in A, ones under the index, fc 5 | MMUSR=0001 A1=T+$0240 tables unchanged | OK ~2786
+S036b PLOADR, PTESTR 0 | early termination, open 7: long in A, ones under the index, fc 5 | MMUSR=0000 T+$0240:7FFFFC01->7FFFFC09 | OK ~2709
+S036c PLOADW, PTESTW 0 | early termination, open 7: long in A, ones under the index, fc 5 | MMUSR=0200 T+$0240:7FFFFC01->7FFFFC19 | OK ~2717
+S036d read | early termination, open 7: long in A, ones under the index, fc 5 | D0=225EBB7C (P+$06124) exc=0 T+$0240:7FFFFC01->7FFFFC09 | OK ~283D
+S037a PTESTR 7 | early termination, open 7: long in B, ones under the index, fc 5 | MMUSR=0002 A1=T+$0468 tables unchanged | OK ~2795
+S037b PLOADR, PTESTR 0 | early termination, open 7: long in B, ones under the index, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC09 | OK ~2D3E
+S037c PLOADW, PTESTW 0 | early termination, open 7: long in B, ones under the index, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC19 | OK ~2D4C
+S037d read | early termination, open 7: long in B, ones under the index, fc 5 | D0=225EBB7C (P+$06124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC09 | OK ~2E72
+S038a PTESTR 7 | indirect, open 1: short to a short page descriptor, fc 5 | MMUSR=0004 A1=T+$0040 tables unchanged | OK ~252E
+S038b PLOADR, PTESTR 0 | indirect, open 1: short to a short page descriptor, fc 5 | MMUSR=0000 T+$0040:7804A001->7804A009 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~2F06
+S038c PLOADW, PTESTW 0 | indirect, open 1: short to a short page descriptor, fc 5 | MMUSR=0200 T+$0040:7804A001->7804A019 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~2F14
+S038d read | indirect, open 1: short to a short page descriptor, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0040:7804A001->7804A009 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~303A
+S039a PTESTR 7 | indirect, open 1: short to a long one, fc 5 | MMUSR=0004 A1=T+$0040 tables unchanged | OK ~1FF5
+S039b PLOADR, PTESTR 0 | indirect, open 1: short to a long one, fc 5 | MMUSR=0000 T+$0040:0000FC01->0000FC09 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~29D7
+S039c PLOADW, PTESTW 0 | indirect, open 1: short to a long one, fc 5 | MMUSR=0200 T+$0040:0000FC01->0000FC19 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~29E5
+S039d read | indirect, open 1: short to a long one, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0040:0000FC01->0000FC09 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~2B0B
+S040a PTESTR 7 | indirect, open 1: long to a short one, fc 5 | MMUSR=0004 A1=T+$0040 tables unchanged | OK ~1FED
+S040b PLOADR, PTESTR 0 | indirect, open 1: long to a short one, fc 5 | MMUSR=0000 T+$0040:7804A001->7804A009 T+$0150:78040252->7804025A T+$0264:78040453->7804045B | OK ~29C7
+S040c PLOADW, PTESTW 0 | indirect, open 1: long to a short one, fc 5 | MMUSR=0200 T+$0040:7804A001->7804A019 T+$0150:78040252->7804025A T+$0264:78040453->7804045B | OK ~29D5
+S040d read | indirect, open 1: long to a short one, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0040:7804A001->7804A009 T+$0150:78040252->7804025A T+$0264:78040453->7804045B | OK ~2AFB
+S041a PTESTR 7 | indirect, open 1: long to a long one, fc 5 | MMUSR=0004 A1=T+$0040 tables unchanged | OK ~1F6E
+S041b PLOADR, PTESTR 0 | indirect, open 1: long to a long one, fc 5 | MMUSR=0000 T+$0040:0000FC01->0000FC09 T+$0150:78040252->7804025A T+$0264:78040453->7804045B | OK ~2952
+S041c PLOADW, PTESTW 0 | indirect, open 1: long to a long one, fc 5 | MMUSR=0200 T+$0040:0000FC01->0000FC19 T+$0150:78040252->7804025A T+$0264:78040453->7804045B | OK ~2960
+S041d read | indirect, open 1: long to a long one, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0040:0000FC01->0000FC09 T+$0150:78040252->7804025A T+$0264:78040453->7804045B | OK ~2A86
+S042a PTESTR 7 | indirect, chk to an invalid descriptor, fc 5 | MMUSR=0404 A1=T+$0040 tables unchanged | OK ~213E
+S042b PLOADR, PTESTR 0 | indirect, chk to an invalid descriptor, fc 5 | MMUSR=8400 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~25A0
+S042c PLOADW, PTESTW 0 | indirect, chk to an invalid descriptor, fc 5 | MMUSR=8400 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~25AB
+S042d read | indirect, chk to an invalid descriptor, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~3330
+S043a PTESTR 7 | indirect, chk to another indirect descriptor, fc 5 | MMUSR=0404 A1=T+$0040 tables unchanged | OK ~23CC
+S043b PLOADR, PTESTR 0 | indirect, chk to another indirect descriptor, fc 5 | MMUSR=8600 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~2830
+S043c PLOADW, PTESTW 0 | indirect, chk to another indirect descriptor, fc 5 | MMUSR=8600 T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~283B
+S043d read | indirect, chk to another indirect descriptor, fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~35BE
+S044a PTESTR 7 | indirect, to a write-protected page descriptor, fc 5 | MMUSR=0804 A1=T+$0040 tables unchanged | OK ~2478
+S044b PLOADR, PTESTR 0 | indirect, to a write-protected page descriptor, fc 5 | MMUSR=0800 T+$0040:7804A005->7804A00D T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~2E5F
+S044c PLOADW, PTESTW 0 | indirect, to a write-protected page descriptor, fc 5 | MMUSR=0800 T+$0040:7804A005->7804A00D T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~2E6A
+S044d read | indirect, to a write-protected page descriptor, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0040:7804A005->7804A00D T+$0150:78040252->7804025A T+$0264:78040452->7804045A | OK ~2F8B
+S045a PTESTR 7 | chk limit: root, upper 64 (index 64), fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~1EC9
+S045b PLOADR, PTESTR 0 | chk limit: root, upper 64 (index 64), fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2A12
+S045c PLOADW, PTESTW 0 | chk limit: root, upper 64 (index 64), fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~2A20
+S045d read | chk limit: root, upper 64 (index 64), fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2B46
+S046a PTESTR 7 | chk limit: root, upper 63 (index 64), fc 5 | MMUSR=4400 A1=$00000005 tables unchanged | OK ~1EFF
+S046b PLOADR, PTESTR 0 | chk limit: root, upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~1E95
+S046c PLOADW, PTESTW 0 | chk limit: root, upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~1EA0
+S046d read | chk limit: root, upper 63 (index 64), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~2C23
+S047a PTESTR 7 | chk limit: root, lower 64 (index 64), fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~1EC8
+S047b PLOADR, PTESTR 0 | chk limit: root, lower 64 (index 64), fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2A11
+S047c PLOADW, PTESTW 0 | chk limit: root, lower 64 (index 64), fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~2A1F
+S047d read | chk limit: root, lower 64 (index 64), fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2B45
+S048a PTESTR 7 | chk limit: root, lower 65 (index 64), fc 5 | MMUSR=4400 A1=$00000005 tables unchanged | OK ~1F00
+S048b PLOADR, PTESTR 0 | chk limit: root, lower 65 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~1E96
+S048c PLOADW, PTESTW 0 | chk limit: root, lower 65 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~1EA1
+S048d read | chk limit: root, lower 65 (index 64), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~2C24
+S049a PTESTR 7 | chk limit: table A's descriptor, upper 5 (index 5), fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~2401
+S049b PLOADR, PTESTR 0 | chk limit: table A's descriptor, upper 5 (index 5), fc 5 | MMUSR=0000 T+$0240:0005FC03->0005FC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2EC2
+S049c PLOADW, PTESTW 0 | chk limit: table A's descriptor, upper 5 (index 5), fc 5 | MMUSR=0200 T+$0240:0005FC03->0005FC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~2ED0
+S049d read | chk limit: table A's descriptor, upper 5 (index 5), fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:0005FC03->0005FC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2FF6
+S050a PTESTR 7 | chk limit: table A's descriptor, upper 4 (index 5), fc 5 | MMUSR=4401 A1=T+$0240 tables unchanged | OK ~23EF
+S050b PLOADR, PTESTR 0 | chk limit: table A's descriptor, upper 4 (index 5), fc 5 | MMUSR=8400 tables unchanged | OK ~23C2
+S050c PLOADW, PTESTW 0 | chk limit: table A's descriptor, upper 4 (index 5), fc 5 | MMUSR=8400 tables unchanged | OK ~23CD
+S050d read | chk limit: table A's descriptor, upper 4 (index 5), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~3152
+S051a PTESTR 7 | chk limit: table A's descriptor, lower 5 (index 5), fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~23F7
+S051b PLOADR, PTESTR 0 | chk limit: table A's descriptor, lower 5 (index 5), fc 5 | MMUSR=0000 T+$0240:8005FC03->8005FC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2EC8
+S051c PLOADW, PTESTW 0 | chk limit: table A's descriptor, lower 5 (index 5), fc 5 | MMUSR=0200 T+$0240:8005FC03->8005FC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~2ED6
+S051d read | chk limit: table A's descriptor, lower 5 (index 5), fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:8005FC03->8005FC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2FFC
+S052a PTESTR 7 | chk limit: table A's descriptor, lower 6 (index 5), fc 5 | MMUSR=4401 A1=T+$0240 tables unchanged | OK ~23F0
+S052b PLOADR, PTESTR 0 | chk limit: table A's descriptor, lower 6 (index 5), fc 5 | MMUSR=8400 tables unchanged | OK ~23C3
+S052c PLOADW, PTESTW 0 | chk limit: table A's descriptor, lower 6 (index 5), fc 5 | MMUSR=8400 tables unchanged | OK ~23CE
+S052d read | chk limit: table A's descriptor, lower 6 (index 5), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~3153
+S053a PTESTR 7 | chk limit: long early termination in A, upper 5 (next index 5), fc 5 | MMUSR=0001 A1=T+$0240 tables unchanged | OK ~2877
+S053b PLOADR, PTESTR 0 | chk limit: long early termination in A, upper 5 (next index 5), fc 5 | MMUSR=0000 T+$0240:0005FC01->0005FC09 | OK ~2772
+S053c PLOADW, PTESTW 0 | chk limit: long early termination in A, upper 5 (next index 5), fc 5 | MMUSR=0200 T+$0240:0005FC01->0005FC19 | OK ~2780
+S053d read | chk limit: long early termination in A, upper 5 (next index 5), fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0240:0005FC01->0005FC09 | OK ~28A6
+S054a PTESTR 7 | chk limit: long early termination in A, upper 4 (next index 5), fc 5 | MMUSR=4401 A1=T+$0240 tables unchanged | OK ~287F
+S054b PLOADR, PTESTR 0 | chk limit: long early termination in A, upper 4 (next index 5), fc 5 | MMUSR=8400 tables unchanged | OK ~2852
+S054c PLOADW, PTESTW 0 | chk limit: long early termination in A, upper 4 (next index 5), fc 5 | MMUSR=8400 tables unchanged | OK ~285D
+S054d read | chk limit: long early termination in A, upper 4 (next index 5), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~35E2
+S055a PTESTR 7 | root of type page, chk no limit, fc 5 | MMUSR=0200 A1=$00000000 tables unchanged | OK ~1E63
+S055b PLOADR, PTESTR 0 | root of type page, chk no limit, fc 5 | MMUSR=0200 tables unchanged | OK ~1DF8
+S055c PLOADW, PTESTW 0 | root of type page, chk no limit, fc 5 | MMUSR=0200 tables unchanged | OK ~1E03
+S055d read | root of type page, chk no limit, fc 5 | D0=225F5B7C (P+$08124) exc=0 tables unchanged | OK ~1F20
+S056a PTESTR 7 | root of type page, limit upper 63 (index 64), fc 5 | MMUSR=4400 A1=$00000000 tables unchanged | OK ~21FF
+S056b PLOADR, PTESTR 0 | root of type page, limit upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~219A
+S056c PLOADW, PTESTW 0 | root of type page, limit upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~21A5
+S056d read | root of type page, limit upper 63 (index 64), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~2F28
+S057a PTESTR 7 | root of type page, open 2: FCL set, limit upper 63 (index 64), fc 5 | MMUSR=4400 A1=$00000000 tables unchanged | OK ~26EB
+S057b PLOADR, PTESTR 0 | root of type page, open 2: FCL set, limit upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~2686
+S057c PLOADW, PTESTW 0 | root of type page, open 2: FCL set, limit upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~2691
+S057d read | root of type page, open 2: FCL set, limit upper 63 (index 64), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~3414
+S058a PTESTR 7 | root of type page, chk limit lower 64 (index 64), fc 5 | MMUSR=0200 A1=$00000000 tables unchanged | OK ~234F
+S058b PLOADR, PTESTR 0 | root of type page, chk limit lower 64 (index 64), fc 5 | MMUSR=0200 tables unchanged | OK ~22E4
+S058c PLOADW, PTESTW 0 | root of type page, chk limit lower 64 (index 64), fc 5 | MMUSR=0200 tables unchanged | OK ~22EF
+S058d read | root of type page, chk limit lower 64 (index 64), fc 5 | D0=225F5B7C (P+$08124) exc=0 tables unchanged | OK ~240C
+S059a PTESTR 7 | chk S bit in the page descriptor, fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~1EA2
+S059b PLOADR, PTESTR 0 | chk S bit in the page descriptor, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FD01->0000FD09 | OK ~29ED
+S059c PLOADW, PTESTW 0 | chk S bit in the page descriptor, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FD01->0000FD19 | OK ~29FB
+S059d read | chk S bit in the page descriptor, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FD01->0000FD09 | OK ~2B21
+S060a PTESTR 7 | open 4: S bit in the page descriptor, fc 1 | MMUSR=2003 A1=T+$0858 tables unchanged | OK ~1FA2
+S060b PLOADR, PTESTR 0 | open 4: S bit in the page descriptor, fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~255C
+S060c PLOADW, PTESTW 0 | open 4: S bit in the page descriptor, fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~2567
+S060d read | open 4: S bit in the page descriptor, fc 1 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~32E1
+S061a PTESTR 7 | chk S bit in table A's descriptor, fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~1EA0
+S061b PLOADR, PTESTR 0 | chk S bit in table A's descriptor, fc 5 | MMUSR=0000 T+$0240:7FFFFD03->7FFFFD0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~29EB
+S061c PLOADW, PTESTW 0 | chk S bit in table A's descriptor, fc 5 | MMUSR=0200 T+$0240:7FFFFD03->7FFFFD0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~29F9
+S061d read | chk S bit in table A's descriptor, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFD03->7FFFFD0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2B1F
+S062a PTESTR 7 | open 4: S bit in table A's descriptor, fc 1 | MMUSR=2003 A1=T+$0858 tables unchanged | OK ~1FA9
+S062b PLOADR, PTESTR 0 | open 4: S bit in table A's descriptor, fc 1 | MMUSR=8400 tables unchanged | OK ~1F71
+S062c PLOADW, PTESTW 0 | open 4: S bit in table A's descriptor, fc 1 | MMUSR=8400 tables unchanged | OK ~1F7C
+S062d read | open 4: S bit in table A's descriptor, fc 1 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0143124 dob=00000001] tables unchanged | OK ~2CF6
+S063a PTESTR 7 | chk S bit in table B's descriptor, fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~1EA3
+S063b PLOADR, PTESTR 0 | chk S bit in table B's descriptor, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFD03->7FFFFD0B T+$0858:0000FC01->0000FC09 | OK ~29EE
+S063c PLOADW, PTESTW 0 | chk S bit in table B's descriptor, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFD03->7FFFFD0B T+$0858:0000FC01->0000FC19 | OK ~29FC
+S063d read | chk S bit in table B's descriptor, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFD03->7FFFFD0B T+$0858:0000FC01->0000FC09 | OK ~2B22
+S064a PTESTR 7 | open 4: S bit in table B's descriptor, fc 1 | MMUSR=2003 A1=T+$0858 tables unchanged | OK ~1FAC
+S064b PLOADR, PTESTR 0 | open 4: S bit in table B's descriptor, fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~1F33
+S064c PLOADW, PTESTW 0 | open 4: S bit in table B's descriptor, fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~1F3E
+S064d read | open 4: S bit in table B's descriptor, fc 1 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B | OK ~2CB8
+S065a PTESTR 7 | chk FCL, short, fc 1 | MMUSR=0004 A1=T+$046C tables unchanged | OK ~17CF
+S065b PLOADR, PTESTR 0 | chk FCL, short, fc 1 | MMUSR=0000 T+$0044:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804B001->7804B009 | OK ~2724
+S065c PLOADW, PTESTW 0 | chk FCL, short, fc 1 | MMUSR=0200 T+$0044:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804B001->7804B019 | OK ~2732
+S065d read | chk FCL, short, fc 1 | D0=225EEB7C (P+$03124) exc=0 T+$0044:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804B001->7804B009 | OK ~2858
+S066a PTESTR 7 | chk FCL, short, fc 2 | MMUSR=0004 A1=T+$046C tables unchanged | OK ~17D1
+S066b PLOADR, PTESTR 0 | chk FCL, short, fc 2 | MMUSR=0000 T+$0048:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804C001->7804C009 | OK ~272C
+S066c PLOADW, PTESTW 0 | chk FCL, short, fc 2 | MMUSR=0200 T+$0048:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804C001->7804C019 | OK ~273A
+S066d read | chk FCL, short, fc 2 | D0=225E9B7C (P+$04124) exc=0 T+$0048:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804C001->7804C009 | OK ~2855
+S067a PTESTR 7 | chk FCL, short, fc 5 | MMUSR=0004 A1=T+$046C tables unchanged | OK ~17D5
+S067b PLOADR, PTESTR 0 | chk FCL, short, fc 5 | MMUSR=0000 T+$0054:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804F001->7804F009 | OK ~2733
+S067c PLOADW, PTESTW 0 | chk FCL, short, fc 5 | MMUSR=0200 T+$0054:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804F001->7804F019 | OK ~2741
+S067d read | chk FCL, short, fc 5 | D0=225EAB7C (P+$07124) exc=0 T+$0054:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804F001->7804F009 | OK ~2867
+S068a PTESTR 7 | chk FCL, short, fc 6 | MMUSR=0004 A1=T+$046C tables unchanged | OK ~17D7
+S068b PLOADR, PTESTR 0 | chk FCL, short, fc 6 | MMUSR=0000 T+$0058:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:78050001->78050009 | OK ~270F
+S068c PLOADW, PTESTW 0 | chk FCL, short, fc 6 | MMUSR=0200 T+$0058:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:78050001->78050019 | OK ~271D
+S068d read | chk FCL, short, fc 6 | D0=225F5B7C (P+$08124) exc=0 T+$0058:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:78050001->78050009 | OK ~2839
+S069a PTESTR 7 | chk FCL, short, the root's limit is 1, fc 5 | MMUSR=0004 A1=T+$046C tables unchanged | OK ~1F6E
+S069b PLOADR, PTESTR 0 | chk FCL, short, the root's limit is 1, fc 5 | MMUSR=0000 T+$0054:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804F001->7804F009 | OK ~2ECC
+S069c PLOADW, PTESTW 0 | chk FCL, short, the root's limit is 1, fc 5 | MMUSR=0200 T+$0054:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804F001->7804F019 | OK ~2EDA
+S069d read | chk FCL, short, the root's limit is 1, fc 5 | D0=225EAB7C (P+$07124) exc=0 T+$0054:78040062->7804006A T+$0160:78040262->7804026A T+$0274:78040462->7804046A T+$046C:7804F001->7804F009 | OK ~3000
+S070a PTESTR 7 | chk FCL, long, fc 5 | MMUSR=0004 A1=T+$0898 tables unchanged | OK ~174B
+S070b PLOADR, PTESTR 0 | chk FCL, long, fc 5 | MMUSR=0000 T+$0068:7FFFFC03->7FFFFC0B T+$0280:7FFFFC03->7FFFFC0B T+$04A8:7FFFFC03->7FFFFC0B T+$0898:0000FC01->0000FC09 | OK ~28D1
+S070c PLOADW, PTESTW 0 | chk FCL, long, fc 5 | MMUSR=0200 T+$0068:7FFFFC03->7FFFFC0B T+$0280:7FFFFC03->7FFFFC0B T+$04A8:7FFFFC03->7FFFFC0B T+$0898:0000FC01->0000FC19 | OK ~28DF
+S070d read | chk FCL, long, fc 5 | D0=225EAB7C (P+$07124) exc=0 T+$0068:7FFFFC03->7FFFFC0B T+$0280:7FFFFC03->7FFFFC0B T+$04A8:7FFFFC03->7FFFFC0B T+$0898:0000FC01->0000FC09 | OK ~2A05
+S071a PTESTR 7 | chk FCL, long, the root's limit is 1, fc 5 | MMUSR=0004 A1=T+$0898 tables unchanged | OK ~1EE3
+S071b PLOADR, PTESTR 0 | chk FCL, long, the root's limit is 1, fc 5 | MMUSR=0000 T+$0068:7FFFFC03->7FFFFC0B T+$0280:7FFFFC03->7FFFFC0B T+$04A8:7FFFFC03->7FFFFC0B T+$0898:0000FC01->0000FC09 | OK ~3069
+S071c PLOADW, PTESTW 0 | chk FCL, long, the root's limit is 1, fc 5 | MMUSR=0200 T+$0068:7FFFFC03->7FFFFC0B T+$0280:7FFFFC03->7FFFFC0B T+$04A8:7FFFFC03->7FFFFC0B T+$0898:0000FC01->0000FC19 | OK ~3077
+S071d read | chk FCL, long, the root's limit is 1, fc 5 | D0=225EAB7C (P+$07124) exc=0 T+$0068:7FFFFC03->7FFFFC0B T+$0280:7FFFFC03->7FFFFC0B T+$04A8:7FFFFC03->7FFFFC0B T+$0898:0000FC01->0000FC09 | OK ~319D
+S072a PTESTR 7 | chk SRE: supervisor by SRP, fc 5 | MMUSR=0003 A1=T+$094C tables unchanged | OK ~1C38
+S072b PLOADR, PTESTR 0 | chk SRE: supervisor by SRP, fc 5 | MMUSR=0000 T+$0640:78040742->7804074A T+$0754:78040942->7804094A T+$094C:7804C001->7804C009 | OK ~262D
+S072c PLOADW, PTESTW 0 | chk SRE: supervisor by SRP, fc 5 | MMUSR=0200 T+$0640:78040742->7804074A T+$0754:78040942->7804094A T+$094C:7804C001->7804C019 | OK ~263B
+S072d read | chk SRE: supervisor by SRP, fc 5 | D0=225E9B7C (P+$04124) exc=0 T+$0640:78040742->7804074A T+$0754:78040942->7804094A T+$094C:7804C001->7804C009 | OK ~2756
+S073a PTESTR 7 | chk SRE: user data by CRP, fc 1 | MMUSR=0003 A1=T+$044C tables unchanged | OK ~1B37
+S073b PLOADR, PTESTR 0 | chk SRE: user data by CRP, fc 1 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~250A
+S073c PLOADW, PTESTW 0 | chk SRE: user data by CRP, fc 1 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 | OK ~2518
+S073d read | chk SRE: user data by CRP, fc 1 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~263E
+S074a PTESTR 7 | chk SRE: supervisor program by SRP, fc 6 | MMUSR=0003 A1=T+$094C tables unchanged | OK ~1F53
+S074b PLOADR, PTESTR 0 | chk SRE: supervisor program by SRP, fc 6 | MMUSR=0000 T+$0640:78040742->7804074A T+$0754:78040942->7804094A T+$094C:7804C001->7804C009 | OK ~2948
+S074c PLOADW, PTESTW 0 | chk SRE: supervisor program by SRP, fc 6 | MMUSR=0200 T+$0640:78040742->7804074A T+$0754:78040942->7804094A T+$094C:7804C001->7804C019 | OK ~2956
+S074d read | chk SRE: supervisor program by SRP, fc 6 | D0=225E9B7C (P+$04124) exc=0 T+$0640:78040742->7804074A T+$0754:78040942->7804094A T+$094C:7804C001->7804C009 | OK ~2A71
+S075a PTESTR 7 | chk shape: 256-byte pages, four levels of 8, 8, 4, 4 bits, short, W+$012_345A4, fc 5 | MMUSR=0004 A1=T+$0894 tables unchanged | OK ~2A5B
+S075b PLOADR, PTESTR 0 | chk shape: 256-byte pages, four levels of 8, 8, 4, 4 bits, short, W+$012_345A4, fc 5 | MMUSR=0000 T+$0244:78040442->7804044A T+$04CC:78040842->7804084A T+$0850:78040882->7804088A T+$0894:7804B401->7804B409 | OK ~39F5
+S075c PLOADW, PTESTW 0 | chk shape: 256-byte pages, four levels of 8, 8, 4, 4 bits, short, W+$012_345A4, fc 5 | MMUSR=0200 T+$0244:78040442->7804044A T+$04CC:78040842->7804084A T+$0850:78040882->7804088A T+$0894:7804B401->7804B419 | OK ~3A03
+S075d read | chk shape: 256-byte pages, four levels of 8, 8, 4, 4 bits, short, W+$012_345A4, fc 5 | D0=225EEEFC (P+$034A4) exc=0 T+$0244:78040442->7804044A T+$04CC:78040842->7804084A T+$0850:78040882->7804088A T+$0894:7804B401->7804B409 | OK ~3B4D
+S076a PTESTR 7 | chk shape: the same, long, fc 5 | MMUSR=0004 A1=T+$10E8 tables unchanged | OK ~1BF3
+S076b PLOADR, PTESTR 0 | chk shape: the same, long, fc 5 | MMUSR=0000 T+$0448:7FFFFC03->7FFFFC0B T+$0958:7FFFFC03->7FFFFC0B T+$1060:7FFFFC03->7FFFFC0B T+$10E8:0000FC01->0000FC09 | OK ~2D71
+S076c PLOADW, PTESTW 0 | chk shape: the same, long, fc 5 | MMUSR=0200 T+$0448:7FFFFC03->7FFFFC0B T+$0958:7FFFFC03->7FFFFC0B T+$1060:7FFFFC03->7FFFFC0B T+$10E8:0000FC01->0000FC19 | OK ~2D7F
+S076d read | chk shape: the same, long, fc 5 | D0=225EEEFC (P+$034A4) exc=0 T+$0448:7FFFFC03->7FFFFC0B T+$0958:7FFFFC03->7FFFFC0B T+$1060:7FFFFC03->7FFFFC0B T+$10E8:0000FC01->0000FC09 | OK ~2EC9
+S077a PTESTR 7 | chk shape: 32 KB pages, initial shift 9, one level of 8 bits, fc 5 | MMUSR=0001 A1=T+$00C4 tables unchanged | OK ~26DB
+S077b PLOADR, PTESTR 0 | chk shape: 32 KB pages, initial shift 9, one level of 8 bits, fc 5 | MMUSR=0000 T+$00C4:78058001->78058009 | OK ~25B2
+S077c PLOADW, PTESTW 0 | chk shape: 32 KB pages, initial shift 9, one level of 8 bits, fc 5 | MMUSR=0200 T+$00C4:78058001->78058019 | OK ~25C0
+S077d read | chk shape: 32 KB pages, initial shift 9, one level of 8 bits, fc 5 | D0=225FC86C (P+$11234) exc=0 T+$00C4:78058001->78058009 | OK ~26DB
+S078a PTESTR 7 | chk shape: 4 KB pages, initial shift 4, two levels of 8 bits, fc 5 | MMUSR=0002 A1=T+$0554 tables unchanged | OK ~2729
+S078b PLOADR, PTESTR 0 | chk shape: 4 KB pages, initial shift 4, two levels of 8 bits, fc 5 | MMUSR=0000 T+$00CC:78040442->7804044A T+$0554:7804D001->7804D009 | OK ~2BAC
+S078c PLOADW, PTESTW 0 | chk shape: 4 KB pages, initial shift 4, two levels of 8 bits, fc 5 | MMUSR=0200 T+$00CC:78040442->7804044A T+$0554:7804D001->7804D019 | OK ~2BBA
+S078d read | chk shape: 4 KB pages, initial shift 4, two levels of 8 bits, fc 5 | D0=225E8C20 (P+$05678) exc=0 T+$00CC:78040442->7804044A T+$0554:7804D001->7804D009 | OK ~2CCC
+S079a PTESTR 7 | chk shape: 32 KB pages, initial shift 15, one level of 2 bits (the smallest tree), fc 5 | MMUSR=0001 A1=T+$0044 tables unchanged | OK ~2DFC
+S079b PLOADR, PTESTR 0 | chk shape: 32 KB pages, initial shift 15, one level of 2 bits (the smallest tree), fc 5 | MMUSR=0000 T+$0044:78060001->78060009 | OK ~2CC5
+S079c PLOADW, PTESTW 0 | chk shape: 32 KB pages, initial shift 15, one level of 2 bits (the smallest tree), fc 5 | MMUSR=0200 T+$0044:78060001->78060019 | OK ~2CD3
+S079d read | chk shape: 32 KB pages, initial shift 15, one level of 2 bits (the smallest tree), fc 5 | D0=225C486C (P+$19234) exc=0 T+$0044:78060001->78060009 | OK ~2DE4
+S080a PTESTR 7 | chk shape: 256-byte pages, early termination in the first table, fc 5 | MMUSR=0001 A1=T+$0240 tables unchanged | OK ~2979
+S080b PLOADR, PTESTR 0 | chk shape: 256-byte pages, early termination in the first table, fc 5 | MMUSR=0000 T+$0240:78050101->78050109 | OK ~2842
+S080c PLOADW, PTESTW 0 | chk shape: 256-byte pages, early termination in the first table, fc 5 | MMUSR=0200 T+$0240:78050101->78050119 | OK ~2850
+S080d read | chk shape: 256-byte pages, early termination in the first table, fc 5 | D0=225F5CFC (P+$086A4) exc=0 T+$0240:78050101->78050109 | OK ~2990
+S081a PTESTR 7 | chk shape: 256-byte pages, early termination in the second table, fc 5 | MMUSR=0002 A1=T+$0440 tables unchanged | OK ~29D1
+S081b PLOADR, PTESTR 0 | chk shape: 256-byte pages, early termination in the second table, fc 5 | MMUSR=0000 T+$0240:78040442->7804044A T+$0440:78050101->78050109 | OK ~2E10
+S081c PLOADW, PTESTW 0 | chk shape: 256-byte pages, early termination in the second table, fc 5 | MMUSR=0200 T+$0240:78040442->7804044A T+$0440:78050101->78050119 | OK ~2E1E
+S081d read | chk shape: 256-byte pages, early termination in the second table, fc 5 | D0=225F5CFC (P+$086A4) exc=0 T+$0240:78040442->7804044A T+$0440:78050101->78050109 | OK ~2F5E
+S082a PTESTR 7 | chk shape: 256-byte pages, early termination in the third table, fc 5 | MMUSR=0003 A1=T+$0840 tables unchanged | OK ~2976
+S082b PLOADR, PTESTR 0 | chk shape: 256-byte pages, early termination in the third table, fc 5 | MMUSR=0000 T+$0240:78040442->7804044A T+$0440:78040842->7804084A T+$0840:78050101->78050109 | OK ~3335
+S082c PLOADW, PTESTW 0 | chk shape: 256-byte pages, early termination in the third table, fc 5 | MMUSR=0200 T+$0240:78040442->7804044A T+$0440:78040842->7804084A T+$0840:78050101->78050119 | OK ~3343
+S082d read | chk shape: 256-byte pages, early termination in the third table, fc 5 | D0=225F5CFC (P+$086A4) exc=0 T+$0240:78040442->7804044A T+$0440:78040842->7804084A T+$0840:78050101->78050109 | OK ~3483
+S083  PTESTR level 1 | open 9, short descriptors | MMUSR=0001 A1=T+$0140 | OK ~1689
+S084  PTESTR level 2 | open 9, short descriptors | MMUSR=0002 A1=T+$0254 | OK ~1692
+S085  PTESTR level 3 | open 9, short descriptors | MMUSR=0003 A1=T+$044C | OK ~16A5
+S086  PTESTR level 4 | open 9, short descriptors | MMUSR=0003 A1=T+$044C | OK ~16A7
+S087  PTESTR level 5 | open 9, short descriptors | MMUSR=0003 A1=T+$044C | OK ~16A9
+S088  PTESTR level 6 | open 9, short descriptors | MMUSR=0003 A1=T+$044C | OK ~16AB
+S089  PTESTR level 7 | open 9, short descriptors | MMUSR=0003 A1=T+$044C | OK ~16AD
+  tables unchanged ~0688
+S090  PTESTR level 1 | open 9, long descriptors | MMUSR=0001 A1=T+$0240 | OK ~1608
+S091  PTESTR level 2 | open 9, long descriptors | MMUSR=0002 A1=T+$0468 | OK ~1617
+S092  PTESTR level 3 | open 9, long descriptors | MMUSR=0003 A1=T+$0858 | OK ~161D
+S093  PTESTR level 4 | open 9, long descriptors | MMUSR=0003 A1=T+$0858 | OK ~161F
+S094  PTESTR level 5 | open 9, long descriptors | MMUSR=0003 A1=T+$0858 | OK ~1621
+S095  PTESTR level 6 | open 9, long descriptors | MMUSR=0003 A1=T+$0858 | OK ~1623
+S096  PTESTR level 7 | open 9, long descriptors | MMUSR=0003 A1=T+$0858 | OK ~1625
+  tables unchanged ~0688
+# The next cases are asked with TC's E bit clear. ~1038
+S097a PTESTR 7 | E clear: a valid page, short descriptors, fc 5 | MMUSR=0003 A1=T+$044C tables unchanged | OK ~2190
+S097b PLOADR, PTESTR 0 | E clear: a valid page, short descriptors, fc 5 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~2B63
+S097c PLOADW, PTESTW 0 | E clear: a valid page, short descriptors, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 | OK ~2B71
+S098a PTESTR 7 | E clear: a valid page, long descriptors, fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~210B
+S098b PLOADR, PTESTR 0 | E clear: a valid page, long descriptors, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2C54
+S098c PLOADW, PTESTW 0 | E clear: a valid page, long descriptors, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~2C62
+S099a PTESTR 7 | E clear: limit, root, upper 63 (index 64), fc 5 | MMUSR=4400 A1=$00000005 tables unchanged | OK ~2069
+S099b PLOADR, PTESTR 0 | E clear: limit, root, upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~1FFF
+S099c PLOADW, PTESTW 0 | E clear: limit, root, upper 63 (index 64), fc 5 | MMUSR=8600 tables unchanged | OK ~200A
+
+# A: the translation cache. PTEST level 0 says whether an entry is there (I clear) and what it holds. ~2241
+A01 | chk PTEST 7 makes no entry; PLOADR makes one; the next page has none; PFLUSHA removes it | after PTEST 7=0400 after PLOADR=0000 next page=0400 after PFLUSHA=0400 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0444:78051001->78051009 | OK ~4551
+A10 | chk entries for function codes 1, 5 and 6 of one page, then  |PFLUSH #5,#7: fc1=0000 fc5=0400 fc6=0000 | OK ~20C1
+A11 | chk entries for function codes 1, 5 and 6 of one page, then  |PFLUSH #4,#4 (function codes 4 to 7): fc1=0000 fc5=0400 fc6=0400 | OK ~2875
+A12 | chk entries for function codes 1, 5 and 6 of one page, then  |PFLUSH #1,#7,(the address): fc1=0400 fc5=0000 fc6=0000 | OK ~2583
+A13 | chk entries for function codes 1, 5 and 6 of one page, then  |PFLUSH #5,#7,(another page): fc1=0000 fc5=0000 fc6=0000 | OK ~25EB
+A14 | chk entries for function codes 1, 5 and 6 of one page, then  |PFLUSH D1,#7 with D1 = 6: fc1=0000 fc5=0000 fc6=0400 | OK ~2406
+A15 | chk entries for function codes 1, 5 and 6 of one page, then  |PFLUSH SFC,#7 with SFC = 1: fc1=0400 fc5=0000 fc6=0000 | OK ~24D0
+A16 | chk entries for function codes 1, 5 and 6 of one page, then  |PFLUSH DFC,#7,(the address) with DFC = 5: fc1=0000 fc5=0400 fc6=0000 | OK ~297B
+A20 | chk an entry, then PMOVE | to TC (the value it has): MMUSR=0400 | OK ~165B
+A21 | chk an entry, then PMOVE |FD to TC (the value it has): MMUSR=0000 | OK ~16E2
+A22 | chk an entry, then PMOVE | to CRP (the value it has): MMUSR=0400 | OK ~16AB
+A23 | chk an entry, then PMOVE |FD to CRP (the value it has): MMUSR=0000 | OK ~1732
+A24 | chk an entry, then PMOVE | to SRP (the value it has): MMUSR=0400 | OK ~16BD
+A25 | chk an entry, then PMOVE |FD to SRP (the value it has): MMUSR=0000 | OK ~1744
+A26 | chk an entry, then PMOVE | to TT0 (the value it has): MMUSR=0400 | OK ~16A2
+A27 | chk an entry, then PMOVE |FD to TT0 (the value it has): MMUSR=0000 | OK ~1729
+A28 | chk an entry, then PMOVE | to TT1 (the value it has): MMUSR=0400 | OK ~16A5
+A29 | chk an entry, then PMOVE |FD to TT1 (the value it has): MMUSR=0000 | OK ~172C
+A2A | chk an entry, then PMOVE | to MMUSR (the value it has): MMUSR=0000 | OK ~1765
+A30 | chk PLOAD leaves MMUSR alone (it was $EE47); PLOADR's entry has M clear; PLOADW replaces it, M set | after PLOADR=EE47 level 0=0000 after PLOADW, level 0=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0444:78051001->78051019 | OK ~4307
+A40 | 23 pages loaded by PLOADR in turn: entries found (the chip has 22 entries) | bit n set = page n still has an entry: 007FFFFE, 22 entries | INFO ~2FBE
+A41 | 40 pages loaded by PLOADR in turn: entries found for the first 32 (the chip has 22 entries) | bit n set = page n still has an entry: FFFC0000, 14 entries | INFO ~3535
+A50 | chk an early termination block: PLOADR of one page makes no entry for the next | the page=0000 the next=0400 | OK ~275E
+A51 | chk initial shift 4: an entry for an address; asked for with bit 30 changed (a bit the search skips) | the address=0000 bit 30 changed=0400 | OK ~3113
+A60 | chk an invalid page loaded by PLOADR; the descriptor is then made valid without a flush; a read | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0141010 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0444:78051000->78051001 | OK ~47F4
+A61 | chk the same, with PFLUSH #5,#7,(the address) after the repair | D0=225F4A48 (P+$09010) exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0444:78051000->78051009 | OK ~2E62
+A62 | chk a write-protected page read (an entry with WP); WP is then taken out of the descriptor without a flush; a write | read D0=225F4A78 (P+$09020); the write: exc=1 [A008 pc=slot+$02 ssw=070D fa=W+$0141020 dob=600DDA7A] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0444:78051005->78051009 | OK ~5741
+A63 | chk the same, with PFLUSHA after the change | read D0=225F4A78 (P+$09020); the write: exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0444:78051005->78051019 | OK ~2EAD
+A64 | chk a page read, then written: the second search sets M | read D0=225F4A78 (P+$09020); the write: exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0444:78051001->78051019 | OK ~336A
+
+# T: the transparent registers, by the T bit of PTEST level 0 (no access is made). TT0 is the cover ($007F8107); ~2356
+# TT1 is the register asked about. r = MMUSR after PTESTR, w = after PTESTW. No tables behind the address. ~2284
+T00 | base $80, mask 0, both directions, all function codes; W+$1000 | r=0440 w=0440 | OK ~1A6C
+T01 | the same register; $81001000 (not in the block) | r=0400 w=0400 | OK ~1568
+T02 | base $80, mask $0F; $8F001000 | r=0440 w=0440 | OK ~0DAE
+T03 | base $80, mask $0F; $90001000 | r=0400 w=0400 | OK ~0D92
+T04 | E clear | r=0400 w=0400 | OK ~08FD
+T05 | R/W set, RWM clear (reads only) | r=0440 w=0400 | OK ~10A5
+T06 | R/W clear, RWM clear (writes only) | r=0400 w=0440 | OK ~11F0
+T07 | R/W set, RWM set | r=0440 w=0440 | OK ~0B8E
+T08 | function code base 5, mask 0; asked with 5 | r=0440 w=0440 | OK ~14AA
+T09 | function code base 5, mask 0; asked with 1 | r=0400 w=0400 | OK ~149F
+T10 | function code base 5, mask 0; asked with 6 | r=0400 w=0400 | OK ~149C
+T11 | function code base 4, mask 3 (all supervisor); asked with 6 | r=0440 w=0440 | OK ~1AD3
+T12 | function code base 4, mask 3 (all supervisor); asked with 1 | r=0400 w=0400 | OK ~1AC7
+T13 | function code base 1, mask 4 (data, user and supervisor); asked with 5 | r=0440 w=0440 | OK ~1E91
+T14 | function code base 1, mask 4; asked with 2 | r=0400 w=0400 | OK ~149C
+T15 | TT1 off; an address below $80000000, which TT0 covers | r=0440 w=0440 | OK ~170D
+T16 | CI set, both directions | r=0440 w=0440 | OK ~0EE1
+T20 | chk TT1 matches the block for writes only; a read goes through the tables | D0=225F6A68 (P+$0B030) exc=0 | OK ~2405
+T21 | chk TT1 for the block switched on and off again; a read goes through the tables | D0=225F6A68 (P+$0B030) exc=0 | OK ~25A7
+
+# F: bus errors from the MMU, their frames, and what RTE does. exc = exceptions taken, then for each: format and ~2626
+# vector offset, stacked PC, special status word, fault address, data output buffer. W+$0140000 is the page table's ~270C
+# first page; page 3 is valid, 4 invalid, 5 write-protected, 6 valid code, 7 invalid code, 8 valid, 9 invalid. ~2409
+# The first frame is printed whole where it says frame. ~1399
+F00 | chk a byte read from an invalid page (frame) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=0755 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3A13
+  frame: 2700 7803 1B14 B008 1EEE 0755 4E4F 4E4F 8014 4124 8014 4124 0000 0001 1010 1010 ~11BE
+         7803 1B1A 7803 1B18 7803 1B16 7803 1B78 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1042
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0200 7803 1B14 ~0DE9
+F01 | chk a word read from an invalid page (frame) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=076D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3A2C
+  frame: 2700 7803 1B14 B008 16EE 076D 4E4F 4E4F 8014 4124 8014 4124 0000 0001 3010 3010 ~11C3
+         7803 1B1A 7803 1B18 7803 1B16 7803 7804 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1033
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0200 7803 1B14 ~0DE9
+F02 | chk a long word read from an invalid page (frame) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3BFB
+  frame: 2700 7803 1B14 B008 1EEE 074D 4E4F 4E4F 8014 4124 8014 4124 0000 0001 2010 2010 ~11CE
+         7803 1B1A 7803 1B18 7803 1B16 7804 B000 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1033
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0200 7803 1B14 ~0DE9
+F03 | chk a byte written to an invalid page (frame) | D0=11223344 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=0715 fa=W+$0144124 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3A32
+  frame: 2700 7803 1B16 A008 0EEE 0715 4E4F 4E4F 8014 4124 8014 4124 1122 3344 4E4F 0000 ~11FC
+F04 | chk a word written to an invalid page (frame) | D0=11223344 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=072D fa=W+$0144124 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3A4B
+  frame: 2700 7803 1B16 A008 06EE 072D 4E4F 4E4F 8014 4124 8014 4124 1122 3344 4E4F 0000 ~11FD
+F05 | chk a long word written to an invalid page (frame) | D0=11223344 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=070D fa=W+$0144124 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3C1A
+  frame: 2700 7803 1B16 A008 0EEE 070D 4E4F 4E4F 8014 4124 8014 4124 1122 3344 4E4F 0000 ~120A
+F06 | chk a long word written to a write-protected page (frame) | D0=11223344 D1=D1D1D1D1 A0=W+$0145124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=070D fa=W+$0145124 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0454:7804C005->7804C00D | OK ~4484
+  frame: 2700 7803 1B16 A008 0EEE 070D 4E4F 4E4F 8014 5124 8014 5124 1122 3344 4E4F 0000 ~120C
+F07 | chk a long word read from a write-protected page | D0=225E9B7C (P+$04124) D1=D1D1D1D1 A0=W+$0145124 A1=$78032078 CCR=00 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0454:7804C005->7804C00D | OK ~3578
+F08 | a long word written to an invalid page, two NOPs behind it: which PC is stacked | D0=11223344 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=070D fa=W+$0144124 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4613
+F09 | chk TAS on an invalid page (frame; RM in the status word) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07D5 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3DE5
+  frame: 2700 7803 1B14 B008 0EEE 07D5 4E4F 4E4F 8014 4124 8014 4124 0000 0001 4AD0 4AD0 ~121A
+         7803 1B1A 7803 1B18 7803 1B16 7803 1B78 0080 0080 0000 F1A9 0000 0000 0000 14C0 ~101E
+         0000 0080 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0000 7803 1B14 ~0DE6
+F10 | chk TAS on a write-protected page (frame): a read-modify-write cycle counts as a write | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0145124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07D5 fa=W+$0145124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0454:7804C005->7804C00D | OK ~4E84
+  frame: 2700 7803 1B14 B008 0EEE 07D5 4E4F 4E4F 8014 5124 8014 5124 0000 0001 4AD0 4AD0 ~121C
+         7803 1B1A 7803 1B18 7803 1B16 7803 1BC0 0080 0080 0000 F1A9 0000 0000 0000 14C0 ~1022
+         0000 0080 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0000 7803 1B14 ~0DE6
+F11 | chk CAS.L D0,D1,(A0) on an invalid page (frame) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3886
+  frame: 2700 7803 1B14 B008 1EEE 07CD 4E4F 4E4F 8014 4124 8014 4124 0000 0001 0ED0 0040 ~1204
+         7803 1B1C 7803 1B1A 7803 1B18 7804 B000 0040 0040 0000 F1AF 0000 0000 0000 14C0 ~1021
+         0000 0040 0000 0040 8020 0000 001F FFF8 0000 0000 0000 0000 7803 1B14 ~0DDD
+F12 | chk MOVES with function code 1 from an invalid page (frame; the function code in the status word) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4CF5
+  frame: 2700 7803 1B14 B008 0EEE 0749 4E4F 4E4F 8014 4124 8014 4124 0000 0001 0E90 0000 ~11DA
+         7803 1B1C 7803 1B1A 7803 1B18 7804 B000 0000 0000 0000 F73B 0000 4E4F 0000 14C0 ~1040
+         0000 0000 0000 0000 8020 0000 001F FFF8 0000 4E4F 0000 4E4F 7803 1B14 ~0E3B
+F13 | chk MOVES.W with function code 2 to an invalid page (frame) | D0=0000ABCD D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$04 ssw=072A fa=W+$0144124 dob=0000ABCD] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3ECA
+  frame: 2700 7803 1B18 A008 16EE 072A 4E4F 4E4F 8014 4124 8014 4124 0000 ABCD 4E4F 0000 ~1233
+F14 | a long word read across the end of a valid page into an invalid one (frame) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0143FFE A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=076D fa=W+$0144000 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~4AE2
+  frame: 2700 7803 1B14 B008 1EEA 076D 4E4F 4E4F 8014 4000 8014 3FFE 0000 0001 2010 2010 ~11FE
+         7803 1B1A 7803 1B18 7803 1B16 F5A4 7804 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1051
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0200 7803 1B14 ~0DE9
+F15 | a long word written across the end of a valid page into an invalid one (frame): is the first half written? | D0=11223344 D1=D1D1D1D1 A0=W+$0143FFE A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=072D fa=W+$0144000 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 P+$02FFC=225E1122 | OK ~59A8
+  frame: 2700 7803 1B16 A008 0EEA 072D 4E4F 4E4F 8014 4000 8014 3FFE 1122 3344 4E4F 0000 ~123A
+F16 | a long word read at an odd address, three bytes in the valid page (frame) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0143FFD A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=075D fa=W+$0144000 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~4A1B
+  frame: 2700 7803 1B14 B008 1EEC 075D 4E4F 4E4F 8014 4000 8014 3FFD 0000 0001 2010 2010 ~11FE
+         7803 1B1A 7803 1B18 7803 1B16 5EF5 A478 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1067
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0200 7803 1B14 ~0DE9
+F17 | chk JSR to code in a valid page (MOVEQ #$55,D0; RTS) | D0=00000055 D1=D1D1D1D1 A0=W+$0146000 A1=$78032078 CCR=00 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0458:7804D001->7804D009 | OK ~30C9
+F18 | chk JSR to code in an invalid page (frame) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0147000 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=B24D fa=W+$0147000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~38E1
+  frame: 2700 7803 1B14 B008 1C2A B24D 7804 E000 8014 7000 001F FFF4 7803 1B16 4E90 4E90 ~122E
+         8014 7004 8014 7002 7803 1B16 7803 1B14 4E4F 0000 0000 F07C 0000 2700 FFFB FFFC ~1099
+         0000 2700 0000 2700 8020 0000 7803 1B16 0000 0000 0000 0200 7803 1B14 ~0DB4
+F19 | chk JSR to MOVEQ; RTS in the last two words of a valid page, an invalid page behind: the prefetch is not used | D0=00000077 D1=D1D1D1D1 A0=W+$0148FFC A1=$78032078 CCR=00 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | OK ~4736
+F20 | chk JSR to an RTS in the last word of a valid page, an invalid page behind (frame, if any) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0148FFE A1=$78032078 CCR=00 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | OK ~4046
+F21 | JSR to NOP; MOVEQ; RTS that ends with the valid page | D0=00000077 D1=D1D1D1D1 A0=W+$0148FFA A1=$78032078 CCR=00 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | OK ~32D9
+F22 | chk JSR to a MOVEQ in the last word of a valid page whose RTS is in the invalid page behind (frame) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0148FFE A1=$78032078 CCR=00 exc=1 [A008 pc=$80148FFE ssw=B60D fa=W+$0149000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | OK ~5166
+  frame: 2700 8014 8FFE A008 0EEE B60D 7805 0000 8014 9000 001F FFF4 7803 1B16 7077 7803 ~1242
+F23 | chk a read from an invalid page, the handler only does RTE: the cycle is run again and faults, until the 9th is given up | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=9 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~7F42
+F24 | chk a read, the handler makes the descriptor valid, PFLUSHA, RTE | D0=225EEB7C (P+$03124) D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0450:7804B000->7804B009 | OK ~47D7
+F25 | chk the same without the flush: the entry with B set stays and the read faults again | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=9 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0450:7804B000->7804B001 | OK ~793B
+F26 | chk a write, the handler makes the descriptor valid, PFLUSHA, RTE: the write is done once | D0=600DDA7A D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=070D fa=W+$0144124 dob=600DDA7A] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 T+$0450:7804B000->7804B019 | OK ~54AC
+F27 | chk TAS, repaired, RTE: the whole instruction is run again | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07D5 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 T+$0450:7804B000->7804B019 | OK ~49FD
+F28 | chk JSR to code in an invalid page, repaired, RTE | D0=00000066 D1=D1D1D1D1 A0=W+$0147000 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=B24D fa=W+$0147000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$045C:7804E000->7804E009 | OK ~408E
+F29 | chk a byte read completed by the handler (the value $C0DE0011 in the data input buffer, DF cleared) | D0=EEEEEE11 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=0755 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4BDD
+F30 | chk a word read completed by the handler | D0=EEEE0011 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=076D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3910
+F31 | chk a long word read completed by the handler | D0=C0DE0011 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=08 exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~3ACF
+F32 | chk a long word write completed by the handler (DF cleared, nothing written) | D0=11223344 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=070D fa=W+$0144124 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4598
+F33 | 4.6.1 c: MOVEM.L (A0),D0-D1/A1 from an invalid page, each read completed ($C0DE0000 and up) | D0=C0DE0000 D1=C0DE0001 A0=W+$0144124 A1=W+$0DE0002 CCR=00 exc=3 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144128 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$014412C dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~6158
+  frame: 2700 7803 1B14 B008 0EEE 074D 4E4F 4E4F 8014 4124 8014 4124 0000 0001 4CD0 0203 ~11F7
+         7803 1B1C 7803 1B1A 7803 1B18 7804 B000 0203 0000 0000 F485 FFFF FF00 0000 14C0 ~108B
+         0000 0203 0000 0202 8020 0000 7803 1B14 0000 00FF 0000 0230 7803 1B14 ~0DD8
+F34 | 4.6.1 c: CMPM.L (A0)+,(A1)+ with both operands in invalid pages, each read completed | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144128 A1=W+$0149044 CCR=00 exc=2 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000000] [B008 pc=slot+$00 ssw=074D fa=W+$0149040 dob=00000000] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~5364
+F35 | 4.6.1 c, d: ADDX.L -(A0),-(A1) with both operands in invalid pages, reads and the write completed | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=W+$0149040 CCR=00 exc=3 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0149040 dob=00000001] [A008 pc=slot+$02 ssw=070D fa=W+$0149040 dob=00000003] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~65F3
+F36 | 4.6.1 c, d: MOVE.L (A0),(A1), source and destination in invalid pages, both completed | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=W+$0149040 CCR=08 exc=2 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [A008 pc=slot+$02 ssw=070D fa=W+$0149040 dob=C0DE0000] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~5431
+F37 | 4.6.1 d: MOVEM.L D0-D1,(A0) to an invalid page, each write completed | D0=11111111 D1=22222222 A0=W+$0144124 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=070D fa=W+$0144124 dob=11111111] [B008 pc=slot+$00 ssw=070D fa=W+$0144128 dob=22222222] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4CEB
+  frame: 2700 7803 1B14 B008 0EEE 070D 4E4F 4E4F 8014 4124 8014 4128 1111 1111 48D0 0003 ~11F1
+         7803 1B1C 7803 1B1A 7803 1B18 7803 1B14 0003 0000 0001 F353 0003 4E4F 0000 14C0 ~103B
+         0000 0003 0000 0000 8020 0000 001F FFF8 0000 00FE 0000 0230 7803 1B14 ~0E08
+F38 | 4.6.1 d: MOVEM.L D0-D1,-(A0) to an invalid page, each write completed | D0=11111111 D1=22222222 A0=W+$0144124 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=070D fa=W+$0144128 dob=22222222] [B008 pc=slot+$00 ssw=070D fa=W+$0144124 dob=11111111] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4D19
+F39 | 4.6.1: ADDQ.L #1,(A0) on an invalid page: the read completed with $7FFFFFFF, then the write completed (CCR; the data output buffer) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=0A exc=2 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [A008 pc=slot+$02 ssw=070D fa=W+$0144124 dob=80000000] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~62C4
+F40 | 4.6.1 g: TAS on an invalid page, DF cleared by the handler, which does nothing else (CCR) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07D5 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4767
+F41 | 4.6.1 e: JSR to code in an invalid page; the handler puts the words into the frame's stage images and clears RB and RC (frame) | D0=00000066 D1=D1D1D1D1 A0=W+$0147000 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=B24D fa=W+$0147000 dob=78031B16] [A008 pc=$80147000 ssw=A60D fa=$001FFFF4 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~62F6
+  frame: 2700 7803 1B14 B008 1C2A B24D 7804 E000 8014 7000 001F FFF4 7803 1B16 4E90 4E90 ~122E
+         8014 7004 8014 7002 7803 1B16 7803 1B14 4E4F 0000 0000 F07C 0000 2700 7801 8D84 ~1028
+         0000 2700 0000 2700 8020 0000 7803 1B16 0000 0000 0000 0230 7803 1B14 ~0DB7
+F42 | 4.6.1 e: the same, the handler clears FB and FC as well | D0=00000066 D1=D1D1D1D1 A0=W+$0147000 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=B24D fa=W+$0147000 dob=78031B16] [A008 pc=$80147000 ssw=A60D fa=$001FFFF4 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~4A13
+  frame: 2700 7803 1B14 B008 1C2A B24D 7804 E000 8014 7000 001F FFF4 7803 1B16 4E90 4E90 ~122E
+         8014 7004 8014 7002 7803 1B16 7803 1B14 4E4F 0000 0000 F07C 0000 2700 7801 8D84 ~1028
+         0000 2700 0000 2700 8020 0000 7803 1B16 0000 0000 0000 0630 7803 1B14 ~0DBB
+F43 | 4.6.1 e: JSR to a MOVEQ in the last word of a valid page, its RTS in the invalid page behind, the fetch completed (frame) | D0=00000077 D1=D1D1D1D1 A0=W+$0148FFE A1=$78032078 CCR=00 exc=1 [A008 pc=$80148FFE ssw=B60D fa=W+$0149000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | INFO ~5827
+  frame: 2700 8014 8FFE A008 0EEE B60D 7805 0000 8014 9000 001F FFF4 7803 1B16 7077 7803 ~1242
+F44 | chk a traced read from a valid page: one trace exception | D0=225EFB7C (P+$02124) D1=D1D1D1D1 A0=W+$0143124 A1=$78032078 CCR=00 exc=1 [2024 pc=slot+$02 at=slot+$00] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~40F3
+F45 | 4.6.1 h: a traced read from an invalid page, completed: bus error, then trace | D0=C0DE0011 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=08 exc=2 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [2024 pc=slot+$02 at=slot+$00] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~4D96
+F46 | 4.6.1 h: a traced write to an invalid page, completed: bus error and trace, in which order | D0=11223344 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=070D fa=W+$0144124 dob=11223344] [2024 pc=slot+$02 at=slot+$00] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | OK ~521C
+F47 | 4.6.1 h: a traced read from an invalid page, repaired | D0=225EEB7C (P+$03124) D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [2024 pc=slot+$02 at=slot+$00] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0450:7804B000->7804B009 | OK ~4CB6
+F48 | chk MOVES with function code 1 from a supervisor-only page (frame) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0143124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~438F
+  frame: 2700 7803 1B14 B008 0EEE 0749 4E4F 4E4F 8014 3124 8014 3124 0000 0001 0E90 0000 ~11D8
+         7803 1B1C 7803 1B1A 7803 1B18 7804 A000 0000 0000 0000 F73B 0000 4E4F 0000 14C0 ~103F
+         0000 0000 0000 0000 8020 0000 001F FFF8 0000 4E4F 0000 4E4F 7803 1B14 ~0E3B
+F49 | chk a read beyond a limit (frame) | D0=EEEEEEEE D1=D1D1D1D1 A0=W+$0143124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] tables unchanged | OK ~31AC
+  frame: 2700 7803 1B14 B008 1EEE 074D 4E4F 4E4F 8014 3124 8014 3124 0000 0001 2010 2010 ~11CC
+         7803 1B1A 7803 1B18 7803 1B16 4E4F 4E4F 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1074
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0200 7803 1B14 ~0DE9
+F50 | the chip's data cache on: a page read twice, then made invalid and PFLUSHA, read again (a value = a hit that the MMU did not check) | D0=225EFB7C (P+$02124) D1=D1D1D1D1 A0=W+$0143124 A1=$78032078 CCR=00 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A000 | INFO ~5024
+  the first read gave 225EFB7C (P+$02124) ~0B51
+F51 | the chip's data cache on: a page read twice, then mapped to another page and PFLUSHA, read again (the old value = a cache hit) | D0=225EFB7C (P+$02124) D1=D1D1D1D1 A0=W+$0143124 A1=$78032078 CCR=00 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->78051001 | INFO ~4EF3
+  the first read gave 225EFB7C (P+$02124) ~0B51
+
+# Q: what the first probe left open (docs/spec/mmu-chip.md section 10, questions 1 to 10; question 11 is this ~2504
+# file's checksums and its second copy), and from Q12 on what the specification asks. Lines are INFO unless an ~2608
+# expectation is named: nothing is promised. ~1006
+# Q04: a limit in table B's long descriptor (the first probe had it in table A's): does A's descriptor keep the used ~2728
+# bit it has just got? Expected by the model: yes, and B's descriptor is left unchanged. ~1E90
+Q04.1a PTESTR 7 | limit: table B's long descriptor, upper 2 (index 3), fc 5 | MMUSR=4402 A1=T+$0468 tables unchanged | OK ~249F
+Q04.1b PLOADR, PTESTR 0 | limit: table B's long descriptor, upper 2 (index 3), fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~2424
+Q04.1c PLOADW, PTESTW 0 | limit: table B's long descriptor, upper 2 (index 3), fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~242F
+Q04.1d read | limit: table B's long descriptor, upper 2 (index 3), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B | OK ~31B4
+Q04.2a PTESTR 7 | limit: table B's long descriptor, lower 4 (index 3), fc 5 | MMUSR=4402 A1=T+$0468 tables unchanged | OK ~249F
+Q04.2b PLOADR, PTESTR 0 | limit: table B's long descriptor, lower 4 (index 3), fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~2424
+Q04.2c PLOADW, PTESTW 0 | limit: table B's long descriptor, lower 4 (index 3), fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~242F
+Q04.2d read | limit: table B's long descriptor, lower 4 (index 3), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B | OK ~31B4
+Q04.3a PTESTR 7 | limit: long early termination in B, upper 2 (next index 3), fc 5 | MMUSR=4402 A1=T+$0468 tables unchanged | OK ~275D
+Q04.3b PLOADR, PTESTR 0 | limit: long early termination in B, upper 2 (next index 3), fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~26E2
+Q04.3c PLOADW, PTESTW 0 | limit: long early termination in B, upper 2 (next index 3), fc 5 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~26ED
+Q04.3d read | limit: long early termination in B, upper 2 (next index 3), fc 5 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B | OK ~3472
+# Q05: PTESTR level 7 with A1 when the root's limit refuses, so that no descriptor is fetched: what A1 holds. The ~25D2
+# first probe saw 5 with function code 5 at a root of type table and 0 at a root of type page. ~1FED
+Q05.1 | root of type table, limit refuses, fc 1, A1 was $12345678 | MMUSR=4400 A1=00000001 D0=11110000 D1=22220000 exc=0 tables unchanged | INFO ~2804
+Q05.2 | root of type table, limit refuses, fc 5, A1 was $A1A1A1A1 | MMUSR=4400 A1=00000005 D0=11110001 D1=22220001 exc=0 tables unchanged | INFO ~2833
+Q05.3 | root of type table, limit refuses, fc 6, A1 was $12345678 | MMUSR=4400 A1=00000006 D0=11110002 D1=22220002 exc=0 tables unchanged | INFO ~2814
+Q05.4 | root of type page, limit refuses, fc 1, A1 was $A1A1A1A1 | MMUSR=4400 A1=00000000 D0=11110003 D1=22220003 exc=0 tables unchanged | INFO ~27C5
+Q05.5 | root of type page, limit refuses, fc 5, A1 was $12345678 | MMUSR=4400 A1=00000000 D0=11110004 D1=22220004 exc=0 tables unchanged | INFO ~27A8
+Q05.6 | root of type page, limit refuses, fc 6, A1 was $A1A1A1A1 | MMUSR=4400 A1=00000000 D0=11110005 D1=22220005 exc=0 tables unchanged | INFO ~27D0
+# Q07: line-F words with coprocessor number 0 and bits 8 to 6 = 110 and 111, and PBcc with a long displacement. ~23BC
+# Expected in supervisor state: vector 11. In user state nothing is known; assumed vector 11. ~20D3
+Q07.1 | $F180 (bits 8 to 6 = 110) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1BEB
+Q07.2 | $F180 (bits 8 to 6 = 110) | user: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1949
+Q07.3 | $F190 (110, with (A0)) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1AF8
+Q07.4 | $F190 (110, with (A0)) | user: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1856
+Q07.5 | $F1C0 (bits 8 to 6 = 111) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1BFB
+Q07.6 | $F1C0 (bits 8 to 6 = 111) | user: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1959
+Q07.7 | $F1D0 (111, with (A0)) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1B08
+Q07.8 | $F1D0 (111, with (A0)) | user: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1866
+Q07.9 | PBcc with a long displacement ($F0C0 $0000 $0004: taken or not, the next instruction) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~3162
+Q07.10 | PBcc with a long displacement ($F0C0 $0000 $0004: taken or not, the next instruction) | user: exc=1 [002C pc=slot+$00] tables unchanged | OK ~2EE7
+# Q08: the S bit in a long early termination descriptor, asked as a user (function code 1): the descriptors above ~273C
+# it should get U, it should not. And an S bit under SRE: a supervisor access by SRP passes it, a user access by CRP ~2700
+# does not. ~038D
+Q08.1a PTESTR 7 | S bit in a long early termination descriptor in B, fc 1 | MMUSR=2002 A1=T+$0468 tables unchanged | OK ~2500
+Q08.1b PLOADR, PTESTR 0 | S bit in a long early termination descriptor in B, fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~248B
+Q08.1c PLOADW, PTESTW 0 | S bit in a long early termination descriptor in B, fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B | OK ~2496
+Q08.1d read | S bit in a long early termination descriptor in B, fc 1 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B | OK ~3210
+Q08.2a PTESTR 7 | S bit in a long early termination descriptor in A, fc 1 | MMUSR=2001 A1=T+$0240 tables unchanged | OK ~24F3
+Q08.2b PLOADR, PTESTR 0 | S bit in a long early termination descriptor in A, fc 1 | MMUSR=8400 tables unchanged | OK ~24CC
+Q08.2c PLOADW, PTESTW 0 | S bit in a long early termination descriptor in A, fc 1 | MMUSR=8400 tables unchanged | OK ~24D7
+Q08.2d read | S bit in a long early termination descriptor in A, fc 1 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0143124 dob=00000001] tables unchanged | OK ~3251
+Q08.3a PTESTR 7 | chk S bit in a long early termination descriptor in B, asked as supervisor, fc 5 | MMUSR=0002 A1=T+$0468 tables unchanged | OK ~2E24
+Q08.3b PLOADR, PTESTR 0 | chk S bit in a long early termination descriptor in B, asked as supervisor, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFD01->7FFFFD09 | OK ~33CF
+Q08.3c PLOADW, PTESTW 0 | chk S bit in a long early termination descriptor in B, asked as supervisor, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFD01->7FFFFD19 | OK ~33DD
+Q08.3d read | chk S bit in a long early termination descriptor in B, asked as supervisor, fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFD01->7FFFFD09 | OK ~3503
+Q08.4a PTESTR 7 | SRE, S bit in the page descriptor of the supervisor's tree (page 4), fc 5 | MMUSR=0003 A1=T+$1258 tables unchanged | OK ~2A4B
+Q08.4b PLOADR, PTESTR 0 | SRE, S bit in the page descriptor of the supervisor's tree (page 4), fc 5 | MMUSR=0000 T+$0C40:7FFFFC03->7FFFFC0B T+$0E68:7FFFFC03->7FFFFC0B T+$1258:0000FD01->0000FD09 | OK ~35B8
+Q08.4c PLOADW, PTESTW 0 | SRE, S bit in the page descriptor of the supervisor's tree (page 4), fc 5 | MMUSR=0200 T+$0C40:7FFFFC03->7FFFFC0B T+$0E68:7FFFFC03->7FFFFC0B T+$1258:0000FD01->0000FD19 | OK ~35C6
+Q08.4d read | SRE, S bit in the page descriptor of the supervisor's tree (page 4), fc 5 | D0=225E9B7C (P+$04124) exc=0 T+$0C40:7FFFFC03->7FFFFC0B T+$0E68:7FFFFC03->7FFFFC0B T+$1258:0000FD01->0000FD09 | OK ~36E1
+Q08.5a PTESTR 7 | SRE, S bit in the page descriptor of the user's tree (page 2), fc 1 | MMUSR=2003 A1=T+$0858 tables unchanged | OK ~27AA
+Q08.5b PLOADR, PTESTR 0 | SRE, S bit in the page descriptor of the user's tree (page 2), fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~2D64
+Q08.5c PLOADW, PTESTW 0 | SRE, S bit in the page descriptor of the user's tree (page 2), fc 1 | MMUSR=8400 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~2D6F
+Q08.5d read | SRE, S bit in the page descriptor of the user's tree (page 2), fc 1 | D0=EEEEEEEE exc=1 [B008 pc=slot+$00 ssw=0749 fa=W+$0143124 dob=00000001] T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B | OK ~3AE9
+# Q13: CRP loaded with type 0 (the configuration exception comes, the register is loaded), TC's E clear the whole ~267E
+# time: what PTEST and PLOAD make of such a root. Its address field points at a valid tree. ~1E87
+Q13.1 | a root pointer of type 0, E clear: PTESTR level 7 with A1; PLOADR, then PTESTR level 0 | the PMOVE: exc=1 [20E0 pc=slot+$04 at=slot+$00] level 7 MMUSR=0000 A1=$A1A1A1A1 exc=0 level 0 MMUSR=8600 tables unchanged | INFO ~42F2
+# Q14: a root pointer's address field with low bits set. Q15: a page descriptor's address with ones below the page ~278D
+# size. Step d's value names the long word of the pages' area that arrived. The model drops the bits below the ~267D
+# page size in a page descriptor and the low four bits of a table address, and adds a root of type page's offset ~273C
+# whole. ~0290
+Q14.1a PTESTR 7 | root of type page, offset with $124 in its low bits (expected by the model: P+$08248), fc 5 | MMUSR=0200 A1=$00000000 tables unchanged | OK ~2F51
+Q14.1b PLOADR, PTESTR 0 | root of type page, offset with $124 in its low bits (expected by the model: P+$08248), fc 5 | MMUSR=0200 tables unchanged | OK ~2EE6
+Q14.1c PLOADW, PTESTW 0 | root of type page, offset with $124 in its low bits (expected by the model: P+$08248), fc 5 | MMUSR=0200 tables unchanged | OK ~2EF1
+Q14.1d read | root of type page, offset with $124 in its low bits (expected by the model: P+$08248), fc 5 | D0=225F5B7C (P+$08124) exc=0 tables unchanged | exp D0=225F5810 (P+$08248) | INFO ~373D
+Q14.2a PTESTR 7 | root of type table, ones in the low four bits of the table address, fc 5 | MMUSR=0003 A1=T+$044C tables unchanged | OK ~2B11
+Q14.2b PLOADR, PTESTR 0 | root of type table, ones in the low four bits of the table address, fc 5 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~34E4
+Q14.2c PLOADW, PTESTW 0 | root of type table, ones in the low four bits of the table address, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 | OK ~34F2
+Q14.2d read | root of type table, ones in the low four bits of the table address, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | OK ~3618
+Q15.1a PTESTR 7 | short page descriptor, address | $800, fc 5 | MMUSR=0003 A1=T+$044C tables unchanged | OK ~2047
+Q15.1b PLOADR, PTESTR 0 | short page descriptor, address | $800, fc 5 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A801->7804A809 | OK ~2A2A
+Q15.1c PLOADW, PTESTW 0 | short page descriptor, address | $800, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A801->7804A819 | OK ~2A38
+Q15.1d read | short page descriptor, address | $800, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A801->7804A809 | OK ~2B5E
+Q15.2a PTESTR 7 | long page descriptor, second long word | $804, fc 5 | MMUSR=0003 A1=T+$0858 tables unchanged | OK ~2308
+Q15.2b PLOADR, PTESTR 0 | long page descriptor, second long word | $804, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2E51
+Q15.2c PLOADW, PTESTW 0 | long page descriptor, second long word | $804, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC19 | OK ~2E5F
+Q15.2d read | long page descriptor, second long word | $804, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC03->7FFFFC0B T+$0858:0000FC01->0000FC09 | OK ~2F85
+Q15.3a PTESTR 7 | short early termination descriptor in B, address | $800, fc 5 | MMUSR=0002 A1=T+$0254 tables unchanged | OK ~26DB
+Q15.3b PLOADR, PTESTR 0 | short early termination descriptor in B, address | $800, fc 5 | MMUSR=0000 T+$0140:78040242->7804024A T+$0254:78048801->78048809 | OK ~2B31
+Q15.3c PLOADW, PTESTW 0 | short early termination descriptor in B, address | $800, fc 5 | MMUSR=0200 T+$0140:78040242->7804024A T+$0254:78048801->78048819 | OK ~2B3F
+Q15.3d read | short early termination descriptor in B, address | $800, fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0140:78040242->7804024A T+$0254:78048801->78048809 | OK ~2C65
+Q15.4a PTESTR 7 | long early termination descriptor in B, second long word | $804, fc 5 | MMUSR=0002 A1=T+$0468 tables unchanged | OK ~29A9
+Q15.4b PLOADR, PTESTR 0 | long early termination descriptor in B, second long word | $804, fc 5 | MMUSR=0000 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC09 | OK ~2F52
+Q15.4c PLOADW, PTESTW 0 | long early termination descriptor in B, second long word | $804, fc 5 | MMUSR=0200 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC19 | OK ~2F60
+Q15.4d read | long early termination descriptor in B, second long word | $804, fc 5 | D0=225EEB7C (P+$03124) exc=0 T+$0240:7FFFFC03->7FFFFC0B T+$0468:7FFFFC01->7FFFFC09 | OK ~3086
+# Q16: words of the four instructions with bits set that the manual has as zero, each in supervisor and in user ~27A4
+# state, with valid root pointers and E clear. Expected: vector 11, and vector 8 in user state. ~20B1
+Q16.1 | PTESTR level 0, A clear, register field 1 ($F010 $8235) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~25CB
+Q16.2 | PTESTR level 0, A clear, register field 1 ($F010 $8235) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~2316
+Q16.3 | PTESTR level 3, A clear, register field 1 ($F010 $8E35) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~25E3
+Q16.4 | PTESTR level 3, A clear, register field 1 ($F010 $8E35) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~232E
+Q16.5 | PFLUSHA with a function code ($F000 $2410) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~2230
+Q16.6 | PFLUSHA with a function code ($F000 $2410) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~1F7B
+Q16.7 | PFLUSHA with a mask ($F000 $24E0) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1ED1
+Q16.8 | PFLUSHA with a mask ($F000 $24E0) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~1C1C
+Q16.9 | PLOADR with bit 8 set ($F010 $2311) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~1F45
+Q16.10 | PLOADR with bit 8 set ($F010 $2311) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~1CB7
+Q16.11 | PLOADR with the function code field 00010 ($F010 $2202) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~2621
+Q16.12 | PLOADR with the function code field 00010 ($F010 $2202) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~236C
+Q16.13 | PFLUSH by function code with the field 00010 ($F000 $30E2) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~2741
+Q16.14 | PFLUSH by function code with the field 00010 ($F000 $30E2) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~248C
+Q16.15 | PMOVE (A0),TC with bit 0 of the command word set ($F010 $4001) | supervisor: exc=1 [002C pc=slot+$00] tables unchanged | OK ~2803
+Q16.16 | PMOVE (A0),TC with bit 0 of the command word set ($F010 $4001) | user: exc=1 [0020 pc=slot+$00] tables unchanged | OK ~254E
+# Q17: PTEST of an address that TT1 covers while a valid tree is there: level 7 with A1, then level 0 as a read and ~2578
+# as a write. Does level 7 search whatever the transparent registers say? ~1A3E
+Q17.1 | TT1 covers the address, both directions | PTESTR 7: MMUSR=0003 A1=T+$044C PTESTW 7: MMUSR=0003 A1=T+$044C PTESTR 0=0440 PTESTW 0=0440 tables unchanged | INFO ~2EDF
+Q17.2 | TT1 covers the address for reads only | PTESTR 7: MMUSR=0003 A1=T+$044C PTESTW 7: MMUSR=0003 A1=T+$044C PTESTR 0=0440 PTESTW 0=0400 tables unchanged | INFO ~2E07
+# Q20: PLOADR of an address that TT1 makes transparent; TT1 is then switched off with FD (no flush) and PTEST level ~25EF
+# 0 says whether PLOAD made an entry (I clear), and the tables whether it searched. ~1BEF
+Q20.1 | an address with a valid page behind it | level 0 afterwards=0000 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | INFO ~2A53
+Q20.2 | an address with no page behind it | level 0 afterwards=8400 T+$0140:78040242->7804024A | INFO ~1D9B
+Q21.1 | chk PLOADR and PTESTR level 0 with the function code from D1 (= 6) | fc1=0400 fc5=0400 fc6=0000 PTEST by the register=0000 | OK ~2785
+Q21.2 | chk PLOADR and PTESTR level 0 with the function code from SFC (= 1) | fc1=0000 fc5=0400 fc6=0400 PTEST by the register=0000 | OK ~27E8
+Q21.3 | chk PLOADR and PTESTR level 0 with the function code from DFC (= 5) | fc1=0400 fc5=0000 fc6=0400 PTEST by the register=0000 | OK ~27DE
+# Q22: PTESTW against PTESTR at level 7 (the manual: they differ at level 0 only). ~1A47
+Q22.1 | a write-protected page, fc 5 | PTESTW 7: MMUSR=0803 A1=T+$044C PTESTR 7: MMUSR=0803 A1=T+$044C tables unchanged | OK ~2331
+Q22.2 | a supervisor-only page, fc 1 | PTESTW 7: MMUSR=2003 A1=T+$0858 PTESTR 7: MMUSR=2003 A1=T+$0858 tables unchanged | OK ~2345
+Q22.3 | a supervisor-only page, fc 5 | PTESTW 7: MMUSR=0003 A1=T+$0858 PTESTR 7: MMUSR=0003 A1=T+$0858 tables unchanged | OK ~2346
+# Q28: the number of levels (N) that PTEST level 7 reports with a function code table, three tables and an ~23E7
+# indirect descriptor in the last: five descriptors are fetched. ~176F
+Q28.1a PTESTR 7 | function code table, three levels, indirection, fc 5 | MMUSR=0005 A1=T+$0040 tables unchanged | OK ~247C
+Q28.1b PLOADR, PTESTR 0 | function code table, three levels, indirection, fc 5 | MMUSR=0000 T+$0040:7804A001->7804A009 T+$0064:78040072->7804007A T+$0170:78040272->7804027A T+$0284:78040472->7804047A | OK ~33D8
+Q28.1c PLOADW, PTESTW 0 | function code table, three levels, indirection, fc 5 | MMUSR=0200 T+$0040:7804A001->7804A019 T+$0064:78040072->7804007A T+$0170:78040272->7804027A T+$0284:78040472->7804047A | OK ~33E6
+Q28.1d read | function code table, three levels, indirection, fc 5 | D0=225EFB7C (P+$02124) exc=0 T+$0040:7804A001->7804A009 T+$0064:78040072->7804007A T+$0170:78040272->7804027A T+$0284:78040472->7804047A | OK ~350C
+Q27.1 | PLOADR of an address with an invalid page descriptor (an entry with B); the descriptor is then made valid in memory and PLOADR is given again: is the entry made anew | level 0 after the first=8400 after the second=0000 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A000->7804A009 | OK ~606A
+# Q10: the translation cache's replacement, for information: 64 pages loaded by PLOADR in turn, then PTEST level 0 ~2683
+# of each. Bit n of the first mask: page n still has an entry; of the second: page 32 + n. ~1D48
+Q10.1 | 64 pages loaded in turn | entries: 00000000 FFFFFC00, 22 | INFO ~1419
+Q10.2 | 22 pages loaded, pages 0 to 7 read again, then pages 22 to 63 loaded | entries: 00000000 FFFFFC00, 22 | INFO ~21DA
+# Q01: a data fault while a prefetch is pending, fetch faults with stage B, and the stage images of a data fault. ~268D
+# Page 8 is valid and ends with the code named; page 9 behind it is invalid and begins with RTS (or as said). ~246E
+Q01.1 | MOVE.L (A1),D0 in the last word of the valid page, its operand in an invalid page: which fault comes, and RC, RB, FC, FB (frame) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0148FFE A1=W+$0144124 CCR=00 exc=1 [B008 pc=$80148FFE ssw=B74D fa=W+$0144124 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | INFO ~5A34
+  frame: 2700 8014 8FFE B008 0EEE B74D 7805 0000 8014 4124 8014 4124 7803 1B16 2011 2011 ~11E6
+         8014 9004 8014 9002 8014 9000 7804 B000 7805 0000 0000 F487 0000 2700 7801 60C0 ~0FDC
+         0000 2700 0000 2700 8020 0000 7803 1B16 0000 0000 0000 0200 7803 1B14 ~0DB4
+Q01.2 | the same, every fault completed by the handler (the read gets $C0DE0011 and up; the frame is the second exception's) | D0=C0DE0011 D1=D1D1D1D1 A0=W+$0148FFE A1=W+$0144124 CCR=08 exc=1 [B008 pc=$80148FFE ssw=B74D fa=W+$0144124 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | INFO ~5919
+  frame: ~0285
+Q01.3 | MOVE.W #$1234,D0 with its first word the last of the valid page and its second in the invalid page (frame) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0148FFE A1=$78032078 CCR=00 exc=1 [A008 pc=$80148FFE ssw=F60D fa=W+$0149000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | INFO ~5478
+  frame: 2700 8014 8FFE A008 0EEE F60D 7805 0000 8014 9000 001F FFF4 7803 1B16 303C 7803 ~124A
+Q01.4 | the same, each fetch completed through the frame (D0 should end in 1234; the frame is the second exception's, if any) | D0=D0D01234 D1=D1D1D1D1 A0=W+$0148FFE A1=$78032078 CCR=00 exc=1 [A008 pc=$80148FFE ssw=F60D fa=W+$0149000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | INFO ~591F
+  frame: ~0285
+Q01.5 | MOVE.W #$1234,D0 as the last two words of the valid page, the next instruction in the invalid page (frame) | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0148FFC A1=$78032078 CCR=00 exc=1 [A008 pc=$80148FFC ssw=560D fa=W+$0149000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | INFO ~54A1
+  frame: 2700 8014 8FFC A008 1EEE 560D 1234 7805 8014 9000 001F FFF4 7803 1B16 303C 7803 ~1242
+Q01.6 | the same, the fetch completed through the frame | D0=D0D01234 D1=D1D1D1D1 A0=W+$0148FFC A1=$78032078 CCR=00 exc=1 [A008 pc=$80148FFC ssw=560D fa=W+$0149000 dob=78031B16] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0460:7804F001->7804F009 | INFO ~4224
+Q01.7 | a long word read completed; the handler also puts MOVEQ #$5A,D1 into stage C's image and leaves RC as it is: D1 = $5A if the image is executed (frame as it came) | D0=C0DE0011 D1=0000005A A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~6005
+  frame: 2700 7803 1B14 B008 1EEE 074D 4E4F 4E4F 8014 4124 8014 4124 0000 0001 2010 2010 ~11CE
+         7803 1B1A 7803 1B18 7803 1B16 7804 B000 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1033
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 1230 7803 1B14 ~0DED
+Q01.8 | the same with a NOP behind the read and MOVEQ #$5A,D1 into stage B's image | D0=C0DE0011 D1=0000005A A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~42F1
+  frame: 2700 7803 1B14 B008 1EEE 074D 4E71 4E4F 8014 4124 8014 4124 0000 0001 2010 2010 ~11BC
+         7803 1B1A 7803 1B18 7803 1B16 7804 B000 4E71 0000 0000 F487 0000 2700 0000 14C0 ~1021
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 2230 7803 1B14 ~0DEE
+# Q02: an access that crosses from valid page 3 into invalid page 4. P+$02FFC is the last long word of page 3's ~2444
+# memory, P+$03000 the first of the memory behind page 4's descriptor. ~1734
+Q02.1 | a long word written at +$FFE, completed by the handler: is the second part left alone (frame) | D0=11223344 D1=D1D1D1D1 A0=W+$0143FFE A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=072D fa=W+$0144000 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 P+$02FFC=225E1122 | INFO ~553E
+  frame: 2700 7803 1B16 A008 0EEA 072D 4E4F 4E4F 8014 4000 8014 3FFE 1122 3344 4E4F 0000 ~123A
+Q02.2 | a word written at +$FFF, completed | D0=11223344 D1=D1D1D1D1 A0=W+$0143FFF A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=071D fa=W+$0144000 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 P+$02FFC=225EF533 | INFO ~40B1
+Q02.3 | a long word written at +$FFD, completed | D0=11223344 D1=D1D1D1D1 A0=W+$0143FFD A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=071D fa=W+$0144000 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 P+$02FFC=22112233 | INFO ~424F
+Q02.4 | a long word written at +$FFE; the handler makes page 4 valid, PFLUSHA, RTE: what is written | D0=11223344 D1=D1D1D1D1 A0=W+$0143FFE A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=072D fa=W+$0144000 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 T+$0450:7804B000->7804B019 P+$02FFC=225E1122 P+$03000=3344EA58 | INFO ~5C6C
+Q02.5 | a word written at +$FFF, repaired the same way | D0=11223344 D1=D1D1D1D1 A0=W+$0143FFF A1=$78032078 CCR=00 exc=1 [A008 pc=slot+$02 ssw=071D fa=W+$0144000 dob=11223344] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A019 T+$0450:7804B000->7804B019 P+$02FFC=225EF533 P+$03000=445EEA58 | INFO ~4E24
+Q02.6 | a long word read at +$FFE, completed with $C0DE0011 in the data input buffer: which bytes of D0 come from it (frame) | D0=C0DE0011 D1=D1D1D1D1 A0=W+$0143FFE A1=$78032078 CCR=08 exc=1 [B008 pc=slot+$00 ssw=076D fa=W+$0144000 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | INFO ~5770
+  frame: 2700 7803 1B14 B008 1EEA 076D 4E4F 4E4F 8014 4000 8014 3FFE 0000 0001 2010 2010 ~11FE
+         7803 1B1A 7803 1B18 7803 1B16 F5A4 7804 4E4F 0000 0000 F487 0000 2700 0000 14C0 ~1051
+         0000 2700 0000 2700 8020 0000 001F FFF8 0000 0000 0000 0230 7803 1B14 ~0DEC
+Q02.7 | a long word read at +$FFD, completed the same way | D0=C0DE0011 D1=D1D1D1D1 A0=W+$0143FFD A1=$78032078 CCR=08 exc=1 [B008 pc=slot+$00 ssw=075D fa=W+$0144000 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | INFO ~41DE
+Q02.8 | a long word read at +$FFF, completed the same way | D0=C0DE0011 D1=D1D1D1D1 A0=W+$0143FFF A1=$78032078 CCR=08 exc=1 [B008 pc=slot+$00 ssw=077D fa=W+$0144000 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | INFO ~41E5
+Q02.9 | a word read at +$FFF, completed the same way | D0=EEEE0011 D1=D1D1D1D1 A0=W+$0143FFF A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=075D fa=W+$0144000 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A009 | INFO ~4024
+# Q03: TAS, CAS and CAS2 on invalid pages with DF cleared by the handler, which does nothing else; the CCR on entry ~25C9
+# is named. The first probe: TAS is taken as done, CCR 00 stayed 00. ~155A
+Q03.1 | TAS (A0), CCR $1F on entry | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=1F exc=1 [B008 pc=slot+$00 ssw=07D5 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~328E
+Q03.2 | TAS (A0), CCR $00 on entry | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07D5 fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~3261
+Q03.3 | CAS.L D0,D1,(A0), D0 equal to the value supplied, CCR $1F on entry | D0=12345678 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=1F exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~3F3B
+Q03.4 | the same, CCR $00 on entry | D0=12345678 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~3382
+Q03.5 | CAS.L D0,D1,(A0), D0 not equal, CCR $1F on entry | D0=55555555 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=1F exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0144124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~388B
+Q03.6 | CAS2.L D0:D0,D1:D1,(A0):(A1) on two invalid pages (frame) | D0=12345678 D1=D1D1D1D1 A0=W+$0144124 A1=W+$0149040 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0144124 dob=12345678] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~3BF4
+  frame: 2700 7803 1B14 B008 0EEE 07CD 8040 9040 8014 4124 8014 4124 1234 5678 0EFC 0EFC ~1228
+         7803 1B1A 7803 1B18 7803 1B16 7804 B000 8040 8040 0000 F1AB FFFF 8000 0000 14C0 ~1080
+         FFFF 8040 0000 2700 8020 0000 001F FFF8 1234 5678 1234 5678 8014 4124 ~0E78
+Q03.7 | CAS2.L D0:D0,D1:D1,(A0):(A1) on two invalid pages, DF cleared at each fault, CCR $1F on entry | D0=12345678 D1=D1D1D1D1 A0=W+$0144124 A1=W+$0149040 CCR=1F exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0144124 dob=12345678] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~4766
+Q03.8 | CAS.L on a write-protected page, the compare equal (frame) | D0=225E9B7C (P+$04124) D1=D1D1D1D1 A0=W+$0145124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0145124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0454:7804C005->7804C00D | INFO ~4754
+  frame: 2700 7803 1B14 B008 1EEE 07CD 4E4F 4E4F 8014 5124 8014 5124 0000 0001 0ED0 0040 ~1206
+         7803 1B1C 7803 1B1A 7803 1B18 C00D C00D 0040 0040 0000 F1AF 0000 0000 0000 14C0 ~104A
+         0000 0040 0000 0040 8020 0000 001F FFF8 0000 0000 0000 0000 7803 1B14 ~0DDD
+Q03.9 | CAS.L on a write-protected page, the compare not equal (nothing would be written): is there a fault, and at which cycle | D0=55555555 D1=D1D1D1D1 A0=W+$0145124 A1=$78032078 CCR=00 exc=1 [B008 pc=slot+$00 ssw=07CD fa=W+$0145124 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$0454:7804C005->7804C00D | INFO ~5ADD
+  frame: 2700 7803 1B14 B008 1EEE 07CD 4E4F 4E4F 8014 5124 8014 5124 0000 0001 0ED0 0040 ~1206
+         7803 1B1C 7803 1B1A 7803 1B18 C00D C00D 0040 0040 0000 F1AF 0000 0000 0000 14C0 ~104A
+         0000 0040 0000 0040 8020 0000 001F FFF8 0000 0000 0000 0000 7803 1B14 ~0DDD
+Q26.1 | PLOADR with E clear; the page descriptor is then made invalid in memory, E is set by PMOVEFD (no flush) and the page is read: the entry made with E clear answers, or a search finds the invalid descriptor | D0=225EFB7C (P+$02124) exc=0 exc=0 T+$0140:78040242->7804024A T+$0254:78040442->7804044A T+$044C:7804A001->7804A000 | OK ~62FB
+# Q06: a long word written through a root pointer of type page (the entry has M set, so no search can follow), then ~27C3
+# PTESTW level 7 with A1, PLOADW and PTESTW level 0. ~0F4A
+Q06.1 | no limit: expected the write at P+$08124 and nothing else | exc=0 PTESTW 7: MMUSR=0200 A1=00000000 PTESTW 0=0200 tables unchanged | OK ~2A43
+Q06.2 | a lower limit that is met: the same | exc=0 PTESTW 7: MMUSR=0200 A1=00000000 PTESTW 0=0200 tables unchanged | OK ~2367
+Q06.3 | an upper limit that refuses: expected a bus error, nothing written | exc=1 [A008 pc=slot+$02 ssw=070D fa=W+$0143124 dob=600DDA7A] PTESTW 7: MMUSR=4400 A1=00000000 PTESTW 0=8600 tables unchanged | OK ~3E12
+# Q12: an entry is made (PLOADR), then a PMOVE that takes the configuration exception; PTEST level 0 says whether ~25D6
+# the entry is still there (I clear). A valid CRP is put back with FD before the PTEST. ~1C75
+Q12.1 | PMOVE to TC, E set, a sum of 31 | exc=1 [20E0 pc=slot+$04 at=slot+$00] level 0 afterwards=0400 | INFO ~1FCD
+Q12.2 | PMOVEFD to TC, E set, a sum of 31 | exc=1 [20E0 pc=slot+$04 at=slot+$00] level 0 afterwards=0000 | INFO ~2054
+Q12.3 | PMOVE to CRP, type 0 | exc=1 [20E0 pc=slot+$04 at=slot+$00] level 0 afterwards=0400 | INFO ~1CE3
+Q12.4 | PMOVEFD to CRP, type 0 | exc=1 [20E0 pc=slot+$04 at=slot+$00] level 0 afterwards=0000 | INFO ~1D6A
+# Q18: the status register in the frame of a write fault that follows the instruction's arithmetic: the CCR before ~28A5
+# the instruction or after it. The frame printed is that of the write's bus error; its first word is the SR. ~2621
+Q18.1 | ADDQ.L #1,(A0), the read completed with $7FFFFFFF (N and V after it), CCR $00 on entry; then the write completed | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=0A exc=2 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [A008 pc=slot+$02 ssw=070D fa=W+$0144124 dob=80000000] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~5C81
+  frame: 270A 7803 1B16 A008 2EEE 070D 4E4F 7803 8014 4124 8014 4124 8000 0000 4E4F 1B14 ~1208
+Q18.2 | ADDX.L -(A0),-(A1), the reads completed with 1 and 2, X set on entry (CCR $10): the sum in the data output buffer would be 4 | D0=D0D0D0D0 D1=D1D1D1D1 A0=W+$0144124 A1=W+$0149040 CCR=00 exc=3 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0149040 dob=00000001] [A008 pc=slot+$02 ssw=070D fa=W+$0149040 dob=00000004] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~6EAF
+  frame: 2700 7803 1B16 A008 2EEE 070D 4E4F 7803 8014 9040 8014 9040 0000 0004 4E4F 4124 ~11EA
+Q19.1 | MOVEM.L (A0),D0/A0 from an invalid page, each read completed ($C0DE0000 and $C0DE0001): the second fault's address, D0 and A0 | D0=C0DE0000 D1=D1D1D1D1 A0=W+$0DE0001 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144128 dob=00000001] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~5F32
+Q19.2 | MOVEM.L D0/A0,(A0) to an invalid page, each write completed: the frames and the data output buffer of the second | D0=11111111 D1=D1D1D1D1 A0=W+$0144124 A1=$78032078 CCR=00 exc=2 [B008 pc=slot+$00 ssw=070D fa=W+$0144124 dob=11111111] [B008 pc=slot+$00 ssw=070D fa=W+$0144128 dob=80144124] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~5F61
+Q23.1 | MOVEM.L D0-D1/A1,(A0) to an invalid page, each write completed: is the last write a long frame at the instruction too | D0=11111111 D1=22222222 A0=W+$0144124 A1=$33333333 CCR=00 exc=3 [B008 pc=slot+$00 ssw=070D fa=W+$0144124 dob=11111111] [B008 pc=slot+$00 ssw=070D fa=W+$0144128 dob=22222222] [B008 pc=slot+$00 ssw=070D fa=W+$014412C dob=33333333] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~6ECB
+Q24.1 | a traced MOVEM.L D0-D1,(A0) to an invalid page, each write completed: two bus errors, then the trace | D0=11111111 D1=22222222 A0=W+$0144124 A1=$78032078 CCR=00 exc=3 [B008 pc=slot+$00 ssw=070D fa=W+$0144124 dob=11111111] [B008 pc=slot+$00 ssw=070D fa=W+$0144128 dob=22222222] [2024 pc=slot+$04 at=slot+$00] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~6371
+Q25.1 | a traced MOVEM.L (A0),D0-D1 from an invalid page, each read completed | D0=C0DE0000 D1=C0DE0001 A0=W+$0144124 A1=$78032078 CCR=00 exc=3 [B008 pc=slot+$00 ssw=074D fa=W+$0144124 dob=00000001] [B008 pc=slot+$00 ssw=074D fa=W+$0144128 dob=00000001] [2024 pc=slot+$04 at=slot+$00] T+$0140:78040242->7804024A T+$0254:78040442->7804044A | INFO ~58A1
+
+SUMMARY ok 659 diff 1 info 59 not run or skipped 0 lost lists 0 ~1418
+
+# Z: time, for information (Z00 to Z08 as in the first probe; Z10 on are question 9). E-clock ticks (timer.device, ReadEClock) around one call that runs 1,000 turns of the ~38A9
+# instructions named, in supervisor state with interrupts masked and both caches off; the least and the most of 5. ~295A
+# Take the loop alone off the others. These lines differ from run to run. ~19A4
+Z00 time 1000 x the loop alone | least 346 most 573 ticks ~11DE
+Z01 time 1000 x PTESTR #5,(A0),#7 (three short levels) | least 1224 most 1452 ticks ~1840
+Z02 time 1000 x PFLUSHA | least 647 most 656 ticks ~0EAF
+Z03 time 1000 x PFLUSHA; PLOADR #5,(A0) (three short levels) | least 1492 most 1717 ticks ~1A15
+Z04 time 1000 x PFLUSHA; PLOADR, three long levels | least 1710 most 1713 ticks ~1800
+Z05 time 1000 x PFLUSHA; PLOADR, four short levels, 256-byte pages | least 1613 most 1673 ticks ~1D26
+Z06 time 1000 x MOVE.L (A0),D0 through the window (an entry is there) | least 478 most 487 ticks ~1DD7
+Z07 time 1000 x PFLUSHA; MOVE.L (A0),D0 through the window | least 1425 most 1427 ticks ~19D4
+Z08 time 1000 x PMOVE (A1),TC (the same value, with the flush) | least 1037 most 1103 ticks ~1B7D
+# Z10 to Z21: the loop with both caches off, with the instruction cache on, and with both on. The cache register is ~2763
+# written inside the operation and both caches are off and empty again before it ends. ~1EE2
+Z10 time 1000 x the loop alone, both caches off | least 355 most 358 ticks ~17BB
+Z11 time 1000 x PTESTR #5,(A0),#7 (three short levels), both caches off | least 1227 most 1228 ticks ~1E20
+Z12 time 1000 x MOVE.L (A0),D0 through the window (an entry is there), both caches off | least 486 most 487 ticks ~23AE
+Z13 time 1000 x PFLUSHA; MOVE.L (A0),D0 through the window, both caches off | least 1427 most 1429 ticks ~1FB0
+Z14 time 1000 x the loop alone, the instruction cache on | least 269 most 487 ticks ~1B6B
+Z15 time 1000 x PTESTR #5,(A0),#7 (three short levels), the instruction cache on | least 1101 most 1102 ticks ~21B7
+Z16 time 1000 x MOVE.L (A0),D0 through the window (an entry is there), the instruction cache on | least 385 most 386 ticks ~2753
+Z17 time 1000 x PFLUSHA; MOVE.L (A0),D0 through the window, the instruction cache on | least 1249 most 1252 ticks ~2355
+Z18 time 1000 x the loop alone, both caches on | least 269 most 271 ticks ~1763
+Z19 time 1000 x PTESTR #5,(A0),#7 (three short levels), both caches on | least 1101 most 1104 ticks ~1DBA
+Z20 time 1000 x MOVE.L (A0),D0 through the window (an entry is there), both caches on | least 320 most 329 ticks ~233D
+Z21 time 1000 x PFLUSHA; MOVE.L (A0),D0 through the window, both caches on | least 520 most 747 ticks ~1EEC
+# Z30 to Z33: a search that must write three used bits against one that finds them set. Each turn first writes the ~27CB
+# three descriptors (MOVEM.L D3-D5,(A1)), with U set or clear, then PFLUSHA, then the instruction named. ~2198
+Z30 time 1000 x MOVEM.L D3-D5,(A1); PFLUSHA; PLOADR #5,(A0), used bits set | least 1953 most 1960 ticks ~1C53
+Z31 time 1000 x MOVEM.L D3-D5,(A1); PFLUSHA; PLOADR #5,(A0), used bits clear | least 2211 most 2438 ticks ~1D04
+Z32 time 1000 x MOVEM.L D3-D5,(A1); PFLUSHA; MOVE.L (A0),D0 through the window, used bits set | least 1907 most 2469 ticks ~239E
+Z33 time 1000 x MOVEM.L D3-D5,(A1); PFLUSHA; MOVE.L (A0),D0 through the window, used bits clear | least 2172 most 2918 ticks ~2454
+Z E-clock 709379 Hz ~053D
+END lines=939 sum=008A6F6E ~0776

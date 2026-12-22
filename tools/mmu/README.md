@@ -9,7 +9,8 @@ packages.
 |---|---|
 | `mmu_model.py` | The model: the six registers, the configuration exception, transparent translation, the table search with its writes of U and M, the translation cache (three policies: `chip22`, `unbounded`, `idx512` = this design), PTEST, PLOAD, PFLUSH, the access rule with page crossing, the decode of line F for coprocessor number 0, the defined fields of a bus error frame. 77 named rules (`RULES`), each of which can be broken on purpose |
 | `probe1.py` | The first probe's cases (`probe/main.c`) built again for the model: the same tables at the same offsets |
-| `test_chip.py` | The model against every recorded line of `tests/mmu/chip/run1` and `run2`, field by field |
+| `probe2.py` | The second probe's cases (`probe2/main.c`): all of the first probe's again, R4B and the groups Q01 to Q28 |
+| `test_chip.py` | The model against every recorded line of the four files of `tests/mmu/chip/` (two runs of each probe), field by field |
 | `gen_vectors.py` | Writes `tests/mmu/vec/`: every call and the model's answer (the format is in its head) |
 | `check_vectors.py` | Replays the vector files against the model from the files alone, as the unit bench will |
 | `mutants.py` | The must-fail checks: each rule broken in turn must be noticed by the chip's cases or by the vectors |
@@ -19,6 +20,8 @@ packages.
     make -C tools/mmu mutants    # about a minute
 
 ## The model against the chip (22 December 2026)
+
+### The first probe (`tests/mmu/chip/run1`, `run2`)
 
 Run 1 has 581 lines of cases, run 2 has 556 (its holes, `tests/mmu/chip/README.md`).
 
@@ -53,6 +56,48 @@ say what the core does, and where that is not the chip's: D-3); F50, F51 (the ch
 Of F29 to F40 and F45 to F47 only the first frame is compared: what follows is the continuation, the core's.
 Where this design's frame differs from the chip's by decision (F37 and F38: D-5; F46: D-4) the comparison
 uses the chip's choice (`frame(..., chip=True)`) and `directed.vec` has this design's.
+
+### The second probe (`tests/mmu/chip/probe2/`, the run of 22 December 2026)
+
+Each of its two files has 745 lines of cases (all of the first probe's again, and 164 new ones), and both give
+the same counts:
+
+| | run 1 | run 2 |
+|---|---|---|
+| every field the same | 692 | 692 |
+| of them: only the first frame is compared (below) | 37 | 37 |
+| explained (below) | 8 | 8 |
+| not asked of the model (below) | 20 | 20 |
+| timings, group Z | 25 | 25 |
+| differs | **0** | **0** |
+
+Every line's checksum is taken off before the comparison (`probe2/check.py` checks them). A part of a line that
+starts with `exp` is the probe's own expectation and is not an answer.
+
+**Explained, not hidden** (8), as the model stood when the files came; the commit after this one corrects the
+model where the chip is followed, and the list gets shorter:
+
+| Case | The chip | The model | Why |
+|---|---|---|---|
+| R50 | CACR written with all ones reads `$00002100` | `$00003313` | **The probe's own harness, not the chip.** Before every operation the second probe writes CACR as (CACR AND `$2100`) OR 8 (`probe2/harness.s`); R50 writes in one operation and reads in the next. The first probe has no such step and read `$00003313` |
+| S046a, S048a, S099a | PTEST's address register is `$00000005` | 0 | D-13, as in the first probe |
+| Q05.1, Q05.2, Q05.3 | the register holds 1, 5, 6: the function code asked with | 0 | D-13 (Q5): a root of type table whose limit refuses, no descriptor fetched |
+| Q13.1 | a root pointer of type 0: PTEST level 7 gives MMUSR 0 and leaves the address register alone; level 0 after PLOAD `$8600` | MMUSR `$0400`, register 0, level 0 `$8400` | Q13 as assumed until this run |
+
+A41 is the same as the model in the second probe (pages 18 to 31, 14), where the first probe's run kept pages
+17 to 31: which entry the chip replaces is not the same from run to run (D-1).
+
+**Not asked of the model** (20): the first probe's 16, and Q01.3 to Q01.6 (a fault in an instruction's own
+words and its continuation: the core's).
+
+**Only the first frame is compared** (37; `test_chip.py -v` names each with its reason): F29 to F40, F45 to
+F47 as before; Q01.1 and Q01.2 (the data fault's frame without FC, FB, RC and RB, which are the core's
+pipeline); Q01.7, Q01.8; Q02.6 to Q02.9 (the frame and the tables); Q03.1 to Q03.7; Q18.1, Q18.2, Q19.1, Q19.2,
+Q23.1, Q24.1, Q25.1. What comes after the first frame in these lines is the continuation, which the core does
+and the model does not: `docs/spec/mmu-chip.md` section 11 reads every one of them by hand.
+
+With the other two policies: `unbounded`: A40, A41, Q10.1, Q10.2 (nothing is replaced). `idx512`: those, and
+A10 to A16.
 
 **What the model corrected in the specification while it was written:** a save or restore form (bits 8 to 6
 = 100, 101) takes the privilege violation in user state only with an addressing mode that is valid for it;
