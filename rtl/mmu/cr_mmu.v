@@ -299,6 +299,13 @@ module cr_mmu #(
     wire [29:6] i_pa    = {q_pp[23:7], (il_addr[12:6] & pgm) | (q_pp[6:0] & ~pgm)};
     wire        w_sel   = m_st == S_D2 || m_st == S_K1;
     wire        i_grant = !d_new && !w_sel && !tlb_we;
+    // (S5) The order of a write and a later fetch.  The core runs on while a write waits, and without this block the
+    // adapter sees the write no later than any fetch asked for after it (its caches then give the fetch the new
+    // word: code that changes itself and runs on without a cache clear).  Here a write can wait for its look-up
+    // or for a search of the tables while a fetch finds its translation at once, so a fetch does not start, and
+    // does not go on from its look-up to the adapter, while a write of the core is in the block and has not been
+    // shown to the adapter (`d_wpend`; one clock longer than needed, which keeps the adapter's request out of it).
+    wire        d_wpend = tc_e && cd_req && cd_we && !d_gate && !(x_req && !x_walk);
 
     always @* begin
         if (d_new)      tlb_ra = tlb_ix(cd_fc, cd_addr, ps3);
@@ -386,14 +393,15 @@ module cr_mmu #(
                 x_iflt <= 1'b0; iok <= 1'b0;
                 if (ci_req) begin
                     il_addr <= ci_addr; il_super <= ci_super; il_spec <= ci_spec;
-                    if (tt_i) begin x_iaddr <= ci_addr; x_ireq <= 1'b1; i_st <= I_OWN; end
+                    if (d_wpend) ;                              // (a write of the core goes first)
+                    else if (tt_i) begin x_iaddr <= ci_addr; x_ireq <= 1'b1; i_st <= I_OWN; end
                     else if (i_grant) i_st <= I_RD;
                 end
             end
             I_RD: i_st <= i_same ? I_LOOK : I_IDLE;     // the memory's own output register
             I_LOOK: begin                               // the memory's answer: only into registers
                 x_iaddr <= {i_pa, il_addr[5:0]};
-                if (!i_same) i_st <= I_IDLE;
+                if (!i_same || d_wpend) i_st <= I_IDLE;
                 else begin i_try <= 1'b1; i_st <= I_CHK; end
             end
             I_CHK: begin                                // with a hit the request is with the adapter in this clock

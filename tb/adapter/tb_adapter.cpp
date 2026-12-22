@@ -45,6 +45,7 @@
 //                   address how often it ran, its clocks, and of those (in a build with the FPU) the clocks before the
 //                   FPU was first busy, while it was busy, and after.  Printed and cleared at each write to $09000028
 //     trace=1       print every instruction's address;  v=1  model messages
+//     dport=1       (68030 build) print every access of the data port, on both sides of the MMU block
 //   Only in a build with the IDE board (B64_IDE, the bench with TB_IDE; docs/IDE_SPEC.md):
 //     lide=FILE     the configuration flash has this file at $100000 (lide.rom); without it the flash is empty ($FF)
 //     flashimg=FILE the configuration flash's contents from address 0 (what tools/ide/mkflash.py makes)
@@ -140,7 +141,7 @@ int main(int argc, char **argv) {
     m.t_dtack = num("dtack", 294); m.t_data = num("data", 400); m.buf7 = num("buf7", 6); m.skew7 = num("skew", 0);
     m.verbose = num("v", 0) != 0; m.dump_from = num("from", -1); m.dump_to = num("to", -1);
     long pwrup = (long)num("pwrup", 1024), max_clk = (long)num("max", 40e6);
-    bool expect_fail = kv.count("expect") && kv["expect"] == "fail", trace = num("trace", 0) != 0;
+    bool expect_fail = kv.count("expect") && kv["expect"] == "fail", trace = num("trace", 0) != 0, dport = num("dport", 0) != 0; (void)dport;
     TCO = num("tco", 8.0);
     m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
@@ -369,6 +370,17 @@ int main(int argc, char **argv) {
         blue = top->led_b;
         if (trace && top->rootp->b64_top__DOT__core__DOT__dbg_insn)
             fprintf(stderr, "%10ld  %08x\n", k, top->rootp->b64_top__DOT__core__DOT__dbg_pc);
+#ifdef TB_MMU
+        if (dport) {   // the data port on both sides of the MMU block (dport=1)
+            auto *r = top->rootp;
+            if (r->b64_top__DOT__c_d_ack || r->b64_top__DOT__c_d_berr)
+                fprintf(stderr, "%10ld  core  %s %08x s%d fc%d w=%08x r=%08x%s\n", k, r->b64_top__DOT__c_d_we ? "W" : "R", r->b64_top__DOT__c_d_addr,
+                        r->b64_top__DOT__c_d_size, r->b64_top__DOT__c_d_fc, r->b64_top__DOT__c_d_wdata, r->b64_top__DOT__c_d_rdata, r->b64_top__DOT__c_d_berr ? " BERR" : "");
+            if (r->b64_top__DOT__d_ack)
+                fprintf(stderr, "%10ld  bus   %s %08x s%d w=%08x r=%08x walk=%d\n", k, r->b64_top__DOT__d_we ? "W" : "R", r->b64_top__DOT__d_addr,
+                        r->b64_top__DOT__d_size, r->b64_top__DOT__d_wdata, r->b64_top__DOT__d_rdata, r->b64_top__DOT__d_walk);
+        }
+#endif
         if (getenv("TB_GRID") && k < atoi(getenv("TB_GRID")))
             fprintf(stderr, "k=%ld 7m=%d ph=%d miss=%d locked=%d slipped=%d lost=%d\n", k, top->clk_7m, top->rootp->b64_top__DOT__u_grid__DOT__ph,
                     top->rootp->b64_top__DOT__u_grid__DOT__miss, top->rootp->b64_top__DOT__u_grid__DOT__locked,

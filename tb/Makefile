@@ -150,14 +150,17 @@ est: $(B)/tb_est
 #   adapter is built with one of its rules broken, and a check must notice.
 # MMU=1: the 68030 with its MMU block (rtl/mmu) in the design, in a build directory of its own (session S5 of
 # docs/MMU_SPEC.md); the scripts take the directory from ADIR
-AD    := adapter$(if $(MMU),030)
+# IDENT=1 (with MMU=1): the test ROMs switch an identity mapping on behind their first instructions
+# (adapter/rom/ident.s); a build directory of its own again
+AD    := adapter$(if $(MMU),030)$(if $(IDENT),id)
+ROMAS := m68k-elf-as -m68020 $(if $(IDENT),--defsym IDENT=1) $(if $(IDENT32K),--defsym IDENT32K=1)
 export ADIR := build/$(AD)
 A     := $(ROOT)/build/$(AD)
 ARTL  := $(if $(MMU),rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v) \
           rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
-         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF) $(if $(MMU),+define+CR68030)
+         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF) $(if $(MMU),+define+CR68030 -CFLAGS "-DTB_MMU")
 APWR  ?= 10
 # the debug channel in the bench: 8 clocks a bit, a status line every 400,000 clocks
 AGEN  := -GPWRUP_BIT=$(APWR) -GDBG_BAUD=8 -GDBG_SEC=400000
@@ -249,9 +252,9 @@ $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
 $(ROOT)/build/bench/bench_c.bin: $(ROOT)/bench/bench_c.c $(ROOT)/bench/bench_c.ld
 	$(MAKE) -C $(ROOT)/tools/bench $@
 
-$(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.bin
+$(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.bin adapter/rom/ident.s
 	mkdir -p $(A)
-	m68k-elf-as -m68020 -I $(ROOT)/build/bench adapter/rom/rom.s -o $(A)/rom.o
+	$(ROMAS) -I $(ROOT)/build/bench adapter/rom/rom.s -o $(A)/rom.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/rom.o -o $(A)/rom.elf
 	m68k-elf-objcopy -O binary $(A)/rom.elf $@
 
@@ -260,10 +263,10 @@ $(A)/rom.bin: adapter/rom/rom.s adapter/rom/rom.ld $(ROOT)/build/bench/bench_c.b
 PLOADS = bench_c cc copy os fp
 $(ROOT)/build/loads/%.bin: $(wildcard $(ROOT)/bench/loads/*)
 	$(MAKE) -C $(ROOT)/bench/loads
-$(A)/prof_%.bin: adapter/rom/prof.s adapter/rom/rom.ld $(ROOT)/build/loads/%.bin
+$(A)/prof_%.bin: adapter/rom/prof.s adapter/rom/rom.ld $(ROOT)/build/loads/%.bin adapter/rom/ident.s
 	@mkdir -p $(A)/prof_$*
 	cp $(ROOT)/build/loads/$*.bin $(A)/prof_$*/load.bin
-	m68k-elf-as -m68020 -I $(A)/prof_$* adapter/rom/prof.s -o $(A)/prof_$*.o
+	$(ROMAS) -I $(A)/prof_$* adapter/rom/prof.s -o $(A)/prof_$*.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/prof_$*.o -o $(A)/prof_$*.elf
 	m68k-elf-objcopy -O binary $(A)/prof_$*.elf $@
 prof: $(A)/tb_adapter $(A)/tb_adapter_fpu $(foreach l,$(PLOADS),$(A)/prof_$(l).bin)
@@ -271,9 +274,9 @@ prof: $(A)/tb_adapter $(A)/tb_adapter_fpu $(foreach l,$(PLOADS),$(A)/prof_$(l).b
 	@cd $(ROOT) && $(A)/tb_adapter_fpu $(A)/prof_fp.bin prof=1 2>&1 | grep -E '^PROF|bench c from'
 .PRECIOUS: $(ROOT)/build/loads/%.bin
 .PHONY: prof
-$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld
+$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld adapter/rom/ident.s
 	mkdir -p $(A)
-	m68k-elf-as -m68020 adapter/rom/$*.s -o $(A)/$*.o
+	$(ROMAS) adapter/rom/$*.s -o $(A)/$*.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/$*.o -o $(A)/$*.elf
 	m68k-elf-objcopy -O binary $(A)/$*.elf $@
 
@@ -332,13 +335,13 @@ $(A)/tb_adapter_idefpu: $(IDEP) $(ROOT)/rtl/cr_fpu.v
 # the acceptance program (ide/fw/idetest.c) in its small ROM (adapter/rom/ide.s), one for each of its cases
 IGCC  := -m68020 -O2 -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pie -fno-tree-loop-distribute-patterns \
          -fno-asynchronous-unwind-tables -fno-common -fno-zero-initialized-in-bss -fno-delete-null-pointer-checks -w
-$(A)/ide_%.bin: ide/fw/idetest.c ide/fw/glue.s adapter/rom/ide.s adapter/rom/rom.ld
+$(A)/ide_%.bin: ide/fw/idetest.c ide/fw/glue.s adapter/rom/ide.s adapter/rom/rom.ld adapter/rom/ident.s
 	@mkdir -p $(A)/ide_$*
 	m68k-elf-gcc $(IGCC) -DCASE=$* -c ide/fw/idetest.c -o $(A)/ide_$*/t.o
 	m68k-elf-as -m68020 ide/fw/glue.s -o $(A)/ide_$*/glue.o
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(A)/ide_$*/t.o $(A)/ide_$*/glue.o -o $(A)/ide_$*/t.elf
 	m68k-elf-objcopy -O binary $(A)/ide_$*/t.elf $(A)/ide_$*/load.bin
-	m68k-elf-as -m68020 -I $(A)/ide_$* adapter/rom/ide.s -o $(A)/ide_$*.o
+	$(ROMAS) -I $(A)/ide_$* adapter/rom/ide.s -o $(A)/ide_$*.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/ide_$*.o -o $(A)/ide_$*.elf
 	m68k-elf-objcopy -O binary $(A)/ide_$*.elf $@
 IDEBIN := $(A)/tb_adapter_ide $(A)/tb_adapter_ideflt $(A)/tb_adapter_idefpu $(A)/tb_adapter_fpu $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin \

@@ -204,7 +204,27 @@ module b64_top #(
     wire        ipl_gate, ipl7;
     // no interrupt is shown while an access that can take a request away is in progress (b64_ports.v).
     // Level 7 is passed on: the core takes it on its edge, and a gap would make a second edge.
+`ifdef CR68030
+    // (S5) With the MMU block between the core and the adapter, an access reaches the adapter some clocks after
+    // the core asked for it (the look-up of a translation, or a search of the tables), and the core runs on in
+    // those clocks: a handler's move to the status register can execute while its write that takes the request
+    // away is still inside the block, where b64_ports.v does not see it yet.  The level is therefore hidden
+    // from the core's own request on: `ipl_blk` covers an access from the clock in which the core asks to the
+    // clock in which the block shows it to the adapter (a table search's own accesses do not count), and from
+    // there b64_ports.v hides it as before.  Without translation the block passes the request on in the same
+    // clock, `ipl_blk` stays low and nothing changes.
+    reg         c_dq = 1'b0, ipl_blk_r = 1'b0;
+    wire        d_shown  = d_req && !d_walk;
+    wire        c_drise  = c_d_req && !c_dq && !d_shown;
+    wire        ipl_blk  = c_drise || ipl_blk_r;
+    always @(posedge clk) begin
+        c_dq      <= c_d_req && !core_rst;
+        ipl_blk_r <= (c_drise || ipl_blk_r) && !d_shown && !c_d_ack && !c_d_berr && !core_rst;
+    end
+    wire [2:0]  ipl_core = ((ipl_gate || ipl_blk) && !ipl7 && !tb_fault[2]) ? 3'd0 : ipl;
+`else
     wire [2:0]  ipl_core = (ipl_gate && !ipl7 && !tb_fault[2]) ? 3'd0 : ipl;
+`endif
     // The core is synthesized as a unit of its own (measured in session A2: flattened into the
     // adapter, its logic came out up to two levels deeper).
     // (A14b, the branch predictor: no jump into the ROM space, $F80000-$FFFFFF and $E00000-$E7FFFF, is guessed, so

@@ -187,7 +187,7 @@ echo "!fpu_rom_on_the_build_without_it phase=0 rom=fpu expect=romfail" >> $L
 # ONLY=text: just the runs with that text in their line
 [ -z "$ONLY" ] || { grep -e "$ONLY" $L > $L.only; mv $L.only $L; }
 # eight runs at a time
-xargs < $L -P 8 -L 1 sh -c '
+xargs < $L -P ${TBJ:-8} -L 1 sh -c '
   A=${ADIR:-build/adapter}
   name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp
   case $name in

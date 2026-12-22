@@ -21,6 +21,9 @@ start:  move.w  #0x2700,%sr
         move.b  #0x03,CIAA+0x200
         move.b  #0x02,CIAA
         lea     0x40000,%sp
+        .ifdef  IDENT
+        .include "adapter/rom/ident.s"  | (S5) the 68030's translation on, every address onto itself
+        .endif
         lea     test(%pc),%a0                   | a copy of everything from `test' on in fast RAM
         lea     FAST,%a1
         move.w  #(testend-test)/4,%d0
