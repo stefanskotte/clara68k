@@ -12,6 +12,9 @@ short in the places they belong to (2.4.1, 4.6.1 and others).
 the second probe is not built now but together with the MMU specification; before it, the target programs are
 run on this machine by the owner.
 
+**Sections 11 and 12 are of 22 December 2026**: the second probe (`tools/mmu/probe2/`) on the same machine,
+its two result files in `tests/mmu/chip/probe2/`.
+
 Sources: the two result files, kept unchanged in `tests/mmu/chip/run1/mmuprobe.txt` and
 `tests/mmu/chip/run2/mmuprobe.txt`; the returned disk image (read only, not in the repository); the probe's
 sources; the MC68030 User's Manual, third edition, for the places named below (the pages are in the log). A case
@@ -462,7 +465,8 @@ and the rest of this section are a few flip-flops and some decoding inside the 1
 continuation (step 5a) is still not counted; what changes for it is that it now has vectors: the frames of
 rows a to h as the chip stacks them, and what the chip does after each completion.
 
-**The second probe** (not built). **Decided by the owner on 20 December 2026 (O-48, "I will go with your
+**The second probe** (built with the specification; **it ran on 22 December 2026: section 11 has its
+answers to the questions below, section 12 its times**). **Decided by the owner on 20 December 2026 (O-48, "I will go with your
 suggestions"): not now; it is built together with the MMU specification (step 4 of the study's 8.2).** Before
 it, the target programs are run on this machine (the last paragraph of this section). Its questions, in the
 order of what they would decide:
@@ -496,3 +500,150 @@ the owner's A1200 with the Blizzard 1230 MkIV; it is the owner's, on his time. N
 
 **The 68882 probe** (O-46, decided the same day): `tools/fpu/probe/main.c` gets the library-call fix of this
 probe (`libcall()`, which saves A6) the next time it is touched or built; not now.
+
+## 11. The second probe (22 December 2026)
+
+The probe `tools/mmu/probe2/` (disk `mmuprobe 2`) ran twice on 22 December 2026 on the machine of the first
+one (the A1200, Blizzard 1230 MkIV, MC68030RC50C), booted from a floppy emulator. Both runs reached their END
+line with the same summary: **659 cases as the probe expected, 1 different (R50), 59 lines of information, none
+not run.** The two good files are `tests/mmu/chip/probe2/run1/mmuprobe2.txt` and `run2/mmuprobe2.txt`
+(`tests/mmu/chip/README.md` has their SHA-256 and how run 2 was put together: sectors were lost on the way
+back, and question 11's second copy and checksums are what made the files whole again). The two runs give the
+same answer in every case; they differ in the times (group Z) and in one undefined internal long word of the
+frame printed under F18 and Q01.1. A case is named as in the files; `T+` is an offset in the tables' area,
+`P+` in the pages' area, `W+` in the logical window at `$80000000`.
+
+The reference model is compared with every line (`tools/mmu/test_chip.py`, `tools/mmu/README.md`): of 745
+lines of cases a run, 699 are the same in every field compared, 1 is explained (R50), 20 are not asked of the
+model, 25 are times, none differs. This section reads the lines the model does not: the information lines and
+what follows the first frame of a continuation.
+
+### 11.1 R50: the one different case is the probe's own doing
+
+R50 writes CACR with all ones and reads it: the first probe read `$00003313`, the second `$00002100`. **The
+chip did not change; the second probe's harness did.** Before every operation the second probe sets CACR to
+(CACR AND `$2100`) OR `$0008` (`tools/mmu/probe2/harness.s`, new against the first probe: it keeps the two
+write-allocate and enable-data bits it wants and clears the instruction cache). R50 writes in one operation and
+reads in the next, so the harness's step runs between them: `$3313` AND `$2100` is `$2100`, and bit 3 (clear
+the instruction cache) reads as 0. The second read of the line (`$0808` written, 0 read) is as expected for
+the same reason. The first probe's `$00003313` stands (section 2.2 of the specification).
+
+### 11.2 The eleven questions of section 10
+
+| # | Question | The chip's answer | Cases |
+|---|---|---|---|
+| 1 | A data fault while a prefetch is pending; fetch faults with stage B | **RC and RB are set in a data fault's frame** when the words behind the instruction could not be fetched: `MOVE.L (A1),D0` in the last word of a valid page, its operand in an invalid page, the next page invalid too, gives one frame `$B008`, PC at the instruction, special status word `$B74D` (FC, RC and RB with DF), fault address the operand's. With every fault completed by the handler (DF cleared, the read given `$C0DE0011`; the stage bits left as they came) the instruction ends with D0 = `$C0DE0011` after **one** exception. A two-word instruction whose second word is in the invalid page: `$A008` at the instruction, status `$F60D` (FC, FB, RC, RB), fault address the page's first byte; completed through the frame's images, one exception, D0 ends in `$1234`. A two-word instruction that ends the page, the next instruction invalid: `$A008` **at the two-word instruction**, status `$560D` (FB and RB), and D0 is still unchanged in the frame: the instruction before has not run when the fault is taken; completed, it runs (D0 ends in `$1234`). **The stage images are used by RTE when their rerun bit is clear**: a handler that puts `MOVEQ #$5A,D1` into stage C's image, or into stage B's, of a data fault's frame gets D1 = `$5A` | Q01.1, Q01.2; Q01.3, Q01.4; Q01.5, Q01.6; Q01.7, Q01.8 |
+| 2 | A page-crossing access completed by the handler | **A write: the second part is left alone**, as the frame's size says (long at +`$FFE`: `P+$02FFC` gets the first two bytes, status `$072D`, two bytes left; word at +`$FFF` and long at +`$FFD`: `$071D`, one byte left). With the page repaired instead (DF left set): the rest alone is written at the frame's address (`P+$03000` = `$3344....`, `$44......`), the first part not again. **A read: the whole operand is taken from the data input buffer.** Completed with `$C0DE0011` in the buffer, a long read at +`$FFE`, +`$FFD` and +`$FFF` gives D0 = `$C0DE0011` each time, whatever was already read; a word at +`$FFF` gives the buffer's low word (`$0011`). The frames show where the bytes already read are: in the buffer, in their place in the operand (first probe F14: two bytes read, the buffer's upper word; F16: three bytes, its upper three). So a handler that fills in only the missing bytes gets the right value, and one that writes the whole buffer gets what it wrote | Q02.1 to Q02.3; Q02.4, Q02.5; Q02.6 to Q02.9 |
+| 3 | TAS, CAS, CAS2 taken as done | With DF cleared the instruction is **over at the first fault**: one exception, no compare, no load of the compare register, no second fault for CAS2's second operand, and **the condition codes are left as they were on entry** (`$1F` stays `$1F`, `$00` stays `$00`). CAS on a write-protected page faults at its read (status `$07CD`: read, read-modify-write), also when the compare would fail and nothing would be written | Q03.1 to Q03.5, Q03.7; Q03.6; Q03.8, Q03.9 |
+| 4 | A limit in table B's long descriptor: table A's used bit | **A's descriptor is marked used** (`T+$0240: ...03 -> ...0B`), B's descriptor, whose limit refuses, is not; PTEST gives L, I and N = 2 with B's descriptor's address. The same in both directions of the limit and with a long early termination descriptor in B | Q04.1 to Q04.3 (a to d) |
+| 5 | PTEST's address register when a root's limit refuses | **Yes, it is the function code**: a root of type table gives 1, 5 and 6 for function codes 1, 5 and 6 (the register was preset to `$12345678` or `$A1A1A1A1`, so it is written). A root of type page gives 0 | Q05.1 to Q05.3; Q05.4 to Q05.6 |
+| 6 | A write through a root pointer of type page | **It works and no search is made**: the long word arrives, nothing in the tables changes, PTESTW level 7 gives `$0200` (M) with address 0 and level 0 gives `$0200`. With a limit that refuses: a bus error, nothing written, PTESTW 7 `$4400`, level 0 after PLOADW `$8600` | Q06.1, Q06.2; Q06.3 |
+| 7 | Line-F words with bits 8 to 6 = 110, 111; PBcc long | **The line-F trap (vector 11) in both states** for `$F180`, `$F190`, `$F1C0`, `$F1D0` and for `$F0C0` with a long displacement | Q07.1 to Q07.10 |
+| 8 | S with an early termination descriptor; S under SRE | The S bit of a long early termination descriptor refuses a user access (S, N as fetched; the access: a bus error); **the descriptor with S and what is below it are not written, the level above is marked used** (S in B: `T+$0240` marked; S in A: nothing marked). Asked as supervisor the same tree translates and is marked. Under SRE: the supervisor's tree with S passes for function code 5; the user's tree with S refuses function code 1, the two table descriptors above marked, the page descriptor not | Q08.1 to Q08.5 (a to d) |
+| 9 | The bus cycle; the times again | section 12 | group Z |
+| 10 | The replacement rule over more pages | Of 64 pages loaded in turn the last 22 have an entry (pages 42 to 63), also when pages 0 to 7 were read again in between. In this run A41 kept pages 18 to 31 of the first 32 (14), where the first probe's run kept 17 to 31 (15): the rule looks like "the oldest" with exceptions that differ from run to run. Information only (D-1) | Q10.1, Q10.2; A40, A41 |
+| 11 | The file | Done by the probe: the second copy, the line checksums and the END line found and repaired every lost sector (`tests/mmu/chip/README.md`) | |
+
+### 11.3 The specification's own questions
+
+The numbers are those of `docs/MMU_SPEC.md` section 15, which has the table of answers.
+
+- **A PMOVE that takes the configuration exception flushes** unless FD is given: level 0 afterwards `$0400`
+  (no entry) without FD and `$0000` (the entry is there) with FD, for a refused TC and for a root pointer of
+  type 0 (Q12.1 to Q12.4).
+- **A root pointer of type 0** (it is loaded although its PMOVE takes the configuration exception), then
+  PTESTR level 7 with an address register preset to `$A1A1A1A1` and MMUSR holding `$EE47`: **MMUSR reads
+  `$0000` and the register still holds `$A1A1A1A1`**: no I, no N, and the register is not written. PLOADR and
+  then level 0: `$8600`, an entry with B (and M shown) (Q13.1). This was assumed otherwise (I and 0).
+- **Low bits**: a root of type page's offset has its bits below the page size dropped (the read arrives at
+  `P+$08124` with `$124` in the offset's low bits: Q14.1d, an information line because the probe's own
+  expectation was wrong, the specification's assumption right); a table address has its low four bits
+  dropped (Q14.2); a page descriptor's and an early termination descriptor's address have the bits below the
+  page size dropped (Q15.1 to Q15.4).
+- **Command words with bits set that the manual has as zero**: all eight tried take the line-F trap in
+  supervisor state and the privilege violation in user state (Q16.1 to Q16.16).
+- **Transparent translation and the three instructions**: PTEST levels 1 to 7 search the tables whatever TT
+  says and give T = 0 (`$0003` with the page descriptor's address, Q17.1, Q17.2); level 0 gives `$0440` when
+  the register matches the direction asked and `$0400` when it does not (PTESTW with a register for reads
+  only, Q17.2); PLOAD of a covered address searches, marks and makes its entry (Q20.1, Q20.2).
+- **The condition codes in a last write's frame** are the instruction's result: after `ADDQ.L #1,(A0)` with
+  the read completed with `$7FFFFFFF`, the `$A008` frame of the write has N and V in its SR (`$270A`) and
+  `$80000000` in the data output buffer; `ADDX.L -(A0),-(A1)`: the sum 4 in the buffer (Q18.1, Q18.2).
+- **MOVEM**: from memory with the base in the list, each read completed: the faults are at the two
+  addresses in turn (+`$124`, +`$128`), both `$B008` at the instruction, and the registers get the two values
+  (Q19.1; a weak test of "the base is not changed until the end", because A0 is the last register of the
+  list). To memory: **every write faults with `$B008` at the instruction, also the last** (Q19.2, Q23.1: three
+  frames for three registers), where any other instruction's last write is `$A` at the next. Traced: the bus
+  errors first, then one trace exception `$2024` with the next PC and the instruction's address (Q24.1,
+  Q25.1).
+- **The function code of PLOAD and PTEST** comes from D1, SFC or DFC as the word says, and PTESTW is PTESTR at
+  level 7 (Q21.1 to Q21.3, Q22.1 to Q22.3).
+- **An entry made with E clear** answers after E is set by PMOVEFD: the page is read through it although its
+  descriptor was made invalid meanwhile (Q26.1). **PLOAD of an address whose entry has B** makes the entry
+  anew (`$8400`, then `$0000`: Q27.1). **N counts every descriptor fetched**: 5 for a function code table,
+  three levels and an indirection, and the address is the page descriptor's behind the indirect one (Q28.1).
+
+### 11.4 M of an entry of a failed search
+
+Section 6 left open why level 0 gives `$8600` for some entries of failed searches and `$8400` for others.
+With the second probe's lines one rule fits every case of both probes (the model now compares these values in
+full, with no mask):
+
+| Level 0 gives | Where | What the search fetched last |
+|---|---|---|
+| `$8600` (B, I, M) | a root of type table whose limit refuses (S046b, S046c, S048b, S048c, S099b, S099c); a root of type page whose limit refuses (S056b, S056c, S057b, S057c, Q06.3); a root pointer of type 0 (Q13.1) | nothing |
+| `$8600` | an indirect descriptor that leads to another indirect one (S043b, S043c) | the second indirect descriptor, `$78040552`, whose bit 4 is set |
+| `$8400` (B, I) | every other failed search: invalid descriptors, limits further down, S refusals (among them Q04.1b, Q08.1b, Q20.2, Q27.1) | a descriptor whose bit 4 is clear |
+
+**The rule: M of such an entry is bit 4 of the first long word of the last descriptor the search fetched, and
+1 when it fetched none.** "1 when none" rests on twelve lines; "bit 4" rests on S043 alone (it is the only failed
+search of either probe whose last descriptor has that bit set), so it is the weaker half. W is never shown
+with B in any line. PTEST of levels 1 to 7 does not show this M (`$4400`, `$0404` there).
+
+### 11.5 Every information line
+
+59 lines carry the verdict INFO, which the probe gives where it had no expectation. None hides a difference
+from what the model or the specification says, except where this list says so.
+
+| Lines | What they say | Against the specification |
+|---|---|---|
+| R00, R51 | the registers as found (as in the first probe); CAAR keeps 32 bits | as known |
+| A40, A41, Q10.1, Q10.2 | which pages still have an entry | D-1 (11.2, question 10) |
+| F41 to F43 | fetch faults completed through the frame, as in the first probe | the core's (section 7.3) |
+| F50, F51 | the chip's data cache answers for a page made invalid or remapped | D-11 |
+| Q05.1 to Q05.6 | the address register | **differs from what was assumed** (0): the function code. Followed |
+| Q13.1 | a root pointer of type 0 | **differs from what was assumed.** Followed |
+| Q14.1d | the offset's low bits | as assumed (the probe's expectation was wrong) |
+| Q17.1, Q17.2, Q20.1, Q20.2 | transparent translation and PTEST, PLOAD | as assumed |
+| Q12.1 to Q12.4 | the flush with the configuration exception | as assumed |
+| Q01.1, Q01.2 | RC and RB in a data fault | **differs from D-7's "always clear"**: the chip sets them when the words could not be fetched. The core's: 11.6 |
+| Q01.3 to Q01.6 | fetch faults with FB; the frame is at the instruction before | D-3 as recorded: the chip's frame is at the instruction that has not run yet, this design's at the faulted word |
+| Q01.7, Q01.8 | RTE uses the stage images | as the manual's contract (9.2 of the specification) |
+| Q02.1 to Q02.5 | a write across pages | as assumed |
+| Q02.6 to Q02.9 | a read across pages, completed | **differs from what was assumed** (the bytes already read, then the buffer's low bytes): the whole operand is the buffer's. The core's: 11.6 |
+| Q03.1 to Q03.9 | TAS, CAS, CAS2 | as assumed (the codes left as they were) |
+| Q18.1, Q18.2 | the codes in the last write's frame | as assumed |
+| Q19.1, Q19.2, Q23.1, Q24.1, Q25.1 | MOVEM | as recorded (D-5); the base in the list: no difference seen |
+
+### 11.6 What the answers change, and where
+
+**Followed in the model, the vectors and the MMU block** (O-49; none costs structure: a constant, a flag and
+a one-bit port):
+
+1. PTEST's address register holds the function code when the search of a root of type table fetched no
+   descriptor (was: 0).
+2. With a root pointer of type 0, PTEST of levels 1 to 7 sets MMUSR to 0 and does not write its address
+   register (was: I, and 0 in the register). The block says so with a new output, `k_aw`.
+3. M of the entry of a failed search by the rule of 11.4, and PTEST level 0 shows it with B and I (was: B and
+   I alone).
+
+**For the core's sessions (S5 to S7 of the specification's section 16); nothing of the core or the adapter was
+changed here:**
+
+| # | What | Where |
+|---|---|---|
+| C-1 | PTEST with an address register writes the register only when the block's `k_aw` is high with `k_done` | S5 |
+| C-2 | A page-crossing read completed by the handler (DF cleared): the whole operand is taken from the frame's data input buffer; at the fault the buffer holds the bytes already read in their place (the block's `cd_pdata` gives them so). The split assumed before is not built | S6 (the specification's 9.5) |
+| C-3 | A data fault while the words behind the instruction cannot be fetched: the chip reports both in one frame (FC, RC, RB with DF) and needs one exception; this design takes the data fault, and the fetch fault as a second exception after RTE. A handler that completes both ends the same. Recorded as a difference (D-7) | S6, for its test to expect two exceptions |
+| C-4 | TAS, CAS and CAS2 with DF cleared: over at once, the codes untouched; CAS2 makes no second fault | S6: as already specified (row g) |
+| C-5 | Line F: the decode table stays as specified (Q7 and Q16 confirmed) | S5: nothing changes |
