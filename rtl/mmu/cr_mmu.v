@@ -1,0 +1,614 @@
+// cr_mmu.v: the MMU block of the 68030 build (row A20 of docs/PLAN.md, session S4; docs/MMU_SPEC.md
+// sections 2.1, 5 to 8 and 12).  Clean-room: written from docs/MMU_SPEC.md and its reference model
+// (tools/mmu/mmu_model.py), which were written from the Motorola manuals and the owner's chip.
+//
+// It stands between the core's two memory ports (docs/INTERFACE.md) and the adapter's, which it meets
+// in session S5.  The core's addresses are logical, the adapter's physical.  It holds
+//   - the six registers (TC, CRP, SRP, TT0, TT1, MMUSR) and the configuration check;
+//   - the transparent translation compare for each port;
+//   - the translation cache: 512 entries in block RAM, one for each value of the 9 address bits above
+//     the page offset (section 7; `tlb_ix` is the one place that says which entry an address has);
+//   - the table search (section 6.3), which reads and writes the tables over the adapter's data port;
+//   - PFLUSH, PLOAD and PTEST, and the bus errors of section 9.1.
+//
+// Timing, as built (section 12.3):
+//   - TC's E clear: both ports pass in the request's own clock, through one choice whose selects are
+//     registers.  No clock is lost.
+//   - TC's E set, the data port: function code 7 or a transparent match passes one clock later (the
+//     compare is on flip-flops); an access through the translation cache passes two clocks later (the
+//     block RAM is read in the request's first clock, compared in the second, and the request leaves
+//     from registers in the third); a miss starts the search.
+//   - TC's E set, the instruction port: the same, always from the block's own address register, and an
+//     acknowledge reaches the core only for the address it showed in the clock before (`iok`).
+//   - Every output to the adapter is a register or one choice between a register and the core's
+//     register; every answer to the core is the adapter's through one gate.
+//
+// An access that crosses a page (5.2) is made as two accesses to the adapter, the second translated
+// after the first is done; `cd_part` says with a bus error how many bytes were done.
+//
+// What is assumed until the second probe has run (section 15) is marked "(Qn)" where it is built.
+`default_nettype none
+
+module cr_mmu #(
+    parameter SPEC_NOSEARCH = 1     // a guessed fetch (ci_spec) that misses is answered as a bus error, not searched for (11.3)
+) (
+    input  wire        clk,
+    input  wire        rst,
+    // the core's instruction port (logical)
+    input  wire        ci_req,
+    input  wire [29:0] ci_addr,
+    input  wire        ci_super,
+    input  wire        ci_spec,
+    output wire        ci_ack,
+    output wire        ci_berr,
+    // the core's data port (logical)
+    input  wire        cd_req,
+    input  wire        cd_we,
+    input  wire [31:0] cd_addr,
+    input  wire [1:0]  cd_size,
+    input  wire [31:0] cd_wdata,
+    input  wire [2:0]  cd_fc,
+    input  wire        cd_rmw,
+    output wire        cd_ack,
+    output wire        cd_berr,
+    output wire [1:0]  cd_part,     // with cd_berr: bytes of the access already done (9.5)
+    output wire [31:0] cd_rdata,
+    output wire [31:8] cd_pdata,    // with cd_berr and cd_part != 0: the bytes already read, in their place in the whole value
+    // the core's control port: the registers and the three instructions
+    input  wire        k_req,       // a level, held with its operands until k_done, then low for a clock
+    input  wire [2:0]  k_op,        // 0 PMOVE to a register, 1 PFLUSHA, 2 PFLUSH fc, 3 PFLUSH fc and address, 4 PLOAD, 5 PTEST
+    input  wire [2:0]  k_reg,       // 0 TC, 1 MMUSR, 2 SRP, 3 CRP, 4 TT0, 5 TT1 (also for k_rdata, at any time)
+    input  wire        k_fd,        // PMOVE: no flush
+    input  wire        k_wr,        // PLOADW, PTESTW
+    input  wire [2:0]  k_fc,        // the function code, already found by the core (the field of section 4)
+    input  wire [2:0]  k_mask,      // PFLUSH's mask: not used by this translation cache (section 7, D-2)
+    input  wire [2:0]  k_level,     // PTEST's level
+    input  wire [31:0] k_addr,      // the effective address
+    input  wire [63:0] k_wdata,     // CRP, SRP: all 64 bits; TC, TT0, TT1: bits 63 to 32; MMUSR: bits 47 to 32
+    output reg         k_done,      // one clock
+    output reg         k_inv,       // with k_done of a PMOVE: the configuration exception
+    output wire [63:0] k_rdata,     // the register k_reg, in the places of k_wdata
+    output reg  [31:0] k_a,         // with k_done of a PTEST: the last descriptor's address
+    // the adapter's instruction port (physical)
+    output wire        ai_req,
+    output wire [29:0] ai_addr,
+    output wire        ai_super,
+    input  wire        ai_ack,
+    input  wire        ai_berr,
+    // the adapter's data port (physical)
+    output wire        ad_req,
+    output wire        ad_we,
+    output wire [31:0] ad_addr,
+    output wire [1:0]  ad_size,
+    output wire [31:0] ad_wdata,
+    output wire [2:0]  ad_fc,
+    output wire        ad_rmw,
+    output wire        ad_walk,     // the access is the search's own (a descriptor; function code 5, a long word)
+    input  wire        ad_ack,
+    input  wire        ad_berr,
+    input  wire [31:0] ad_rdata,
+    // the parts of the data port's choice, for an adapter that chooses behind its decoders (12.7)
+    output wire        x_own,       // ad_addr[31:8] is the block's register, not the core's
+    output wire        x_low,       // ad_addr[7:0] is the block's register, not the core's
+    output wire [31:0] x_adr,       // the block's address register
+    output reg         x_chg,       // one clock: the translation has changed (a register written, a flush, a load, a reset)
+    output wire        tr_on        // TC's E
+);
+    localparam [2:0] OP_REG = 3'd0, OP_FLA = 3'd1, OP_FLF = 3'd2, OP_FLE = 3'd3, OP_PLOAD = 3'd4, OP_PTEST = 3'd5;
+    localparam [2:0] R_TC = 3'd0, R_MMUSR = 3'd1, R_SRP = 3'd2, R_CRP = 3'd3, R_TT0 = 3'd4, R_TT1 = 3'd5;
+
+    // ---- the six registers (2.1) ---------------------------------------------------------------------------
+    reg [31:0] tc    = 32'd0;
+    reg [63:0] crp   = 64'd0;
+    reg [63:0] srp   = 64'd0;
+    reg [31:0] tt0   = 32'd0;
+    reg [31:0] tt1   = 32'd0;
+    reg [15:0] mmusr = 16'd0;
+    wire       tc_e  = tc[31];
+    assign tr_on = tc_e;
+    assign k_rdata = k_reg == R_TC    ? {tc, 32'd0} :
+                     k_reg == R_MMUSR ? {16'd0, mmusr, 32'd0} :
+                     k_reg == R_SRP   ? srp :
+                     k_reg == R_CRP   ? crp :
+                     k_reg == R_TT0   ? {tt0, 32'd0} : {tt1, 32'd0};
+
+    // the check of a value for TC (4.2): PS is 8 to 15 and PS + IS + the index fields up to the first zero is 32
+    wire [31:0] tcv   = k_wdata[63:32] & 32'h83FFFFFF;
+    wire [6:0]  tcsum = {3'd0, tcv[23:20]} + {3'd0, tcv[19:16]} + {3'd0, tcv[15:12]}
+                      + (tcv[15:12] == 4'd0 ? 7'd0 : {3'd0, tcv[11:8]}
+                      + (tcv[11:8]  == 4'd0 ? 7'd0 : {3'd0, tcv[7:4]}
+                      + (tcv[7:4]   == 4'd0 ? 7'd0 : {3'd0, tcv[3:0]})));
+    wire        tc_ok = tcv[23] && tcsum == 7'd32;
+
+    // ---- the layout that TC names ----------------------------------------------------------------------------
+    wire [3:0] t_is = tc[19:16], t_a = tc[15:12], t_b = tc[11:8], t_c = tc[7:4], t_d = tc[3:0];
+    wire [2:0] ps3  = tc[22:20];            // the page size less 8 (a size below 8 passes no check and is taken as 8 more)
+    wire [6:0] pgm  = {ps3 > 3'd6, ps3 > 3'd5, ps3 > 3'd4, ps3 > 3'd3, ps3 > 3'd2, ps3 > 3'd1, ps3 > 3'd0};  // address bits 14 to 8 inside the page
+    wire [2:0] nlev = t_a == 4'd0 ? 3'd0 : t_b == 4'd0 ? 3'd1 : t_c == 4'd0 ? 3'd2 : t_d == 4'd0 ? 3'd3 : 3'd4;
+
+    // ---- transparent translation (5.1) -----------------------------------------------------------------------
+    function tt_m(input [31:0] t, input [2:0] fc, input [7:0] a, input we, input rmw);
+        tt_m = t[15] && ((a ^ t[31:24]) & ~t[23:16]) == 8'd0 && ((fc ^ t[6:4]) & ~t[2:0]) == 3'd0
+               && (t[8] || (!rmw && t[9] != we));
+    endfunction
+
+    // ---- the translation cache (section 7) -------------------------------------------------------------------
+    // Which entry an address has.  Today the 9 address bits above the page offset; the function code is in the
+    // entry's tag and not in its index (O-110 is open: this function, the model's _ix and the vectors change together).
+    function [8:0] tlb_ix(input [2:0] fc, input [31:0] la, input [2:0] ps);
+        case (ps)
+            3'd0: tlb_ix = la[16:8];
+            3'd1: tlb_ix = la[17:9];
+            3'd2: tlb_ix = la[18:10];
+            3'd3: tlb_ix = la[19:11];
+            3'd4: tlb_ix = la[20:12];
+            3'd5: tlb_ix = la[21:13];
+            3'd6: tlb_ix = la[22:14];
+            default: tlb_ix = la[23:15];
+        endcase
+    endfunction
+
+    // an entry: generation (4), function code (3), address bits 31 to 17 (15), B, WP, M, CI, physical bits 31 to 8 (24)
+    reg  [49:0] tlb [0:511];
+    reg  [49:0] tlb_q;
+    reg  [8:0]  tlb_ra;
+    reg         tlb_we;
+    reg  [8:0]  tlb_wa;
+    reg  [49:0] tlb_wd;
+    integer     ii;
+    initial for (ii = 0; ii < 512; ii = ii + 1) tlb[ii] = 50'd0;
+    always @(posedge clk) begin
+        if (tlb_we) tlb[tlb_wa] <= tlb_wd;
+        tlb_q <= tlb[tlb_ra];
+    end
+    reg  [3:0]  gen = 4'd1;                 // an entry is valid when its generation is this one; 0 is never valid
+    wire        q_v   = tlb_q[49:46] == gen;
+    wire [2:0]  q_fc  = tlb_q[45:43];
+    wire [14:0] q_tag = tlb_q[42:28];
+    wire        q_b   = tlb_q[27];
+    wire        q_wp  = tlb_q[26];
+    wire        q_m   = tlb_q[25];
+    wire [23:0] q_pp  = tlb_q[23:0];
+
+    // ---- state ------------------------------------------------------------------------------------------------
+    localparam [4:0] S_IDLE = 5'd0, S_DLOOK = 5'd1, S_DOWN = 5'd2, S_D2 = 5'd3, S_DFLT = 5'd4, S_K1 = 5'd5, S_K2 = 5'd6,
+                     S_KDONE = 5'd7, S_CLR = 5'd8, W_INIT = 5'd9, W_IS = 5'd10, W_PRE = 5'd11, W_ROOT = 5'd12,
+                     W_ADDR = 5'd13, W_RD0 = 5'd14, W_A1 = 5'd15, W_RD1 = 5'd16, W_DESC = 5'd17, W_WB = 5'd18, W_FIN = 5'd19;
+    localparam [1:0] SRC_D = 2'd0, SRC_I = 2'd1, SRC_PLOAD = 2'd2, SRC_PTEST = 2'd3;
+    localparam [2:0] I_IDLE = 3'd0, I_LOOK = 3'd1, I_OWN = 3'd2, I_WANT = 3'd3, I_WALKING = 3'd4, I_FLTP = 3'd5, I_FLT = 3'd6;
+
+    reg [4:0]  m_st = S_CLR;
+    reg [8:0]  clr_cnt = 9'd0;
+    reg        clr_k = 1'b0;                // the clearing loop was asked for by a command: answer it at the end
+    reg        chg = 1'b0;                  // the command in hand changes the translation
+
+    // the data port's choice
+    reg        d_gate = 1'b1;               // the core's request passes as it is
+    reg        x_req = 1'b0, x_ownr = 1'b0, x_lowr = 1'b0, x_walk = 1'b0, x_we = 1'b0, x_wsel = 1'b0, x_noack = 1'b0, x_dberr = 1'b0;
+    reg [31:0] x_addr = 32'd0;
+    reg [31:0] x_wdata = 32'd0;
+    reg [1:0]  x_size = 2'd0;
+    reg [1:0]  x_part = 2'd0;
+    reg [3:1]  x_bs = 3'd0;
+    reg [31:8] p1s = 24'd0;
+    reg        split = 1'b0, p2 = 1'b0;
+
+    // the address in hand: of a search, of a command, of an access's part
+    reg [31:0] wla = 32'd0;
+    reg [2:0]  wfc = 3'd0;
+    reg        wwr = 1'b0, wrmw = 1'b0;
+    reg [2:0]  level = 3'd0;
+    reg        upd = 1'b0;
+    reg [1:0]  src = 2'd0;
+    reg [2:0]  kop = 3'd0;
+
+    // the search
+    reg [31:0] sh = 32'd0, d0 = 32'd0, d1 = 32'd0, last = 32'd0, ea_r = 32'd0;
+    reg [14:0] idx = 15'd0, idxr = 15'd0;
+    reg [5:0]  pos = 6'd0;
+    reg [2:0]  nx = 3'd0, n = 3'd0;
+    reg [1:0]  lvl = 2'd0;
+    reg        atfc = 1'b0, plong = 1'b0, tlong = 1'b0, ind = 1'b0, pg = 1'b0, rootpg = 1'b0, aftpg = 1'b0, stopl = 1'b0, mnew = 1'b0;
+    reg        bB = 1'b0, bL = 1'b0, bI = 1'b0, wp = 1'b0, sv = 1'b0, m = 1'b0, ci = 1'b0;
+
+    // the instruction port
+    reg [2:0]  i_st = I_IDLE;
+    reg [29:0] il_addr = 30'd0, x_iaddr = 30'd0;
+    reg        il_super = 1'b0, il_spec = 1'b0, x_ireq = 1'b0, x_iflt = 1'b0, iok = 1'b1;
+
+    // ---- the data port, combinational -----------------------------------------------------------------------
+    wire        d_fc7   = cd_fc == 3'd7;
+    wire        tt_d    = tt_m(tt0, cd_fc, cd_addr[31:24], cd_we, cd_rmw) || tt_m(tt1, cd_fc, cd_addr[31:24], cd_we, cd_rmw);
+    wire        tt_w    = tt_m(tt0, wfc, wla[31:24], wwr, wrmw) || tt_m(tt1, wfc, wla[31:24], wwr, wrmw);
+    wire        d_ident = d_fc7 || tt_d;
+    wire [2:0]  d_nb    = cd_size == 2'd0 ? 3'd1 : cd_size == 2'd1 ? 3'd2 : cd_size == 2'd2 ? 3'd4 : 3'd3;
+    wire        d_lowx  = ({1'b0, cd_addr[1:0]} + d_nb) > 3'd4;            // the access leaves its long word
+    wire        d_crossp = d_lowx && (&cd_addr[7:2]) && (&(cd_addr[14:8] | ~pgm));   // ... and its page
+    wire        d_cross16 = d_lowx && (&cd_addr[23:2]);                      // ... and its 16 MB (a transparent register's unit)
+    wire [2:0]  d_n1    = 3'd4 - {1'b0, cd_addr[1:0]};                       // bytes of the first part
+    wire [2:0]  d_n2    = d_nb - d_n1;                                       // bytes of the second part, 1 to 3
+    wire [31:0] d_la2   = {cd_addr[31:2] + 30'd1, 2'b00};                    // the second part's address
+    function [1:0] szc(input [2:0] nb);
+        szc = nb == 3'd1 ? 2'd0 : nb == 3'd2 ? 2'd1 : 2'd3;
+    endfunction
+    wire [31:0] d_wsh   = d_n2 == 3'd1 ? {8'd0, cd_wdata[31:8]} : d_n2 == 3'd2 ? {16'd0, cd_wdata[31:16]} : {24'd0, cd_wdata[31:24]};
+    wire        d_new   = m_st == S_IDLE && !d_gate && cd_req && tc_e;      // the first clock of a request to be translated
+
+    wire        w_hit   = q_v && q_tag == wla[31:17] && q_fc == wfc;
+    wire        w_pgeq  = q_v && q_tag == wla[31:17];                       // the same page, whatever the function code
+    wire [31:8] w_pa    = {q_pp[23:7], (wla[14:8] & pgm) | (q_pp[6:0] & ~pgm)};
+    wire        wr_w    = wwr || wrmw;                                      // a read-modify-write counts as a write (5.2)
+
+    // ---- the instruction port, combinational ----------------------------------------------------------------
+    wire [2:0]  i_fc    = {ci_super, 2'b10};
+    wire        tt_i    = tt_m(tt0, i_fc, ci_addr[29:22], 1'b0, 1'b0) || tt_m(tt1, i_fc, ci_addr[29:22], 1'b0, 1'b0);
+    wire        i_same  = ci_req && ci_addr == il_addr && ci_super == il_super;
+    wire        i_hit   = q_v && q_tag == il_addr[29:15] && q_fc == {il_super, 2'b10};
+    wire [29:6] i_pa    = {q_pp[23:7], (il_addr[12:6] & pgm) | (q_pp[6:0] & ~pgm)};
+    wire        w_sel   = m_st == S_D2 || m_st == S_K1;
+    wire        i_grant = !d_new && !w_sel && !tlb_we;
+
+    always @* begin
+        if (d_new)      tlb_ra = tlb_ix(cd_fc, cd_addr, ps3);
+        else if (w_sel) tlb_ra = tlb_ix(wfc, wla, ps3);
+        else            tlb_ra = tlb_ix(i_fc, {ci_addr, 2'b00}, ps3);
+    end
+
+    // ---- the search, combinational ---------------------------------------------------------------------------
+    wire [3:0]  w_nx   = nx == 3'd0 ? t_a : nx == 3'd1 ? t_b : nx == 3'd2 ? t_c : nx == 3'd3 ? t_d : 4'd0;
+    wire [3:0]  amt    = m_st == W_IS ? t_is : w_nx;
+    wire [46:0] shx    = {15'd0, sh} << amt;
+    wire [14:0] idxn   = shx[46:32];                                        // the next level's index
+    wire [31:0] shn    = shx[31:0];
+    wire        islast = atfc ? nlev == 3'd0 : ({1'b0, lvl} + 3'd1) >= nlev;
+    wire [1:0]  dt     = d0[1:0];
+    wire        lim_ref = d0[31] ? idxr < d0[30:16] : idxr > d0[30:16];     // rule L
+    wire        wp_n   = wp || d0[2];
+    wire        sv_n   = sv || (plong && d0[8] && !wfc[2]);
+    wire [31:0] nd_pg  = d0 | 32'h8 | ((wr_w && !wp_n) ? 32'h10 : 32'h0);
+    wire        lstop  = n >= level;                                        // PTEST's level is reached
+    wire [31:0] dsel   = plong ? d1 : d0;
+    // a table address is the descriptor's bits 31 to 4 (6.1, Q14); an indirect descriptor's address its bits 31 to 2
+    wire [31:0] ea     = ind ? {dsel[31:2], 2'b00}
+                             : {dsel[31:4], 4'b0000} + (tlong ? {14'd0, idx, 3'b000} : {15'd0, idx, 2'b00});
+    reg  [31:0] lowm;
+    integer     jj;
+    always @* for (jj = 0; jj < 32; jj = jj + 1) lowm[jj] = rootpg || {26'd0, pos} > jj;
+    // a page address is taken with its bits inside the page as zeros (Q15; a root of type page: Q14)
+    wire [31:0] phys   = {dsel[31:15], dsel[14:8] & ~pgm, 8'd0} + (wla & lowm);
+    wire        e_b    = bI || sv;                                          // the entry's B (6.4)
+    wire [63:0] root   = (tc[25] && wfc[2]) ? srp : crp;
+
+    always @* begin
+        tlb_we = 1'b0;
+        tlb_wa = tlb_ix(wfc, wla, ps3);
+        tlb_wd = {gen, wfc, wla[31:17], e_b, wp, m, ci, phys[31:8]};
+        if (m_st == S_CLR) begin
+            tlb_we = 1'b1;
+            tlb_wa = clr_cnt;
+            tlb_wd = 50'd0;
+        end else if (m_st == S_K2 && kop == OP_FLE) begin
+            tlb_we = w_pgeq;
+            tlb_wd = 50'd0;
+        end else if (m_st == W_FIN)
+            tlb_we = src != SRC_PTEST;                                      // PTEST makes no entry
+    end
+
+    // ---- the ports ------------------------------------------------------------------------------------------------
+    assign ai_req   = tc_e ? x_ireq : ci_req;
+    assign ai_addr  = tc_e ? x_iaddr : ci_addr;
+    assign ai_super = ci_super;
+    assign ci_ack   = (ai_ack && iok) || x_iflt;
+    assign ci_berr  = (ai_berr && iok) || x_iflt;
+
+    assign ad_req   = (cd_req && d_gate) || x_req;
+    assign ad_addr  = {x_ownr ? x_addr[31:8] : cd_addr[31:8], x_lowr ? x_addr[7:0] : cd_addr[7:0]};
+    assign ad_we    = x_walk ? x_we : cd_we;
+    assign ad_size  = x_ownr ? x_size : cd_size;
+    assign ad_wdata = x_wsel ? x_wdata : cd_wdata;
+    assign ad_fc    = x_walk ? 3'd5 : cd_fc;
+    assign ad_rmw   = cd_rmw && !x_walk;
+    assign ad_walk  = x_walk;
+    assign cd_ack   = ad_ack && !x_noack;
+    assign cd_berr  = (ad_berr && !x_walk) || x_dberr;
+    assign cd_part  = x_part;
+    assign cd_rdata = {x_bs[3] ? p1s[31:24] : ad_rdata[31:24], x_bs[2] ? p1s[23:16] : ad_rdata[23:16],
+                       x_bs[1] ? p1s[15:8] : ad_rdata[15:8], ad_rdata[7:0]};
+    assign cd_pdata = p1s;
+    assign x_own    = x_ownr;
+    assign x_low    = x_lowr;
+    assign x_adr    = x_addr;
+
+    // ---- the sequencer ----------------------------------------------------------------------------------------------
+    always @(posedge clk) begin
+        k_done  <= 1'b0;
+        x_chg   <= 1'b0;
+
+        // -- the instruction port (only with TC's E set; otherwise it is a wire) --
+        if (!tc_e) begin
+            i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1;
+        end else case (i_st)
+            I_IDLE: begin
+                x_iflt <= 1'b0; iok <= 1'b0;
+                if (ci_req) begin
+                    il_addr <= ci_addr; il_super <= ci_super; il_spec <= ci_spec;
+                    if (tt_i) begin x_iaddr <= ci_addr; x_ireq <= 1'b1; i_st <= I_OWN; end
+                    else if (i_grant) i_st <= I_LOOK;
+                end
+            end
+            I_LOOK: begin
+                if (!i_same) i_st <= I_IDLE;
+                else if (i_hit && !q_b) begin x_iaddr <= {i_pa, il_addr[5:0]}; x_ireq <= 1'b1; i_st <= I_OWN; end
+                else if (i_hit || (il_spec && SPEC_NOSEARCH != 0)) i_st <= I_FLTP;
+                else i_st <= I_WANT;
+            end
+            I_OWN: begin
+                iok <= i_same;
+                if (!i_same || (ai_ack && iok)) begin x_ireq <= 1'b0; iok <= 1'b0; i_st <= I_IDLE; end
+            end
+            I_WANT: if (!i_same) i_st <= I_IDLE;        // (the sequencer below takes it from here to I_WALKING)
+            I_WALKING: ;                                // until the search ends
+            I_FLTP: if (i_same) begin x_iflt <= 1'b1; i_st <= I_FLT; end else i_st <= I_IDLE;
+            default: begin x_iflt <= 1'b0; i_st <= I_IDLE; end
+        endcase
+
+        // -- the data port, the commands and the search --
+        case (m_st)
+            S_IDLE: begin
+                if (d_gate && cd_req) begin                         // the core's access is on its way as it is
+                    if (ad_ack || ad_berr) d_gate <= !tc_e;
+                end else if (cd_req && !tc_e) begin
+                    d_gate <= 1'b1;                                 // it waited for a search: now it passes
+                end else if (cd_req) begin                          // d_new: the first clock of a request to be translated
+                    p2 <= 1'b0; x_part <= 2'd0;
+                    wla <= cd_addr; wfc <= cd_fc; wwr <= cd_we; wrmw <= cd_rmw;
+                    src <= SRC_D; upd <= 1'b1; level <= 3'd7;
+                    if (d_ident && !(d_cross16 && !d_fc7)) begin
+                        d_gate <= 1'b1;                             // function code 7, or transparent: as it is
+                    end else begin
+                        split <= d_ident ? d_cross16 : d_crossp;
+                        if (d_ident) begin                          // transparent, and its second part in another 16 MB
+                            x_addr <= cd_addr; x_ownr <= 1'b1; x_lowr <= 1'b0; x_req <= 1'b1;
+                            x_size <= szc(d_n1); x_wsel <= 1'b1; x_wdata <= d_wsh; x_noack <= 1'b1; x_bs <= 3'd0;
+                            m_st <= S_DOWN;
+                        end else
+                            m_st <= S_DLOOK;
+                    end
+                end else begin
+                    d_gate <= !tc_e;
+                    if (k_req) begin
+                        wla <= k_addr; wfc <= k_fc; wwr <= k_wr; wrmw <= 1'b0; kop <= k_op;
+                        k_inv <= 1'b0;
+                        chg <= !(k_op == OP_PTEST || (k_op == OP_REG && k_reg == R_MMUSR));
+                        case (k_op)
+                            OP_REG: begin
+                                case (k_reg)
+                                    R_TC: begin
+                                        tc <= {tcv[31] && tc_ok, tcv[30:0]};
+                                        k_inv <= tcv[31] && !tc_ok;
+                                        d_gate <= !(tcv[31] && tc_ok);
+                                    end
+                                    R_MMUSR: mmusr <= k_wdata[47:32] & 16'hEE47;
+                                    R_SRP: begin srp <= k_wdata; k_inv <= k_wdata[33:32] == 2'd0; end
+                                    R_CRP: begin crp <= k_wdata; k_inv <= k_wdata[33:32] == 2'd0; end
+                                    R_TT0: tt0 <= k_wdata[63:32] & 32'hFFFF8777;
+                                    R_TT1: tt1 <= k_wdata[63:32] & 32'hFFFF8777;
+                                    default: ;
+                                endcase
+                                // the flush is made also when the configuration exception is taken (Q12)
+                                if (k_reg != R_MMUSR && !k_fd) begin
+                                    if (gen == 4'd15) begin clr_cnt <= 9'd0; clr_k <= 1'b1; m_st <= S_CLR; end
+                                    else begin gen <= gen + 4'd1; k_done <= 1'b1; m_st <= S_KDONE; end
+                                end else begin k_done <= 1'b1; m_st <= S_KDONE; end
+                            end
+                            OP_FLA, OP_FLF: begin                   // by function code: all entries (section 7, D-2)
+                                if (gen == 4'd15) begin clr_cnt <= 9'd0; clr_k <= 1'b1; m_st <= S_CLR; end
+                                else begin gen <= gen + 4'd1; k_done <= 1'b1; m_st <= S_KDONE; end
+                            end
+                            OP_FLE: m_st <= S_K1;
+                            OP_PLOAD: begin src <= SRC_PLOAD; upd <= 1'b1; level <= 3'd7; d_gate <= 1'b0; m_st <= W_INIT; end
+                            OP_PTEST: begin
+                                src <= SRC_PTEST; upd <= 1'b0; level <= k_level;
+                                if (k_level == 3'd0) m_st <= S_K1;
+                                else begin d_gate <= 1'b0; m_st <= W_INIT; end
+                            end
+                            default: begin k_done <= 1'b1; m_st <= S_KDONE; end
+                        endcase
+                    end else if (tc_e && i_st == I_WANT && i_same) begin    // a search for the instruction port
+                        wla <= {il_addr, 2'b00}; wfc <= {il_super, 2'b10}; wwr <= 1'b0; wrmw <= 1'b0;
+                        src <= SRC_I; upd <= 1'b1; level <= 3'd7;
+                        i_st <= I_WALKING;
+                        d_gate <= 1'b0;
+                        m_st <= W_INIT;
+                    end
+                end
+            end
+
+            // the translation cache's answer for the part in hand (wla, wfc)
+            S_DLOOK: begin
+                if (w_hit && (q_b || (wr_w && q_wp))) begin         // 5.2 rules 2 and 3
+                    x_dberr <= 1'b1; m_st <= S_DFLT;
+                end else if (!w_hit || (wr_w && !q_m)) begin        // rules 1 and 4
+                    m_st <= W_INIT;
+                end else begin                                      // rule 5
+                    x_addr <= {w_pa, wla[7:0]};
+                    x_ownr <= 1'b1; x_lowr <= p2; x_req <= 1'b1;
+                    x_size <= !split ? cd_size : p2 ? szc(d_n2) : szc(d_n1);
+                    x_wsel <= split && !p2; x_wdata <= d_wsh; x_noack <= split && !p2;
+                    x_bs <= p2 ? {1'b1, d_n2 <= 3'd2, d_n2 == 3'd1} : 3'd0;
+                    m_st <= S_DOWN;
+                end
+            end
+            // the access, or a part of it, is with the adapter
+            S_DOWN: if (ad_ack || ad_berr) begin
+                x_req <= 1'b0; x_ownr <= 1'b0; x_lowr <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
+                if (!ad_berr && split && !p2) begin                 // the first part is done: now the second
+                    p1s <= d_n2 == 3'd1 ? ad_rdata[23:0] : d_n2 == 3'd2 ? {ad_rdata[15:0], 8'd0} : {ad_rdata[7:0], 16'd0};
+                    p2 <= 1'b1; x_part <= d_n1[1:0];
+                    wla <= d_la2;
+                    m_st <= S_D2;
+                end else begin
+                    x_part <= 2'd0; x_bs <= 3'd0;
+                    m_st <= S_IDLE;
+                end
+            end
+            S_D2: begin
+                if (tt_w) begin
+                    x_addr <= wla; x_ownr <= 1'b1; x_lowr <= 1'b1; x_req <= 1'b1; x_size <= szc(d_n2);
+                    x_bs <= {1'b1, d_n2 <= 3'd2, d_n2 == 3'd1};
+                    m_st <= S_DOWN;
+                end else
+                    m_st <= S_DLOOK;
+            end
+            S_DFLT: begin x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0; m_st <= S_IDLE; end
+
+            // PTEST of level 0 and PFLUSH with an address: one look
+            S_K1: m_st <= S_K2;
+            S_K2: begin
+                if (kop == OP_PTEST) begin                          // 8.3 (an entry with B: B and I and nothing else; Q6)
+                    mmusr <= {w_hit && q_b, 3'b000, w_hit && !q_b && q_wp, !w_hit || q_b, w_hit && !q_b && q_m, 2'b00, tt_w, 6'd0};
+                    k_a <= 32'd0;
+                end
+                k_done <= 1'b1; m_st <= S_KDONE;
+            end
+            S_KDONE: begin
+                x_chg <= chg;
+                if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; end  // no fetch goes on with what was
+                m_st <= S_IDLE;
+            end
+            S_CLR: begin
+                clr_cnt <= clr_cnt + 9'd1;
+                if (clr_cnt == 9'd511) begin
+                    gen <= 4'd1;
+                    clr_k <= 1'b0;
+                    if (clr_k) begin k_done <= 1'b1; m_st <= S_KDONE; end
+                    else m_st <= S_IDLE;
+                end
+            end
+
+            // ---- the table search (6.3) ----
+            W_INIT: begin
+                sh <= wla; d0 <= root[63:32]; d1 <= root[31:0]; plong <= 1'b1;
+                n <= 3'd0; last <= 32'd0; nx <= 3'd0; lvl <= 2'd0;
+                atfc <= 1'b0; ind <= 1'b0; pg <= 1'b0; rootpg <= 1'b0;
+                bB <= 1'b0; bL <= 1'b0; bI <= 1'b0; wp <= 1'b0; sv <= 1'b0; m <= 1'b0; ci <= 1'b0;
+                x_walk <= 1'b1; x_ownr <= 1'b1; x_lowr <= 1'b1; x_wsel <= 1'b1; x_noack <= 1'b1;
+                m_st <= W_IS;
+            end
+            W_IS:  begin sh <= shn; pos <= 6'd32 - {2'd0, t_is}; m_st <= W_PRE; end
+            W_PRE: begin idxr <= idxn; m_st <= W_ROOT; end
+            W_ROOT: begin
+                if (dt == 2'd0) begin bI <= 1'b1; m_st <= W_FIN; end                    // (Q13)
+                else if (dt == 2'd1) begin                                              // the root is a page
+                    if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; end
+                    else begin pg <= 1'b1; rootpg <= 1'b1; m <= 1'b1; end
+                    m_st <= W_FIN;
+                end else begin
+                    tlong <= dt == 2'd3;
+                    if (tc[24]) begin atfc <= 1'b1; idx <= {12'd0, wfc}; m_st <= W_ADDR; end   // FCL: no limit
+                    else if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                    else begin
+                        idx <= idxr; sh <= shn; pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1;
+                        m_st <= W_ADDR;
+                    end
+                end
+            end
+            W_ADDR: begin
+                x_addr <= ea; ea_r <= ea; x_req <= 1'b1; x_we <= 1'b0; x_size <= 2'd2;
+                idxr <= idxn;
+                m_st <= W_RD0;
+            end
+            W_RD0: if (ad_berr) begin x_req <= 1'b0; bB <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                   else if (ad_ack) begin
+                       x_req <= 1'b0; d0 <= ad_rdata; plong <= tlong;
+                       if (tlong) m_st <= W_A1;
+                       else begin n <= n + 3'd1; last <= ea_r; m_st <= W_DESC; end
+                   end
+            W_A1:  begin x_addr <= x_addr + 32'd4; x_req <= 1'b1; m_st <= W_RD1; end
+            W_RD1: if (ad_berr) begin x_req <= 1'b0; bB <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                   else if (ad_ack) begin x_req <= 1'b0; d1 <= ad_rdata; n <= n + 3'd1; last <= ea_r; m_st <= W_DESC; end
+            W_DESC: begin
+                if (dt == 2'd0 || (ind && dt != 2'd1)) begin                            // invalid; or an indirection that leads to no page
+                    bI <= 1'b1; m_st <= W_FIN;
+                end else if (dt[1] && islast && !ind) begin                             // an indirect descriptor: never written
+                    if (lstop) m_st <= W_FIN;
+                    else begin ind <= 1'b1; tlong <= dt == 2'd3; m_st <= W_ADDR; end
+                end else begin
+                    wp <= wp_n; sv <= sv_n;
+                    if (dt == 2'd1) begin                                               // a page descriptor ends the search
+                        if (!islast && plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                        else begin
+                            pg <= 1'b1; ci <= d0[6];
+                            if (!sv_n && upd && nd_pg != d0) begin
+                                x_addr <= last; x_wdata <= nd_pg; x_we <= 1'b1; x_req <= 1'b1;
+                                aftpg <= 1'b1; mnew <= nd_pg[4];
+                                m_st <= W_WB;
+                            end else begin m <= d0[4]; m_st <= W_FIN; end
+                        end
+                    end else begin                                                      // a table descriptor
+                        if (plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end   // refused: not marked used
+                        else begin
+                            idx <= idxr; sh <= shn; pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1; atfc <= 1'b0;
+                            tlong <= dt == 2'd3; stopl <= lstop;
+                            if (!sv_n && upd && !d0[3]) begin
+                                x_addr <= last; x_wdata <= d0 | 32'h8; x_we <= 1'b1; x_req <= 1'b1;
+                                aftpg <= 1'b0;
+                                m_st <= W_WB;
+                            end else m_st <= lstop ? W_FIN : W_ADDR;
+                        end
+                    end
+                end
+            end
+            W_WB: if (ad_berr) begin x_req <= 1'b0; x_we <= 1'b0; bB <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                  else if (ad_ack) begin
+                      x_req <= 1'b0; x_we <= 1'b0;
+                      if (aftpg) begin m <= mnew; m_st <= W_FIN; end
+                      else m_st <= stopl ? W_FIN : W_ADDR;
+                  end
+            W_FIN: begin                                            // (the entry is written in this clock)
+                x_walk <= 1'b0; x_ownr <= 1'b0; x_lowr <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
+                case (src)
+                    SRC_D: begin
+                        if (e_b || (wr_w && wp)) begin x_dberr <= 1'b1; m_st <= S_DFLT; end
+                        else begin
+                            x_addr <= phys;
+                            x_ownr <= 1'b1; x_lowr <= p2; x_req <= 1'b1;
+                            x_size <= !split ? cd_size : p2 ? szc(d_n2) : szc(d_n1);
+                            x_wsel <= split && !p2; x_wdata <= d_wsh; x_noack <= split && !p2;
+                            x_bs <= p2 ? {1'b1, d_n2 <= 3'd2, d_n2 == 3'd1} : 3'd0;
+                            m_st <= S_DOWN;
+                        end
+                    end
+                    SRC_I: begin
+                        if (i_st == I_WALKING) begin
+                            if (e_b) i_st <= I_FLTP;
+                            else begin x_iaddr <= phys[31:2]; x_ireq <= 1'b1; iok <= 1'b0; i_st <= I_OWN; end
+                        end
+                        m_st <= S_IDLE;
+                    end
+                    SRC_PLOAD: begin k_done <= 1'b1; m_st <= S_KDONE; end
+                    default: begin                                  // PTEST of levels 1 to 7 (T is 0: Q17)
+                        mmusr <= {bB, bL, sv, 1'b0, wp, bI, m, 6'd0, n};
+                        k_a <= last;                                // 0 when no descriptor was fetched (Q5)
+                        k_done <= 1'b1; m_st <= S_KDONE;
+                    end
+                endcase
+            end
+            default: m_st <= S_IDLE;
+        endcase
+
+        if (rst) begin
+            // E of TC, TT0 and TT1 cleared, the translation cache emptied (2.1, 11.6, D-9); nothing else of the six
+            tc[31] <= 1'b0; tt0[15] <= 1'b0; tt1[15] <= 1'b0;
+            m_st <= S_CLR; clr_cnt <= 9'd0; clr_k <= 1'b0;
+            d_gate <= 1'b1;
+            x_req <= 1'b0; x_ownr <= 1'b0; x_lowr <= 1'b0; x_walk <= 1'b0; x_we <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
+            x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0;
+            i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1;
+            k_done <= 1'b0; x_chg <= 1'b1;
+        end
+    end
+
+    wire _unused = &{1'b0, k_mask, tlb_q[24], pg, 1'b0};
+endmodule
+`default_nettype wire

@@ -1,0 +1,495 @@
+// tb/mmu/tb_mmu.cpp: the unit bench of the MMU block (docs/MMU_SPEC.md 13.2; row A20, session S4).
+//
+// The block alone (rtl/mmu/cr_mmu.v), driven from the vector files of tests/mmu/vec/ as
+// tools/mmu/check_vectors.py reads them: a memory of zeros with the `mem` lines in it, a fresh block for every
+// `new`, every step made on the block's ports and its answer compared with the reference model's, which the
+// file has behind "->".
+//
+// The bench plays both sides:
+//   - the core: the two memory ports with the timing of docs/INTERFACE.md and the control port (k_*);
+//   - the adapter: a memory behind the physical ports, with a random number of wait clocks for every access
+//     (-w N: 0 to N), and the rules a real adapter relies on checked on every access ("protocol": a request
+//     is stable until it is answered, the data port's request is low for a clock after its answer, a search's
+//     own access is an aligned long word with function code 5).
+// A translation (`xl`) is asked as a one-byte access that the memory does not carry out; a read of program
+// space goes over the instruction port every second time, and there the bench first shows other addresses as
+// guessed fetches and changes its mind in the middle, as the core does: no answer for an address the core
+// no longer shows may arrive.
+//
+// Steps that are not the block's are counted and not asked: `dec` (the decode of line F: the core, session
+// S3), `cacr` (MOVEC: the core) and `frame` (the bus error frame: the core, sessions S6 and S7).
+//
+// Usage: tb_mmu [-w N] [-s SEED] [-i PERCENT] [-v] files...   exit status 1 if a block fails
+//        tb_mmu [-w N] [-s SEED] -x CLOCKS                    the traffic test (below)
+#include "Vcr_mmu.h"
+#include "verilated.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+#include <sstream>
+
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+static Vcr_mmu *top;
+static std::map<u32, u32> mem;
+static u32 berr_lo = 0, berr_hi = 0;
+static int maxwait = 3;
+static int ishare = 50;       // per cent of the translations of program space that go over the instruction port
+static u64 rngs = 88172645463325252ULL;
+static u32 rnd() { rngs ^= rngs << 13; rngs ^= rngs >> 7; rngs ^= rngs << 17; return (u32)(rngs >> 11); }
+static long clocks = 0, protocol = 0, searches_acc = 0;
+static std::string proto_first;
+
+static u32 rd32(u32 a) { auto it = mem.find(a & ~3u); return it == mem.end() ? 0 : it->second; }
+static void wr32(u32 a, u32 v) { mem[a & ~3u] = v; }
+static u32 rd8(u32 a) { return (rd32(a) >> (8 * (3 - (a & 3)))) & 0xFF; }
+static void wr8(u32 a, u32 v) { int sh = 8 * (3 - (a & 3)); wr32(a, (rd32(a) & ~(0xFFu << sh)) | ((v & 0xFF) << sh)); }
+static bool is_berr(u32 a) { return a >= berr_lo && a < berr_hi; }
+static void proto(const char *what) { protocol++; if (proto_first.empty()) proto_first = what; }
+
+// ---- the adapter's side -------------------------------------------------------------------------------------------
+struct Obs {            // what is on the block's outputs in a clock
+    bool ci_ack, ci_berr, cd_ack, cd_berr, k_done, k_inv, ai_req, ad_req, ad_we, ad_walk, ad_rmw;
+    u32 cd_part, cd_rdata, cd_pdata, k_a, ai_addr, ad_addr, ad_size, ad_wdata, ad_fc;
+};
+static Obs o;
+static bool xl_mode = false;            // the core's own access is not carried out (a translation is asked)
+static bool d_seen = false, d_gap = false;
+static int d_wait = 0;
+static u32 d_key[6];
+static u32 own_addr[2]; static int own_n = 0;     // the physical addresses of the core's own accesses of this step
+static bool i_seen = false; static u32 i_cur = 0; static int i_wait = 0;
+static u32 i_ack_addr = 0;              // the address the adapter's acknowledge of this clock answers
+static bool i_acked = false;
+
+static void sample() {
+    o.ci_ack = top->ci_ack; o.ci_berr = top->ci_berr; o.cd_ack = top->cd_ack; o.cd_berr = top->cd_berr;
+    o.k_done = top->k_done; o.k_inv = top->k_inv; o.ai_req = top->ai_req; o.ad_req = top->ad_req;
+    o.ad_we = top->ad_we; o.ad_walk = top->ad_walk; o.ad_rmw = top->ad_rmw;
+    o.cd_part = top->cd_part; o.cd_rdata = top->cd_rdata; o.cd_pdata = top->cd_pdata; o.k_a = top->k_a;
+    o.ai_addr = top->ai_addr; o.ad_addr = top->ad_addr; o.ad_size = top->ad_size; o.ad_wdata = top->ad_wdata;
+    o.ad_fc = top->ad_fc;
+}
+
+// One clock: the outputs are sampled, the adapter decides its answers of the next clock, the edge is made.
+static void cycle() {
+    top->clk = 0; top->eval();
+    sample();
+    bool d_ans = top->ad_ack || top->ad_berr;           // the answer that is on the port in this clock
+    bool nack = false, nberr = false; u32 nrdata = top->ad_rdata;
+    bool niack = false, niberr = false;
+    // the data port
+    if (d_gap) { if (o.ad_req) proto("the data port's request is not low after its answer"); d_gap = false; }
+    else if (d_ans) { d_seen = false; d_gap = true; }
+    else if (o.ad_req) {
+        u32 key[6] = {o.ad_addr, o.ad_size, (u32)o.ad_we, o.ad_fc, o.ad_we ? o.ad_wdata : 0, (u32)o.ad_walk};
+        if (!d_seen) {
+            d_seen = true; d_wait = maxwait ? rnd() % (maxwait + 1) : 0; memcpy(d_key, key, sizeof key);
+            if (o.ad_walk && (o.ad_fc != 5 || o.ad_size != 2 || (o.ad_addr & 3) || o.ad_rmw))
+                proto("a search's own access is not an aligned long word with function code 5");
+            if (!o.ad_walk && own_n < 2) own_addr[own_n++] = o.ad_addr;
+            if (o.ad_walk) searches_acc++;
+        } else if (memcmp(d_key, key, sizeof key)) proto("the data port's request changed before its answer");
+        if (d_wait) d_wait--;
+        else {
+            int nb = o.ad_size == 0 ? 1 : o.ad_size == 1 ? 2 : o.ad_size == 2 ? 4 : 3;
+            bool own = !o.ad_walk;
+            if (own && xl_mode) nack = true;
+            else if (is_berr(o.ad_addr)) nberr = true;
+            else {
+                nack = true;
+                if (o.ad_we) for (int i = 0; i < nb; i++) wr8(o.ad_addr + i, o.ad_wdata >> (8 * (nb - 1 - i)));
+                else { u32 v = 0; for (int i = 0; i < nb; i++) v = (v << 8) | rd8(o.ad_addr + i);
+                       nrdata = v | (nb < 4 ? (rnd() << (8 * nb)) : 0); }     // the upper bytes are not to be used
+            }
+        }
+    }
+    // the instruction port: an acknowledge in clock n answers the address of clock n-1, and only a request
+    if (o.ai_req && !top->ai_ack) {
+        if (!i_seen || i_cur != o.ai_addr) { i_seen = true; i_cur = o.ai_addr; i_wait = maxwait ? rnd() % (maxwait + 1) : 0; }
+        if (i_wait) i_wait--;
+        else { niack = true; niberr = is_berr(i_cur << 2) && !xl_mode; i_ack_addr = i_cur; i_seen = false; }
+    } else i_seen = false;
+    i_acked = false;
+    top->clk = 1; top->eval();
+    top->ad_ack = nack; top->ad_berr = nberr; top->ad_rdata = nrdata;
+    top->ai_ack = niack; top->ai_berr = niberr; i_acked = niack;
+    clocks++;
+}
+static void settle() { top->clk = 0; top->eval(); sample(); }
+static void idle(int n) { for (int i = 0; i < n; i++) cycle(); }
+
+static void fresh() {
+    if (top) { top->final(); delete top; }
+    top = new Vcr_mmu;
+    mem.clear(); berr_lo = berr_hi = 0;
+    d_seen = d_gap = false; i_seen = false; i_acked = false;
+    top->rst = 1; cycle(); cycle(); top->rst = 0;
+    idle(1 + rnd() % 3);
+}
+
+// ---- the core's side ------------------------------------------------------------------------------------------------
+static const int LIMIT = 20000;
+static bool timed_out = false;
+
+static void command(int op, int reg, bool fd, bool wr, u32 fc, u32 mask, u32 level, u32 addr, u64 wdata) {
+    top->k_req = 1; top->k_op = op; top->k_reg = reg; top->k_fd = fd; top->k_wr = wr; top->k_fc = fc; top->k_mask = mask;
+    top->k_level = level; top->k_addr = addr; top->k_wdata = wdata;
+    for (int i = 0; i < LIMIT; i++) { cycle(); settle(); if (o.k_done) break; if (i == LIMIT - 1) timed_out = true; }
+    bool inv = o.k_inv; u32 a = o.k_a;
+    cycle(); top->k_req = 0; cycle();
+    o.k_inv = inv; o.k_a = a;
+    idle(rnd() % 2);
+}
+static u64 getreg(int reg) { top->k_reg = reg; top->clk = 0; top->eval(); return top->k_rdata; }
+static int regno(const std::string &r) {
+    return r == "tc" ? 0 : r == "mmusr" ? 1 : r == "srp" ? 2 : r == "crp" ? 3 : r == "tt0" ? 4 : 5;
+}
+
+struct DRes { bool berr; u32 part, rdata, pdata; };
+static DRes daccess(bool we, u32 addr, int size, u32 wdata, u32 fc, bool rmw) {
+    own_n = 0;
+    top->cd_req = 1; top->cd_we = we; top->cd_addr = addr; top->cd_size = size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
+    top->cd_wdata = wdata; top->cd_fc = fc; top->cd_rmw = rmw;
+    DRes r = {false, 0, 0, 0};
+    cycle();                                            // the request's first clock: no answer is taken in it
+    for (int i = 0; i < LIMIT; i++) {
+        settle();
+        if (o.cd_ack || o.cd_berr) { r.berr = o.cd_berr; r.part = o.cd_part; r.rdata = o.cd_rdata; r.pdata = o.cd_pdata; break; }
+        cycle();
+        if (i == LIMIT - 1) timed_out = true;
+    }
+    cycle(); top->cd_req = 0; top->cd_rmw = 0;
+    idle(1 + rnd() % 2);
+    return r;
+}
+
+// A fetch: returns 0 ok (phys is the address the adapter answered), 1 a bus error.  Before the real address the
+// core shows up to three others as guesses and may show the real one for a while and leave it again.
+static std::vector<u32> seen_pages;
+static int ifetch(u32 la, bool super, u32 &phys, bool &stale) {
+    stale = false;
+    int decoys = rnd() % 4;
+    for (int d = 0; d <= decoys; d++) {
+        bool real = d == decoys;
+        u32 a = la;
+        bool spec = false;
+        if (!real) {
+            if (rnd() & 1) { a = seen_pages.empty() ? rnd() : seen_pages[rnd() % seen_pages.size()] + (rnd() & 0xFC); spec = true; }
+            else spec = false;                          // the real address, shown for a while and left again
+        }
+        top->ci_req = 1; top->ci_addr = a >> 2; top->ci_super = super; top->ci_spec = spec;
+        int hold = real ? LIMIT : 1 + rnd() % 6;
+        cycle();                                        // the clock in which the address first appears: an answer is ignored
+        for (int i = 0; i < hold; i++) {
+            settle();
+            if (o.ci_ack) {
+                if (real || !spec) {                    // an answer for the real address, also in a visit that will be left
+                    bool mmu_flt = o.ci_berr && !i_acked;
+                    if (!mmu_flt && !i_acked) stale = true;
+                    if (!mmu_flt && !o.ci_berr) { phys = (i_ack_addr << 2) | (la & 3); }
+                    if (real) {
+                        int r = o.ci_berr ? 1 : 0;
+                        cycle(); top->ci_req = 0; top->ci_spec = 0; idle(1 + rnd() % 2);
+                        return r;
+                    }
+                }
+                break;                                  // the core would go on to its next address
+            }
+            cycle();
+            if (real && i == hold - 1) timed_out = true;
+        }
+        if (!real && (rnd() & 1)) { cycle(); top->ci_req = 0; cycle(); }
+    }
+    top->ci_req = 0;
+    return 1;
+}
+
+// ---- the vectors ------------------------------------------------------------------------------------------------------
+static std::string hex(u64 v) { char b[32]; snprintf(b, sizeof b, "%llX", (unsigned long long)v); return b; }
+static std::string hex4(u32 v) { char b[32]; snprintf(b, sizeof b, "%04X", v); return b; }
+static long n_iport = 0, n_stale = 0;
+
+// Runs one step; returns the tokens the file has behind "->" ("" if the step has no answer, "-" if it is not the block's).
+static std::string step(std::vector<std::string> &t) {
+    auto h = [&](int i) { return (u32)strtoul(t[i].c_str(), 0, 16); };
+    const std::string &op = t[0];
+    if (op == "mem" || op == "poke") { wr32(h(1), h(2)); return ""; }
+    if (op == "berr") { berr_lo = h(1); berr_hi = h(2); return ""; }
+    if (op == "reg") {
+        command(0, regno(t[1]), t[4] == "1", false, 0, 0, 0, 0, ((u64)h(2) << 32) | h(3));
+        return o.k_inv ? "1" : "0";
+    }
+    if (op == "get") { u64 v = getreg(regno(t[1])); return hex(v >> 32) + " " + hex(v & 0xFFFFFFFFu); }
+    if (op == "ptest") {
+        command(5, 0, false, t[1] == "w", h(2), 0, atoi(t[4].c_str()), h(3), 0);
+        u32 a1 = o.k_a;
+        return hex4((u32)(getreg(1) >> 32)) + " " + hex(a1);
+    }
+    if (op == "pload") { command(4, 0, false, t[1] == "w", h(2), 0, 0, h(3), 0); return ""; }
+    if (op == "pflusha") { command(1, 0, false, false, 0, 0, 0, 0, 0); return ""; }
+    if (op == "pflushf") { command(2, 0, false, false, h(1), h(2), 0, 0, 0); return ""; }
+    if (op == "pflushe") { command(3, 0, false, false, h(1), h(2), 0, h(3), 0); return ""; }
+    if (op == "reset") { top->rst = 1; cycle(); top->rst = 0; idle(rnd() % 3); return ""; }
+    if (op == "xl") {
+        u32 fc = h(2), la = h(3);
+        seen_pages.push_back(la & ~0xFFu);
+        xl_mode = true;
+        std::string r;
+        if (t[1] == "r" && (fc == 2 || fc == 6) && (int)(rnd() % 100) < ishare) {
+            u32 phys = 0; bool stale;
+            n_iport++;
+            int e = ifetch(la, fc == 6, phys, stale);
+            if (stale) { n_stale++; proto("an instruction fetch was answered with no answer of the adapter"); }
+            r = e ? "berr" : "ok " + hex(phys);
+        } else {
+            DRes d = daccess(t[1] == "w", la, 1, 0xA5, fc, t[1] == "m");
+            if (d.berr) r = "berr";
+            else { if (own_n != 1) proto("a translated access was not one access of the adapter"); r = "ok " + hex(own_n ? own_addr[0] : 0); }
+            if (d.berr && own_n) proto("an access that the MMU refused reached the adapter");
+        }
+        xl_mode = false;
+        return r;
+    }
+    if (op == "acc") {
+        bool we = t[1][t[1].size() - 1] == 'w', rmw = t[1][0] == 'm';
+        u32 fc = h(2), la = h(3); int size = atoi(t[4].c_str()); u32 v = h(5);
+        u32 mask = size == 4 ? 0xFFFFFFFFu : (1u << (8 * size)) - 1;
+        DRes d = daccess(we, la, size, v | (size < 4 ? rnd() << (8 * size) : 0), fc, rmw);
+        if (d.berr) {
+            int left = size - d.part;
+            u32 got = (we || !d.part) ? 0 : (((d.pdata << 8) >> (8 * left)) & ((1u << (8 * d.part)) - 1));
+            return "berr " + hex(la + d.part) + " " + std::to_string(left) + " " + std::to_string(d.part) + " " + hex(got);
+        }
+        return "ok " + hex(we ? 0 : d.rdata & mask);
+    }
+    if (op == "chk") return rd32(h(1)) == h(2) ? "" : "!" + hex(rd32(h(1)));
+    if (op == "dec" || op == "frame" || op == "cacr") return "-";
+    return "?";
+}
+
+// ---- the traffic test (-x CLOCKS) -------------------------------------------------------------------------------------
+// What the vectors cannot ask, because they make one step at a time: both ports and the control port busy at once,
+// as the core is.  A fixed mapping (4 KB pages, two levels; some pages invalid, some write-protected; TT0 makes
+// $40xxxxxx transparent), fetches that change their address at any time, data accesses of every size and place
+// (also over a page's end and over the end of the transparent 16 MB), and commands between them: PFLUSHA (often
+// enough for the generation counter to wrap), PFLUSH with an address, PLOAD, PTEST, and PMOVE to TC that turns
+// translation off and on.  Checked: every answer the core gets on the instruction port is the adapter's answer
+// for the translation of the address the core shows; every data access reaches the right physical bytes or
+// faults as it must, with the right count of bytes done; the memory at the end; PTEST's MMUSR; no rule of the
+// ports is broken; nothing hangs.
+static long xclocks = 0;
+static bool x_on;                       // TC's E as the core has set it
+static std::map<u32, unsigned char> shadow;
+static bool x_tt(u32 la) { return (la >> 24) == 0x40; }
+static bool x_xlate(u32 la, bool write, u32 &phys) {       // false: a bus error
+    phys = la;
+    if (x_tt(la) || !x_on) return true;
+    u32 p = la >> 12;
+    if (p >= 4096 || p % 13 == 5 || (write && p % 11 == 3)) return false;
+    phys = 0x01000000u + ((p ^ 0x5A5) << 12) + (la & 0xFFF);
+    return true;
+}
+static u32 x_addr() {
+    u32 r = rnd() % 100, p = rnd() % 4200, off = (rnd() & 3) ? 0xFF0 + (rnd() & 15) : rnd() & 0xFFF;
+    if (p >= 0x1FF && p < 0x210) p += 0x100;            // the tables' own pages are left alone (and the page in front: an access may cross into them)
+    if (r < 12) return 0x40000000u | ((rnd() & 1) ? 0x00FFFFF0u + (rnd() & 15) : (rnd() & 0x00FFFFFFu));
+    return (p << 12) | off;
+}
+static int stress() {
+    fresh();
+    for (u32 k = 0; k < 4; k++) {
+        wr32(0x00200000 + 4 * k, (0x00201000 + k * 0x1000) | 2);
+        for (u32 j = 0; j < 1024; j++) {
+            u32 p = k * 1024 + j;
+            wr32(0x00201000 + k * 0x1000 + 4 * j, p % 13 == 5 ? 0 : (0x01000000u + ((p ^ 0x5A5) << 12)) | (p % 11 == 3 ? 4 : 0) | 1);
+        }
+    }
+    command(0, 3, false, false, 0, 0, 0, 0, 0x7FFF000200200000ULL);
+    command(0, 4, false, false, 0, 0, 0, 0, 0x4000810700000000ULL);
+    command(0, 0, false, false, 0, 0, 0, 0, 0x80C0AA0000000000ULL);
+    x_on = true;
+    long bad = 0, nfetch = 0, nacc = 0, nflt = 0, ncmd = 0, nsplit = 0; std::string first;
+    auto fail = [&](const std::string &w) { bad++; if (first.empty()) first = w + " at clock " + std::to_string(clocks); };
+    // the instruction port's driver
+    u32 ia = x_addr() & ~3u; bool isup = false; int iage = 0; bool ireq = false; long iwait = 0;
+    bool i_either = false;              // a PMOVE to TC is on its way: an answer may be by the old or the new mapping
+    // the data port's driver
+    int dstate = 0; u32 dla = 0, dval = 0; int dsize = 0; bool dwe = false, drmw = false; int dage = 0, dgap = 0; long dwaitc = 0;
+    // the control port's driver
+    int kstate = 0, kop = 0; u32 kla = 0; bool knew_on = false; long kwait = 0;
+    for (long c = 0; c < xclocks || dstate || kstate; c++) {     // (what is on its way at the end is finished)
+        settle();
+        bool n_ireq = ireq; u32 n_ia = ia; bool n_isup = isup;
+        // ---- fetches
+        if (ireq) {
+            iwait++;
+            if (iwait > LIMIT) { fail("a fetch got no answer"); iwait = 0; }
+            if (o.ci_ack && iage >= 1) {
+                u32 ph; bool ok = x_xlate(ia, false, ph);
+                bool okold = true; u32 phold = ia;      // (the other mapping, while a PMOVE to TC is on its way)
+                if (i_either) { bool s = x_on; x_on = !s; okold = x_xlate(ia, false, phold); x_on = s; }
+                bool good = ok ? (!o.ci_berr && i_acked && i_ack_addr == ph >> 2) : (o.ci_berr && !i_acked);
+                bool goodold = i_either && (okold ? (!o.ci_berr && i_acked && i_ack_addr == phold >> 2) : (o.ci_berr && !i_acked));
+                if (!good && !goodold) fail("a fetch of " + hex(ia) + " was answered wrongly");
+                nfetch++; iwait = 0;
+                u32 r = rnd() % 8;
+                if (r == 0) n_ireq = false;
+                else if (r < 5) n_ia = ia + 4; else n_ia = x_addr() & ~3u;
+            } else if (rnd() % 23 == 0) { n_ia = x_addr() & ~3u; if (rnd() & 1) n_isup = !isup; }
+        } else if (rnd() % 3 == 0) { n_ireq = true; if (rnd() & 1) n_ia = x_addr() & ~3u; }
+        bool k_set = false, k_clr = false;
+        // ---- commands
+        
+        if (kstate == 0) {
+            if (c < xclocks && rnd() % 40 == 0 && (dstate == 0 || dwe)) {       // with no access, or behind a write still on its way
+                kop = rnd() % 8; kla = x_addr(); kstate = 1; k_set = true; kwait = 0;
+                if (kop == 6 || kop == 7) { knew_on = kop == 6 ? !x_on : x_on; i_either = true; }
+            }
+        } else if (kstate == 1) {
+            if (++kwait > LIMIT) { fail("a command got no answer"); kwait = 0; }
+            if (o.k_done) {
+                ncmd++;
+                if (kop == 5) {
+                    u32 sr = (u32)(getreg(1) >> 32) & ~0x0200u, p = kla >> 12;
+                    u32 e = p >= 4096 ? 0x0401 : p % 13 == 5 ? 0x0402 : (p % 11 == 3 ? 0x0802 : 0x0002);
+                    if (sr != e) fail("PTEST of " + hex(kla) + " gives " + hex4(sr));
+                }
+                if (kop == 4 && (((u32)(getreg(1) >> 32) >> 6) & 1) != (x_tt(kla) ? 1u : 0u)) fail("PTEST of level 0: T");
+                if (kop == 6 || kop == 7) x_on = knew_on;
+                kstate = 2; k_clr = true;
+            }
+        } else { kstate = 0; i_either = false; }
+        // ---- data accesses
+        bool d_set = false, d_clr = false;
+        if (dstate == 0) {
+            if (dgap) dgap--;
+            else if (c < xclocks && kstate != 1 && rnd() % 3 == 0) {   // (while a command waits the core starts no access)
+                dla = x_addr(); dsize = 1 + rnd() % 4; dwe = rnd() & 1; drmw = !dwe && rnd() % 16 == 0; dval = rnd();
+                d_set = true; dstate = 1; dage = 0; own_n = 0; dwaitc = 0;
+            }
+        } else {
+            dage++;
+            if (++dwaitc > LIMIT) { fail("a data access got no answer"); dwaitc = 0; }
+            if (dage >= 1 && (o.cd_ack || o.cd_berr)) {
+                // the reference: page by page, each part done before the next is translated (5.2)
+                int done = 0; bool flt = false; u32 exp = 0, ph0 = 0, base = 0; bool have = false;
+                for (int i = 0; i < dsize; i++) {
+                    u32 a = dla + i;
+                    if (!have || !(a & 0xFFF)) {
+                        u32 ph;
+                        if (!x_xlate(a, dwe || drmw, ph)) { flt = true; break; }
+                        if (!have) ph0 = ph;
+                        base = ph - (a & 0xFFF); have = true;
+                    }
+                    u32 pa = base + (a & 0xFFF);
+                    if (dwe) shadow[pa] = (dval >> (8 * (dsize - 1 - i))) & 0xFF;
+                    else exp = (exp << 8) | (shadow.count(pa) ? shadow[pa] : 0);
+                    done = i + 1;
+                }
+                u32 mask = dsize == 4 ? 0xFFFFFFFFu : (1u << (8 * dsize)) - 1;
+                if (flt != o.cd_berr) fail("a data access of " + hex(dla) + (flt ? " was not refused" : " was refused"));
+                else if (flt) {
+                    if ((int)o.cd_part != done) fail("the bytes done of " + hex(dla));
+                    else if (!dwe && done && (((o.cd_pdata << 8) >> (8 * (dsize - done))) & ((1u << (8 * done)) - 1)) != exp)
+                        fail("the bytes already read of " + hex(dla));
+                    nflt++;
+                } else {
+                    if (!dwe && (o.cd_rdata & mask) != exp) fail("the value read at " + hex(dla));
+                    if (!own_n || own_addr[0] != ph0) fail("the physical address of " + hex(dla));
+                }
+                if (own_n == 2) nsplit++;
+                nacc++;
+                d_clr = true; dstate = 0; dgap = rnd() % 3;
+            }
+        }
+        cycle();
+        ireq = n_ireq; isup = n_isup;
+        if (n_ia != ia || !n_ireq) iage = 0; else iage++;
+        if (n_ia != ia) iwait = 0;
+        ia = n_ia;
+        top->ci_req = ireq; top->ci_addr = ia >> 2; top->ci_super = isup; top->ci_spec = 0;
+        if (d_set) { top->cd_req = 1; top->cd_we = dwe; top->cd_addr = dla; top->cd_size = dsize == 1 ? 0 : dsize == 2 ? 1 : dsize == 4 ? 2 : 3;
+                     top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); top->cd_fc = (rnd() & 1) ? 5 : 1; top->cd_rmw = drmw; }
+        if (d_clr) { top->cd_req = 0; top->cd_rmw = 0; }
+        if (k_set) {
+            static const int ops[8] = {1, 1, 3, 4, 5, 5, 0, 0};          // PFLUSHA x2, PFLUSH ea, PLOAD, PTEST 0, PTEST 7, PMOVE TC x2
+            top->k_req = 1; top->k_op = ops[kop]; top->k_reg = 0; top->k_fd = kop == 7 && (rnd() & 1); top->k_wr = rnd() & 1;
+            top->k_fc = 1; top->k_mask = 7; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
+            top->k_wdata = knew_on ? 0x80C0AA0000000000ULL : 0x00C0AA0000000000ULL;
+        }
+        if (k_clr) top->k_req = 0;
+    }
+    // the memory at the end
+    long memdiff = 0;
+    for (auto &kv : shadow) if (rd8(kv.first) != kv.second) memdiff++;
+    if (memdiff) fail(std::to_string(memdiff) + " bytes of the memory differ at the end");
+    if (protocol) fail("protocol: " + proto_first);
+    printf("traffic: %ld clocks, %ld fetches answered, %ld data accesses (%ld refused, %ld in two parts), %ld commands, "
+           "%ld accesses of searches: %s\n", xclocks, nfetch, nacc, nflt, nsplit, ncmd, searches_acc,
+           bad ? ("FAIL (" + std::to_string(bad) + "; first: " + first + ")").c_str() : "PASS");
+    return bad ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
+    std::vector<std::string> files; bool verbose = false;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-w")) maxwait = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-s")) rngs ^= (u64)atoll(argv[++i]) * 0x9E3779B97F4A7C15ULL;
+        else if (!strcmp(argv[i], "-v")) verbose = true;
+        else if (!strcmp(argv[i], "-i")) ishare = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-x")) xclocks = atol(argv[++i]);
+        else files.push_back(argv[i]);
+    }
+    if (xclocks) { int r = stress(); if (top) { top->final(); delete top; } return r; }
+    long tblocks = 0, tfailed = 0, tsteps = 0, tskip = 0;
+    for (auto &f : files) {
+        FILE *fp = fopen(f.c_str(), "r");
+        if (!fp) { printf("cannot open %s\n", f.c_str()); return 2; }
+        long blocks = 0, failed = 0, steps = 0, skipped = 0, lineno = 0; bool bad = false; int shown = 0;
+        char buf[512];
+        const char *base = strrchr(f.c_str(), '/'); base = base ? base + 1 : f.c_str();
+        while (fgets(buf, sizeof buf, fp)) {
+            lineno++;
+            std::string line(buf);
+            while (!line.empty() && (line.back() == '\n' || line.back() == ' ')) line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            if (line == "new") { failed += bad; bad = false; blocks++; fresh(); seen_pages.clear(); continue; }
+            if (bad) continue;
+            std::string left = line, right;
+            size_t p = line.find(" -> ");
+            if (p != std::string::npos) { left = line.substr(0, p); right = line.substr(p + 4); }
+            std::vector<std::string> t; std::istringstream ss(left); std::string w;
+            while (ss >> w) t.push_back(w);
+            long pr = protocol;
+            timed_out = false;
+            std::string got = step(t);
+            if (got == "-") { skipped++; continue; }
+            steps++;
+            bool fail = false; std::string why;
+            if (t[0] == "chk") { if (!got.empty()) { fail = true; why = "the memory has " + got.substr(1); } }
+            else if (got != right) { fail = true; why = "the block answers " + got; }
+            if (timed_out) { fail = true; why = "no answer in 20000 clocks"; }
+            if (protocol != pr) { fail = true; why += " (protocol: " + proto_first + ")"; proto_first.clear(); }
+            if (fail) {
+                bad = true;
+                if (shown < 5 || verbose) { printf("  %s:%ld: %s: %s\n", base, lineno, line.c_str(), why.c_str()); shown++; }
+            }
+        }
+        failed += bad;
+        fclose(fp);
+        printf("%-13s %4ld blocks, %6ld steps: %s   (%ld steps not the block's)\n", base, blocks, steps,
+               failed ? (std::to_string(failed) + " blocks FAIL").c_str() : "all as the model", skipped);
+        tblocks += blocks; tfailed += failed; tsteps += steps; tskip += skipped;
+    }
+    printf("tb_mmu: %ld blocks, %ld steps, %ld not the block's; waits 0 to %d; %ld clocks, %ld accesses of searches, "
+           "%ld fetches over the instruction port: %s\n", tblocks, tsteps, tskip, maxwait, clocks, searches_acc, n_iport,
+           tfailed ? "FAIL" : "PASS");
+    if (top) { top->final(); delete top; }
+    return tfailed ? 1 : 0;
+}
