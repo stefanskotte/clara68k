@@ -99,7 +99,8 @@ module b64_top #(
     wire [31:0] tb_fault = 32'd0;
 `endif
 `ifdef B64_IDE
-    // the same for the IDE board (tb/ide/README.md): [13:1] b64_ide.v, [17:14] b64_sdspi.v, [19:18] b64_flash.v
+    // the same for the IDE board (tb/ide/README.md): [13:1] and [24:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v,
+    // [19:18] b64_flash.v
 `ifdef B64_FAULTS
     reg  [31:0] tb_fault2 = 32'd0;
 `else
@@ -333,13 +334,13 @@ module b64_top #(
     wire [19:0] ide_dbg;
     b64_ide u_ide (
         .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
-        .start(ctl_start && ide_hit), .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata),
+        .p_start(ctl_start && ide_hit), .p_addr(d_addr[15:0]), .p_size(d_size), .p_we(d_we), .p_wdata(d_wdata),
         .ld(ide_ld), .ld_data(ide_ld_data),
         .x_want(ide_xw), .x_addr(ide_xa), .x_beat(ide_xb), .x_data(sd_rd_data),
         .sd_starting(sdc_starting), .sd_present(sdc_present), .sd_sectors(sdc_sectors),
         .sd_req(sdc_req), .sd_kind(sdc_kind), .sd_lba(sdc_lba), .sd_slot(sdc_slot), .sd_ack(sdc_ack), .sd_err(sdc_err),
         .sd_sess(sdc_sess), .cb_we(sdc_bw), .cb_addr(sdc_ba), .cb_wd(sdc_bwd), .cb_rd(sdc_brd),
-        .dbg(ide_dbg), .fault(tb_fault2[13:1]));
+        .dbg(ide_dbg), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[24:23]));
     b64_sdspi #(.MS(SDC_MS)) u_sdc (
         .clk(clk), .starting(sdc_starting), .present(sdc_present), .sectors(sdc_sectors),
         .req(sdc_req), .kind(sdc_kind), .lba(sdc_lba), .slot(sdc_slot), .ack(sdc_ack), .err(sdc_err), .sess(sdc_sess),
@@ -438,8 +439,9 @@ module b64_top #(
     // 2: the IDE board (a build with B64_IDE), 21 December 2026; the builds without it stay 1.
     // 3: the IDE board with the card's start-up limit at 1.5 s (b64_sdspi.v), the same day.
     // 4: the IDE board reads the card's status after every write (b64_sdspi.v, b64_ide.v), the same day.
+    // 5: the IDE board's inputs behind registers, one clock more per access to it (b64_ide.v; O-100), 22 December 2026.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd4;
+    localparam [3:0] DBG_REV = 4'd5;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif

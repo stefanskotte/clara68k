@@ -198,6 +198,9 @@ int main(int argc, char **argv) {
     card.slow = (int)num("cardslow", 2);
     card_mem.resize(card_n * 512); for (size_t i = 0; i < card_mem.size(); i++) card_mem[i] = card_byte((uint32_t)i);
     const uint64_t card_late = (uint64_t)num("cardlate", 8128);
+    // the time of an access to the board, from the clock of its start to the clock of its answer (b64_ide.v takes
+    // the port's inputs through registers: 5 clocks for one step, never fewer; tb/ide/tb_ide_time.cpp has every case)
+    long ide_t0 = -1, ide_acc = 0, ide_fast = 0, ide_w1 = 0, ide_w1bad = 0; bool ide_w = false;
     card.io = [&](uint64_t lba, uint8_t *sct, int w) { if (lba >= card_n) return 1; if (w && card_late && lba == card_late) return 2; if (w) memcpy(&card_mem[lba * 512], sct, 512); else memcpy(sct, &card_mem[lba * 512], 512); return 0; };
     top->flash_miso = 1; top->sd_d = 7;
 #ifdef B64_FAULTS
@@ -303,6 +306,17 @@ int main(int argc, char **argv) {
                 }
             }
             d_was = d_now;
+#ifdef TB_IDE
+            if (r->b64_top__DOT__ctl_start && r->b64_top__DOT__ide_hit) { ide_t0 = k; ide_w = r->b64_top__DOT__d_we && r->b64_top__DOT__d_size < 2; }
+            else if (r->b64_top__DOT__ide_ld && ide_t0 >= 0) {
+                long d = k - ide_t0;
+                if (!ide_acc || d < ide_fast) ide_fast = d;
+                ide_acc++;
+                if (ide_w) { ide_w1++; if (d != 5) ide_w1bad++; }     // a byte or a word written is always one step
+                ide_t0 = -1;
+            }
+            if (r->b64_top__DOT__core_rst) ide_t0 = -1;
+#endif
             for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) m.cev[e]++;
             {   // how long the core's accesses take (clocks from the request to the acknowledge), in the timed pass
                 bool ir = r->b64_top__DOT__i_req; uint32_t ia = r->b64_top__DOT__i_addr;
@@ -443,6 +457,12 @@ int main(int argc, char **argv) {
             if (!num("fault2", 0) && got != exp) { fprintf(stderr, "FAIL: the debug channel counts %ld write errors, the card's status showed %ld\n", got, exp); bad = 1; }
         }
         fprintf(stderr, "IDE board: the card's status was read %ld times after a write, %ld of them showed an error\n", card.n_13, card.n_13bad);
+        if (ide_acc) {
+            fprintf(stderr, "IDE board: %ld accesses answered, the fastest %ld clocks after its start; %ld bytes and words written, %ld of them not in 5 clocks\n",
+                    ide_acc, ide_fast, ide_w1, ide_w1bad);
+            if (ide_fast < 5) { fprintf(stderr, "FAIL: an access to the IDE board is answered %ld clocks after its start; one step takes 5 (the board's inputs are behind registers)\n", ide_fast); bad = 1; }
+            else if (ide_w1bad) { fprintf(stderr, "FAIL: %ld bytes or words written to the IDE board were not answered 5 clocks after their start\n", ide_w1bad); bad = 1; }
+        }
         fprintf(stderr, "IDE board: the flash %ld commands, %ld bytes read, %ld rules broken; the SD card %s: %ld commands, %ld sectors read, %ld written, %ld rules broken; "
                 "ROM %s, board %s at $%02X0000, card %s, last command $%02X, refused %d\n",
                 flash.n_cmd, flash.n_bytes, flash.errors, card.present ? "in" : "absent", card.n_cmd, card.n_rd, card.n_wr, card.errors,
@@ -523,7 +543,7 @@ int main(int argc, char **argv) {
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
         want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C4" : "83E5");
 #ifdef TB_IDE
-#define B_REV "4"
+#define B_REV "5"
 #else
 #define B_REV "1"
 #endif

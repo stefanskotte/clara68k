@@ -35,7 +35,7 @@ for N in a19_1_fpu_fall a19_1_fpu_rise a19_1_nofpu_fall a19_1_nofpu_rise; do
   python3 -I -c 'import sys; b = open(sys.argv[1], "rb").read()[0x108000:]; open(sys.argv[2], "wb").write(b[:b.index(b"\xff")])' "$O/${N}_flash.bin" "$P/LIDE_NOTICE.txt"
   cp "$GPL2" "$P/COPYING"
   cp "$SRC" "$P/lide.device-Release-40.12.tar.gz"
-  case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=41; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=40; OTHER=${N/_nofpu_/_fpu_} ;; esac
+  case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=51; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=50; OTHER=${N/_nofpu_/_fpu_} ;; esac
   case $N in *_fall) E="falling"; ID=33C4 ;; *) E="rising"; ID=33E4 ;; esac
   S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
   BEST=$(grep "^seed $S:" "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/')
@@ -165,7 +165,7 @@ WHAT YOU SHOULD SEE
   The serial port: a heading, then two lines every second, as in step 4.  The
   first begins
       S t=0012 id=$ID b=$B lock=1 slip=0 run=1 halt=0 ...
-  b=$B says: this design (the 4), $F.  Good is lock=1 slip=0 run=1
+  b=$B says: this design (the 5), $F.  Good is lock=1 slip=0 run=1
   halt=0 late=0 sd=1, as before.  New are four items at the line's end:
       ... ide=E:EA cmd=C4 sdc=00 ab=0
   ide=f:bb  f is a sum: 8 the ROM was found in the flash; 4 Kickstart has
@@ -334,11 +334,15 @@ flash image with lide.rom behind the bitstream (as .bit and as .bin), the
 is, what you need, how to load it (Windows and Mac; which of two ways works
 is not known before test a7_0c_flash has run), how to test the disk with your
 SD card (MAKE A BACKUP IMAGE OF THE CARD FIRST), what you should see and what
-to report.  The serial line says b=41 (with the FPU) or b=40 (without).
+to report.  The serial line says b=51 (with the FPU) or b=50 (without).
 
-New in this revision (4): after every write the design asks the card whether
+New in revision 4: after every write the design asks the card whether
 the write went well (the card's status), and a "no" is a failed write: in the
 disk's status and as sdc=40 on the serial line.
+
+New in this revision (5): inside the FPGA the disk's registers answer one
+clock (about 12 ns) later than in revision 4.  It makes room in the design's timing
+and changes nothing that can be seen: the disk is about as fast as before.
 
 The IDE disk: a third autoconfig board (the numbers of LIV2's RIPPLE) with
 one ATA disk, which is the micro SD card in the module's socket, driven by

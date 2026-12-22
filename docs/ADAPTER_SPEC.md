@@ -1427,6 +1427,7 @@ bitstreams with the same settings can be told apart on the serial line.
 | 2 | the IDE board, 21 December 2026 (`a19_*`, a build with `B64_IDE`): `b=20` without the FPU, `b=21` with it. The builds without `B64_IDE` are unchanged and stay revision 1. These files were replaced the same day by revision 3 and were not handed over |
 | 3 | the IDE board with one change in `b64_sdspi.v`: a card is given 1.5 s for its start-up, not 1 s (the SD specification asks for more than a second; `docs/IDE_SPEC.md` section 7), 21 December 2026 (`a19_*`): `b=30` without the FPU, `b=31` with it |
 | 4 | the IDE board reads the card's status after every write (command 13) and reports a write that the card says failed as a failed write (`b64_sdspi.v`, `b64_ide.v`; the owner's answer to O-79; `docs/IDE_SPEC.md` sections 4 and 7), 21 December 2026 (`a19_*`): `b=40` without the FPU, `b=41` with it |
+| 5 | the IDE board takes the data port's inputs through registers: one clock more for every access to the board, nothing else changed (`b64_ide.v`; the owner's answer to O-100; `docs/IDE_SPEC.md` section 2), 22 December 2026: `b=50` without the FPU, `b=51` with it. Placed and measured; **no file of this revision has been handed over** (the tester's files are revision 4) |
 
 **The `S` line of revision 2** (a build with `B64_IDE`; the text table is `fw/dbgtext_ide.hex`, made by
 `fw/dbgtext.py ide`) has four more items at its end. Everything before them is as in revision 1.
