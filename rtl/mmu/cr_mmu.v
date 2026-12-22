@@ -237,6 +237,7 @@ module cr_mmu #(
     reg [2:0]  i_st = I_IDLE;
     reg [29:0] il_addr = 30'd0, x_iaddr = 30'd0;
     reg        il_super = 1'b0, il_spec = 1'b0, x_ireq = 1'b0, x_iflt = 1'b0, iok = 1'b1;
+    reg        i_fsp = 1'b0;                // the refusal on its way is of a guessed fetch without an entry, not of an entry with B
 
     // ---- the data port, combinational -----------------------------------------------------------------------
     wire        d_fc7   = cd_fc == 3'd7;
@@ -289,7 +290,6 @@ module cr_mmu #(
     end
     wire        i_hit   = iA && iB && iCr;                                  // (as w_hit: in the clock after the answer)
     wire        iv_go   = iA && iB && iC;
-    wire        iv_flt  = i_hit || (il_spec && SPEC_NOSEARCH != 0);
     wire [29:6] i_pa    = {q_pp[23:7], (il_addr[12:6] & pgm) | (q_pp[6:0] & ~pgm)};
     wire        w_sel   = m_st == S_D2 || m_st == S_K1;
     wire        i_grant = !d_new && !w_sel && !tlb_we;
@@ -391,7 +391,10 @@ module cr_mmu #(
                 i_try <= 1'b0;
                 if (!i_same) i_st <= I_IDLE;
                 else if (iv_go) begin x_ireq <= 1'b1; iok <= 1'b1; i_st <= I_OWN; end
-                else if (iv_flt) i_st <= I_FLTP;
+                // (S5) a guess is refused only while it still is one: the core may have found it right since the
+                // request was first seen, and then the fetch is the program's and its page is searched for
+                else if (i_hit) begin i_fsp <= 1'b0; i_st <= I_FLTP; end
+                else if (il_spec && ci_spec && SPEC_NOSEARCH != 0) begin i_fsp <= 1'b1; i_st <= I_FLTP; end
                 else i_st <= I_WANT;
             end
             I_OWN: begin
@@ -401,7 +404,9 @@ module cr_mmu #(
             end
             I_WANT: if (!i_same) i_st <= I_IDLE;        // (the sequencer below takes it from here to I_WALKING)
             I_WALKING: ;                                // until the search ends
-            I_FLTP: if (i_same) begin x_iflt <= 1'b1; i_st <= I_FLT; end else i_st <= I_IDLE;
+            I_FLTP: if (!i_same) i_st <= I_IDLE;
+                    else if (i_fsp && !ci_spec) i_st <= I_WANT;         // (the guess came true in this clock or the one before)
+                    else begin x_iflt <= 1'b1; i_st <= I_FLT; end
             default: begin x_iflt <= 1'b0; i_st <= I_IDLE; end
         endcase
 
@@ -645,7 +650,7 @@ module cr_mmu #(
                     end
                     SRC_I: begin
                         if (i_st == I_WALKING) begin
-                            if (e_b) i_st <= I_FLTP;
+                            if (e_b) begin i_fsp <= 1'b0; i_st <= I_FLTP; end
                             else begin x_iaddr <= phys[31:2]; x_ireq <= 1'b1; iok <= 1'b0; i_st <= I_OWN; end
                         end
                         m_st <= S_IDLE;

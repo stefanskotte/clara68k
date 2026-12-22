@@ -19,8 +19,8 @@
 #    card, and no ROM in the flash.
 # lide.rom is not in this repository (docs/IDE_SPEC.md section 10): without the file the runs that need it are
 # skipped and the script says so.
-A=build/adapter
-O=build/ide/top
+A=${ADIR:-build/adapter}
+case $A in build/adapter) O=build/ide/top ;; *) O=$A/idetop ;; esac
 LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
 SHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
 mkdir -p $O

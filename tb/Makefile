@@ -148,11 +148,16 @@ est: $(B)/tb_est
 #   model of the Amiga side: all 12 phases of 7M, with and without random wait clocks, other
 #   DTACK timings, interrupt line timings, and runs that must fail: the model misbehaves, or the
 #   adapter is built with one of its rules broken, and a check must notice.
-A     := $(ROOT)/build/adapter
-ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
+# MMU=1: the 68030 with its MMU block (rtl/mmu) in the design, in a build directory of its own (session S5 of
+# docs/MMU_SPEC.md); the scripts take the directory from ADIR
+AD    := adapter$(if $(MMU),030)
+export ADIR := build/$(AD)
+A     := $(ROOT)/build/$(AD)
+ARTL  := $(if $(MMU),rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v) \
+          rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
-         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF)
+         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF) $(if $(MMU),+define+CR68030)
 APWR  ?= 10
 # the debug channel in the bench: 8 clocks a bit, a status line every 400,000 clocks
 AGEN  := -GPWRUP_BIT=$(APWR) -GDBG_BAUD=8 -GDBG_SEC=400000
@@ -173,26 +178,26 @@ $(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
 $(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj -o ../tb_adapter >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj -o ../tb_adapter >/dev/null
 
 # the same top level with the grid's phase constant one clock early: the bus checker must object
 $(A)/tb_adapter_ofs: $(A)/tb_adapter
 	mkdir -p $(A)/obj_ofs
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ofs -o ../tb_adapter_ofs >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_ofs -o ../tb_adapter_ofs >/dev/null
 
 # the same top level with the bench's fault register (b64_top.v, B64_FAULTS): runs that break one
 # rule of the adapter each, which a check of the regression must notice
 $(A)/tb_adapter_flt: $(A)/tb_adapter
 	mkdir -p $(A)/obj_flt
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DB64_FAULTS" -DB64_FAULTS $(AGEN) --top-module b64_top $(ARTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_flt -o ../tb_adapter_flt >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_flt -o ../tb_adapter_flt >/dev/null
 
 # the same top level with the SDRAM's read data taken at the rising edge (b64_sdram.v, RD_EDGE)
 $(A)/tb_adapter_re: $(A)/tb_adapter
 	mkdir -p $(A)/obj_re
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_re -o ../tb_adapter_re >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_re -o ../tb_adapter_re >/dev/null
 
 # the variants of step 3 on the board (docs/PLAN.md, A7), the build without boards, and one whose
 # debug channel has a short watchdog, for the small ROM (rom/dbg.s)
@@ -201,17 +206,17 @@ VBIN  := $(foreach v,$(VARS),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	mkdir -p $(A)/obj_$*
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) $(patsubst $*:%,%,$(filter $*:%,$(VARS))) --top-module b64_top $(ARTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_$* -o ../tb_adapter_$* >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_$* -o ../tb_adapter_$* >/dev/null
 
 # the same top level with the FPU, for its small ROM (rom/fpu.s) and the test ROM, at 12x and 14x
 $(A)/tb_adapter_fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_fpu
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_FPU" +define+CR68020_FPU $(AGEN) --top-module b64_top $(ARTL) rtl/cr_fpu.v \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_fpu -o ../tb_adapter_fpu >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_fpu -o ../tb_adapter_fpu >/dev/null
 $(A)/tb_adapter_14fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_14fpu
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) +define+CR68020_FPU -CFLAGS "-DMUL=14 -DTB_FPU" $(AGEN) -GMUL=14 -GLOCK_BIT=4 --top-module b64_top $(ARTL) rtl/cr_fpu.v \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_14fpu -o ../tb_adapter_14fpu >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_14fpu -o ../tb_adapter_14fpu >/dev/null
 
 # the same top level at 14x: the clock from the PLL (b64_clk.v), which the bench plays.  The variants:
 # CAS latency 2, the read data at the falling edge, the grid a clock early, the new clock at another place against 7M
@@ -221,25 +226,25 @@ V14B  := $(foreach v,$(V14),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 $(V14B): $(A)/tb_adapter_%: $(A)/tb_adapter Makefile
 	mkdir -p $(A)/obj_$*
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DMUL=14" $(AGEN) -GMUL=14 -GLOCK_BIT=4 $(patsubst $*:%,%,$(filter $*:%,$(V14))) $(if $(filter 14ref3,$*),-GPHASE_OFS=7) $(if $(filter 14ref5,$*),-GPHASE_OFS=9) --top-module b64_top $(ARTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_$* -o ../tb_adapter_$* >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_$* -o ../tb_adapter_$* >/dev/null
 
 # the caches without the core: random accesses at both ports against a plain memory model
 CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_ctl.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v tb/adapter/cache_rt.v
 $(A)/tb_cache_rt: adapter/tb_cache_rt.cpp adapter/sdram_model.h $(addprefix $(ROOT)/,$(CRTL)) $(ROOT)/fw/bootrom.hex
 	mkdir -p $(A)/obj_crt
 	cd $(ROOT) && verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING \
-	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/adapter/obj_crt -o ../tb_cache_rt >/dev/null
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt -o ../tb_cache_rt >/dev/null
 
 # ... with the memory of the 14x build: CAS latency 3, the period
 $(A)/tb_cache_rt14: $(A)/tb_cache_rt
 	mkdir -p $(A)/obj_crt14
 	cd $(ROOT) && verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -GSD_CL=3 -GSD_REF=746 \
-	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=14" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/adapter/obj_crt14 -o ../tb_cache_rt14 >/dev/null
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=14" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt14 -o ../tb_cache_rt14 >/dev/null
 
 $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
 	mkdir -p $(A)/obj_dec
 	cd $(ROOT) && verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME \
-	  --top-module b64_decode rtl/adapter/b64_decode.v tb/adapter/tb_decode.cpp --Mdir build/adapter/obj_dec -o ../tb_decode >/dev/null
+	  --top-module b64_decode rtl/adapter/b64_decode.v tb/adapter/tb_decode.cpp --Mdir build/$(AD)/obj_dec -o ../tb_decode >/dev/null
 
 $(ROOT)/build/bench/bench_c.bin: $(ROOT)/bench/bench_c.c $(ROOT)/bench/bench_c.ld
 	$(MAKE) -C $(ROOT)/tools/bench $@
@@ -315,15 +320,15 @@ $(ROOT)/fw/dbgtext_ide.hex: $(ROOT)/fw/dbgtext.py
 $(A)/tb_adapter_ide: $(IDEP)
 	mkdir -p $(A)/obj_ide
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE" +define+B64_IDE $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ide -o ../tb_adapter_ide >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_ide -o ../tb_adapter_ide >/dev/null
 $(A)/tb_adapter_ideflt: $(IDEP)
 	mkdir -p $(A)/obj_ideflt
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE -DB64_FAULTS" +define+B64_IDE -DB64_FAULTS $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_ideflt -o ../tb_adapter_ideflt >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_ideflt -o ../tb_adapter_ideflt >/dev/null
 $(A)/tb_adapter_idefpu: $(IDEP) $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_idefpu
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE -DTB_FPU" +define+B64_IDE +define+CR68020_FPU $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) rtl/cr_fpu.v \
-	  tb/adapter/tb_adapter.cpp --Mdir build/adapter/obj_idefpu -o ../tb_adapter_idefpu >/dev/null
+	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_idefpu -o ../tb_adapter_idefpu >/dev/null
 # the acceptance program (ide/fw/idetest.c) in its small ROM (adapter/rom/ide.s), one for each of its cases
 IGCC  := -m68020 -O2 -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pie -fno-tree-loop-distribute-patterns \
          -fno-asynchronous-unwind-tables -fno-common -fno-zero-initialized-in-bss -fno-delete-null-pointer-checks -w

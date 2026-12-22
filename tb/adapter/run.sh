@@ -10,7 +10,7 @@
 # bits are listed in tb/adapter/README.md).  Runs marked "+" use the build that
 # takes the SDRAM's read data at the rising edge; "+!" must fail there.
 # Runs marked "~" are the random test of the caches (tb_cache_rt.cpp).
-A=build/adapter
+A=${ADIR:-build/adapter}
 L=$A/runs.txt
 : > $L
 for p in 0 1 2 3 4 5 6 7 8 9 10 11; do
@@ -188,7 +188,7 @@ echo "!fpu_rom_on_the_build_without_it phase=0 rom=fpu expect=romfail" >> $L
 [ -z "$ONLY" ] || { grep -e "$ONLY" $L > $L.only; mv $L.only $L; }
 # eight runs at a time
 xargs < $L -P 8 -L 1 sh -c '
-  A=build/adapter
+  A=${ADIR:-build/adapter}
   name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp
   case $name in
     ~%*) must=fail; bin=$A/tb_cache_rt ;;

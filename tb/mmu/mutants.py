@@ -134,7 +134,8 @@ M = [   # name, the text, its replacement
     ('x_noack', "assign cd_ack   = ad_ack && !x_noack;", "assign cd_ack   = ad_ack;"),
     ('x_walk_berr', "assign cd_berr  = (ad_berr && !x_walk) || x_dberr;", "assign cd_berr  = ad_berr || x_dberr;"),
     ('x_cross16', "if (d_ident && !(d_cross16 && !d_fc7)) begin", "if (d_ident) begin"),
-    ('x_spec', "wire        iv_flt  = i_hit || (il_spec && SPEC_NOSEARCH != 0);", "wire        iv_flt  = i_hit;"),
+    ('x_spec', "else if (il_spec && ci_spec && SPEC_NOSEARCH != 0) begin i_fsp <= 1'b1; i_st <= I_FLTP; end", ""),
+    ('x_spec_came_true', "else if (i_fsp && !ci_spec) i_st <= I_WANT;", ""),
     ('x_i_fault', "if (e_b) i_st <= I_FLTP;", "if (1'b0) i_st <= I_FLTP;"),
 ]
 

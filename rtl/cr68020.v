@@ -98,6 +98,9 @@ module cr68020 #(
     // 68030: one-clock pulses when MOVEC writes CACR with bit 11 (clear the data cache) or bit 10 (clear an entry)
     output reg         cache_dclr,
     output reg         cache_dclre,
+    // 68030, session S5 (docs/MMU_SPEC.md 11.3, 9.5): for the MMU block between the core's ports and the adapter
+    output wire        i_spec,     // the fetch on the instruction port is for a guessed jump target
+    input  wire [1:0]  d_part,     // with d_berr: bytes of the access already done (an access over a page's end)
 `ifndef CR68030_STUB
     // 68030: the MMU's control port (docs/INTERFACE.md, "The 68030 build").  The address of a command is on d_addr.
     output reg         mmu_go,     // one clock: do what the other outputs say
@@ -113,6 +116,7 @@ module cr68020 #(
     input  wire        mmu_done,   // one clock, at least one clock after mmu_go
     input  wire        mmu_cfg,    // with and after mmu_done: the value is refused (configuration exception)
     input  wire [31:0] mmu_daddr,  // after mmu_done of PTEST: the address of the last descriptor fetched
+    input  wire        mmu_aw,     // with mmu_done of PTEST: the address register is written (MMU_SPEC 8.3, C-1)
 `endif
 `endif
     // debug / test bench
@@ -146,7 +150,10 @@ module cr68020 #(
     wire        mmu_fd, mmu_rw, mmu_done, mmu_cfg;
     wire [63:0] mmu_wdata, mmu_rdata;
     wire [31:0] mmu_daddr;
+    wire        mmu_aw = 1'b1;
 `endif
+    reg         pm_aw;        // PTEST: the block says that the address register is written
+    reg         spq;          // a guess was on its way a clock ago
     reg         pm_line;      // the instruction is one of $F000 to $F03F (it changes with `ir`)
     reg  [15:0] pm_ek;        // its command word
     reg         pm_rd;        // its first word is followed by something else: the trap, or the flow without an address
@@ -1587,7 +1594,7 @@ module cr68020 #(
             COND_MMEMPTY: cond_o = (mm_mask == 16'd0);
             COND_EAREG:   cond_o = (mc <= 4'd1);
             COND_RFAB:    cond_o = (din[15:13] == 3'b101);   // RTE: format $A or $B
-            COND_EW8:     cond_o = ew[8];
+            COND_EW8:     cond_o =`SM( pm_on ? (ew[8] & pm_aw) :) ew[8];
 `ifdef CR68020_FPU
             COND_ROX:     cond_o = `SM(pm_line ? cnd_q :) (fp_line | ~ir[13]) ? cnd_q : (ir[4:3] == 2'd2);
 `else
@@ -2022,6 +2029,15 @@ module cr68020 #(
     // not taken: it was asked for before the store and may hold the old words.  The fetch that follows is asked for
     // behind the store.)
     reg         fdrop;
+`ifdef CR68030
+    // (S5) The MMU block answers a guessed fetch whose page it does not know with a bus error and searches no table
+    // for it (MMU_SPEC 11.3).  It decides that a clock before its answer.  If the guess has come true in between,
+    // the answer is not a fault of the program: it is not taken, and the request stays up and is answered again,
+    // as a fetch that is no guess.
+    wire        spx = spq & ~(jv | jp);
+    assign      i_spec = (PRED != 0) & (jv | jp);
+    always @(posedge clk) spq <= (PRED != 0) & (jv | jp) & ~hrst;
+`endif
     wire        fraw = freq & farm & i_ack;
     wire        facc = fraw & ~fdrop;
     wire        fok  = facc & ~i_berr;         // (a pair with a bus error never becomes valid)
@@ -2255,7 +2271,7 @@ module cr68020 #(
             dok <= 1'b0; fbad <= 1'b0; istarve <= 1'b0; pdw <= 1'b1; pfa <= 2'd0; pfb <= pfa;
         end else begin
             pfa <= {fok & wsl, fok & ~wsl}; pfb <= pfa;
-            if (facc & i_berr & ~((PRED != 0) & (jv | jp))) fbad <= 1'b1;
+            if (facc & i_berr & ~((PRED != 0) & (jv | jp))`SM( & ~spx)) fbad <= 1'b1;
             if (fok) begin
                 if (!wsl) begin q0 <= i_rdata[31:16]; q1 <= i_rdata[15:0]; end
                 else      begin q2 <= i_rdata[31:16]; q3 <= i_rdata[15:0]; end
@@ -2268,7 +2284,7 @@ module cr68020 #(
             if (dprom) begin fpc <= ptg[31:2]; fskip <= ptg[1]; wsl_r <= ~wsl_r; end
             // (the valid bits of that pair can only be cleared in this clock, so the
             // registered bits are a safe, slightly late, view)
-            freq <= fen & ~fbad & ~(facc & i_berr) & ~rv[nrel] & ~rv[nrel + 2'd1]
+            freq <= fen & ~fbad & ~(facc & i_berr`SM( & ~spx)) & ~rv[nrel] & ~rv[nrel + 2'd1]
                     & ~bbad & ~bv[nrelb] & ~bv[nrelb + 2'd1] & ~dh & ~(hpre & jv & fok);
             farm <= freq & ~fraw;
             if (fraw) fdrop <= 1'b0;
@@ -2598,6 +2614,9 @@ module cr68020 #(
 `endif
     wire bf_wr = (u_sp == SP_BF) & (u_bus == BUS_WRITE);
     wire [31:0] rdat = d_hold2 ? sub_d : d_rdata;
+`ifdef CR68030
+    wire [2:0]  dp_left = ((d_size == 2'd0) ? 3'd1 : (d_size == 2'd1) ? 3'd2 : (d_size == 2'd2) ? 3'd4 : 3'd3) - {1'b0, d_part};
+`endif
     assign d_addr = mar;
     assign d_wdata = dout;
     always @(posedge clk) begin
@@ -2635,6 +2654,16 @@ module cr68020 #(
                 if (u_mar == MAR_ALU) mar <= r0;
                 if (u_mar == MAR_A)   mar <= opa;
             end
+`ifdef CR68030
+            // (S5; MMU_SPEC 9.5) A bus error after the first part of an access over a page's end: the frame names the
+            // first byte that was not done and the bytes that are left.  The port is closed from here to the frame,
+            // so its registers are the frame's; RTE's rerun of a write writes just those bytes, the low end of the
+            // data output buffer.
+            if (dacc & dfault & (d_part != 2'd0)) begin
+                mar <= mar + {30'd0, d_part};
+                d_size <= (dp_left == 3'd1) ? 2'd0 : (dp_left == 3'd2) ? 2'd1 : 2'd3;
+            end
+`endif
             if (flt_r) begin df_p <= 1'b0; pbusy <= 1'b0; d_rmw <= 1'b0; rmw_fin <= 1'b0; end
             if (bus_go) begin
                 if (sub_v & (u_bus == BUS_READ)) d_hold <= 1'b1; else d_req <= 1'b1;
@@ -2939,6 +2968,7 @@ module cr68020 #(
         if (hrst) pm_bsy <= 1'b0;
         else if (pm_go_n) pm_bsy <= 1'b1;
         else if (mmu_done) pm_bsy <= 1'b0;
+        if (mmu_done) pm_aw <= mmu_aw;
         // (the register's number has stood since the first word, and a flow word reads this two clocks after `pm_lo` changes)
         pm_q <= pm_ek[15] ? mmu_daddr : (pm_r64 & ~pm_lo) ? mmu_rdata[63:32] : mmu_rdata[31:0];
     end
