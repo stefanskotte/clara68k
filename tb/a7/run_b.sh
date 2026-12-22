@@ -7,7 +7,7 @@
 #                                              and the models still see nothing wrong
 #   mutant NAME BINARY "TEXT|..." settings     a deliberate fault of the design: a run that would be good without it
 #                                              must not be good (the model complains, or a text is missing)
-A=build/a7
+A=${A7DIR:-build/a7}
 n=0; t=0
 ok()  { t=$((t + 1)); n=$((n + 1)); echo "pass  $1"; }
 no()  { t=$((t + 1)); echo "FAIL  $1"; }
@@ -35,12 +35,13 @@ mutant() {
 }
 
 # ---- the flash images (tools/ide/mkflash.py); a stand-in for the bitstream and for the ROM
-python3 -I - <<'P'
-import random
+python3 -I - $A <<'P'
+import random, sys
+A = sys.argv[1]
 random.seed(7)
-open('build/a7/fake.bit', 'wb').write(bytes([0xFF, 0x00]) + b'Part: LFE5U-25F-6CABGA256' + bytes(random.randrange(256) for _ in range(300000)))
+open(A + '/fake.bit', 'wb').write(bytes([0xFF, 0x00]) + b'Part: LFE5U-25F-6CABGA256' + bytes(random.randrange(256) for _ in range(300000)))
 rom = bytearray(random.randrange(256) for _ in range(32768)); rom[:4] = b'LIV2'; rom[-4:] = b'LIDE'
-open('build/a7/fake.rom', 'wb').write(rom)
+open(A + '/fake.rom', 'wb').write(rom)
 P
 MK="python3 -I tools/ide/mkflash.py"
 $MK --bit $A/fake.bit --pattern 0C0D0002 --pattern-bytes 3000 -o $A/f_pat.bin > /dev/null || exit 1

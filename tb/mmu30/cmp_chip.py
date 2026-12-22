@@ -37,7 +37,7 @@ def main():
         for l in open(a[i + 1]):
             l = l.rstrip('\n')
             if l and not l.startswith('#'):
-                f = re.split(r'\t+|  +', l, 2)
+                f = re.split(r'\t+|  +', l, maxsplit=2)
                 expl.append((re.compile(f[0] + '$'), f[1], re.compile(f[2]) if len(f) > 2 else None))
         del a[i:i + 2]
     ours, _ = cases(a[0]); chip, order = cases(a[1])

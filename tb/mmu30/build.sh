@@ -17,3 +17,17 @@ for p in probe probe2; do
   m68k-elf-ld -Ttext 0 -e shim_vec build/p30/shim.o build/p30/$p/harness.o build/p30/$p/main.o -o build/p30/$p/p.elf 2>/dev/null
   m68k-elf-objcopy -O binary build/p30/$p/p.elf build/p30/$p/p.bin
 done
+# The second probe once more without its group F (S5 only): a fetch that faults is a double fault until the
+# frames of session S6 are built, and the probe's groups Q and Z come behind F.  The source is the probe's, with
+# the one line that calls group F taken out, made in build/; everything else is unchanged.
+mkdir -p build/p30/probe2nf
+grep -c '^    group_f(); flush(); sync(handler());$' tools/mmu/probe2/main.c | grep -qx 1
+sed 's/^    group_f(); flush(); sync(handler());$//' tools/mmu/probe2/main.c > build/p30/probe2nf/main.c
+m68k-elf-gcc $CF -iquote tools/mmu/probe2 -Wno-unused-function -c build/p30/probe2nf/main.c -o build/p30/probe2nf/main.o
+m68k-elf-ld -Ttext 0 -e shim_vec build/p30/shim.o build/p30/probe2/harness.o build/p30/probe2nf/main.o -o build/p30/probe2nf/p.elf 2>/dev/null
+m68k-elf-objcopy -O binary build/p30/probe2nf/p.elf build/p30/probe2nf/p.bin
+# the directed program for PTEST's address register (C-1)
+mkdir -p build/p30/c1
+m68k-elf-as -m68030 tb/mmu30/c1.s -o build/p30/c1/c1.o
+m68k-elf-ld -Ttext 0 -e vec build/p30/c1/c1.o -o build/p30/c1/c1.elf 2>/dev/null
+m68k-elf-objcopy -O binary build/p30/c1/c1.elf build/p30/c1/c1.bin

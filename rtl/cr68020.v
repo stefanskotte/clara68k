@@ -162,7 +162,7 @@ module cr68020 #(
     wire        mmu_aw = 1'b1;
     wire        i_ok = 1'b1, i_flt = 1'b0;
 `endif
-    reg         pm_aw;        // PTEST: the block says that the address register is written
+    reg         pm_aw;        // PTEST: the block says that the address register is written (C-1; read by CS_EW8 and COND_EW8)
     wire        i_ack_e  = (i_ack & i_ok) | i_flt;      // the fetch answer with the block's two words (`I_ACK, `I_BERR)
     wire        i_berr_e = (i_berr & i_ok) | i_flt;
     reg         spq;          // a guess was on its way a clock ago
@@ -1582,7 +1582,7 @@ module cr68020 #(
 `endif
             // MOVEC: a control register code the 68020 does not have
             CS_CRBAD: cond_t = ~((ew[10:3] == 8'd0) & (ew[11] ? (ew[2:0] <= 3'd4) : (ew[2:0] <= 3'd2)));
-            CS_EW8:   cond_t = ew[8];
+            CS_EW8:   cond_t =`SM( pm_on ? (ew[8] & pm_aw) :) ew[8];
             CS_EW10:  cond_t = ew[10];
             CS_EW11:  cond_t = ew[11];
             CS_EW15:  cond_t = ew[15];

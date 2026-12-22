@@ -399,14 +399,39 @@ mmu-rx:
 # The ROM is outside the repository and is read by its path; it is never copied.  KSHA: the SHA-256 it must have.
 KICK ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
 KSHA ?= 8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee
-KDIR := build/kick$(CPU)$(if $(KFPU),fpu)
+# KMMU=1 (with CPU=030): the core with its MMU block (rtl/mmu/cr68030.v) in place of the core with the stub
+KDIR := build/kick$(CPU)$(if $(KMMU),m)$(if $(KFPU),fpu)
+KSRC := $(if $(KMMU),rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v,$(CSRC))
+KXD  := $(if $(KMMU),+define+CR68030,$(XDEF))
+KTOP := $(if $(KMMU),cr68030 --prefix Vcr68020,cr68020)
 .PHONY: kick
 kick:
 	test "$$(shasum -a 256 < $(KICK) | cut -d' ' -f1)" = "$(KSHA)"
 	mkdir -p $(ROOT)/$(KDIR)
 	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17" \
-	  -Irtl --top-module cr68020 $(XDEF) $(if $(KFPU),+define+CR68020_FPU) $(CSRC) $(if $(KFPU),rtl/cr_fpu.v) tb/kick/tb_kick.cpp --Mdir $(KDIR)/obj -o ../tb_kick >/dev/null
+	  -Irtl --top-module $(KTOP) $(KXD) $(if $(KFPU),+define+CR68020_FPU) $(KSRC) $(if $(KFPU),rtl/cr_fpu.v) tb/kick/tb_kick.cpp --Mdir $(KDIR)/obj -o ../tb_kick >/dev/null
 	cd $(ROOT) && $(KDIR)/tb_kick $(KICK) $(KARGS)
+
+# ---------------------------------------------------------------------------
+# The core with its MMU block (row A20, session S5): rtl/mmu/cr68030.v under the core's benches.
+#   mmu-ref   the reference records with translation off, under an identity mapping and with the pages scattered
+#             (tb_ref.cpp with TB_MMU; tb/mmu30/ref.sh)
+#   mmu30     the two probes of the owner's chip, their sources unchanged behind an OS stand-in, and the comparison
+#             of groups X, S, A and T with the chip's files (tb/mmu30; about 20 minutes each)
+#   mmu-top-mutants  the rules around the block in the whole design, broken on purpose (after MMU=1 IDENT=1 adapter)
+.PHONY: mmu-ref mmu30 mmu-top-mutants
+MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v
+mmu-ref:
+	mkdir -p $(ROOT)/build/tb30 $(ROOT)/build/ref
+	for f in $(REFS); do python3 select.py all $$f; done > $(ROOT)/build/ref/all.t68
+	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68030 \
+	  +define+CR68030 --public-flat-rw -CFLAGS "-O2 -std=c++17 -DTB_MMU" $(MSRC) tb/tb_ref.cpp --Mdir build/tb30/ref -o ../tb_ref30 >/dev/null
+	cd $(ROOT) && sh tb/mmu30/ref.sh
+mmu30:
+	cd $(ROOT) && sh tb/mmu30/build.sh
+	cd $(ROOT) && sh tb/mmu30/run.sh
+mmu-top-mutants:
+	cd $(ROOT) && sh tb/mmu30/mutants_top.sh
 
 # ---------------------------------------------------------------------------
 # The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec
