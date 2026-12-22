@@ -104,13 +104,15 @@ registers; any other code takes the illegal instruction trap as today.
 | 000 | general: a command word follows | **privilege violation, vector 8**, whatever the command word and the addressing mode are | the command word is decoded (section 4); anything that is not a valid form of the four instructions takes the line-F trap, vector 11 |
 | 001 | PDBcc, PScc, PTRAPcc | **line-F trap, vector 11** | line-F trap |
 | 010, 011 | PBcc | **line-F trap** | line-F trap |
-| 100, 101 | PSAVE, PRESTORE | privilege violation | line-F trap |
+| 100, 101 | PSAVE, PRESTORE | privilege violation if the addressing mode is valid for the form (save: control alterable and -(An); restore: control and (An)+); else the line-F trap | line-F trap |
 | 110, 111 | (none) | line-F trap (assumed, Q7) | line-F trap (assumed, Q7) |
 
 - **Other coprocessor numbers.** Number 1 is the FPU when it is built (`docs/FPU_SPEC.md`). For every number
   that has no coprocessor: the save and restore forms (bits 8 to 6 = 100, 101) take the privilege violation in
-  user state (chip: X69), everything else the line-F trap in both states (chip: X64 to X73). This is the
-  core's rule today (`docs/ARCH.md` section 16).
+  user state **if their addressing mode is valid for the form** (chip: X69, a restore form with (d16,An)), and
+  the line-F trap if it is not (chip: X65 with An, X67 with (An)+, both save forms); everything else takes
+  the line-F trap in both states (chip: X64 to X73). The session that builds it (S3) checks what the core
+  does today (`docs/ARCH.md` section 16) against this rule.
 - The frame of the privilege violation and of the line-F trap is format `$0` with the instruction's own
   address, as for every other such trap.
 
@@ -314,7 +316,7 @@ first that is zero name the bits of each level's index; what is left below them 
    never written** (chip: S038 to S044).
 8. **A bus error on a descriptor fetch or write-back** ends the search: B and I.
 9. **The search runs to its end under an S violation**, so N and the last descriptor are those of the page
-   descriptor, and the status has S without I (chip: S060 to S065, F48).
+   descriptor, and the status has S without I (chip: S060, S062, S064, F48).
 
 **Rule L** (a limit): with L/U set the index must not be below the limit; with L/U clear it must not be above
 it. A short descriptor has no limit.
@@ -358,10 +360,15 @@ What software can see of either, and what this design does:
 searches the tables; an access never uses a translation that a flush covering it has removed; without a flush
 an old entry may or may not still be used. A handler that repairs a table must flush or reload the entry.
 
-**The rule for the unit bench** (section 13.2): the physical address or the fault of every access must be one
-that the model allows for the entries that may still exist: the bench keeps the model's cache as "unbounded"
-(every entry stays until flushed) and as "512 by index", and where the two differ both answers are right. The
-vectors are generated so that they do not differ unless a vector says it tests exactly that.
+**One page under two function codes shares one entry** (the function code is part of the entry's tag, not of
+its index). With the usual tables (no FCL, SRE clear) a page that supervisor and user code both touch, or that
+is read as data and fetched as program, is searched for again each time the function code changes. That is
+correct and may be slow; it is measured in step 5 with the profiler loads, and the index is the first thing to
+change if it shows (question O-110).
+
+**The rule for the unit bench** (section 13.2): the block's translation cache is the model's `idx512` exactly:
+which entry a load replaces and what each flush removes are as this section says, so the vectors' answers
+are exact. The model's other two policies (`chip22`, `unbounded`) are for the comparison with the chip.
 
 ## 8. PTEST, PLOAD and PFLUSH in full
 
@@ -850,19 +857,23 @@ reports what it took.
 
 `tools/mmu/mmu_model.py`: sections 2 and 4 to 8 as a program (the registers, the configuration exception, the
 search, the entries, the access rule, the four instructions' effects), with the translation cache's policy as
-a parameter ("unbounded", "512 by index", "22 entries"). `tools/mmu/test_chip.py` runs every recorded case of
-the chip's groups R, S, A, T and Z through it and compares field by field; the groups X and F are compared
-against the tables of sections 3, 4 and 9. Every difference is listed with its reason in
+a parameter (`chip22`, `unbounded`, `idx512`), and with the decode of section 3 and the frame fields of
+section 9. `tools/mmu/test_chip.py` runs the recorded cases of the chip's groups R, X, S, A, T and F through
+it and compares field by field (22 December 2026: run 1's 581 lines: 552 the same, 4 explained, 16 not asked
+of the model, 9 timings, 0 differ). Every difference and every case not asked is listed with its reason in
 `tools/mmu/README.md`; none is hidden. The chip's files are never edited.
 
 ### 13.2 The unit bench of the block
 
-The block alone in Verilator beside the model: vectors from `tools/mmu/gen_vectors.py` in `tests/mmu/vec/`
-(register writes, table images, a sequence of searches, accesses, flushes, loads and tests, with the expected
-MMUSR, descriptor addresses, physical addresses, faults and the table memory after each step), and random
-sequences from the same generator. **Must-fail checks:** each rule of the model has a switch that breaks it
-(`tools/mmu/mutants.py`); every switch must fail at least one of the chip's cases or one vector, and the
-bench is run against each as a broken reference to show that the vectors notice.
+The block alone in Verilator, driven from the vector files of `tests/mmu/vec/` (made by
+`tools/mmu/gen_vectors.py`; 638 blocks, 35,237 steps: the first probe's cases, directed cases, random trees
+and operations): register writes, the memory's contents, searches, translations, accesses, flushes, loads and
+tests, each with the model's answer (MMUSR, the descriptor's address, the physical address or the fault, the
+value), and the memory at the end of each block. `tools/mmu/check_vectors.py` reads the files the same way
+and is the bench's pattern. **Must-fail checks:** each of the model's 77 rules has a switch that breaks it
+(`tools/mmu/mutants.py`); every switch fails at least one of the chip's cases or one block of the vectors
+(73 are noticed by the chip's cases, 4 only by the vectors). The bench's own must-fail checks are fault bits
+in the RTL, as in the other benches.
 
 ### 13.3 The core
 

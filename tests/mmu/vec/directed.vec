@@ -1,0 +1,5095 @@
+# tests/mmu/vec/directed.vec: the rules that the first probe did not ask the chip about.
+# Made by tools/mmu/gen_vectors.py. Do not edit. The format: gen_vectors.py's head.
+# function code 7 is never translated; the others are
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+mem 400020 68FEDFB5
+mem 800020 C4BEDFB5
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+xl r 0 800010 -> ok 400010
+xl w 0 800010 -> ok 400010
+xl r 1 800010 -> ok 400010
+xl w 1 800010 -> ok 400010
+xl r 2 800010 -> ok 400010
+xl w 2 800010 -> ok 400010
+xl r 3 800010 -> ok 400010
+xl w 3 800010 -> ok 400010
+xl r 4 800010 -> ok 400010
+xl w 4 800010 -> ok 400010
+xl r 5 800010 -> ok 400010
+xl w 5 800010 -> ok 400010
+xl r 6 800010 -> ok 400010
+xl w 6 800010 -> ok 400010
+xl r 7 800010 -> ok 800010
+xl w 7 800010 -> ok 800010
+acc r 7 800020 4 0 -> ok C4BEDFB5
+acc r 5 800020 4 0 -> ok 68FEDFB5
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400019
+# with E clear nothing is translated; the search and the entries work all the same
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+reg tc C07760 0 0 -> 0
+get tc -> C07760 0
+xl r 5 800000 -> ok 800000
+pload r 5 800000
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 800000 7 -> 0003 200440
+reg tc 80C07760 0 1 -> 0
+get tc -> 80C07760 0
+ptest r 5 800000 0 -> 0000 0
+xl r 5 800004 -> ok 400004
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400009
+# a read-modify-write access counts as a write: M is set at its read; WP refuses it
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+mem 200444 401005
+mem 400040 A1CF85D5
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+xl m 5 800000 -> ok 400000
+ptest w 5 800000 0 -> 0200 0
+xl m 5 801000 -> berr
+xl r 5 801000 -> ok 401000
+acc mr 5 800040 1 0 -> ok A1
+acc mw 5 800040 1 80 -> ok 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400019
+chk 200444 40100D
+chk 400040 80CF85D5
+# a page read, then accessed as a read-modify-write: the second search
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+xl r 5 800000 -> ok 400000
+ptest r 5 800000 0 -> 0000 0
+xl m 5 800000 -> ok 400000
+ptest r 5 800000 0 -> 0200 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400019
+# transparent translation and a read-modify-write access: only with RWM
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+reg tt0 FF8207 0 0 -> 0
+get tt0 -> FF8207 0
+xl r 5 800000 -> ok 800000
+xl w 5 800000 -> ok 400000
+xl m 5 800000 -> ok 400000
+reg tt0 FF8007 0 0 -> 0
+get tt0 -> FF8007 0
+xl r 5 800000 -> ok 400000
+xl w 5 800000 -> ok 800000
+xl m 5 800000 -> ok 400000
+reg tt0 FF8107 0 0 -> 0
+get tt0 -> FF8107 0
+xl m 5 800000 -> ok 800000
+reg tt0 FF0107 0 0 -> 0
+get tt0 -> FF0107 0
+xl m 5 800000 -> ok 400000
+reg tt1 8150 0 0 -> 0
+get tt1 -> 8150 0
+xl r 5 123456 -> ok 123456
+xl r 1 123456 -> berr
+xl r 5 1123456 -> berr
+reg tt1 8153 0 0 -> 0
+get tt1 -> 8153 0
+xl r 6 123456 -> ok 123456
+xl r 2 123456 -> berr
+reg tt1 18150 0 0 -> 0
+get tt1 -> 18150 0
+xl r 5 1123456 -> ok 1123456
+xl r 5 2123456 -> berr
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400019
+# reset: the E bits clear, the cache empty, the rest kept
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+reg tt1 80008107 0 0 -> 0
+get tt1 -> 80008107 0
+pload r 5 800000
+ptest r 5 800000 0 -> 0000 0
+cacr FFFFFFFF -> 3313
+reset
+get tc -> C07760 0
+get tt1 -> 80000107 0
+get crp -> 7FFF0002 200040
+ptest r 5 800000 0 -> 0400 0
+xl r 5 800000 -> ok 800000
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400009
+# a bus error on a descriptor fetch: B and I, an entry with B
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+berr 200440 200540
+ptest r 5 800000 7 -> 8402 2002C0
+ptest r 5 800000 2 -> 0002 2002C0
+xl r 5 800000 -> berr
+ptest r 5 800000 0 -> 8400 0
+chk 200040 20024A
+chk 2002C0 20044A
+# the 512 entries: two pages with the same 9 index bits share one entry
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 2002E0 200542
+mem 200440 400001
+mem 200444 401001
+mem 200540 402001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 5 800000
+ptest r 5 800000 0 -> 0000 0
+pload r 5 A00000
+ptest r 5 A00000 0 -> 0000 0
+ptest r 5 800000 0 -> 0400 0
+xl r 5 800000 -> ok 400000
+xl r 5 A00000 -> ok 402000
+xl r 5 800000 -> ok 400000
+chk 200040 20024A
+chk 2002C0 20044A
+chk 2002E0 20054A
+chk 200440 400009
+chk 200540 402009
+# the 512 entries: one page under two function codes shares one entry
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 5 800000
+pload r 1 800000
+ptest r 5 800000 0 -> 0400 0
+ptest r 1 800000 0 -> 0000 0
+xl r 5 800000 -> ok 400000
+xl r 1 800000 -> ok 400000
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400009
+# the 512 entries and PFLUSH: by function code everything goes; by address the indexed entry, whatever its function code
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+mem 200444 401001
+mem 200448 402001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 5 800000
+pload r 1 801000
+pflushe 6 7 800000
+ptest r 5 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0000 0
+pload r 5 800000
+pflushe 5 7 802000
+ptest r 5 800000 0 -> 0000 0
+pflushf 2 7
+ptest r 5 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0400 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400009
+chk 200444 401009
+# accesses that cross a page: both parts; the second page invalid; the second write-protected
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+mem 200444 403001
+mem 200448 0
+mem 20044C 405001
+mem 200450 406005
+mem 400FFC 312CC0A9
+mem 403000 88C0D995
+mem 403FFC 8A1FB0A9
+mem 405FFC 9AD590A9
+mem 406000 62338995
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+acc r 5 800FFE 4 0 -> ok C0A988C0
+acc w 5 800FFF 2 A1B2 -> ok 0
+acc w 5 800FFD 4 11223344 -> ok 0
+acc r 5 801FFE 4 0 -> berr 802000 2 2 B0A9
+acc w 5 801FFD 4 55667788 -> berr 802000 1 3 0
+acc r 5 801FFF 2 0 -> berr 802000 1 1 77
+acc w 5 803FFE 4 99AABBCC -> berr 804000 2 2 0
+acc r 5 803FFE 4 0 -> ok 99AA6233
+acc mr 5 803FFF 4 0 -> berr 804000 3 1 AA
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400019
+chk 200444 403019
+chk 20044C 405019
+chk 200450 40600D
+chk 400FFC 31112233
+chk 403000 44C0D995
+chk 403FFC 8A556677
+chk 405FFC 9AD599AA
+# a root of type 0 that was loaded with E clear: the search is invalid
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+reg tc C07760 0 0 -> 0
+get tc -> C07760 0
+reg crp 7FFF0000 200040 0 -> 1
+get crp -> 7FFF0000 200040
+ptest r 5 800000 7 -> 0400 0
+pload r 5 800000
+ptest r 5 800000 0 -> 8400 0
+# low bits in a page address and in a long table address are not used
+new
+mem 200040 7FFFFC03
+mem 200044 200440
+mem 200540 7FFFFC03
+mem 200544 200840
+mem 200840 FC01
+mem 200844 400000
+reg crp 7FFF0003 200040 0 -> 0
+get crp -> 7FFF0003 200040
+reg srp 7FFF0003 200040 0 -> 0
+get srp -> 7FFF0003 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+poke 200044 20044F
+poke 200844 400ABC
+ptest r 5 800123 7 -> 0003 200840
+xl r 5 800123 -> ok 400123
+chk 200040 7FFFFC0B
+chk 200044 20044F
+chk 200540 7FFFFC0B
+chk 200840 FC09
+chk 200844 400ABC
+# S of a long page descriptor: a user access is refused, a supervisor one is not; the entries are apart
+new
+mem 200040 7FFFFC03
+mem 200044 200440
+mem 200540 7FFFFC03
+mem 200544 200840
+mem 200840 FD01
+mem 200844 400000
+reg crp 7FFF0003 200040 0 -> 0
+get crp -> 7FFF0003 200040
+reg srp 7FFF0003 200040 0 -> 0
+get srp -> 7FFF0003 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+xl r 1 800000 -> berr
+ptest r 1 800000 0 -> 8400 0
+ptest r 1 800000 7 -> 2003 200840
+xl r 5 800000 -> ok 400000
+xl w 6 800000 -> ok 400000
+chk 200040 7FFFFC0B
+chk 200540 7FFFFC0B
+chk 200840 FD19
+# CACR
+new
+cacr FFFFFFFF -> 3313
+cacr 808 -> 0
+cacr 3313 -> 3313
+cacr 1 -> 1
+cacr 0 -> 0
+# the decode of line F and of CALLM, RTM: every first word of coprocessor number 0 with a set of command words,
+# and a sample of the other coprocessor numbers
+new
+dec F000 0000 1 -> 11
+dec F000 0000 0 -> 8
+dec F000 0800 1 -> 11
+dec F000 0800 0 -> 8
+dec F000 0900 1 -> 11
+dec F000 0900 0 -> 8
+dec F000 0A00 1 -> 11
+dec F000 0A00 0 -> 8
+dec F000 0B00 1 -> 11
+dec F000 0B00 0 -> 8
+dec F000 0C00 1 -> 11
+dec F000 0C00 0 -> 8
+dec F000 0D00 1 -> 11
+dec F000 0D00 0 -> 8
+dec F000 0E00 1 -> 11
+dec F000 0E00 0 -> 8
+dec F000 0F00 1 -> 11
+dec F000 0F00 0 -> 8
+dec F000 0801 1 -> 11
+dec F000 0801 0 -> 8
+dec F000 1000 1 -> 11
+dec F000 1000 0 -> 8
+dec F000 0400 1 -> 11
+dec F000 0400 0 -> 8
+dec F000 2000 1 -> 11
+dec F000 2000 0 -> 8
+dec F000 2010 1 -> 11
+dec F000 2010 0 -> 8
+dec F000 2200 1 -> 11
+dec F000 2200 0 -> 8
+dec F000 2211 1 -> 11
+dec F000 2211 0 -> 8
+dec F000 2008 1 -> 11
+dec F000 2008 0 -> 8
+dec F000 2001 1 -> 11
+dec F000 2001 0 -> 8
+dec F000 2002 1 -> 11
+dec F000 2002 0 -> 8
+dec F000 2207 1 -> 11
+dec F000 2207 0 -> 8
+dec F000 20F5 1 -> 11
+dec F000 20F5 0 -> 8
+dec F000 2100 1 -> 11
+dec F000 2100 0 -> 8
+dec F000 2400 1 -> 0
+dec F000 2400 0 -> 8
+dec F000 2410 1 -> 11
+dec F000 2410 0 -> 8
+dec F000 2500 1 -> 11
+dec F000 2500 0 -> 8
+dec F000 2800 1 -> 11
+dec F000 2800 0 -> 8
+dec F000 2C01 1 -> 11
+dec F000 2C01 0 -> 8
+dec F000 3000 1 -> 0
+dec F000 3000 0 -> 8
+dec F000 3010 1 -> 0
+dec F000 3010 0 -> 8
+dec F000 30F5 1 -> 0
+dec F000 30F5 0 -> 8
+dec F000 3008 1 -> 0
+dec F000 3008 0 -> 8
+dec F000 3002 1 -> 11
+dec F000 3002 0 -> 8
+dec F000 3400 1 -> 11
+dec F000 3400 0 -> 8
+dec F000 3800 1 -> 11
+dec F000 3800 0 -> 8
+dec F000 3815 1 -> 11
+dec F000 3815 0 -> 8
+dec F000 3C15 1 -> 11
+dec F000 3C15 0 -> 8
+dec F000 3900 1 -> 11
+dec F000 3900 0 -> 8
+dec F000 4000 1 -> 11
+dec F000 4000 0 -> 8
+dec F000 4100 1 -> 11
+dec F000 4100 0 -> 8
+dec F000 4200 1 -> 11
+dec F000 4200 0 -> 8
+dec F000 4300 1 -> 11
+dec F000 4300 0 -> 8
+dec F000 4400 1 -> 11
+dec F000 4400 0 -> 8
+dec F000 4800 1 -> 11
+dec F000 4800 0 -> 8
+dec F000 4900 1 -> 11
+dec F000 4900 0 -> 8
+dec F000 4A00 1 -> 11
+dec F000 4A00 0 -> 8
+dec F000 4C00 1 -> 11
+dec F000 4C00 0 -> 8
+dec F000 4D00 1 -> 11
+dec F000 4D00 0 -> 8
+dec F000 4E00 1 -> 11
+dec F000 4E00 0 -> 8
+dec F000 5000 1 -> 11
+dec F000 5000 0 -> 8
+dec F000 5200 1 -> 11
+dec F000 5200 0 -> 8
+dec F000 4001 1 -> 11
+dec F000 4001 0 -> 8
+dec F000 6000 1 -> 11
+dec F000 6000 0 -> 8
+dec F000 6100 1 -> 11
+dec F000 6100 0 -> 8
+dec F000 6200 1 -> 11
+dec F000 6200 0 -> 8
+dec F000 6300 1 -> 11
+dec F000 6300 0 -> 8
+dec F000 6400 1 -> 11
+dec F000 6400 0 -> 8
+dec F000 6600 1 -> 11
+dec F000 6600 0 -> 8
+dec F000 6001 1 -> 11
+dec F000 6001 0 -> 8
+dec F000 7200 1 -> 11
+dec F000 7200 0 -> 8
+dec F000 7600 1 -> 11
+dec F000 7600 0 -> 8
+dec F000 8000 1 -> 11
+dec F000 8000 0 -> 8
+dec F000 8010 1 -> 11
+dec F000 8010 0 -> 8
+dec F000 8200 1 -> 11
+dec F000 8200 0 -> 8
+dec F000 8215 1 -> 11
+dec F000 8215 0 -> 8
+dec F000 8115 1 -> 11
+dec F000 8115 0 -> 8
+dec F000 8315 1 -> 11
+dec F000 8315 0 -> 8
+dec F000 8515 1 -> 11
+dec F000 8515 0 -> 8
+dec F000 8735 1 -> 11
+dec F000 8735 0 -> 8
+dec F000 9C15 1 -> 11
+dec F000 9C15 0 -> 8
+dec F000 9D15 1 -> 11
+dec F000 9D15 0 -> 8
+dec F000 9E35 1 -> 11
+dec F000 9E35 0 -> 8
+dec F000 9F15 1 -> 11
+dec F000 9F15 0 -> 8
+dec F000 9C35 1 -> 11
+dec F000 9C35 0 -> 8
+dec F000 8408 1 -> 11
+dec F000 8408 0 -> 8
+dec F000 8402 1 -> 11
+dec F000 8402 0 -> 8
+dec F000 A000 1 -> 11
+dec F000 A000 0 -> 8
+dec F000 C000 1 -> 11
+dec F000 C000 0 -> 8
+dec F000 E000 1 -> 11
+dec F000 E000 0 -> 8
+dec F001 0000 1 -> 11
+dec F001 0000 0 -> 8
+dec F001 0800 1 -> 11
+dec F001 0800 0 -> 8
+dec F001 0900 1 -> 11
+dec F001 0900 0 -> 8
+dec F001 0A00 1 -> 11
+dec F001 0A00 0 -> 8
+dec F001 0B00 1 -> 11
+dec F001 0B00 0 -> 8
+dec F001 0C00 1 -> 11
+dec F001 0C00 0 -> 8
+dec F001 0D00 1 -> 11
+dec F001 0D00 0 -> 8
+dec F001 0E00 1 -> 11
+dec F001 0E00 0 -> 8
+dec F001 0F00 1 -> 11
+dec F001 0F00 0 -> 8
+dec F001 0801 1 -> 11
+dec F001 0801 0 -> 8
+dec F001 1000 1 -> 11
+dec F001 1000 0 -> 8
+dec F001 0400 1 -> 11
+dec F001 0400 0 -> 8
+dec F001 2000 1 -> 11
+dec F001 2000 0 -> 8
+dec F001 2010 1 -> 11
+dec F001 2010 0 -> 8
+dec F001 2200 1 -> 11
+dec F001 2200 0 -> 8
+dec F001 2211 1 -> 11
+dec F001 2211 0 -> 8
+dec F001 2008 1 -> 11
+dec F001 2008 0 -> 8
+dec F001 2001 1 -> 11
+dec F001 2001 0 -> 8
+dec F001 2002 1 -> 11
+dec F001 2002 0 -> 8
+dec F001 2207 1 -> 11
+dec F001 2207 0 -> 8
+dec F001 20F5 1 -> 11
+dec F001 20F5 0 -> 8
+dec F001 2100 1 -> 11
+dec F001 2100 0 -> 8
+dec F001 2400 1 -> 0
+dec F001 2400 0 -> 8
+dec F001 2410 1 -> 11
+dec F001 2410 0 -> 8
+dec F001 2500 1 -> 11
+dec F001 2500 0 -> 8
+dec F001 2800 1 -> 11
+dec F001 2800 0 -> 8
+dec F001 2C01 1 -> 11
+dec F001 2C01 0 -> 8
+dec F001 3000 1 -> 0
+dec F001 3000 0 -> 8
+dec F001 3010 1 -> 0
+dec F001 3010 0 -> 8
+dec F001 30F5 1 -> 0
+dec F001 30F5 0 -> 8
+dec F001 3008 1 -> 0
+dec F001 3008 0 -> 8
+dec F001 3002 1 -> 11
+dec F001 3002 0 -> 8
+dec F001 3400 1 -> 11
+dec F001 3400 0 -> 8
+dec F001 3800 1 -> 11
+dec F001 3800 0 -> 8
+dec F001 3815 1 -> 11
+dec F001 3815 0 -> 8
+dec F001 3C15 1 -> 11
+dec F001 3C15 0 -> 8
+dec F001 3900 1 -> 11
+dec F001 3900 0 -> 8
+dec F001 4000 1 -> 11
+dec F001 4000 0 -> 8
+dec F001 4100 1 -> 11
+dec F001 4100 0 -> 8
+dec F001 4200 1 -> 11
+dec F001 4200 0 -> 8
+dec F001 4300 1 -> 11
+dec F001 4300 0 -> 8
+dec F001 4400 1 -> 11
+dec F001 4400 0 -> 8
+dec F001 4800 1 -> 11
+dec F001 4800 0 -> 8
+dec F001 4900 1 -> 11
+dec F001 4900 0 -> 8
+dec F001 4A00 1 -> 11
+dec F001 4A00 0 -> 8
+dec F001 4C00 1 -> 11
+dec F001 4C00 0 -> 8
+dec F001 4D00 1 -> 11
+dec F001 4D00 0 -> 8
+dec F001 4E00 1 -> 11
+dec F001 4E00 0 -> 8
+dec F001 5000 1 -> 11
+dec F001 5000 0 -> 8
+dec F001 5200 1 -> 11
+dec F001 5200 0 -> 8
+dec F001 4001 1 -> 11
+dec F001 4001 0 -> 8
+dec F001 6000 1 -> 11
+dec F001 6000 0 -> 8
+dec F001 6100 1 -> 11
+dec F001 6100 0 -> 8
+dec F001 6200 1 -> 11
+dec F001 6200 0 -> 8
+dec F001 6300 1 -> 11
+dec F001 6300 0 -> 8
+dec F001 6400 1 -> 11
+dec F001 6400 0 -> 8
+dec F001 6600 1 -> 11
+dec F001 6600 0 -> 8
+dec F001 6001 1 -> 11
+dec F001 6001 0 -> 8
+dec F001 7200 1 -> 11
+dec F001 7200 0 -> 8
+dec F001 7600 1 -> 11
+dec F001 7600 0 -> 8
+dec F001 8000 1 -> 11
+dec F001 8000 0 -> 8
+dec F001 8010 1 -> 11
+dec F001 8010 0 -> 8
+dec F001 8200 1 -> 11
+dec F001 8200 0 -> 8
+dec F001 8215 1 -> 11
+dec F001 8215 0 -> 8
+dec F001 8115 1 -> 11
+dec F001 8115 0 -> 8
+dec F001 8315 1 -> 11
+dec F001 8315 0 -> 8
+dec F001 8515 1 -> 11
+dec F001 8515 0 -> 8
+dec F001 8735 1 -> 11
+dec F001 8735 0 -> 8
+dec F001 9C15 1 -> 11
+dec F001 9C15 0 -> 8
+dec F001 9D15 1 -> 11
+dec F001 9D15 0 -> 8
+dec F001 9E35 1 -> 11
+dec F001 9E35 0 -> 8
+dec F001 9F15 1 -> 11
+dec F001 9F15 0 -> 8
+dec F001 9C35 1 -> 11
+dec F001 9C35 0 -> 8
+dec F001 8408 1 -> 11
+dec F001 8408 0 -> 8
+dec F001 8402 1 -> 11
+dec F001 8402 0 -> 8
+dec F001 A000 1 -> 11
+dec F001 A000 0 -> 8
+dec F001 C000 1 -> 11
+dec F001 C000 0 -> 8
+dec F001 E000 1 -> 11
+dec F001 E000 0 -> 8
+dec F002 0000 1 -> 11
+dec F002 0000 0 -> 8
+dec F002 0800 1 -> 11
+dec F002 0800 0 -> 8
+dec F002 0900 1 -> 11
+dec F002 0900 0 -> 8
+dec F002 0A00 1 -> 11
+dec F002 0A00 0 -> 8
+dec F002 0B00 1 -> 11
+dec F002 0B00 0 -> 8
+dec F002 0C00 1 -> 11
+dec F002 0C00 0 -> 8
+dec F002 0D00 1 -> 11
+dec F002 0D00 0 -> 8
+dec F002 0E00 1 -> 11
+dec F002 0E00 0 -> 8
+dec F002 0F00 1 -> 11
+dec F002 0F00 0 -> 8
+dec F002 0801 1 -> 11
+dec F002 0801 0 -> 8
+dec F002 1000 1 -> 11
+dec F002 1000 0 -> 8
+dec F002 0400 1 -> 11
+dec F002 0400 0 -> 8
+dec F002 2000 1 -> 11
+dec F002 2000 0 -> 8
+dec F002 2010 1 -> 11
+dec F002 2010 0 -> 8
+dec F002 2200 1 -> 11
+dec F002 2200 0 -> 8
+dec F002 2211 1 -> 11
+dec F002 2211 0 -> 8
+dec F002 2008 1 -> 11
+dec F002 2008 0 -> 8
+dec F002 2001 1 -> 11
+dec F002 2001 0 -> 8
+dec F002 2002 1 -> 11
+dec F002 2002 0 -> 8
+dec F002 2207 1 -> 11
+dec F002 2207 0 -> 8
+dec F002 20F5 1 -> 11
+dec F002 20F5 0 -> 8
+dec F002 2100 1 -> 11
+dec F002 2100 0 -> 8
+dec F002 2400 1 -> 0
+dec F002 2400 0 -> 8
+dec F002 2410 1 -> 11
+dec F002 2410 0 -> 8
+dec F002 2500 1 -> 11
+dec F002 2500 0 -> 8
+dec F002 2800 1 -> 11
+dec F002 2800 0 -> 8
+dec F002 2C01 1 -> 11
+dec F002 2C01 0 -> 8
+dec F002 3000 1 -> 0
+dec F002 3000 0 -> 8
+dec F002 3010 1 -> 0
+dec F002 3010 0 -> 8
+dec F002 30F5 1 -> 0
+dec F002 30F5 0 -> 8
+dec F002 3008 1 -> 0
+dec F002 3008 0 -> 8
+dec F002 3002 1 -> 11
+dec F002 3002 0 -> 8
+dec F002 3400 1 -> 11
+dec F002 3400 0 -> 8
+dec F002 3800 1 -> 11
+dec F002 3800 0 -> 8
+dec F002 3815 1 -> 11
+dec F002 3815 0 -> 8
+dec F002 3C15 1 -> 11
+dec F002 3C15 0 -> 8
+dec F002 3900 1 -> 11
+dec F002 3900 0 -> 8
+dec F002 4000 1 -> 11
+dec F002 4000 0 -> 8
+dec F002 4100 1 -> 11
+dec F002 4100 0 -> 8
+dec F002 4200 1 -> 11
+dec F002 4200 0 -> 8
+dec F002 4300 1 -> 11
+dec F002 4300 0 -> 8
+dec F002 4400 1 -> 11
+dec F002 4400 0 -> 8
+dec F002 4800 1 -> 11
+dec F002 4800 0 -> 8
+dec F002 4900 1 -> 11
+dec F002 4900 0 -> 8
+dec F002 4A00 1 -> 11
+dec F002 4A00 0 -> 8
+dec F002 4C00 1 -> 11
+dec F002 4C00 0 -> 8
+dec F002 4D00 1 -> 11
+dec F002 4D00 0 -> 8
+dec F002 4E00 1 -> 11
+dec F002 4E00 0 -> 8
+dec F002 5000 1 -> 11
+dec F002 5000 0 -> 8
+dec F002 5200 1 -> 11
+dec F002 5200 0 -> 8
+dec F002 4001 1 -> 11
+dec F002 4001 0 -> 8
+dec F002 6000 1 -> 11
+dec F002 6000 0 -> 8
+dec F002 6100 1 -> 11
+dec F002 6100 0 -> 8
+dec F002 6200 1 -> 11
+dec F002 6200 0 -> 8
+dec F002 6300 1 -> 11
+dec F002 6300 0 -> 8
+dec F002 6400 1 -> 11
+dec F002 6400 0 -> 8
+dec F002 6600 1 -> 11
+dec F002 6600 0 -> 8
+dec F002 6001 1 -> 11
+dec F002 6001 0 -> 8
+dec F002 7200 1 -> 11
+dec F002 7200 0 -> 8
+dec F002 7600 1 -> 11
+dec F002 7600 0 -> 8
+dec F002 8000 1 -> 11
+dec F002 8000 0 -> 8
+dec F002 8010 1 -> 11
+dec F002 8010 0 -> 8
+dec F002 8200 1 -> 11
+dec F002 8200 0 -> 8
+dec F002 8215 1 -> 11
+dec F002 8215 0 -> 8
+dec F002 8115 1 -> 11
+dec F002 8115 0 -> 8
+dec F002 8315 1 -> 11
+dec F002 8315 0 -> 8
+dec F002 8515 1 -> 11
+dec F002 8515 0 -> 8
+dec F002 8735 1 -> 11
+dec F002 8735 0 -> 8
+dec F002 9C15 1 -> 11
+dec F002 9C15 0 -> 8
+dec F002 9D15 1 -> 11
+dec F002 9D15 0 -> 8
+dec F002 9E35 1 -> 11
+dec F002 9E35 0 -> 8
+dec F002 9F15 1 -> 11
+dec F002 9F15 0 -> 8
+dec F002 9C35 1 -> 11
+dec F002 9C35 0 -> 8
+dec F002 8408 1 -> 11
+dec F002 8408 0 -> 8
+dec F002 8402 1 -> 11
+dec F002 8402 0 -> 8
+dec F002 A000 1 -> 11
+dec F002 A000 0 -> 8
+dec F002 C000 1 -> 11
+dec F002 C000 0 -> 8
+dec F002 E000 1 -> 11
+dec F002 E000 0 -> 8
+dec F003 0000 1 -> 11
+dec F003 0000 0 -> 8
+dec F003 4200 1 -> 11
+dec F003 4200 0 -> 8
+dec F003 2400 1 -> 0
+dec F003 2400 0 -> 8
+dec F003 8215 1 -> 11
+dec F003 8215 0 -> 8
+dec F004 0000 1 -> 11
+dec F004 0000 0 -> 8
+dec F004 4200 1 -> 11
+dec F004 4200 0 -> 8
+dec F004 2400 1 -> 0
+dec F004 2400 0 -> 8
+dec F004 8215 1 -> 11
+dec F004 8215 0 -> 8
+dec F005 0000 1 -> 11
+dec F005 0000 0 -> 8
+dec F005 4200 1 -> 11
+dec F005 4200 0 -> 8
+dec F005 2400 1 -> 0
+dec F005 2400 0 -> 8
+dec F005 8215 1 -> 11
+dec F005 8215 0 -> 8
+dec F006 0000 1 -> 11
+dec F006 0000 0 -> 8
+dec F006 4200 1 -> 11
+dec F006 4200 0 -> 8
+dec F006 2400 1 -> 0
+dec F006 2400 0 -> 8
+dec F006 8215 1 -> 11
+dec F006 8215 0 -> 8
+dec F007 0000 1 -> 11
+dec F007 0000 0 -> 8
+dec F007 4200 1 -> 11
+dec F007 4200 0 -> 8
+dec F007 2400 1 -> 0
+dec F007 2400 0 -> 8
+dec F007 8215 1 -> 11
+dec F007 8215 0 -> 8
+dec F008 0000 1 -> 11
+dec F008 0000 0 -> 8
+dec F008 0800 1 -> 11
+dec F008 0800 0 -> 8
+dec F008 0900 1 -> 11
+dec F008 0900 0 -> 8
+dec F008 0A00 1 -> 11
+dec F008 0A00 0 -> 8
+dec F008 0B00 1 -> 11
+dec F008 0B00 0 -> 8
+dec F008 0C00 1 -> 11
+dec F008 0C00 0 -> 8
+dec F008 0D00 1 -> 11
+dec F008 0D00 0 -> 8
+dec F008 0E00 1 -> 11
+dec F008 0E00 0 -> 8
+dec F008 0F00 1 -> 11
+dec F008 0F00 0 -> 8
+dec F008 0801 1 -> 11
+dec F008 0801 0 -> 8
+dec F008 1000 1 -> 11
+dec F008 1000 0 -> 8
+dec F008 0400 1 -> 11
+dec F008 0400 0 -> 8
+dec F008 2000 1 -> 11
+dec F008 2000 0 -> 8
+dec F008 2010 1 -> 11
+dec F008 2010 0 -> 8
+dec F008 2200 1 -> 11
+dec F008 2200 0 -> 8
+dec F008 2211 1 -> 11
+dec F008 2211 0 -> 8
+dec F008 2008 1 -> 11
+dec F008 2008 0 -> 8
+dec F008 2001 1 -> 11
+dec F008 2001 0 -> 8
+dec F008 2002 1 -> 11
+dec F008 2002 0 -> 8
+dec F008 2207 1 -> 11
+dec F008 2207 0 -> 8
+dec F008 20F5 1 -> 11
+dec F008 20F5 0 -> 8
+dec F008 2100 1 -> 11
+dec F008 2100 0 -> 8
+dec F008 2400 1 -> 0
+dec F008 2400 0 -> 8
+dec F008 2410 1 -> 11
+dec F008 2410 0 -> 8
+dec F008 2500 1 -> 11
+dec F008 2500 0 -> 8
+dec F008 2800 1 -> 11
+dec F008 2800 0 -> 8
+dec F008 2C01 1 -> 11
+dec F008 2C01 0 -> 8
+dec F008 3000 1 -> 0
+dec F008 3000 0 -> 8
+dec F008 3010 1 -> 0
+dec F008 3010 0 -> 8
+dec F008 30F5 1 -> 0
+dec F008 30F5 0 -> 8
+dec F008 3008 1 -> 0
+dec F008 3008 0 -> 8
+dec F008 3002 1 -> 11
+dec F008 3002 0 -> 8
+dec F008 3400 1 -> 11
+dec F008 3400 0 -> 8
+dec F008 3800 1 -> 11
+dec F008 3800 0 -> 8
+dec F008 3815 1 -> 11
+dec F008 3815 0 -> 8
+dec F008 3C15 1 -> 11
+dec F008 3C15 0 -> 8
+dec F008 3900 1 -> 11
+dec F008 3900 0 -> 8
+dec F008 4000 1 -> 11
+dec F008 4000 0 -> 8
+dec F008 4100 1 -> 11
+dec F008 4100 0 -> 8
+dec F008 4200 1 -> 11
+dec F008 4200 0 -> 8
+dec F008 4300 1 -> 11
+dec F008 4300 0 -> 8
+dec F008 4400 1 -> 11
+dec F008 4400 0 -> 8
+dec F008 4800 1 -> 11
+dec F008 4800 0 -> 8
+dec F008 4900 1 -> 11
+dec F008 4900 0 -> 8
+dec F008 4A00 1 -> 11
+dec F008 4A00 0 -> 8
+dec F008 4C00 1 -> 11
+dec F008 4C00 0 -> 8
+dec F008 4D00 1 -> 11
+dec F008 4D00 0 -> 8
+dec F008 4E00 1 -> 11
+dec F008 4E00 0 -> 8
+dec F008 5000 1 -> 11
+dec F008 5000 0 -> 8
+dec F008 5200 1 -> 11
+dec F008 5200 0 -> 8
+dec F008 4001 1 -> 11
+dec F008 4001 0 -> 8
+dec F008 6000 1 -> 11
+dec F008 6000 0 -> 8
+dec F008 6100 1 -> 11
+dec F008 6100 0 -> 8
+dec F008 6200 1 -> 11
+dec F008 6200 0 -> 8
+dec F008 6300 1 -> 11
+dec F008 6300 0 -> 8
+dec F008 6400 1 -> 11
+dec F008 6400 0 -> 8
+dec F008 6600 1 -> 11
+dec F008 6600 0 -> 8
+dec F008 6001 1 -> 11
+dec F008 6001 0 -> 8
+dec F008 7200 1 -> 11
+dec F008 7200 0 -> 8
+dec F008 7600 1 -> 11
+dec F008 7600 0 -> 8
+dec F008 8000 1 -> 11
+dec F008 8000 0 -> 8
+dec F008 8010 1 -> 11
+dec F008 8010 0 -> 8
+dec F008 8200 1 -> 11
+dec F008 8200 0 -> 8
+dec F008 8215 1 -> 11
+dec F008 8215 0 -> 8
+dec F008 8115 1 -> 11
+dec F008 8115 0 -> 8
+dec F008 8315 1 -> 11
+dec F008 8315 0 -> 8
+dec F008 8515 1 -> 11
+dec F008 8515 0 -> 8
+dec F008 8735 1 -> 11
+dec F008 8735 0 -> 8
+dec F008 9C15 1 -> 11
+dec F008 9C15 0 -> 8
+dec F008 9D15 1 -> 11
+dec F008 9D15 0 -> 8
+dec F008 9E35 1 -> 11
+dec F008 9E35 0 -> 8
+dec F008 9F15 1 -> 11
+dec F008 9F15 0 -> 8
+dec F008 9C35 1 -> 11
+dec F008 9C35 0 -> 8
+dec F008 8408 1 -> 11
+dec F008 8408 0 -> 8
+dec F008 8402 1 -> 11
+dec F008 8402 0 -> 8
+dec F008 A000 1 -> 11
+dec F008 A000 0 -> 8
+dec F008 C000 1 -> 11
+dec F008 C000 0 -> 8
+dec F008 E000 1 -> 11
+dec F008 E000 0 -> 8
+dec F009 0000 1 -> 11
+dec F009 0000 0 -> 8
+dec F009 0800 1 -> 11
+dec F009 0800 0 -> 8
+dec F009 0900 1 -> 11
+dec F009 0900 0 -> 8
+dec F009 0A00 1 -> 11
+dec F009 0A00 0 -> 8
+dec F009 0B00 1 -> 11
+dec F009 0B00 0 -> 8
+dec F009 0C00 1 -> 11
+dec F009 0C00 0 -> 8
+dec F009 0D00 1 -> 11
+dec F009 0D00 0 -> 8
+dec F009 0E00 1 -> 11
+dec F009 0E00 0 -> 8
+dec F009 0F00 1 -> 11
+dec F009 0F00 0 -> 8
+dec F009 0801 1 -> 11
+dec F009 0801 0 -> 8
+dec F009 1000 1 -> 11
+dec F009 1000 0 -> 8
+dec F009 0400 1 -> 11
+dec F009 0400 0 -> 8
+dec F009 2000 1 -> 11
+dec F009 2000 0 -> 8
+dec F009 2010 1 -> 11
+dec F009 2010 0 -> 8
+dec F009 2200 1 -> 11
+dec F009 2200 0 -> 8
+dec F009 2211 1 -> 11
+dec F009 2211 0 -> 8
+dec F009 2008 1 -> 11
+dec F009 2008 0 -> 8
+dec F009 2001 1 -> 11
+dec F009 2001 0 -> 8
+dec F009 2002 1 -> 11
+dec F009 2002 0 -> 8
+dec F009 2207 1 -> 11
+dec F009 2207 0 -> 8
+dec F009 20F5 1 -> 11
+dec F009 20F5 0 -> 8
+dec F009 2100 1 -> 11
+dec F009 2100 0 -> 8
+dec F009 2400 1 -> 0
+dec F009 2400 0 -> 8
+dec F009 2410 1 -> 11
+dec F009 2410 0 -> 8
+dec F009 2500 1 -> 11
+dec F009 2500 0 -> 8
+dec F009 2800 1 -> 11
+dec F009 2800 0 -> 8
+dec F009 2C01 1 -> 11
+dec F009 2C01 0 -> 8
+dec F009 3000 1 -> 0
+dec F009 3000 0 -> 8
+dec F009 3010 1 -> 0
+dec F009 3010 0 -> 8
+dec F009 30F5 1 -> 0
+dec F009 30F5 0 -> 8
+dec F009 3008 1 -> 0
+dec F009 3008 0 -> 8
+dec F009 3002 1 -> 11
+dec F009 3002 0 -> 8
+dec F009 3400 1 -> 11
+dec F009 3400 0 -> 8
+dec F009 3800 1 -> 11
+dec F009 3800 0 -> 8
+dec F009 3815 1 -> 11
+dec F009 3815 0 -> 8
+dec F009 3C15 1 -> 11
+dec F009 3C15 0 -> 8
+dec F009 3900 1 -> 11
+dec F009 3900 0 -> 8
+dec F009 4000 1 -> 11
+dec F009 4000 0 -> 8
+dec F009 4100 1 -> 11
+dec F009 4100 0 -> 8
+dec F009 4200 1 -> 11
+dec F009 4200 0 -> 8
+dec F009 4300 1 -> 11
+dec F009 4300 0 -> 8
+dec F009 4400 1 -> 11
+dec F009 4400 0 -> 8
+dec F009 4800 1 -> 11
+dec F009 4800 0 -> 8
+dec F009 4900 1 -> 11
+dec F009 4900 0 -> 8
+dec F009 4A00 1 -> 11
+dec F009 4A00 0 -> 8
+dec F009 4C00 1 -> 11
+dec F009 4C00 0 -> 8
+dec F009 4D00 1 -> 11
+dec F009 4D00 0 -> 8
+dec F009 4E00 1 -> 11
+dec F009 4E00 0 -> 8
+dec F009 5000 1 -> 11
+dec F009 5000 0 -> 8
+dec F009 5200 1 -> 11
+dec F009 5200 0 -> 8
+dec F009 4001 1 -> 11
+dec F009 4001 0 -> 8
+dec F009 6000 1 -> 11
+dec F009 6000 0 -> 8
+dec F009 6100 1 -> 11
+dec F009 6100 0 -> 8
+dec F009 6200 1 -> 11
+dec F009 6200 0 -> 8
+dec F009 6300 1 -> 11
+dec F009 6300 0 -> 8
+dec F009 6400 1 -> 11
+dec F009 6400 0 -> 8
+dec F009 6600 1 -> 11
+dec F009 6600 0 -> 8
+dec F009 6001 1 -> 11
+dec F009 6001 0 -> 8
+dec F009 7200 1 -> 11
+dec F009 7200 0 -> 8
+dec F009 7600 1 -> 11
+dec F009 7600 0 -> 8
+dec F009 8000 1 -> 11
+dec F009 8000 0 -> 8
+dec F009 8010 1 -> 11
+dec F009 8010 0 -> 8
+dec F009 8200 1 -> 11
+dec F009 8200 0 -> 8
+dec F009 8215 1 -> 11
+dec F009 8215 0 -> 8
+dec F009 8115 1 -> 11
+dec F009 8115 0 -> 8
+dec F009 8315 1 -> 11
+dec F009 8315 0 -> 8
+dec F009 8515 1 -> 11
+dec F009 8515 0 -> 8
+dec F009 8735 1 -> 11
+dec F009 8735 0 -> 8
+dec F009 9C15 1 -> 11
+dec F009 9C15 0 -> 8
+dec F009 9D15 1 -> 11
+dec F009 9D15 0 -> 8
+dec F009 9E35 1 -> 11
+dec F009 9E35 0 -> 8
+dec F009 9F15 1 -> 11
+dec F009 9F15 0 -> 8
+dec F009 9C35 1 -> 11
+dec F009 9C35 0 -> 8
+dec F009 8408 1 -> 11
+dec F009 8408 0 -> 8
+dec F009 8402 1 -> 11
+dec F009 8402 0 -> 8
+dec F009 A000 1 -> 11
+dec F009 A000 0 -> 8
+dec F009 C000 1 -> 11
+dec F009 C000 0 -> 8
+dec F009 E000 1 -> 11
+dec F009 E000 0 -> 8
+dec F00A 0000 1 -> 11
+dec F00A 0000 0 -> 8
+dec F00A 0800 1 -> 11
+dec F00A 0800 0 -> 8
+dec F00A 0900 1 -> 11
+dec F00A 0900 0 -> 8
+dec F00A 0A00 1 -> 11
+dec F00A 0A00 0 -> 8
+dec F00A 0B00 1 -> 11
+dec F00A 0B00 0 -> 8
+dec F00A 0C00 1 -> 11
+dec F00A 0C00 0 -> 8
+dec F00A 0D00 1 -> 11
+dec F00A 0D00 0 -> 8
+dec F00A 0E00 1 -> 11
+dec F00A 0E00 0 -> 8
+dec F00A 0F00 1 -> 11
+dec F00A 0F00 0 -> 8
+dec F00A 0801 1 -> 11
+dec F00A 0801 0 -> 8
+dec F00A 1000 1 -> 11
+dec F00A 1000 0 -> 8
+dec F00A 0400 1 -> 11
+dec F00A 0400 0 -> 8
+dec F00A 2000 1 -> 11
+dec F00A 2000 0 -> 8
+dec F00A 2010 1 -> 11
+dec F00A 2010 0 -> 8
+dec F00A 2200 1 -> 11
+dec F00A 2200 0 -> 8
+dec F00A 2211 1 -> 11
+dec F00A 2211 0 -> 8
+dec F00A 2008 1 -> 11
+dec F00A 2008 0 -> 8
+dec F00A 2001 1 -> 11
+dec F00A 2001 0 -> 8
+dec F00A 2002 1 -> 11
+dec F00A 2002 0 -> 8
+dec F00A 2207 1 -> 11
+dec F00A 2207 0 -> 8
+dec F00A 20F5 1 -> 11
+dec F00A 20F5 0 -> 8
+dec F00A 2100 1 -> 11
+dec F00A 2100 0 -> 8
+dec F00A 2400 1 -> 0
+dec F00A 2400 0 -> 8
+dec F00A 2410 1 -> 11
+dec F00A 2410 0 -> 8
+dec F00A 2500 1 -> 11
+dec F00A 2500 0 -> 8
+dec F00A 2800 1 -> 11
+dec F00A 2800 0 -> 8
+dec F00A 2C01 1 -> 11
+dec F00A 2C01 0 -> 8
+dec F00A 3000 1 -> 0
+dec F00A 3000 0 -> 8
+dec F00A 3010 1 -> 0
+dec F00A 3010 0 -> 8
+dec F00A 30F5 1 -> 0
+dec F00A 30F5 0 -> 8
+dec F00A 3008 1 -> 0
+dec F00A 3008 0 -> 8
+dec F00A 3002 1 -> 11
+dec F00A 3002 0 -> 8
+dec F00A 3400 1 -> 11
+dec F00A 3400 0 -> 8
+dec F00A 3800 1 -> 11
+dec F00A 3800 0 -> 8
+dec F00A 3815 1 -> 11
+dec F00A 3815 0 -> 8
+dec F00A 3C15 1 -> 11
+dec F00A 3C15 0 -> 8
+dec F00A 3900 1 -> 11
+dec F00A 3900 0 -> 8
+dec F00A 4000 1 -> 11
+dec F00A 4000 0 -> 8
+dec F00A 4100 1 -> 11
+dec F00A 4100 0 -> 8
+dec F00A 4200 1 -> 11
+dec F00A 4200 0 -> 8
+dec F00A 4300 1 -> 11
+dec F00A 4300 0 -> 8
+dec F00A 4400 1 -> 11
+dec F00A 4400 0 -> 8
+dec F00A 4800 1 -> 11
+dec F00A 4800 0 -> 8
+dec F00A 4900 1 -> 11
+dec F00A 4900 0 -> 8
+dec F00A 4A00 1 -> 11
+dec F00A 4A00 0 -> 8
+dec F00A 4C00 1 -> 11
+dec F00A 4C00 0 -> 8
+dec F00A 4D00 1 -> 11
+dec F00A 4D00 0 -> 8
+dec F00A 4E00 1 -> 11
+dec F00A 4E00 0 -> 8
+dec F00A 5000 1 -> 11
+dec F00A 5000 0 -> 8
+dec F00A 5200 1 -> 11
+dec F00A 5200 0 -> 8
+dec F00A 4001 1 -> 11
+dec F00A 4001 0 -> 8
+dec F00A 6000 1 -> 11
+dec F00A 6000 0 -> 8
+dec F00A 6100 1 -> 11
+dec F00A 6100 0 -> 8
+dec F00A 6200 1 -> 11
+dec F00A 6200 0 -> 8
+dec F00A 6300 1 -> 11
+dec F00A 6300 0 -> 8
+dec F00A 6400 1 -> 11
+dec F00A 6400 0 -> 8
+dec F00A 6600 1 -> 11
+dec F00A 6600 0 -> 8
+dec F00A 6001 1 -> 11
+dec F00A 6001 0 -> 8
+dec F00A 7200 1 -> 11
+dec F00A 7200 0 -> 8
+dec F00A 7600 1 -> 11
+dec F00A 7600 0 -> 8
+dec F00A 8000 1 -> 11
+dec F00A 8000 0 -> 8
+dec F00A 8010 1 -> 11
+dec F00A 8010 0 -> 8
+dec F00A 8200 1 -> 11
+dec F00A 8200 0 -> 8
+dec F00A 8215 1 -> 11
+dec F00A 8215 0 -> 8
+dec F00A 8115 1 -> 11
+dec F00A 8115 0 -> 8
+dec F00A 8315 1 -> 11
+dec F00A 8315 0 -> 8
+dec F00A 8515 1 -> 11
+dec F00A 8515 0 -> 8
+dec F00A 8735 1 -> 11
+dec F00A 8735 0 -> 8
+dec F00A 9C15 1 -> 11
+dec F00A 9C15 0 -> 8
+dec F00A 9D15 1 -> 11
+dec F00A 9D15 0 -> 8
+dec F00A 9E35 1 -> 11
+dec F00A 9E35 0 -> 8
+dec F00A 9F15 1 -> 11
+dec F00A 9F15 0 -> 8
+dec F00A 9C35 1 -> 11
+dec F00A 9C35 0 -> 8
+dec F00A 8408 1 -> 11
+dec F00A 8408 0 -> 8
+dec F00A 8402 1 -> 11
+dec F00A 8402 0 -> 8
+dec F00A A000 1 -> 11
+dec F00A A000 0 -> 8
+dec F00A C000 1 -> 11
+dec F00A C000 0 -> 8
+dec F00A E000 1 -> 11
+dec F00A E000 0 -> 8
+dec F00B 0000 1 -> 11
+dec F00B 0000 0 -> 8
+dec F00B 4200 1 -> 11
+dec F00B 4200 0 -> 8
+dec F00B 2400 1 -> 0
+dec F00B 2400 0 -> 8
+dec F00B 8215 1 -> 11
+dec F00B 8215 0 -> 8
+dec F00C 0000 1 -> 11
+dec F00C 0000 0 -> 8
+dec F00C 4200 1 -> 11
+dec F00C 4200 0 -> 8
+dec F00C 2400 1 -> 0
+dec F00C 2400 0 -> 8
+dec F00C 8215 1 -> 11
+dec F00C 8215 0 -> 8
+dec F00D 0000 1 -> 11
+dec F00D 0000 0 -> 8
+dec F00D 4200 1 -> 11
+dec F00D 4200 0 -> 8
+dec F00D 2400 1 -> 0
+dec F00D 2400 0 -> 8
+dec F00D 8215 1 -> 11
+dec F00D 8215 0 -> 8
+dec F00E 0000 1 -> 11
+dec F00E 0000 0 -> 8
+dec F00E 4200 1 -> 11
+dec F00E 4200 0 -> 8
+dec F00E 2400 1 -> 0
+dec F00E 2400 0 -> 8
+dec F00E 8215 1 -> 11
+dec F00E 8215 0 -> 8
+dec F00F 0000 1 -> 11
+dec F00F 0000 0 -> 8
+dec F00F 4200 1 -> 11
+dec F00F 4200 0 -> 8
+dec F00F 2400 1 -> 0
+dec F00F 2400 0 -> 8
+dec F00F 8215 1 -> 11
+dec F00F 8215 0 -> 8
+dec F010 0000 1 -> 11
+dec F010 0000 0 -> 8
+dec F010 0800 1 -> 0
+dec F010 0800 0 -> 8
+dec F010 0900 1 -> 0
+dec F010 0900 0 -> 8
+dec F010 0A00 1 -> 0
+dec F010 0A00 0 -> 8
+dec F010 0B00 1 -> 11
+dec F010 0B00 0 -> 8
+dec F010 0C00 1 -> 0
+dec F010 0C00 0 -> 8
+dec F010 0D00 1 -> 0
+dec F010 0D00 0 -> 8
+dec F010 0E00 1 -> 0
+dec F010 0E00 0 -> 8
+dec F010 0F00 1 -> 11
+dec F010 0F00 0 -> 8
+dec F010 0801 1 -> 11
+dec F010 0801 0 -> 8
+dec F010 1000 1 -> 11
+dec F010 1000 0 -> 8
+dec F010 0400 1 -> 11
+dec F010 0400 0 -> 8
+dec F010 2000 1 -> 0
+dec F010 2000 0 -> 8
+dec F010 2010 1 -> 0
+dec F010 2010 0 -> 8
+dec F010 2200 1 -> 0
+dec F010 2200 0 -> 8
+dec F010 2211 1 -> 0
+dec F010 2211 0 -> 8
+dec F010 2008 1 -> 0
+dec F010 2008 0 -> 8
+dec F010 2001 1 -> 0
+dec F010 2001 0 -> 8
+dec F010 2002 1 -> 11
+dec F010 2002 0 -> 8
+dec F010 2207 1 -> 11
+dec F010 2207 0 -> 8
+dec F010 20F5 1 -> 11
+dec F010 20F5 0 -> 8
+dec F010 2100 1 -> 11
+dec F010 2100 0 -> 8
+dec F010 2400 1 -> 0
+dec F010 2400 0 -> 8
+dec F010 2410 1 -> 11
+dec F010 2410 0 -> 8
+dec F010 2500 1 -> 11
+dec F010 2500 0 -> 8
+dec F010 2800 1 -> 11
+dec F010 2800 0 -> 8
+dec F010 2C01 1 -> 11
+dec F010 2C01 0 -> 8
+dec F010 3000 1 -> 0
+dec F010 3000 0 -> 8
+dec F010 3010 1 -> 0
+dec F010 3010 0 -> 8
+dec F010 30F5 1 -> 0
+dec F010 30F5 0 -> 8
+dec F010 3008 1 -> 0
+dec F010 3008 0 -> 8
+dec F010 3002 1 -> 11
+dec F010 3002 0 -> 8
+dec F010 3400 1 -> 11
+dec F010 3400 0 -> 8
+dec F010 3800 1 -> 0
+dec F010 3800 0 -> 8
+dec F010 3815 1 -> 0
+dec F010 3815 0 -> 8
+dec F010 3C15 1 -> 11
+dec F010 3C15 0 -> 8
+dec F010 3900 1 -> 11
+dec F010 3900 0 -> 8
+dec F010 4000 1 -> 0
+dec F010 4000 0 -> 8
+dec F010 4100 1 -> 0
+dec F010 4100 0 -> 8
+dec F010 4200 1 -> 0
+dec F010 4200 0 -> 8
+dec F010 4300 1 -> 11
+dec F010 4300 0 -> 8
+dec F010 4400 1 -> 11
+dec F010 4400 0 -> 8
+dec F010 4800 1 -> 0
+dec F010 4800 0 -> 8
+dec F010 4900 1 -> 0
+dec F010 4900 0 -> 8
+dec F010 4A00 1 -> 0
+dec F010 4A00 0 -> 8
+dec F010 4C00 1 -> 0
+dec F010 4C00 0 -> 8
+dec F010 4D00 1 -> 0
+dec F010 4D00 0 -> 8
+dec F010 4E00 1 -> 0
+dec F010 4E00 0 -> 8
+dec F010 5000 1 -> 11
+dec F010 5000 0 -> 8
+dec F010 5200 1 -> 11
+dec F010 5200 0 -> 8
+dec F010 4001 1 -> 11
+dec F010 4001 0 -> 8
+dec F010 6000 1 -> 0
+dec F010 6000 0 -> 8
+dec F010 6100 1 -> 11
+dec F010 6100 0 -> 8
+dec F010 6200 1 -> 0
+dec F010 6200 0 -> 8
+dec F010 6300 1 -> 11
+dec F010 6300 0 -> 8
+dec F010 6400 1 -> 11
+dec F010 6400 0 -> 8
+dec F010 6600 1 -> 11
+dec F010 6600 0 -> 8
+dec F010 6001 1 -> 11
+dec F010 6001 0 -> 8
+dec F010 7200 1 -> 11
+dec F010 7200 0 -> 8
+dec F010 7600 1 -> 11
+dec F010 7600 0 -> 8
+dec F010 8000 1 -> 0
+dec F010 8000 0 -> 8
+dec F010 8010 1 -> 0
+dec F010 8010 0 -> 8
+dec F010 8200 1 -> 0
+dec F010 8200 0 -> 8
+dec F010 8215 1 -> 0
+dec F010 8215 0 -> 8
+dec F010 8115 1 -> 11
+dec F010 8115 0 -> 8
+dec F010 8315 1 -> 11
+dec F010 8315 0 -> 8
+dec F010 8515 1 -> 0
+dec F010 8515 0 -> 8
+dec F010 8735 1 -> 0
+dec F010 8735 0 -> 8
+dec F010 9C15 1 -> 0
+dec F010 9C15 0 -> 8
+dec F010 9D15 1 -> 0
+dec F010 9D15 0 -> 8
+dec F010 9E35 1 -> 11
+dec F010 9E35 0 -> 8
+dec F010 9F15 1 -> 0
+dec F010 9F15 0 -> 8
+dec F010 9C35 1 -> 11
+dec F010 9C35 0 -> 8
+dec F010 8408 1 -> 0
+dec F010 8408 0 -> 8
+dec F010 8402 1 -> 11
+dec F010 8402 0 -> 8
+dec F010 A000 1 -> 11
+dec F010 A000 0 -> 8
+dec F010 C000 1 -> 11
+dec F010 C000 0 -> 8
+dec F010 E000 1 -> 11
+dec F010 E000 0 -> 8
+dec F011 0000 1 -> 11
+dec F011 0000 0 -> 8
+dec F011 0800 1 -> 0
+dec F011 0800 0 -> 8
+dec F011 0900 1 -> 0
+dec F011 0900 0 -> 8
+dec F011 0A00 1 -> 0
+dec F011 0A00 0 -> 8
+dec F011 0B00 1 -> 11
+dec F011 0B00 0 -> 8
+dec F011 0C00 1 -> 0
+dec F011 0C00 0 -> 8
+dec F011 0D00 1 -> 0
+dec F011 0D00 0 -> 8
+dec F011 0E00 1 -> 0
+dec F011 0E00 0 -> 8
+dec F011 0F00 1 -> 11
+dec F011 0F00 0 -> 8
+dec F011 0801 1 -> 11
+dec F011 0801 0 -> 8
+dec F011 1000 1 -> 11
+dec F011 1000 0 -> 8
+dec F011 0400 1 -> 11
+dec F011 0400 0 -> 8
+dec F011 2000 1 -> 0
+dec F011 2000 0 -> 8
+dec F011 2010 1 -> 0
+dec F011 2010 0 -> 8
+dec F011 2200 1 -> 0
+dec F011 2200 0 -> 8
+dec F011 2211 1 -> 0
+dec F011 2211 0 -> 8
+dec F011 2008 1 -> 0
+dec F011 2008 0 -> 8
+dec F011 2001 1 -> 0
+dec F011 2001 0 -> 8
+dec F011 2002 1 -> 11
+dec F011 2002 0 -> 8
+dec F011 2207 1 -> 11
+dec F011 2207 0 -> 8
+dec F011 20F5 1 -> 11
+dec F011 20F5 0 -> 8
+dec F011 2100 1 -> 11
+dec F011 2100 0 -> 8
+dec F011 2400 1 -> 0
+dec F011 2400 0 -> 8
+dec F011 2410 1 -> 11
+dec F011 2410 0 -> 8
+dec F011 2500 1 -> 11
+dec F011 2500 0 -> 8
+dec F011 2800 1 -> 11
+dec F011 2800 0 -> 8
+dec F011 2C01 1 -> 11
+dec F011 2C01 0 -> 8
+dec F011 3000 1 -> 0
+dec F011 3000 0 -> 8
+dec F011 3010 1 -> 0
+dec F011 3010 0 -> 8
+dec F011 30F5 1 -> 0
+dec F011 30F5 0 -> 8
+dec F011 3008 1 -> 0
+dec F011 3008 0 -> 8
+dec F011 3002 1 -> 11
+dec F011 3002 0 -> 8
+dec F011 3400 1 -> 11
+dec F011 3400 0 -> 8
+dec F011 3800 1 -> 0
+dec F011 3800 0 -> 8
+dec F011 3815 1 -> 0
+dec F011 3815 0 -> 8
+dec F011 3C15 1 -> 11
+dec F011 3C15 0 -> 8
+dec F011 3900 1 -> 11
+dec F011 3900 0 -> 8
+dec F011 4000 1 -> 0
+dec F011 4000 0 -> 8
+dec F011 4100 1 -> 0
+dec F011 4100 0 -> 8
+dec F011 4200 1 -> 0
+dec F011 4200 0 -> 8
+dec F011 4300 1 -> 11
+dec F011 4300 0 -> 8
+dec F011 4400 1 -> 11
+dec F011 4400 0 -> 8
+dec F011 4800 1 -> 0
+dec F011 4800 0 -> 8
+dec F011 4900 1 -> 0
+dec F011 4900 0 -> 8
+dec F011 4A00 1 -> 0
+dec F011 4A00 0 -> 8
+dec F011 4C00 1 -> 0
+dec F011 4C00 0 -> 8
+dec F011 4D00 1 -> 0
+dec F011 4D00 0 -> 8
+dec F011 4E00 1 -> 0
+dec F011 4E00 0 -> 8
+dec F011 5000 1 -> 11
+dec F011 5000 0 -> 8
+dec F011 5200 1 -> 11
+dec F011 5200 0 -> 8
+dec F011 4001 1 -> 11
+dec F011 4001 0 -> 8
+dec F011 6000 1 -> 0
+dec F011 6000 0 -> 8
+dec F011 6100 1 -> 11
+dec F011 6100 0 -> 8
+dec F011 6200 1 -> 0
+dec F011 6200 0 -> 8
+dec F011 6300 1 -> 11
+dec F011 6300 0 -> 8
+dec F011 6400 1 -> 11
+dec F011 6400 0 -> 8
+dec F011 6600 1 -> 11
+dec F011 6600 0 -> 8
+dec F011 6001 1 -> 11
+dec F011 6001 0 -> 8
+dec F011 7200 1 -> 11
+dec F011 7200 0 -> 8
+dec F011 7600 1 -> 11
+dec F011 7600 0 -> 8
+dec F011 8000 1 -> 0
+dec F011 8000 0 -> 8
+dec F011 8010 1 -> 0
+dec F011 8010 0 -> 8
+dec F011 8200 1 -> 0
+dec F011 8200 0 -> 8
+dec F011 8215 1 -> 0
+dec F011 8215 0 -> 8
+dec F011 8115 1 -> 11
+dec F011 8115 0 -> 8
+dec F011 8315 1 -> 11
+dec F011 8315 0 -> 8
+dec F011 8515 1 -> 0
+dec F011 8515 0 -> 8
+dec F011 8735 1 -> 0
+dec F011 8735 0 -> 8
+dec F011 9C15 1 -> 0
+dec F011 9C15 0 -> 8
+dec F011 9D15 1 -> 0
+dec F011 9D15 0 -> 8
+dec F011 9E35 1 -> 11
+dec F011 9E35 0 -> 8
+dec F011 9F15 1 -> 0
+dec F011 9F15 0 -> 8
+dec F011 9C35 1 -> 11
+dec F011 9C35 0 -> 8
+dec F011 8408 1 -> 0
+dec F011 8408 0 -> 8
+dec F011 8402 1 -> 11
+dec F011 8402 0 -> 8
+dec F011 A000 1 -> 11
+dec F011 A000 0 -> 8
+dec F011 C000 1 -> 11
+dec F011 C000 0 -> 8
+dec F011 E000 1 -> 11
+dec F011 E000 0 -> 8
+dec F012 0000 1 -> 11
+dec F012 0000 0 -> 8
+dec F012 0800 1 -> 0
+dec F012 0800 0 -> 8
+dec F012 0900 1 -> 0
+dec F012 0900 0 -> 8
+dec F012 0A00 1 -> 0
+dec F012 0A00 0 -> 8
+dec F012 0B00 1 -> 11
+dec F012 0B00 0 -> 8
+dec F012 0C00 1 -> 0
+dec F012 0C00 0 -> 8
+dec F012 0D00 1 -> 0
+dec F012 0D00 0 -> 8
+dec F012 0E00 1 -> 0
+dec F012 0E00 0 -> 8
+dec F012 0F00 1 -> 11
+dec F012 0F00 0 -> 8
+dec F012 0801 1 -> 11
+dec F012 0801 0 -> 8
+dec F012 1000 1 -> 11
+dec F012 1000 0 -> 8
+dec F012 0400 1 -> 11
+dec F012 0400 0 -> 8
+dec F012 2000 1 -> 0
+dec F012 2000 0 -> 8
+dec F012 2010 1 -> 0
+dec F012 2010 0 -> 8
+dec F012 2200 1 -> 0
+dec F012 2200 0 -> 8
+dec F012 2211 1 -> 0
+dec F012 2211 0 -> 8
+dec F012 2008 1 -> 0
+dec F012 2008 0 -> 8
+dec F012 2001 1 -> 0
+dec F012 2001 0 -> 8
+dec F012 2002 1 -> 11
+dec F012 2002 0 -> 8
+dec F012 2207 1 -> 11
+dec F012 2207 0 -> 8
+dec F012 20F5 1 -> 11
+dec F012 20F5 0 -> 8
+dec F012 2100 1 -> 11
+dec F012 2100 0 -> 8
+dec F012 2400 1 -> 0
+dec F012 2400 0 -> 8
+dec F012 2410 1 -> 11
+dec F012 2410 0 -> 8
+dec F012 2500 1 -> 11
+dec F012 2500 0 -> 8
+dec F012 2800 1 -> 11
+dec F012 2800 0 -> 8
+dec F012 2C01 1 -> 11
+dec F012 2C01 0 -> 8
+dec F012 3000 1 -> 0
+dec F012 3000 0 -> 8
+dec F012 3010 1 -> 0
+dec F012 3010 0 -> 8
+dec F012 30F5 1 -> 0
+dec F012 30F5 0 -> 8
+dec F012 3008 1 -> 0
+dec F012 3008 0 -> 8
+dec F012 3002 1 -> 11
+dec F012 3002 0 -> 8
+dec F012 3400 1 -> 11
+dec F012 3400 0 -> 8
+dec F012 3800 1 -> 0
+dec F012 3800 0 -> 8
+dec F012 3815 1 -> 0
+dec F012 3815 0 -> 8
+dec F012 3C15 1 -> 11
+dec F012 3C15 0 -> 8
+dec F012 3900 1 -> 11
+dec F012 3900 0 -> 8
+dec F012 4000 1 -> 0
+dec F012 4000 0 -> 8
+dec F012 4100 1 -> 0
+dec F012 4100 0 -> 8
+dec F012 4200 1 -> 0
+dec F012 4200 0 -> 8
+dec F012 4300 1 -> 11
+dec F012 4300 0 -> 8
+dec F012 4400 1 -> 11
+dec F012 4400 0 -> 8
+dec F012 4800 1 -> 0
+dec F012 4800 0 -> 8
+dec F012 4900 1 -> 0
+dec F012 4900 0 -> 8
+dec F012 4A00 1 -> 0
+dec F012 4A00 0 -> 8
+dec F012 4C00 1 -> 0
+dec F012 4C00 0 -> 8
+dec F012 4D00 1 -> 0
+dec F012 4D00 0 -> 8
+dec F012 4E00 1 -> 0
+dec F012 4E00 0 -> 8
+dec F012 5000 1 -> 11
+dec F012 5000 0 -> 8
+dec F012 5200 1 -> 11
+dec F012 5200 0 -> 8
+dec F012 4001 1 -> 11
+dec F012 4001 0 -> 8
+dec F012 6000 1 -> 0
+dec F012 6000 0 -> 8
+dec F012 6100 1 -> 11
+dec F012 6100 0 -> 8
+dec F012 6200 1 -> 0
+dec F012 6200 0 -> 8
+dec F012 6300 1 -> 11
+dec F012 6300 0 -> 8
+dec F012 6400 1 -> 11
+dec F012 6400 0 -> 8
+dec F012 6600 1 -> 11
+dec F012 6600 0 -> 8
+dec F012 6001 1 -> 11
+dec F012 6001 0 -> 8
+dec F012 7200 1 -> 11
+dec F012 7200 0 -> 8
+dec F012 7600 1 -> 11
+dec F012 7600 0 -> 8
+dec F012 8000 1 -> 0
+dec F012 8000 0 -> 8
+dec F012 8010 1 -> 0
+dec F012 8010 0 -> 8
+dec F012 8200 1 -> 0
+dec F012 8200 0 -> 8
+dec F012 8215 1 -> 0
+dec F012 8215 0 -> 8
+dec F012 8115 1 -> 11
+dec F012 8115 0 -> 8
+dec F012 8315 1 -> 11
+dec F012 8315 0 -> 8
+dec F012 8515 1 -> 0
+dec F012 8515 0 -> 8
+dec F012 8735 1 -> 0
+dec F012 8735 0 -> 8
+dec F012 9C15 1 -> 0
+dec F012 9C15 0 -> 8
+dec F012 9D15 1 -> 0
+dec F012 9D15 0 -> 8
+dec F012 9E35 1 -> 11
+dec F012 9E35 0 -> 8
+dec F012 9F15 1 -> 0
+dec F012 9F15 0 -> 8
+dec F012 9C35 1 -> 11
+dec F012 9C35 0 -> 8
+dec F012 8408 1 -> 0
+dec F012 8408 0 -> 8
+dec F012 8402 1 -> 11
+dec F012 8402 0 -> 8
+dec F012 A000 1 -> 11
+dec F012 A000 0 -> 8
+dec F012 C000 1 -> 11
+dec F012 C000 0 -> 8
+dec F012 E000 1 -> 11
+dec F012 E000 0 -> 8
+dec F013 0000 1 -> 11
+dec F013 0000 0 -> 8
+dec F013 4200 1 -> 0
+dec F013 4200 0 -> 8
+dec F013 2400 1 -> 0
+dec F013 2400 0 -> 8
+dec F013 8215 1 -> 0
+dec F013 8215 0 -> 8
+dec F014 0000 1 -> 11
+dec F014 0000 0 -> 8
+dec F014 4200 1 -> 0
+dec F014 4200 0 -> 8
+dec F014 2400 1 -> 0
+dec F014 2400 0 -> 8
+dec F014 8215 1 -> 0
+dec F014 8215 0 -> 8
+dec F015 0000 1 -> 11
+dec F015 0000 0 -> 8
+dec F015 4200 1 -> 0
+dec F015 4200 0 -> 8
+dec F015 2400 1 -> 0
+dec F015 2400 0 -> 8
+dec F015 8215 1 -> 0
+dec F015 8215 0 -> 8
+dec F016 0000 1 -> 11
+dec F016 0000 0 -> 8
+dec F016 4200 1 -> 0
+dec F016 4200 0 -> 8
+dec F016 2400 1 -> 0
+dec F016 2400 0 -> 8
+dec F016 8215 1 -> 0
+dec F016 8215 0 -> 8
+dec F017 0000 1 -> 11
+dec F017 0000 0 -> 8
+dec F017 4200 1 -> 0
+dec F017 4200 0 -> 8
+dec F017 2400 1 -> 0
+dec F017 2400 0 -> 8
+dec F017 8215 1 -> 0
+dec F017 8215 0 -> 8
+dec F018 0000 1 -> 11
+dec F018 0000 0 -> 8
+dec F018 0800 1 -> 11
+dec F018 0800 0 -> 8
+dec F018 0900 1 -> 11
+dec F018 0900 0 -> 8
+dec F018 0A00 1 -> 11
+dec F018 0A00 0 -> 8
+dec F018 0B00 1 -> 11
+dec F018 0B00 0 -> 8
+dec F018 0C00 1 -> 11
+dec F018 0C00 0 -> 8
+dec F018 0D00 1 -> 11
+dec F018 0D00 0 -> 8
+dec F018 0E00 1 -> 11
+dec F018 0E00 0 -> 8
+dec F018 0F00 1 -> 11
+dec F018 0F00 0 -> 8
+dec F018 0801 1 -> 11
+dec F018 0801 0 -> 8
+dec F018 1000 1 -> 11
+dec F018 1000 0 -> 8
+dec F018 0400 1 -> 11
+dec F018 0400 0 -> 8
+dec F018 2000 1 -> 11
+dec F018 2000 0 -> 8
+dec F018 2010 1 -> 11
+dec F018 2010 0 -> 8
+dec F018 2200 1 -> 11
+dec F018 2200 0 -> 8
+dec F018 2211 1 -> 11
+dec F018 2211 0 -> 8
+dec F018 2008 1 -> 11
+dec F018 2008 0 -> 8
+dec F018 2001 1 -> 11
+dec F018 2001 0 -> 8
+dec F018 2002 1 -> 11
+dec F018 2002 0 -> 8
+dec F018 2207 1 -> 11
+dec F018 2207 0 -> 8
+dec F018 20F5 1 -> 11
+dec F018 20F5 0 -> 8
+dec F018 2100 1 -> 11
+dec F018 2100 0 -> 8
+dec F018 2400 1 -> 0
+dec F018 2400 0 -> 8
+dec F018 2410 1 -> 11
+dec F018 2410 0 -> 8
+dec F018 2500 1 -> 11
+dec F018 2500 0 -> 8
+dec F018 2800 1 -> 11
+dec F018 2800 0 -> 8
+dec F018 2C01 1 -> 11
+dec F018 2C01 0 -> 8
+dec F018 3000 1 -> 0
+dec F018 3000 0 -> 8
+dec F018 3010 1 -> 0
+dec F018 3010 0 -> 8
+dec F018 30F5 1 -> 0
+dec F018 30F5 0 -> 8
+dec F018 3008 1 -> 0
+dec F018 3008 0 -> 8
+dec F018 3002 1 -> 11
+dec F018 3002 0 -> 8
+dec F018 3400 1 -> 11
+dec F018 3400 0 -> 8
+dec F018 3800 1 -> 11
+dec F018 3800 0 -> 8
+dec F018 3815 1 -> 11
+dec F018 3815 0 -> 8
+dec F018 3C15 1 -> 11
+dec F018 3C15 0 -> 8
+dec F018 3900 1 -> 11
+dec F018 3900 0 -> 8
+dec F018 4000 1 -> 11
+dec F018 4000 0 -> 8
+dec F018 4100 1 -> 11
+dec F018 4100 0 -> 8
+dec F018 4200 1 -> 11
+dec F018 4200 0 -> 8
+dec F018 4300 1 -> 11
+dec F018 4300 0 -> 8
+dec F018 4400 1 -> 11
+dec F018 4400 0 -> 8
+dec F018 4800 1 -> 11
+dec F018 4800 0 -> 8
+dec F018 4900 1 -> 11
+dec F018 4900 0 -> 8
+dec F018 4A00 1 -> 11
+dec F018 4A00 0 -> 8
+dec F018 4C00 1 -> 11
+dec F018 4C00 0 -> 8
+dec F018 4D00 1 -> 11
+dec F018 4D00 0 -> 8
+dec F018 4E00 1 -> 11
+dec F018 4E00 0 -> 8
+dec F018 5000 1 -> 11
+dec F018 5000 0 -> 8
+dec F018 5200 1 -> 11
+dec F018 5200 0 -> 8
+dec F018 4001 1 -> 11
+dec F018 4001 0 -> 8
+dec F018 6000 1 -> 11
+dec F018 6000 0 -> 8
+dec F018 6100 1 -> 11
+dec F018 6100 0 -> 8
+dec F018 6200 1 -> 11
+dec F018 6200 0 -> 8
+dec F018 6300 1 -> 11
+dec F018 6300 0 -> 8
+dec F018 6400 1 -> 11
+dec F018 6400 0 -> 8
+dec F018 6600 1 -> 11
+dec F018 6600 0 -> 8
+dec F018 6001 1 -> 11
+dec F018 6001 0 -> 8
+dec F018 7200 1 -> 11
+dec F018 7200 0 -> 8
+dec F018 7600 1 -> 11
+dec F018 7600 0 -> 8
+dec F018 8000 1 -> 11
+dec F018 8000 0 -> 8
+dec F018 8010 1 -> 11
+dec F018 8010 0 -> 8
+dec F018 8200 1 -> 11
+dec F018 8200 0 -> 8
+dec F018 8215 1 -> 11
+dec F018 8215 0 -> 8
+dec F018 8115 1 -> 11
+dec F018 8115 0 -> 8
+dec F018 8315 1 -> 11
+dec F018 8315 0 -> 8
+dec F018 8515 1 -> 11
+dec F018 8515 0 -> 8
+dec F018 8735 1 -> 11
+dec F018 8735 0 -> 8
+dec F018 9C15 1 -> 11
+dec F018 9C15 0 -> 8
+dec F018 9D15 1 -> 11
+dec F018 9D15 0 -> 8
+dec F018 9E35 1 -> 11
+dec F018 9E35 0 -> 8
+dec F018 9F15 1 -> 11
+dec F018 9F15 0 -> 8
+dec F018 9C35 1 -> 11
+dec F018 9C35 0 -> 8
+dec F018 8408 1 -> 11
+dec F018 8408 0 -> 8
+dec F018 8402 1 -> 11
+dec F018 8402 0 -> 8
+dec F018 A000 1 -> 11
+dec F018 A000 0 -> 8
+dec F018 C000 1 -> 11
+dec F018 C000 0 -> 8
+dec F018 E000 1 -> 11
+dec F018 E000 0 -> 8
+dec F019 0000 1 -> 11
+dec F019 0000 0 -> 8
+dec F019 0800 1 -> 11
+dec F019 0800 0 -> 8
+dec F019 0900 1 -> 11
+dec F019 0900 0 -> 8
+dec F019 0A00 1 -> 11
+dec F019 0A00 0 -> 8
+dec F019 0B00 1 -> 11
+dec F019 0B00 0 -> 8
+dec F019 0C00 1 -> 11
+dec F019 0C00 0 -> 8
+dec F019 0D00 1 -> 11
+dec F019 0D00 0 -> 8
+dec F019 0E00 1 -> 11
+dec F019 0E00 0 -> 8
+dec F019 0F00 1 -> 11
+dec F019 0F00 0 -> 8
+dec F019 0801 1 -> 11
+dec F019 0801 0 -> 8
+dec F019 1000 1 -> 11
+dec F019 1000 0 -> 8
+dec F019 0400 1 -> 11
+dec F019 0400 0 -> 8
+dec F019 2000 1 -> 11
+dec F019 2000 0 -> 8
+dec F019 2010 1 -> 11
+dec F019 2010 0 -> 8
+dec F019 2200 1 -> 11
+dec F019 2200 0 -> 8
+dec F019 2211 1 -> 11
+dec F019 2211 0 -> 8
+dec F019 2008 1 -> 11
+dec F019 2008 0 -> 8
+dec F019 2001 1 -> 11
+dec F019 2001 0 -> 8
+dec F019 2002 1 -> 11
+dec F019 2002 0 -> 8
+dec F019 2207 1 -> 11
+dec F019 2207 0 -> 8
+dec F019 20F5 1 -> 11
+dec F019 20F5 0 -> 8
+dec F019 2100 1 -> 11
+dec F019 2100 0 -> 8
+dec F019 2400 1 -> 0
+dec F019 2400 0 -> 8
+dec F019 2410 1 -> 11
+dec F019 2410 0 -> 8
+dec F019 2500 1 -> 11
+dec F019 2500 0 -> 8
+dec F019 2800 1 -> 11
+dec F019 2800 0 -> 8
+dec F019 2C01 1 -> 11
+dec F019 2C01 0 -> 8
+dec F019 3000 1 -> 0
+dec F019 3000 0 -> 8
+dec F019 3010 1 -> 0
+dec F019 3010 0 -> 8
+dec F019 30F5 1 -> 0
+dec F019 30F5 0 -> 8
+dec F019 3008 1 -> 0
+dec F019 3008 0 -> 8
+dec F019 3002 1 -> 11
+dec F019 3002 0 -> 8
+dec F019 3400 1 -> 11
+dec F019 3400 0 -> 8
+dec F019 3800 1 -> 11
+dec F019 3800 0 -> 8
+dec F019 3815 1 -> 11
+dec F019 3815 0 -> 8
+dec F019 3C15 1 -> 11
+dec F019 3C15 0 -> 8
+dec F019 3900 1 -> 11
+dec F019 3900 0 -> 8
+dec F019 4000 1 -> 11
+dec F019 4000 0 -> 8
+dec F019 4100 1 -> 11
+dec F019 4100 0 -> 8
+dec F019 4200 1 -> 11
+dec F019 4200 0 -> 8
+dec F019 4300 1 -> 11
+dec F019 4300 0 -> 8
+dec F019 4400 1 -> 11
+dec F019 4400 0 -> 8
+dec F019 4800 1 -> 11
+dec F019 4800 0 -> 8
+dec F019 4900 1 -> 11
+dec F019 4900 0 -> 8
+dec F019 4A00 1 -> 11
+dec F019 4A00 0 -> 8
+dec F019 4C00 1 -> 11
+dec F019 4C00 0 -> 8
+dec F019 4D00 1 -> 11
+dec F019 4D00 0 -> 8
+dec F019 4E00 1 -> 11
+dec F019 4E00 0 -> 8
+dec F019 5000 1 -> 11
+dec F019 5000 0 -> 8
+dec F019 5200 1 -> 11
+dec F019 5200 0 -> 8
+dec F019 4001 1 -> 11
+dec F019 4001 0 -> 8
+dec F019 6000 1 -> 11
+dec F019 6000 0 -> 8
+dec F019 6100 1 -> 11
+dec F019 6100 0 -> 8
+dec F019 6200 1 -> 11
+dec F019 6200 0 -> 8
+dec F019 6300 1 -> 11
+dec F019 6300 0 -> 8
+dec F019 6400 1 -> 11
+dec F019 6400 0 -> 8
+dec F019 6600 1 -> 11
+dec F019 6600 0 -> 8
+dec F019 6001 1 -> 11
+dec F019 6001 0 -> 8
+dec F019 7200 1 -> 11
+dec F019 7200 0 -> 8
+dec F019 7600 1 -> 11
+dec F019 7600 0 -> 8
+dec F019 8000 1 -> 11
+dec F019 8000 0 -> 8
+dec F019 8010 1 -> 11
+dec F019 8010 0 -> 8
+dec F019 8200 1 -> 11
+dec F019 8200 0 -> 8
+dec F019 8215 1 -> 11
+dec F019 8215 0 -> 8
+dec F019 8115 1 -> 11
+dec F019 8115 0 -> 8
+dec F019 8315 1 -> 11
+dec F019 8315 0 -> 8
+dec F019 8515 1 -> 11
+dec F019 8515 0 -> 8
+dec F019 8735 1 -> 11
+dec F019 8735 0 -> 8
+dec F019 9C15 1 -> 11
+dec F019 9C15 0 -> 8
+dec F019 9D15 1 -> 11
+dec F019 9D15 0 -> 8
+dec F019 9E35 1 -> 11
+dec F019 9E35 0 -> 8
+dec F019 9F15 1 -> 11
+dec F019 9F15 0 -> 8
+dec F019 9C35 1 -> 11
+dec F019 9C35 0 -> 8
+dec F019 8408 1 -> 11
+dec F019 8408 0 -> 8
+dec F019 8402 1 -> 11
+dec F019 8402 0 -> 8
+dec F019 A000 1 -> 11
+dec F019 A000 0 -> 8
+dec F019 C000 1 -> 11
+dec F019 C000 0 -> 8
+dec F019 E000 1 -> 11
+dec F019 E000 0 -> 8
+dec F01A 0000 1 -> 11
+dec F01A 0000 0 -> 8
+dec F01A 0800 1 -> 11
+dec F01A 0800 0 -> 8
+dec F01A 0900 1 -> 11
+dec F01A 0900 0 -> 8
+dec F01A 0A00 1 -> 11
+dec F01A 0A00 0 -> 8
+dec F01A 0B00 1 -> 11
+dec F01A 0B00 0 -> 8
+dec F01A 0C00 1 -> 11
+dec F01A 0C00 0 -> 8
+dec F01A 0D00 1 -> 11
+dec F01A 0D00 0 -> 8
+dec F01A 0E00 1 -> 11
+dec F01A 0E00 0 -> 8
+dec F01A 0F00 1 -> 11
+dec F01A 0F00 0 -> 8
+dec F01A 0801 1 -> 11
+dec F01A 0801 0 -> 8
+dec F01A 1000 1 -> 11
+dec F01A 1000 0 -> 8
+dec F01A 0400 1 -> 11
+dec F01A 0400 0 -> 8
+dec F01A 2000 1 -> 11
+dec F01A 2000 0 -> 8
+dec F01A 2010 1 -> 11
+dec F01A 2010 0 -> 8
+dec F01A 2200 1 -> 11
+dec F01A 2200 0 -> 8
+dec F01A 2211 1 -> 11
+dec F01A 2211 0 -> 8
+dec F01A 2008 1 -> 11
+dec F01A 2008 0 -> 8
+dec F01A 2001 1 -> 11
+dec F01A 2001 0 -> 8
+dec F01A 2002 1 -> 11
+dec F01A 2002 0 -> 8
+dec F01A 2207 1 -> 11
+dec F01A 2207 0 -> 8
+dec F01A 20F5 1 -> 11
+dec F01A 20F5 0 -> 8
+dec F01A 2100 1 -> 11
+dec F01A 2100 0 -> 8
+dec F01A 2400 1 -> 0
+dec F01A 2400 0 -> 8
+dec F01A 2410 1 -> 11
+dec F01A 2410 0 -> 8
+dec F01A 2500 1 -> 11
+dec F01A 2500 0 -> 8
+dec F01A 2800 1 -> 11
+dec F01A 2800 0 -> 8
+dec F01A 2C01 1 -> 11
+dec F01A 2C01 0 -> 8
+dec F01A 3000 1 -> 0
+dec F01A 3000 0 -> 8
+dec F01A 3010 1 -> 0
+dec F01A 3010 0 -> 8
+dec F01A 30F5 1 -> 0
+dec F01A 30F5 0 -> 8
+dec F01A 3008 1 -> 0
+dec F01A 3008 0 -> 8
+dec F01A 3002 1 -> 11
+dec F01A 3002 0 -> 8
+dec F01A 3400 1 -> 11
+dec F01A 3400 0 -> 8
+dec F01A 3800 1 -> 11
+dec F01A 3800 0 -> 8
+dec F01A 3815 1 -> 11
+dec F01A 3815 0 -> 8
+dec F01A 3C15 1 -> 11
+dec F01A 3C15 0 -> 8
+dec F01A 3900 1 -> 11
+dec F01A 3900 0 -> 8
+dec F01A 4000 1 -> 11
+dec F01A 4000 0 -> 8
+dec F01A 4100 1 -> 11
+dec F01A 4100 0 -> 8
+dec F01A 4200 1 -> 11
+dec F01A 4200 0 -> 8
+dec F01A 4300 1 -> 11
+dec F01A 4300 0 -> 8
+dec F01A 4400 1 -> 11
+dec F01A 4400 0 -> 8
+dec F01A 4800 1 -> 11
+dec F01A 4800 0 -> 8
+dec F01A 4900 1 -> 11
+dec F01A 4900 0 -> 8
+dec F01A 4A00 1 -> 11
+dec F01A 4A00 0 -> 8
+dec F01A 4C00 1 -> 11
+dec F01A 4C00 0 -> 8
+dec F01A 4D00 1 -> 11
+dec F01A 4D00 0 -> 8
+dec F01A 4E00 1 -> 11
+dec F01A 4E00 0 -> 8
+dec F01A 5000 1 -> 11
+dec F01A 5000 0 -> 8
+dec F01A 5200 1 -> 11
+dec F01A 5200 0 -> 8
+dec F01A 4001 1 -> 11
+dec F01A 4001 0 -> 8
+dec F01A 6000 1 -> 11
+dec F01A 6000 0 -> 8
+dec F01A 6100 1 -> 11
+dec F01A 6100 0 -> 8
+dec F01A 6200 1 -> 11
+dec F01A 6200 0 -> 8
+dec F01A 6300 1 -> 11
+dec F01A 6300 0 -> 8
+dec F01A 6400 1 -> 11
+dec F01A 6400 0 -> 8
+dec F01A 6600 1 -> 11
+dec F01A 6600 0 -> 8
+dec F01A 6001 1 -> 11
+dec F01A 6001 0 -> 8
+dec F01A 7200 1 -> 11
+dec F01A 7200 0 -> 8
+dec F01A 7600 1 -> 11
+dec F01A 7600 0 -> 8
+dec F01A 8000 1 -> 11
+dec F01A 8000 0 -> 8
+dec F01A 8010 1 -> 11
+dec F01A 8010 0 -> 8
+dec F01A 8200 1 -> 11
+dec F01A 8200 0 -> 8
+dec F01A 8215 1 -> 11
+dec F01A 8215 0 -> 8
+dec F01A 8115 1 -> 11
+dec F01A 8115 0 -> 8
+dec F01A 8315 1 -> 11
+dec F01A 8315 0 -> 8
+dec F01A 8515 1 -> 11
+dec F01A 8515 0 -> 8
+dec F01A 8735 1 -> 11
+dec F01A 8735 0 -> 8
+dec F01A 9C15 1 -> 11
+dec F01A 9C15 0 -> 8
+dec F01A 9D15 1 -> 11
+dec F01A 9D15 0 -> 8
+dec F01A 9E35 1 -> 11
+dec F01A 9E35 0 -> 8
+dec F01A 9F15 1 -> 11
+dec F01A 9F15 0 -> 8
+dec F01A 9C35 1 -> 11
+dec F01A 9C35 0 -> 8
+dec F01A 8408 1 -> 11
+dec F01A 8408 0 -> 8
+dec F01A 8402 1 -> 11
+dec F01A 8402 0 -> 8
+dec F01A A000 1 -> 11
+dec F01A A000 0 -> 8
+dec F01A C000 1 -> 11
+dec F01A C000 0 -> 8
+dec F01A E000 1 -> 11
+dec F01A E000 0 -> 8
+dec F01B 0000 1 -> 11
+dec F01B 0000 0 -> 8
+dec F01B 4200 1 -> 11
+dec F01B 4200 0 -> 8
+dec F01B 2400 1 -> 0
+dec F01B 2400 0 -> 8
+dec F01B 8215 1 -> 11
+dec F01B 8215 0 -> 8
+dec F01C 0000 1 -> 11
+dec F01C 0000 0 -> 8
+dec F01C 4200 1 -> 11
+dec F01C 4200 0 -> 8
+dec F01C 2400 1 -> 0
+dec F01C 2400 0 -> 8
+dec F01C 8215 1 -> 11
+dec F01C 8215 0 -> 8
+dec F01D 0000 1 -> 11
+dec F01D 0000 0 -> 8
+dec F01D 4200 1 -> 11
+dec F01D 4200 0 -> 8
+dec F01D 2400 1 -> 0
+dec F01D 2400 0 -> 8
+dec F01D 8215 1 -> 11
+dec F01D 8215 0 -> 8
+dec F01E 0000 1 -> 11
+dec F01E 0000 0 -> 8
+dec F01E 4200 1 -> 11
+dec F01E 4200 0 -> 8
+dec F01E 2400 1 -> 0
+dec F01E 2400 0 -> 8
+dec F01E 8215 1 -> 11
+dec F01E 8215 0 -> 8
+dec F01F 0000 1 -> 11
+dec F01F 0000 0 -> 8
+dec F01F 4200 1 -> 11
+dec F01F 4200 0 -> 8
+dec F01F 2400 1 -> 0
+dec F01F 2400 0 -> 8
+dec F01F 8215 1 -> 11
+dec F01F 8215 0 -> 8
+dec F020 0000 1 -> 11
+dec F020 0000 0 -> 8
+dec F020 0800 1 -> 11
+dec F020 0800 0 -> 8
+dec F020 0900 1 -> 11
+dec F020 0900 0 -> 8
+dec F020 0A00 1 -> 11
+dec F020 0A00 0 -> 8
+dec F020 0B00 1 -> 11
+dec F020 0B00 0 -> 8
+dec F020 0C00 1 -> 11
+dec F020 0C00 0 -> 8
+dec F020 0D00 1 -> 11
+dec F020 0D00 0 -> 8
+dec F020 0E00 1 -> 11
+dec F020 0E00 0 -> 8
+dec F020 0F00 1 -> 11
+dec F020 0F00 0 -> 8
+dec F020 0801 1 -> 11
+dec F020 0801 0 -> 8
+dec F020 1000 1 -> 11
+dec F020 1000 0 -> 8
+dec F020 0400 1 -> 11
+dec F020 0400 0 -> 8
+dec F020 2000 1 -> 11
+dec F020 2000 0 -> 8
+dec F020 2010 1 -> 11
+dec F020 2010 0 -> 8
+dec F020 2200 1 -> 11
+dec F020 2200 0 -> 8
+dec F020 2211 1 -> 11
+dec F020 2211 0 -> 8
+dec F020 2008 1 -> 11
+dec F020 2008 0 -> 8
+dec F020 2001 1 -> 11
+dec F020 2001 0 -> 8
+dec F020 2002 1 -> 11
+dec F020 2002 0 -> 8
+dec F020 2207 1 -> 11
+dec F020 2207 0 -> 8
+dec F020 20F5 1 -> 11
+dec F020 20F5 0 -> 8
+dec F020 2100 1 -> 11
+dec F020 2100 0 -> 8
+dec F020 2400 1 -> 0
+dec F020 2400 0 -> 8
+dec F020 2410 1 -> 11
+dec F020 2410 0 -> 8
+dec F020 2500 1 -> 11
+dec F020 2500 0 -> 8
+dec F020 2800 1 -> 11
+dec F020 2800 0 -> 8
+dec F020 2C01 1 -> 11
+dec F020 2C01 0 -> 8
+dec F020 3000 1 -> 0
+dec F020 3000 0 -> 8
+dec F020 3010 1 -> 0
+dec F020 3010 0 -> 8
+dec F020 30F5 1 -> 0
+dec F020 30F5 0 -> 8
+dec F020 3008 1 -> 0
+dec F020 3008 0 -> 8
+dec F020 3002 1 -> 11
+dec F020 3002 0 -> 8
+dec F020 3400 1 -> 11
+dec F020 3400 0 -> 8
+dec F020 3800 1 -> 11
+dec F020 3800 0 -> 8
+dec F020 3815 1 -> 11
+dec F020 3815 0 -> 8
+dec F020 3C15 1 -> 11
+dec F020 3C15 0 -> 8
+dec F020 3900 1 -> 11
+dec F020 3900 0 -> 8
+dec F020 4000 1 -> 11
+dec F020 4000 0 -> 8
+dec F020 4100 1 -> 11
+dec F020 4100 0 -> 8
+dec F020 4200 1 -> 11
+dec F020 4200 0 -> 8
+dec F020 4300 1 -> 11
+dec F020 4300 0 -> 8
+dec F020 4400 1 -> 11
+dec F020 4400 0 -> 8
+dec F020 4800 1 -> 11
+dec F020 4800 0 -> 8
+dec F020 4900 1 -> 11
+dec F020 4900 0 -> 8
+dec F020 4A00 1 -> 11
+dec F020 4A00 0 -> 8
+dec F020 4C00 1 -> 11
+dec F020 4C00 0 -> 8
+dec F020 4D00 1 -> 11
+dec F020 4D00 0 -> 8
+dec F020 4E00 1 -> 11
+dec F020 4E00 0 -> 8
+dec F020 5000 1 -> 11
+dec F020 5000 0 -> 8
+dec F020 5200 1 -> 11
+dec F020 5200 0 -> 8
+dec F020 4001 1 -> 11
+dec F020 4001 0 -> 8
+dec F020 6000 1 -> 11
+dec F020 6000 0 -> 8
+dec F020 6100 1 -> 11
+dec F020 6100 0 -> 8
+dec F020 6200 1 -> 11
+dec F020 6200 0 -> 8
+dec F020 6300 1 -> 11
+dec F020 6300 0 -> 8
+dec F020 6400 1 -> 11
+dec F020 6400 0 -> 8
+dec F020 6600 1 -> 11
+dec F020 6600 0 -> 8
+dec F020 6001 1 -> 11
+dec F020 6001 0 -> 8
+dec F020 7200 1 -> 11
+dec F020 7200 0 -> 8
+dec F020 7600 1 -> 11
+dec F020 7600 0 -> 8
+dec F020 8000 1 -> 11
+dec F020 8000 0 -> 8
+dec F020 8010 1 -> 11
+dec F020 8010 0 -> 8
+dec F020 8200 1 -> 11
+dec F020 8200 0 -> 8
+dec F020 8215 1 -> 11
+dec F020 8215 0 -> 8
+dec F020 8115 1 -> 11
+dec F020 8115 0 -> 8
+dec F020 8315 1 -> 11
+dec F020 8315 0 -> 8
+dec F020 8515 1 -> 11
+dec F020 8515 0 -> 8
+dec F020 8735 1 -> 11
+dec F020 8735 0 -> 8
+dec F020 9C15 1 -> 11
+dec F020 9C15 0 -> 8
+dec F020 9D15 1 -> 11
+dec F020 9D15 0 -> 8
+dec F020 9E35 1 -> 11
+dec F020 9E35 0 -> 8
+dec F020 9F15 1 -> 11
+dec F020 9F15 0 -> 8
+dec F020 9C35 1 -> 11
+dec F020 9C35 0 -> 8
+dec F020 8408 1 -> 11
+dec F020 8408 0 -> 8
+dec F020 8402 1 -> 11
+dec F020 8402 0 -> 8
+dec F020 A000 1 -> 11
+dec F020 A000 0 -> 8
+dec F020 C000 1 -> 11
+dec F020 C000 0 -> 8
+dec F020 E000 1 -> 11
+dec F020 E000 0 -> 8
+dec F021 0000 1 -> 11
+dec F021 0000 0 -> 8
+dec F021 0800 1 -> 11
+dec F021 0800 0 -> 8
+dec F021 0900 1 -> 11
+dec F021 0900 0 -> 8
+dec F021 0A00 1 -> 11
+dec F021 0A00 0 -> 8
+dec F021 0B00 1 -> 11
+dec F021 0B00 0 -> 8
+dec F021 0C00 1 -> 11
+dec F021 0C00 0 -> 8
+dec F021 0D00 1 -> 11
+dec F021 0D00 0 -> 8
+dec F021 0E00 1 -> 11
+dec F021 0E00 0 -> 8
+dec F021 0F00 1 -> 11
+dec F021 0F00 0 -> 8
+dec F021 0801 1 -> 11
+dec F021 0801 0 -> 8
+dec F021 1000 1 -> 11
+dec F021 1000 0 -> 8
+dec F021 0400 1 -> 11
+dec F021 0400 0 -> 8
+dec F021 2000 1 -> 11
+dec F021 2000 0 -> 8
+dec F021 2010 1 -> 11
+dec F021 2010 0 -> 8
+dec F021 2200 1 -> 11
+dec F021 2200 0 -> 8
+dec F021 2211 1 -> 11
+dec F021 2211 0 -> 8
+dec F021 2008 1 -> 11
+dec F021 2008 0 -> 8
+dec F021 2001 1 -> 11
+dec F021 2001 0 -> 8
+dec F021 2002 1 -> 11
+dec F021 2002 0 -> 8
+dec F021 2207 1 -> 11
+dec F021 2207 0 -> 8
+dec F021 20F5 1 -> 11
+dec F021 20F5 0 -> 8
+dec F021 2100 1 -> 11
+dec F021 2100 0 -> 8
+dec F021 2400 1 -> 0
+dec F021 2400 0 -> 8
+dec F021 2410 1 -> 11
+dec F021 2410 0 -> 8
+dec F021 2500 1 -> 11
+dec F021 2500 0 -> 8
+dec F021 2800 1 -> 11
+dec F021 2800 0 -> 8
+dec F021 2C01 1 -> 11
+dec F021 2C01 0 -> 8
+dec F021 3000 1 -> 0
+dec F021 3000 0 -> 8
+dec F021 3010 1 -> 0
+dec F021 3010 0 -> 8
+dec F021 30F5 1 -> 0
+dec F021 30F5 0 -> 8
+dec F021 3008 1 -> 0
+dec F021 3008 0 -> 8
+dec F021 3002 1 -> 11
+dec F021 3002 0 -> 8
+dec F021 3400 1 -> 11
+dec F021 3400 0 -> 8
+dec F021 3800 1 -> 11
+dec F021 3800 0 -> 8
+dec F021 3815 1 -> 11
+dec F021 3815 0 -> 8
+dec F021 3C15 1 -> 11
+dec F021 3C15 0 -> 8
+dec F021 3900 1 -> 11
+dec F021 3900 0 -> 8
+dec F021 4000 1 -> 11
+dec F021 4000 0 -> 8
+dec F021 4100 1 -> 11
+dec F021 4100 0 -> 8
+dec F021 4200 1 -> 11
+dec F021 4200 0 -> 8
+dec F021 4300 1 -> 11
+dec F021 4300 0 -> 8
+dec F021 4400 1 -> 11
+dec F021 4400 0 -> 8
+dec F021 4800 1 -> 11
+dec F021 4800 0 -> 8
+dec F021 4900 1 -> 11
+dec F021 4900 0 -> 8
+dec F021 4A00 1 -> 11
+dec F021 4A00 0 -> 8
+dec F021 4C00 1 -> 11
+dec F021 4C00 0 -> 8
+dec F021 4D00 1 -> 11
+dec F021 4D00 0 -> 8
+dec F021 4E00 1 -> 11
+dec F021 4E00 0 -> 8
+dec F021 5000 1 -> 11
+dec F021 5000 0 -> 8
+dec F021 5200 1 -> 11
+dec F021 5200 0 -> 8
+dec F021 4001 1 -> 11
+dec F021 4001 0 -> 8
+dec F021 6000 1 -> 11
+dec F021 6000 0 -> 8
+dec F021 6100 1 -> 11
+dec F021 6100 0 -> 8
+dec F021 6200 1 -> 11
+dec F021 6200 0 -> 8
+dec F021 6300 1 -> 11
+dec F021 6300 0 -> 8
+dec F021 6400 1 -> 11
+dec F021 6400 0 -> 8
+dec F021 6600 1 -> 11
+dec F021 6600 0 -> 8
+dec F021 6001 1 -> 11
+dec F021 6001 0 -> 8
+dec F021 7200 1 -> 11
+dec F021 7200 0 -> 8
+dec F021 7600 1 -> 11
+dec F021 7600 0 -> 8
+dec F021 8000 1 -> 11
+dec F021 8000 0 -> 8
+dec F021 8010 1 -> 11
+dec F021 8010 0 -> 8
+dec F021 8200 1 -> 11
+dec F021 8200 0 -> 8
+dec F021 8215 1 -> 11
+dec F021 8215 0 -> 8
+dec F021 8115 1 -> 11
+dec F021 8115 0 -> 8
+dec F021 8315 1 -> 11
+dec F021 8315 0 -> 8
+dec F021 8515 1 -> 11
+dec F021 8515 0 -> 8
+dec F021 8735 1 -> 11
+dec F021 8735 0 -> 8
+dec F021 9C15 1 -> 11
+dec F021 9C15 0 -> 8
+dec F021 9D15 1 -> 11
+dec F021 9D15 0 -> 8
+dec F021 9E35 1 -> 11
+dec F021 9E35 0 -> 8
+dec F021 9F15 1 -> 11
+dec F021 9F15 0 -> 8
+dec F021 9C35 1 -> 11
+dec F021 9C35 0 -> 8
+dec F021 8408 1 -> 11
+dec F021 8408 0 -> 8
+dec F021 8402 1 -> 11
+dec F021 8402 0 -> 8
+dec F021 A000 1 -> 11
+dec F021 A000 0 -> 8
+dec F021 C000 1 -> 11
+dec F021 C000 0 -> 8
+dec F021 E000 1 -> 11
+dec F021 E000 0 -> 8
+dec F022 0000 1 -> 11
+dec F022 0000 0 -> 8
+dec F022 0800 1 -> 11
+dec F022 0800 0 -> 8
+dec F022 0900 1 -> 11
+dec F022 0900 0 -> 8
+dec F022 0A00 1 -> 11
+dec F022 0A00 0 -> 8
+dec F022 0B00 1 -> 11
+dec F022 0B00 0 -> 8
+dec F022 0C00 1 -> 11
+dec F022 0C00 0 -> 8
+dec F022 0D00 1 -> 11
+dec F022 0D00 0 -> 8
+dec F022 0E00 1 -> 11
+dec F022 0E00 0 -> 8
+dec F022 0F00 1 -> 11
+dec F022 0F00 0 -> 8
+dec F022 0801 1 -> 11
+dec F022 0801 0 -> 8
+dec F022 1000 1 -> 11
+dec F022 1000 0 -> 8
+dec F022 0400 1 -> 11
+dec F022 0400 0 -> 8
+dec F022 2000 1 -> 11
+dec F022 2000 0 -> 8
+dec F022 2010 1 -> 11
+dec F022 2010 0 -> 8
+dec F022 2200 1 -> 11
+dec F022 2200 0 -> 8
+dec F022 2211 1 -> 11
+dec F022 2211 0 -> 8
+dec F022 2008 1 -> 11
+dec F022 2008 0 -> 8
+dec F022 2001 1 -> 11
+dec F022 2001 0 -> 8
+dec F022 2002 1 -> 11
+dec F022 2002 0 -> 8
+dec F022 2207 1 -> 11
+dec F022 2207 0 -> 8
+dec F022 20F5 1 -> 11
+dec F022 20F5 0 -> 8
+dec F022 2100 1 -> 11
+dec F022 2100 0 -> 8
+dec F022 2400 1 -> 0
+dec F022 2400 0 -> 8
+dec F022 2410 1 -> 11
+dec F022 2410 0 -> 8
+dec F022 2500 1 -> 11
+dec F022 2500 0 -> 8
+dec F022 2800 1 -> 11
+dec F022 2800 0 -> 8
+dec F022 2C01 1 -> 11
+dec F022 2C01 0 -> 8
+dec F022 3000 1 -> 0
+dec F022 3000 0 -> 8
+dec F022 3010 1 -> 0
+dec F022 3010 0 -> 8
+dec F022 30F5 1 -> 0
+dec F022 30F5 0 -> 8
+dec F022 3008 1 -> 0
+dec F022 3008 0 -> 8
+dec F022 3002 1 -> 11
+dec F022 3002 0 -> 8
+dec F022 3400 1 -> 11
+dec F022 3400 0 -> 8
+dec F022 3800 1 -> 11
+dec F022 3800 0 -> 8
+dec F022 3815 1 -> 11
+dec F022 3815 0 -> 8
+dec F022 3C15 1 -> 11
+dec F022 3C15 0 -> 8
+dec F022 3900 1 -> 11
+dec F022 3900 0 -> 8
+dec F022 4000 1 -> 11
+dec F022 4000 0 -> 8
+dec F022 4100 1 -> 11
+dec F022 4100 0 -> 8
+dec F022 4200 1 -> 11
+dec F022 4200 0 -> 8
+dec F022 4300 1 -> 11
+dec F022 4300 0 -> 8
+dec F022 4400 1 -> 11
+dec F022 4400 0 -> 8
+dec F022 4800 1 -> 11
+dec F022 4800 0 -> 8
+dec F022 4900 1 -> 11
+dec F022 4900 0 -> 8
+dec F022 4A00 1 -> 11
+dec F022 4A00 0 -> 8
+dec F022 4C00 1 -> 11
+dec F022 4C00 0 -> 8
+dec F022 4D00 1 -> 11
+dec F022 4D00 0 -> 8
+dec F022 4E00 1 -> 11
+dec F022 4E00 0 -> 8
+dec F022 5000 1 -> 11
+dec F022 5000 0 -> 8
+dec F022 5200 1 -> 11
+dec F022 5200 0 -> 8
+dec F022 4001 1 -> 11
+dec F022 4001 0 -> 8
+dec F022 6000 1 -> 11
+dec F022 6000 0 -> 8
+dec F022 6100 1 -> 11
+dec F022 6100 0 -> 8
+dec F022 6200 1 -> 11
+dec F022 6200 0 -> 8
+dec F022 6300 1 -> 11
+dec F022 6300 0 -> 8
+dec F022 6400 1 -> 11
+dec F022 6400 0 -> 8
+dec F022 6600 1 -> 11
+dec F022 6600 0 -> 8
+dec F022 6001 1 -> 11
+dec F022 6001 0 -> 8
+dec F022 7200 1 -> 11
+dec F022 7200 0 -> 8
+dec F022 7600 1 -> 11
+dec F022 7600 0 -> 8
+dec F022 8000 1 -> 11
+dec F022 8000 0 -> 8
+dec F022 8010 1 -> 11
+dec F022 8010 0 -> 8
+dec F022 8200 1 -> 11
+dec F022 8200 0 -> 8
+dec F022 8215 1 -> 11
+dec F022 8215 0 -> 8
+dec F022 8115 1 -> 11
+dec F022 8115 0 -> 8
+dec F022 8315 1 -> 11
+dec F022 8315 0 -> 8
+dec F022 8515 1 -> 11
+dec F022 8515 0 -> 8
+dec F022 8735 1 -> 11
+dec F022 8735 0 -> 8
+dec F022 9C15 1 -> 11
+dec F022 9C15 0 -> 8
+dec F022 9D15 1 -> 11
+dec F022 9D15 0 -> 8
+dec F022 9E35 1 -> 11
+dec F022 9E35 0 -> 8
+dec F022 9F15 1 -> 11
+dec F022 9F15 0 -> 8
+dec F022 9C35 1 -> 11
+dec F022 9C35 0 -> 8
+dec F022 8408 1 -> 11
+dec F022 8408 0 -> 8
+dec F022 8402 1 -> 11
+dec F022 8402 0 -> 8
+dec F022 A000 1 -> 11
+dec F022 A000 0 -> 8
+dec F022 C000 1 -> 11
+dec F022 C000 0 -> 8
+dec F022 E000 1 -> 11
+dec F022 E000 0 -> 8
+dec F023 0000 1 -> 11
+dec F023 0000 0 -> 8
+dec F023 4200 1 -> 11
+dec F023 4200 0 -> 8
+dec F023 2400 1 -> 0
+dec F023 2400 0 -> 8
+dec F023 8215 1 -> 11
+dec F023 8215 0 -> 8
+dec F024 0000 1 -> 11
+dec F024 0000 0 -> 8
+dec F024 4200 1 -> 11
+dec F024 4200 0 -> 8
+dec F024 2400 1 -> 0
+dec F024 2400 0 -> 8
+dec F024 8215 1 -> 11
+dec F024 8215 0 -> 8
+dec F025 0000 1 -> 11
+dec F025 0000 0 -> 8
+dec F025 4200 1 -> 11
+dec F025 4200 0 -> 8
+dec F025 2400 1 -> 0
+dec F025 2400 0 -> 8
+dec F025 8215 1 -> 11
+dec F025 8215 0 -> 8
+dec F026 0000 1 -> 11
+dec F026 0000 0 -> 8
+dec F026 4200 1 -> 11
+dec F026 4200 0 -> 8
+dec F026 2400 1 -> 0
+dec F026 2400 0 -> 8
+dec F026 8215 1 -> 11
+dec F026 8215 0 -> 8
+dec F027 0000 1 -> 11
+dec F027 0000 0 -> 8
+dec F027 4200 1 -> 11
+dec F027 4200 0 -> 8
+dec F027 2400 1 -> 0
+dec F027 2400 0 -> 8
+dec F027 8215 1 -> 11
+dec F027 8215 0 -> 8
+dec F028 0000 1 -> 11
+dec F028 0000 0 -> 8
+dec F028 0800 1 -> 0
+dec F028 0800 0 -> 8
+dec F028 0900 1 -> 0
+dec F028 0900 0 -> 8
+dec F028 0A00 1 -> 0
+dec F028 0A00 0 -> 8
+dec F028 0B00 1 -> 11
+dec F028 0B00 0 -> 8
+dec F028 0C00 1 -> 0
+dec F028 0C00 0 -> 8
+dec F028 0D00 1 -> 0
+dec F028 0D00 0 -> 8
+dec F028 0E00 1 -> 0
+dec F028 0E00 0 -> 8
+dec F028 0F00 1 -> 11
+dec F028 0F00 0 -> 8
+dec F028 0801 1 -> 11
+dec F028 0801 0 -> 8
+dec F028 1000 1 -> 11
+dec F028 1000 0 -> 8
+dec F028 0400 1 -> 11
+dec F028 0400 0 -> 8
+dec F028 2000 1 -> 0
+dec F028 2000 0 -> 8
+dec F028 2010 1 -> 0
+dec F028 2010 0 -> 8
+dec F028 2200 1 -> 0
+dec F028 2200 0 -> 8
+dec F028 2211 1 -> 0
+dec F028 2211 0 -> 8
+dec F028 2008 1 -> 0
+dec F028 2008 0 -> 8
+dec F028 2001 1 -> 0
+dec F028 2001 0 -> 8
+dec F028 2002 1 -> 11
+dec F028 2002 0 -> 8
+dec F028 2207 1 -> 11
+dec F028 2207 0 -> 8
+dec F028 20F5 1 -> 11
+dec F028 20F5 0 -> 8
+dec F028 2100 1 -> 11
+dec F028 2100 0 -> 8
+dec F028 2400 1 -> 0
+dec F028 2400 0 -> 8
+dec F028 2410 1 -> 11
+dec F028 2410 0 -> 8
+dec F028 2500 1 -> 11
+dec F028 2500 0 -> 8
+dec F028 2800 1 -> 11
+dec F028 2800 0 -> 8
+dec F028 2C01 1 -> 11
+dec F028 2C01 0 -> 8
+dec F028 3000 1 -> 0
+dec F028 3000 0 -> 8
+dec F028 3010 1 -> 0
+dec F028 3010 0 -> 8
+dec F028 30F5 1 -> 0
+dec F028 30F5 0 -> 8
+dec F028 3008 1 -> 0
+dec F028 3008 0 -> 8
+dec F028 3002 1 -> 11
+dec F028 3002 0 -> 8
+dec F028 3400 1 -> 11
+dec F028 3400 0 -> 8
+dec F028 3800 1 -> 0
+dec F028 3800 0 -> 8
+dec F028 3815 1 -> 0
+dec F028 3815 0 -> 8
+dec F028 3C15 1 -> 11
+dec F028 3C15 0 -> 8
+dec F028 3900 1 -> 11
+dec F028 3900 0 -> 8
+dec F028 4000 1 -> 0
+dec F028 4000 0 -> 8
+dec F028 4100 1 -> 0
+dec F028 4100 0 -> 8
+dec F028 4200 1 -> 0
+dec F028 4200 0 -> 8
+dec F028 4300 1 -> 11
+dec F028 4300 0 -> 8
+dec F028 4400 1 -> 11
+dec F028 4400 0 -> 8
+dec F028 4800 1 -> 0
+dec F028 4800 0 -> 8
+dec F028 4900 1 -> 0
+dec F028 4900 0 -> 8
+dec F028 4A00 1 -> 0
+dec F028 4A00 0 -> 8
+dec F028 4C00 1 -> 0
+dec F028 4C00 0 -> 8
+dec F028 4D00 1 -> 0
+dec F028 4D00 0 -> 8
+dec F028 4E00 1 -> 0
+dec F028 4E00 0 -> 8
+dec F028 5000 1 -> 11
+dec F028 5000 0 -> 8
+dec F028 5200 1 -> 11
+dec F028 5200 0 -> 8
+dec F028 4001 1 -> 11
+dec F028 4001 0 -> 8
+dec F028 6000 1 -> 0
+dec F028 6000 0 -> 8
+dec F028 6100 1 -> 11
+dec F028 6100 0 -> 8
+dec F028 6200 1 -> 0
+dec F028 6200 0 -> 8
+dec F028 6300 1 -> 11
+dec F028 6300 0 -> 8
+dec F028 6400 1 -> 11
+dec F028 6400 0 -> 8
+dec F028 6600 1 -> 11
+dec F028 6600 0 -> 8
+dec F028 6001 1 -> 11
+dec F028 6001 0 -> 8
+dec F028 7200 1 -> 11
+dec F028 7200 0 -> 8
+dec F028 7600 1 -> 11
+dec F028 7600 0 -> 8
+dec F028 8000 1 -> 0
+dec F028 8000 0 -> 8
+dec F028 8010 1 -> 0
+dec F028 8010 0 -> 8
+dec F028 8200 1 -> 0
+dec F028 8200 0 -> 8
+dec F028 8215 1 -> 0
+dec F028 8215 0 -> 8
+dec F028 8115 1 -> 11
+dec F028 8115 0 -> 8
+dec F028 8315 1 -> 11
+dec F028 8315 0 -> 8
+dec F028 8515 1 -> 0
+dec F028 8515 0 -> 8
+dec F028 8735 1 -> 0
+dec F028 8735 0 -> 8
+dec F028 9C15 1 -> 0
+dec F028 9C15 0 -> 8
+dec F028 9D15 1 -> 0
+dec F028 9D15 0 -> 8
+dec F028 9E35 1 -> 11
+dec F028 9E35 0 -> 8
+dec F028 9F15 1 -> 0
+dec F028 9F15 0 -> 8
+dec F028 9C35 1 -> 11
+dec F028 9C35 0 -> 8
+dec F028 8408 1 -> 0
+dec F028 8408 0 -> 8
+dec F028 8402 1 -> 11
+dec F028 8402 0 -> 8
+dec F028 A000 1 -> 11
+dec F028 A000 0 -> 8
+dec F028 C000 1 -> 11
+dec F028 C000 0 -> 8
+dec F028 E000 1 -> 11
+dec F028 E000 0 -> 8
+dec F029 0000 1 -> 11
+dec F029 0000 0 -> 8
+dec F029 0800 1 -> 0
+dec F029 0800 0 -> 8
+dec F029 0900 1 -> 0
+dec F029 0900 0 -> 8
+dec F029 0A00 1 -> 0
+dec F029 0A00 0 -> 8
+dec F029 0B00 1 -> 11
+dec F029 0B00 0 -> 8
+dec F029 0C00 1 -> 0
+dec F029 0C00 0 -> 8
+dec F029 0D00 1 -> 0
+dec F029 0D00 0 -> 8
+dec F029 0E00 1 -> 0
+dec F029 0E00 0 -> 8
+dec F029 0F00 1 -> 11
+dec F029 0F00 0 -> 8
+dec F029 0801 1 -> 11
+dec F029 0801 0 -> 8
+dec F029 1000 1 -> 11
+dec F029 1000 0 -> 8
+dec F029 0400 1 -> 11
+dec F029 0400 0 -> 8
+dec F029 2000 1 -> 0
+dec F029 2000 0 -> 8
+dec F029 2010 1 -> 0
+dec F029 2010 0 -> 8
+dec F029 2200 1 -> 0
+dec F029 2200 0 -> 8
+dec F029 2211 1 -> 0
+dec F029 2211 0 -> 8
+dec F029 2008 1 -> 0
+dec F029 2008 0 -> 8
+dec F029 2001 1 -> 0
+dec F029 2001 0 -> 8
+dec F029 2002 1 -> 11
+dec F029 2002 0 -> 8
+dec F029 2207 1 -> 11
+dec F029 2207 0 -> 8
+dec F029 20F5 1 -> 11
+dec F029 20F5 0 -> 8
+dec F029 2100 1 -> 11
+dec F029 2100 0 -> 8
+dec F029 2400 1 -> 0
+dec F029 2400 0 -> 8
+dec F029 2410 1 -> 11
+dec F029 2410 0 -> 8
+dec F029 2500 1 -> 11
+dec F029 2500 0 -> 8
+dec F029 2800 1 -> 11
+dec F029 2800 0 -> 8
+dec F029 2C01 1 -> 11
+dec F029 2C01 0 -> 8
+dec F029 3000 1 -> 0
+dec F029 3000 0 -> 8
+dec F029 3010 1 -> 0
+dec F029 3010 0 -> 8
+dec F029 30F5 1 -> 0
+dec F029 30F5 0 -> 8
+dec F029 3008 1 -> 0
+dec F029 3008 0 -> 8
+dec F029 3002 1 -> 11
+dec F029 3002 0 -> 8
+dec F029 3400 1 -> 11
+dec F029 3400 0 -> 8
+dec F029 3800 1 -> 0
+dec F029 3800 0 -> 8
+dec F029 3815 1 -> 0
+dec F029 3815 0 -> 8
+dec F029 3C15 1 -> 11
+dec F029 3C15 0 -> 8
+dec F029 3900 1 -> 11
+dec F029 3900 0 -> 8
+dec F029 4000 1 -> 0
+dec F029 4000 0 -> 8
+dec F029 4100 1 -> 0
+dec F029 4100 0 -> 8
+dec F029 4200 1 -> 0
+dec F029 4200 0 -> 8
+dec F029 4300 1 -> 11
+dec F029 4300 0 -> 8
+dec F029 4400 1 -> 11
+dec F029 4400 0 -> 8
+dec F029 4800 1 -> 0
+dec F029 4800 0 -> 8
+dec F029 4900 1 -> 0
+dec F029 4900 0 -> 8
+dec F029 4A00 1 -> 0
+dec F029 4A00 0 -> 8
+dec F029 4C00 1 -> 0
+dec F029 4C00 0 -> 8
+dec F029 4D00 1 -> 0
+dec F029 4D00 0 -> 8
+dec F029 4E00 1 -> 0
+dec F029 4E00 0 -> 8
+dec F029 5000 1 -> 11
+dec F029 5000 0 -> 8
+dec F029 5200 1 -> 11
+dec F029 5200 0 -> 8
+dec F029 4001 1 -> 11
+dec F029 4001 0 -> 8
+dec F029 6000 1 -> 0
+dec F029 6000 0 -> 8
+dec F029 6100 1 -> 11
+dec F029 6100 0 -> 8
+dec F029 6200 1 -> 0
+dec F029 6200 0 -> 8
+dec F029 6300 1 -> 11
+dec F029 6300 0 -> 8
+dec F029 6400 1 -> 11
+dec F029 6400 0 -> 8
+dec F029 6600 1 -> 11
+dec F029 6600 0 -> 8
+dec F029 6001 1 -> 11
+dec F029 6001 0 -> 8
+dec F029 7200 1 -> 11
+dec F029 7200 0 -> 8
+dec F029 7600 1 -> 11
+dec F029 7600 0 -> 8
+dec F029 8000 1 -> 0
+dec F029 8000 0 -> 8
+dec F029 8010 1 -> 0
+dec F029 8010 0 -> 8
+dec F029 8200 1 -> 0
+dec F029 8200 0 -> 8
+dec F029 8215 1 -> 0
+dec F029 8215 0 -> 8
+dec F029 8115 1 -> 11
+dec F029 8115 0 -> 8
+dec F029 8315 1 -> 11
+dec F029 8315 0 -> 8
+dec F029 8515 1 -> 0
+dec F029 8515 0 -> 8
+dec F029 8735 1 -> 0
+dec F029 8735 0 -> 8
+dec F029 9C15 1 -> 0
+dec F029 9C15 0 -> 8
+dec F029 9D15 1 -> 0
+dec F029 9D15 0 -> 8
+dec F029 9E35 1 -> 11
+dec F029 9E35 0 -> 8
+dec F029 9F15 1 -> 0
+dec F029 9F15 0 -> 8
+dec F029 9C35 1 -> 11
+dec F029 9C35 0 -> 8
+dec F029 8408 1 -> 0
+dec F029 8408 0 -> 8
+dec F029 8402 1 -> 11
+dec F029 8402 0 -> 8
+dec F029 A000 1 -> 11
+dec F029 A000 0 -> 8
+dec F029 C000 1 -> 11
+dec F029 C000 0 -> 8
+dec F029 E000 1 -> 11
+dec F029 E000 0 -> 8
+dec F02A 0000 1 -> 11
+dec F02A 0000 0 -> 8
+dec F02A 0800 1 -> 0
+dec F02A 0800 0 -> 8
+dec F02A 0900 1 -> 0
+dec F02A 0900 0 -> 8
+dec F02A 0A00 1 -> 0
+dec F02A 0A00 0 -> 8
+dec F02A 0B00 1 -> 11
+dec F02A 0B00 0 -> 8
+dec F02A 0C00 1 -> 0
+dec F02A 0C00 0 -> 8
+dec F02A 0D00 1 -> 0
+dec F02A 0D00 0 -> 8
+dec F02A 0E00 1 -> 0
+dec F02A 0E00 0 -> 8
+dec F02A 0F00 1 -> 11
+dec F02A 0F00 0 -> 8
+dec F02A 0801 1 -> 11
+dec F02A 0801 0 -> 8
+dec F02A 1000 1 -> 11
+dec F02A 1000 0 -> 8
+dec F02A 0400 1 -> 11
+dec F02A 0400 0 -> 8
+dec F02A 2000 1 -> 0
+dec F02A 2000 0 -> 8
+dec F02A 2010 1 -> 0
+dec F02A 2010 0 -> 8
+dec F02A 2200 1 -> 0
+dec F02A 2200 0 -> 8
+dec F02A 2211 1 -> 0
+dec F02A 2211 0 -> 8
+dec F02A 2008 1 -> 0
+dec F02A 2008 0 -> 8
+dec F02A 2001 1 -> 0
+dec F02A 2001 0 -> 8
+dec F02A 2002 1 -> 11
+dec F02A 2002 0 -> 8
+dec F02A 2207 1 -> 11
+dec F02A 2207 0 -> 8
+dec F02A 20F5 1 -> 11
+dec F02A 20F5 0 -> 8
+dec F02A 2100 1 -> 11
+dec F02A 2100 0 -> 8
+dec F02A 2400 1 -> 0
+dec F02A 2400 0 -> 8
+dec F02A 2410 1 -> 11
+dec F02A 2410 0 -> 8
+dec F02A 2500 1 -> 11
+dec F02A 2500 0 -> 8
+dec F02A 2800 1 -> 11
+dec F02A 2800 0 -> 8
+dec F02A 2C01 1 -> 11
+dec F02A 2C01 0 -> 8
+dec F02A 3000 1 -> 0
+dec F02A 3000 0 -> 8
+dec F02A 3010 1 -> 0
+dec F02A 3010 0 -> 8
+dec F02A 30F5 1 -> 0
+dec F02A 30F5 0 -> 8
+dec F02A 3008 1 -> 0
+dec F02A 3008 0 -> 8
+dec F02A 3002 1 -> 11
+dec F02A 3002 0 -> 8
+dec F02A 3400 1 -> 11
+dec F02A 3400 0 -> 8
+dec F02A 3800 1 -> 0
+dec F02A 3800 0 -> 8
+dec F02A 3815 1 -> 0
+dec F02A 3815 0 -> 8
+dec F02A 3C15 1 -> 11
+dec F02A 3C15 0 -> 8
+dec F02A 3900 1 -> 11
+dec F02A 3900 0 -> 8
+dec F02A 4000 1 -> 0
+dec F02A 4000 0 -> 8
+dec F02A 4100 1 -> 0
+dec F02A 4100 0 -> 8
+dec F02A 4200 1 -> 0
+dec F02A 4200 0 -> 8
+dec F02A 4300 1 -> 11
+dec F02A 4300 0 -> 8
+dec F02A 4400 1 -> 11
+dec F02A 4400 0 -> 8
+dec F02A 4800 1 -> 0
+dec F02A 4800 0 -> 8
+dec F02A 4900 1 -> 0
+dec F02A 4900 0 -> 8
+dec F02A 4A00 1 -> 0
+dec F02A 4A00 0 -> 8
+dec F02A 4C00 1 -> 0
+dec F02A 4C00 0 -> 8
+dec F02A 4D00 1 -> 0
+dec F02A 4D00 0 -> 8
+dec F02A 4E00 1 -> 0
+dec F02A 4E00 0 -> 8
+dec F02A 5000 1 -> 11
+dec F02A 5000 0 -> 8
+dec F02A 5200 1 -> 11
+dec F02A 5200 0 -> 8
+dec F02A 4001 1 -> 11
+dec F02A 4001 0 -> 8
+dec F02A 6000 1 -> 0
+dec F02A 6000 0 -> 8
+dec F02A 6100 1 -> 11
+dec F02A 6100 0 -> 8
+dec F02A 6200 1 -> 0
+dec F02A 6200 0 -> 8
+dec F02A 6300 1 -> 11
+dec F02A 6300 0 -> 8
+dec F02A 6400 1 -> 11
+dec F02A 6400 0 -> 8
+dec F02A 6600 1 -> 11
+dec F02A 6600 0 -> 8
+dec F02A 6001 1 -> 11
+dec F02A 6001 0 -> 8
+dec F02A 7200 1 -> 11
+dec F02A 7200 0 -> 8
+dec F02A 7600 1 -> 11
+dec F02A 7600 0 -> 8
+dec F02A 8000 1 -> 0
+dec F02A 8000 0 -> 8
+dec F02A 8010 1 -> 0
+dec F02A 8010 0 -> 8
+dec F02A 8200 1 -> 0
+dec F02A 8200 0 -> 8
+dec F02A 8215 1 -> 0
+dec F02A 8215 0 -> 8
+dec F02A 8115 1 -> 11
+dec F02A 8115 0 -> 8
+dec F02A 8315 1 -> 11
+dec F02A 8315 0 -> 8
+dec F02A 8515 1 -> 0
+dec F02A 8515 0 -> 8
+dec F02A 8735 1 -> 0
+dec F02A 8735 0 -> 8
+dec F02A 9C15 1 -> 0
+dec F02A 9C15 0 -> 8
+dec F02A 9D15 1 -> 0
+dec F02A 9D15 0 -> 8
+dec F02A 9E35 1 -> 11
+dec F02A 9E35 0 -> 8
+dec F02A 9F15 1 -> 0
+dec F02A 9F15 0 -> 8
+dec F02A 9C35 1 -> 11
+dec F02A 9C35 0 -> 8
+dec F02A 8408 1 -> 0
+dec F02A 8408 0 -> 8
+dec F02A 8402 1 -> 11
+dec F02A 8402 0 -> 8
+dec F02A A000 1 -> 11
+dec F02A A000 0 -> 8
+dec F02A C000 1 -> 11
+dec F02A C000 0 -> 8
+dec F02A E000 1 -> 11
+dec F02A E000 0 -> 8
+dec F02B 0000 1 -> 11
+dec F02B 0000 0 -> 8
+dec F02B 4200 1 -> 0
+dec F02B 4200 0 -> 8
+dec F02B 2400 1 -> 0
+dec F02B 2400 0 -> 8
+dec F02B 8215 1 -> 0
+dec F02B 8215 0 -> 8
+dec F02C 0000 1 -> 11
+dec F02C 0000 0 -> 8
+dec F02C 4200 1 -> 0
+dec F02C 4200 0 -> 8
+dec F02C 2400 1 -> 0
+dec F02C 2400 0 -> 8
+dec F02C 8215 1 -> 0
+dec F02C 8215 0 -> 8
+dec F02D 0000 1 -> 11
+dec F02D 0000 0 -> 8
+dec F02D 4200 1 -> 0
+dec F02D 4200 0 -> 8
+dec F02D 2400 1 -> 0
+dec F02D 2400 0 -> 8
+dec F02D 8215 1 -> 0
+dec F02D 8215 0 -> 8
+dec F02E 0000 1 -> 11
+dec F02E 0000 0 -> 8
+dec F02E 4200 1 -> 0
+dec F02E 4200 0 -> 8
+dec F02E 2400 1 -> 0
+dec F02E 2400 0 -> 8
+dec F02E 8215 1 -> 0
+dec F02E 8215 0 -> 8
+dec F02F 0000 1 -> 11
+dec F02F 0000 0 -> 8
+dec F02F 4200 1 -> 0
+dec F02F 4200 0 -> 8
+dec F02F 2400 1 -> 0
+dec F02F 2400 0 -> 8
+dec F02F 8215 1 -> 0
+dec F02F 8215 0 -> 8
+dec F030 0000 1 -> 11
+dec F030 0000 0 -> 8
+dec F030 0800 1 -> 0
+dec F030 0800 0 -> 8
+dec F030 0900 1 -> 0
+dec F030 0900 0 -> 8
+dec F030 0A00 1 -> 0
+dec F030 0A00 0 -> 8
+dec F030 0B00 1 -> 11
+dec F030 0B00 0 -> 8
+dec F030 0C00 1 -> 0
+dec F030 0C00 0 -> 8
+dec F030 0D00 1 -> 0
+dec F030 0D00 0 -> 8
+dec F030 0E00 1 -> 0
+dec F030 0E00 0 -> 8
+dec F030 0F00 1 -> 11
+dec F030 0F00 0 -> 8
+dec F030 0801 1 -> 11
+dec F030 0801 0 -> 8
+dec F030 1000 1 -> 11
+dec F030 1000 0 -> 8
+dec F030 0400 1 -> 11
+dec F030 0400 0 -> 8
+dec F030 2000 1 -> 0
+dec F030 2000 0 -> 8
+dec F030 2010 1 -> 0
+dec F030 2010 0 -> 8
+dec F030 2200 1 -> 0
+dec F030 2200 0 -> 8
+dec F030 2211 1 -> 0
+dec F030 2211 0 -> 8
+dec F030 2008 1 -> 0
+dec F030 2008 0 -> 8
+dec F030 2001 1 -> 0
+dec F030 2001 0 -> 8
+dec F030 2002 1 -> 11
+dec F030 2002 0 -> 8
+dec F030 2207 1 -> 11
+dec F030 2207 0 -> 8
+dec F030 20F5 1 -> 11
+dec F030 20F5 0 -> 8
+dec F030 2100 1 -> 11
+dec F030 2100 0 -> 8
+dec F030 2400 1 -> 0
+dec F030 2400 0 -> 8
+dec F030 2410 1 -> 11
+dec F030 2410 0 -> 8
+dec F030 2500 1 -> 11
+dec F030 2500 0 -> 8
+dec F030 2800 1 -> 11
+dec F030 2800 0 -> 8
+dec F030 2C01 1 -> 11
+dec F030 2C01 0 -> 8
+dec F030 3000 1 -> 0
+dec F030 3000 0 -> 8
+dec F030 3010 1 -> 0
+dec F030 3010 0 -> 8
+dec F030 30F5 1 -> 0
+dec F030 30F5 0 -> 8
+dec F030 3008 1 -> 0
+dec F030 3008 0 -> 8
+dec F030 3002 1 -> 11
+dec F030 3002 0 -> 8
+dec F030 3400 1 -> 11
+dec F030 3400 0 -> 8
+dec F030 3800 1 -> 0
+dec F030 3800 0 -> 8
+dec F030 3815 1 -> 0
+dec F030 3815 0 -> 8
+dec F030 3C15 1 -> 11
+dec F030 3C15 0 -> 8
+dec F030 3900 1 -> 11
+dec F030 3900 0 -> 8
+dec F030 4000 1 -> 0
+dec F030 4000 0 -> 8
+dec F030 4100 1 -> 0
+dec F030 4100 0 -> 8
+dec F030 4200 1 -> 0
+dec F030 4200 0 -> 8
+dec F030 4300 1 -> 11
+dec F030 4300 0 -> 8
+dec F030 4400 1 -> 11
+dec F030 4400 0 -> 8
+dec F030 4800 1 -> 0
+dec F030 4800 0 -> 8
+dec F030 4900 1 -> 0
+dec F030 4900 0 -> 8
+dec F030 4A00 1 -> 0
+dec F030 4A00 0 -> 8
+dec F030 4C00 1 -> 0
+dec F030 4C00 0 -> 8
+dec F030 4D00 1 -> 0
+dec F030 4D00 0 -> 8
+dec F030 4E00 1 -> 0
+dec F030 4E00 0 -> 8
+dec F030 5000 1 -> 11
+dec F030 5000 0 -> 8
+dec F030 5200 1 -> 11
+dec F030 5200 0 -> 8
+dec F030 4001 1 -> 11
+dec F030 4001 0 -> 8
+dec F030 6000 1 -> 0
+dec F030 6000 0 -> 8
+dec F030 6100 1 -> 11
+dec F030 6100 0 -> 8
+dec F030 6200 1 -> 0
+dec F030 6200 0 -> 8
+dec F030 6300 1 -> 11
+dec F030 6300 0 -> 8
+dec F030 6400 1 -> 11
+dec F030 6400 0 -> 8
+dec F030 6600 1 -> 11
+dec F030 6600 0 -> 8
+dec F030 6001 1 -> 11
+dec F030 6001 0 -> 8
+dec F030 7200 1 -> 11
+dec F030 7200 0 -> 8
+dec F030 7600 1 -> 11
+dec F030 7600 0 -> 8
+dec F030 8000 1 -> 0
+dec F030 8000 0 -> 8
+dec F030 8010 1 -> 0
+dec F030 8010 0 -> 8
+dec F030 8200 1 -> 0
+dec F030 8200 0 -> 8
+dec F030 8215 1 -> 0
+dec F030 8215 0 -> 8
+dec F030 8115 1 -> 11
+dec F030 8115 0 -> 8
+dec F030 8315 1 -> 11
+dec F030 8315 0 -> 8
+dec F030 8515 1 -> 0
+dec F030 8515 0 -> 8
+dec F030 8735 1 -> 0
+dec F030 8735 0 -> 8
+dec F030 9C15 1 -> 0
+dec F030 9C15 0 -> 8
+dec F030 9D15 1 -> 0
+dec F030 9D15 0 -> 8
+dec F030 9E35 1 -> 11
+dec F030 9E35 0 -> 8
+dec F030 9F15 1 -> 0
+dec F030 9F15 0 -> 8
+dec F030 9C35 1 -> 11
+dec F030 9C35 0 -> 8
+dec F030 8408 1 -> 0
+dec F030 8408 0 -> 8
+dec F030 8402 1 -> 11
+dec F030 8402 0 -> 8
+dec F030 A000 1 -> 11
+dec F030 A000 0 -> 8
+dec F030 C000 1 -> 11
+dec F030 C000 0 -> 8
+dec F030 E000 1 -> 11
+dec F030 E000 0 -> 8
+dec F031 0000 1 -> 11
+dec F031 0000 0 -> 8
+dec F031 0800 1 -> 0
+dec F031 0800 0 -> 8
+dec F031 0900 1 -> 0
+dec F031 0900 0 -> 8
+dec F031 0A00 1 -> 0
+dec F031 0A00 0 -> 8
+dec F031 0B00 1 -> 11
+dec F031 0B00 0 -> 8
+dec F031 0C00 1 -> 0
+dec F031 0C00 0 -> 8
+dec F031 0D00 1 -> 0
+dec F031 0D00 0 -> 8
+dec F031 0E00 1 -> 0
+dec F031 0E00 0 -> 8
+dec F031 0F00 1 -> 11
+dec F031 0F00 0 -> 8
+dec F031 0801 1 -> 11
+dec F031 0801 0 -> 8
+dec F031 1000 1 -> 11
+dec F031 1000 0 -> 8
+dec F031 0400 1 -> 11
+dec F031 0400 0 -> 8
+dec F031 2000 1 -> 0
+dec F031 2000 0 -> 8
+dec F031 2010 1 -> 0
+dec F031 2010 0 -> 8
+dec F031 2200 1 -> 0
+dec F031 2200 0 -> 8
+dec F031 2211 1 -> 0
+dec F031 2211 0 -> 8
+dec F031 2008 1 -> 0
+dec F031 2008 0 -> 8
+dec F031 2001 1 -> 0
+dec F031 2001 0 -> 8
+dec F031 2002 1 -> 11
+dec F031 2002 0 -> 8
+dec F031 2207 1 -> 11
+dec F031 2207 0 -> 8
+dec F031 20F5 1 -> 11
+dec F031 20F5 0 -> 8
+dec F031 2100 1 -> 11
+dec F031 2100 0 -> 8
+dec F031 2400 1 -> 0
+dec F031 2400 0 -> 8
+dec F031 2410 1 -> 11
+dec F031 2410 0 -> 8
+dec F031 2500 1 -> 11
+dec F031 2500 0 -> 8
+dec F031 2800 1 -> 11
+dec F031 2800 0 -> 8
+dec F031 2C01 1 -> 11
+dec F031 2C01 0 -> 8
+dec F031 3000 1 -> 0
+dec F031 3000 0 -> 8
+dec F031 3010 1 -> 0
+dec F031 3010 0 -> 8
+dec F031 30F5 1 -> 0
+dec F031 30F5 0 -> 8
+dec F031 3008 1 -> 0
+dec F031 3008 0 -> 8
+dec F031 3002 1 -> 11
+dec F031 3002 0 -> 8
+dec F031 3400 1 -> 11
+dec F031 3400 0 -> 8
+dec F031 3800 1 -> 0
+dec F031 3800 0 -> 8
+dec F031 3815 1 -> 0
+dec F031 3815 0 -> 8
+dec F031 3C15 1 -> 11
+dec F031 3C15 0 -> 8
+dec F031 3900 1 -> 11
+dec F031 3900 0 -> 8
+dec F031 4000 1 -> 0
+dec F031 4000 0 -> 8
+dec F031 4100 1 -> 0
+dec F031 4100 0 -> 8
+dec F031 4200 1 -> 0
+dec F031 4200 0 -> 8
+dec F031 4300 1 -> 11
+dec F031 4300 0 -> 8
+dec F031 4400 1 -> 11
+dec F031 4400 0 -> 8
+dec F031 4800 1 -> 0
+dec F031 4800 0 -> 8
+dec F031 4900 1 -> 0
+dec F031 4900 0 -> 8
+dec F031 4A00 1 -> 0
+dec F031 4A00 0 -> 8
+dec F031 4C00 1 -> 0
+dec F031 4C00 0 -> 8
+dec F031 4D00 1 -> 0
+dec F031 4D00 0 -> 8
+dec F031 4E00 1 -> 0
+dec F031 4E00 0 -> 8
+dec F031 5000 1 -> 11
+dec F031 5000 0 -> 8
+dec F031 5200 1 -> 11
+dec F031 5200 0 -> 8
+dec F031 4001 1 -> 11
+dec F031 4001 0 -> 8
+dec F031 6000 1 -> 0
+dec F031 6000 0 -> 8
+dec F031 6100 1 -> 11
+dec F031 6100 0 -> 8
+dec F031 6200 1 -> 0
+dec F031 6200 0 -> 8
+dec F031 6300 1 -> 11
+dec F031 6300 0 -> 8
+dec F031 6400 1 -> 11
+dec F031 6400 0 -> 8
+dec F031 6600 1 -> 11
+dec F031 6600 0 -> 8
+dec F031 6001 1 -> 11
+dec F031 6001 0 -> 8
+dec F031 7200 1 -> 11
+dec F031 7200 0 -> 8
+dec F031 7600 1 -> 11
+dec F031 7600 0 -> 8
+dec F031 8000 1 -> 0
+dec F031 8000 0 -> 8
+dec F031 8010 1 -> 0
+dec F031 8010 0 -> 8
+dec F031 8200 1 -> 0
+dec F031 8200 0 -> 8
+dec F031 8215 1 -> 0
+dec F031 8215 0 -> 8
+dec F031 8115 1 -> 11
+dec F031 8115 0 -> 8
+dec F031 8315 1 -> 11
+dec F031 8315 0 -> 8
+dec F031 8515 1 -> 0
+dec F031 8515 0 -> 8
+dec F031 8735 1 -> 0
+dec F031 8735 0 -> 8
+dec F031 9C15 1 -> 0
+dec F031 9C15 0 -> 8
+dec F031 9D15 1 -> 0
+dec F031 9D15 0 -> 8
+dec F031 9E35 1 -> 11
+dec F031 9E35 0 -> 8
+dec F031 9F15 1 -> 0
+dec F031 9F15 0 -> 8
+dec F031 9C35 1 -> 11
+dec F031 9C35 0 -> 8
+dec F031 8408 1 -> 0
+dec F031 8408 0 -> 8
+dec F031 8402 1 -> 11
+dec F031 8402 0 -> 8
+dec F031 A000 1 -> 11
+dec F031 A000 0 -> 8
+dec F031 C000 1 -> 11
+dec F031 C000 0 -> 8
+dec F031 E000 1 -> 11
+dec F031 E000 0 -> 8
+dec F032 0000 1 -> 11
+dec F032 0000 0 -> 8
+dec F032 0800 1 -> 0
+dec F032 0800 0 -> 8
+dec F032 0900 1 -> 0
+dec F032 0900 0 -> 8
+dec F032 0A00 1 -> 0
+dec F032 0A00 0 -> 8
+dec F032 0B00 1 -> 11
+dec F032 0B00 0 -> 8
+dec F032 0C00 1 -> 0
+dec F032 0C00 0 -> 8
+dec F032 0D00 1 -> 0
+dec F032 0D00 0 -> 8
+dec F032 0E00 1 -> 0
+dec F032 0E00 0 -> 8
+dec F032 0F00 1 -> 11
+dec F032 0F00 0 -> 8
+dec F032 0801 1 -> 11
+dec F032 0801 0 -> 8
+dec F032 1000 1 -> 11
+dec F032 1000 0 -> 8
+dec F032 0400 1 -> 11
+dec F032 0400 0 -> 8
+dec F032 2000 1 -> 0
+dec F032 2000 0 -> 8
+dec F032 2010 1 -> 0
+dec F032 2010 0 -> 8
+dec F032 2200 1 -> 0
+dec F032 2200 0 -> 8
+dec F032 2211 1 -> 0
+dec F032 2211 0 -> 8
+dec F032 2008 1 -> 0
+dec F032 2008 0 -> 8
+dec F032 2001 1 -> 0
+dec F032 2001 0 -> 8
+dec F032 2002 1 -> 11
+dec F032 2002 0 -> 8
+dec F032 2207 1 -> 11
+dec F032 2207 0 -> 8
+dec F032 20F5 1 -> 11
+dec F032 20F5 0 -> 8
+dec F032 2100 1 -> 11
+dec F032 2100 0 -> 8
+dec F032 2400 1 -> 0
+dec F032 2400 0 -> 8
+dec F032 2410 1 -> 11
+dec F032 2410 0 -> 8
+dec F032 2500 1 -> 11
+dec F032 2500 0 -> 8
+dec F032 2800 1 -> 11
+dec F032 2800 0 -> 8
+dec F032 2C01 1 -> 11
+dec F032 2C01 0 -> 8
+dec F032 3000 1 -> 0
+dec F032 3000 0 -> 8
+dec F032 3010 1 -> 0
+dec F032 3010 0 -> 8
+dec F032 30F5 1 -> 0
+dec F032 30F5 0 -> 8
+dec F032 3008 1 -> 0
+dec F032 3008 0 -> 8
+dec F032 3002 1 -> 11
+dec F032 3002 0 -> 8
+dec F032 3400 1 -> 11
+dec F032 3400 0 -> 8
+dec F032 3800 1 -> 0
+dec F032 3800 0 -> 8
+dec F032 3815 1 -> 0
+dec F032 3815 0 -> 8
+dec F032 3C15 1 -> 11
+dec F032 3C15 0 -> 8
+dec F032 3900 1 -> 11
+dec F032 3900 0 -> 8
+dec F032 4000 1 -> 0
+dec F032 4000 0 -> 8
+dec F032 4100 1 -> 0
+dec F032 4100 0 -> 8
+dec F032 4200 1 -> 0
+dec F032 4200 0 -> 8
+dec F032 4300 1 -> 11
+dec F032 4300 0 -> 8
+dec F032 4400 1 -> 11
+dec F032 4400 0 -> 8
+dec F032 4800 1 -> 0
+dec F032 4800 0 -> 8
+dec F032 4900 1 -> 0
+dec F032 4900 0 -> 8
+dec F032 4A00 1 -> 0
+dec F032 4A00 0 -> 8
+dec F032 4C00 1 -> 0
+dec F032 4C00 0 -> 8
+dec F032 4D00 1 -> 0
+dec F032 4D00 0 -> 8
+dec F032 4E00 1 -> 0
+dec F032 4E00 0 -> 8
+dec F032 5000 1 -> 11
+dec F032 5000 0 -> 8
+dec F032 5200 1 -> 11
+dec F032 5200 0 -> 8
+dec F032 4001 1 -> 11
+dec F032 4001 0 -> 8
+dec F032 6000 1 -> 0
+dec F032 6000 0 -> 8
+dec F032 6100 1 -> 11
+dec F032 6100 0 -> 8
+dec F032 6200 1 -> 0
+dec F032 6200 0 -> 8
+dec F032 6300 1 -> 11
+dec F032 6300 0 -> 8
+dec F032 6400 1 -> 11
+dec F032 6400 0 -> 8
+dec F032 6600 1 -> 11
+dec F032 6600 0 -> 8
+dec F032 6001 1 -> 11
+dec F032 6001 0 -> 8
+dec F032 7200 1 -> 11
+dec F032 7200 0 -> 8
+dec F032 7600 1 -> 11
+dec F032 7600 0 -> 8
+dec F032 8000 1 -> 0
+dec F032 8000 0 -> 8
+dec F032 8010 1 -> 0
+dec F032 8010 0 -> 8
+dec F032 8200 1 -> 0
+dec F032 8200 0 -> 8
+dec F032 8215 1 -> 0
+dec F032 8215 0 -> 8
+dec F032 8115 1 -> 11
+dec F032 8115 0 -> 8
+dec F032 8315 1 -> 11
+dec F032 8315 0 -> 8
+dec F032 8515 1 -> 0
+dec F032 8515 0 -> 8
+dec F032 8735 1 -> 0
+dec F032 8735 0 -> 8
+dec F032 9C15 1 -> 0
+dec F032 9C15 0 -> 8
+dec F032 9D15 1 -> 0
+dec F032 9D15 0 -> 8
+dec F032 9E35 1 -> 11
+dec F032 9E35 0 -> 8
+dec F032 9F15 1 -> 0
+dec F032 9F15 0 -> 8
+dec F032 9C35 1 -> 11
+dec F032 9C35 0 -> 8
+dec F032 8408 1 -> 0
+dec F032 8408 0 -> 8
+dec F032 8402 1 -> 11
+dec F032 8402 0 -> 8
+dec F032 A000 1 -> 11
+dec F032 A000 0 -> 8
+dec F032 C000 1 -> 11
+dec F032 C000 0 -> 8
+dec F032 E000 1 -> 11
+dec F032 E000 0 -> 8
+dec F033 0000 1 -> 11
+dec F033 0000 0 -> 8
+dec F033 4200 1 -> 0
+dec F033 4200 0 -> 8
+dec F033 2400 1 -> 0
+dec F033 2400 0 -> 8
+dec F033 8215 1 -> 0
+dec F033 8215 0 -> 8
+dec F034 0000 1 -> 11
+dec F034 0000 0 -> 8
+dec F034 4200 1 -> 0
+dec F034 4200 0 -> 8
+dec F034 2400 1 -> 0
+dec F034 2400 0 -> 8
+dec F034 8215 1 -> 0
+dec F034 8215 0 -> 8
+dec F035 0000 1 -> 11
+dec F035 0000 0 -> 8
+dec F035 4200 1 -> 0
+dec F035 4200 0 -> 8
+dec F035 2400 1 -> 0
+dec F035 2400 0 -> 8
+dec F035 8215 1 -> 0
+dec F035 8215 0 -> 8
+dec F036 0000 1 -> 11
+dec F036 0000 0 -> 8
+dec F036 4200 1 -> 0
+dec F036 4200 0 -> 8
+dec F036 2400 1 -> 0
+dec F036 2400 0 -> 8
+dec F036 8215 1 -> 0
+dec F036 8215 0 -> 8
+dec F037 0000 1 -> 11
+dec F037 0000 0 -> 8
+dec F037 4200 1 -> 0
+dec F037 4200 0 -> 8
+dec F037 2400 1 -> 0
+dec F037 2400 0 -> 8
+dec F037 8215 1 -> 0
+dec F037 8215 0 -> 8
+dec F038 0000 1 -> 11
+dec F038 0000 0 -> 8
+dec F038 0800 1 -> 0
+dec F038 0800 0 -> 8
+dec F038 0900 1 -> 0
+dec F038 0900 0 -> 8
+dec F038 0A00 1 -> 0
+dec F038 0A00 0 -> 8
+dec F038 0B00 1 -> 11
+dec F038 0B00 0 -> 8
+dec F038 0C00 1 -> 0
+dec F038 0C00 0 -> 8
+dec F038 0D00 1 -> 0
+dec F038 0D00 0 -> 8
+dec F038 0E00 1 -> 0
+dec F038 0E00 0 -> 8
+dec F038 0F00 1 -> 11
+dec F038 0F00 0 -> 8
+dec F038 0801 1 -> 11
+dec F038 0801 0 -> 8
+dec F038 1000 1 -> 11
+dec F038 1000 0 -> 8
+dec F038 0400 1 -> 11
+dec F038 0400 0 -> 8
+dec F038 2000 1 -> 0
+dec F038 2000 0 -> 8
+dec F038 2010 1 -> 0
+dec F038 2010 0 -> 8
+dec F038 2200 1 -> 0
+dec F038 2200 0 -> 8
+dec F038 2211 1 -> 0
+dec F038 2211 0 -> 8
+dec F038 2008 1 -> 0
+dec F038 2008 0 -> 8
+dec F038 2001 1 -> 0
+dec F038 2001 0 -> 8
+dec F038 2002 1 -> 11
+dec F038 2002 0 -> 8
+dec F038 2207 1 -> 11
+dec F038 2207 0 -> 8
+dec F038 20F5 1 -> 11
+dec F038 20F5 0 -> 8
+dec F038 2100 1 -> 11
+dec F038 2100 0 -> 8
+dec F038 2400 1 -> 0
+dec F038 2400 0 -> 8
+dec F038 2410 1 -> 11
+dec F038 2410 0 -> 8
+dec F038 2500 1 -> 11
+dec F038 2500 0 -> 8
+dec F038 2800 1 -> 11
+dec F038 2800 0 -> 8
+dec F038 2C01 1 -> 11
+dec F038 2C01 0 -> 8
+dec F038 3000 1 -> 0
+dec F038 3000 0 -> 8
+dec F038 3010 1 -> 0
+dec F038 3010 0 -> 8
+dec F038 30F5 1 -> 0
+dec F038 30F5 0 -> 8
+dec F038 3008 1 -> 0
+dec F038 3008 0 -> 8
+dec F038 3002 1 -> 11
+dec F038 3002 0 -> 8
+dec F038 3400 1 -> 11
+dec F038 3400 0 -> 8
+dec F038 3800 1 -> 0
+dec F038 3800 0 -> 8
+dec F038 3815 1 -> 0
+dec F038 3815 0 -> 8
+dec F038 3C15 1 -> 11
+dec F038 3C15 0 -> 8
+dec F038 3900 1 -> 11
+dec F038 3900 0 -> 8
+dec F038 4000 1 -> 0
+dec F038 4000 0 -> 8
+dec F038 4100 1 -> 0
+dec F038 4100 0 -> 8
+dec F038 4200 1 -> 0
+dec F038 4200 0 -> 8
+dec F038 4300 1 -> 11
+dec F038 4300 0 -> 8
+dec F038 4400 1 -> 11
+dec F038 4400 0 -> 8
+dec F038 4800 1 -> 0
+dec F038 4800 0 -> 8
+dec F038 4900 1 -> 0
+dec F038 4900 0 -> 8
+dec F038 4A00 1 -> 0
+dec F038 4A00 0 -> 8
+dec F038 4C00 1 -> 0
+dec F038 4C00 0 -> 8
+dec F038 4D00 1 -> 0
+dec F038 4D00 0 -> 8
+dec F038 4E00 1 -> 0
+dec F038 4E00 0 -> 8
+dec F038 5000 1 -> 11
+dec F038 5000 0 -> 8
+dec F038 5200 1 -> 11
+dec F038 5200 0 -> 8
+dec F038 4001 1 -> 11
+dec F038 4001 0 -> 8
+dec F038 6000 1 -> 0
+dec F038 6000 0 -> 8
+dec F038 6100 1 -> 11
+dec F038 6100 0 -> 8
+dec F038 6200 1 -> 0
+dec F038 6200 0 -> 8
+dec F038 6300 1 -> 11
+dec F038 6300 0 -> 8
+dec F038 6400 1 -> 11
+dec F038 6400 0 -> 8
+dec F038 6600 1 -> 11
+dec F038 6600 0 -> 8
+dec F038 6001 1 -> 11
+dec F038 6001 0 -> 8
+dec F038 7200 1 -> 11
+dec F038 7200 0 -> 8
+dec F038 7600 1 -> 11
+dec F038 7600 0 -> 8
+dec F038 8000 1 -> 0
+dec F038 8000 0 -> 8
+dec F038 8010 1 -> 0
+dec F038 8010 0 -> 8
+dec F038 8200 1 -> 0
+dec F038 8200 0 -> 8
+dec F038 8215 1 -> 0
+dec F038 8215 0 -> 8
+dec F038 8115 1 -> 11
+dec F038 8115 0 -> 8
+dec F038 8315 1 -> 11
+dec F038 8315 0 -> 8
+dec F038 8515 1 -> 0
+dec F038 8515 0 -> 8
+dec F038 8735 1 -> 0
+dec F038 8735 0 -> 8
+dec F038 9C15 1 -> 0
+dec F038 9C15 0 -> 8
+dec F038 9D15 1 -> 0
+dec F038 9D15 0 -> 8
+dec F038 9E35 1 -> 11
+dec F038 9E35 0 -> 8
+dec F038 9F15 1 -> 0
+dec F038 9F15 0 -> 8
+dec F038 9C35 1 -> 11
+dec F038 9C35 0 -> 8
+dec F038 8408 1 -> 0
+dec F038 8408 0 -> 8
+dec F038 8402 1 -> 11
+dec F038 8402 0 -> 8
+dec F038 A000 1 -> 11
+dec F038 A000 0 -> 8
+dec F038 C000 1 -> 11
+dec F038 C000 0 -> 8
+dec F038 E000 1 -> 11
+dec F038 E000 0 -> 8
+dec F039 0000 1 -> 11
+dec F039 0000 0 -> 8
+dec F039 0800 1 -> 0
+dec F039 0800 0 -> 8
+dec F039 0900 1 -> 0
+dec F039 0900 0 -> 8
+dec F039 0A00 1 -> 0
+dec F039 0A00 0 -> 8
+dec F039 0B00 1 -> 11
+dec F039 0B00 0 -> 8
+dec F039 0C00 1 -> 0
+dec F039 0C00 0 -> 8
+dec F039 0D00 1 -> 0
+dec F039 0D00 0 -> 8
+dec F039 0E00 1 -> 0
+dec F039 0E00 0 -> 8
+dec F039 0F00 1 -> 11
+dec F039 0F00 0 -> 8
+dec F039 0801 1 -> 11
+dec F039 0801 0 -> 8
+dec F039 1000 1 -> 11
+dec F039 1000 0 -> 8
+dec F039 0400 1 -> 11
+dec F039 0400 0 -> 8
+dec F039 2000 1 -> 0
+dec F039 2000 0 -> 8
+dec F039 2010 1 -> 0
+dec F039 2010 0 -> 8
+dec F039 2200 1 -> 0
+dec F039 2200 0 -> 8
+dec F039 2211 1 -> 0
+dec F039 2211 0 -> 8
+dec F039 2008 1 -> 0
+dec F039 2008 0 -> 8
+dec F039 2001 1 -> 0
+dec F039 2001 0 -> 8
+dec F039 2002 1 -> 11
+dec F039 2002 0 -> 8
+dec F039 2207 1 -> 11
+dec F039 2207 0 -> 8
+dec F039 20F5 1 -> 11
+dec F039 20F5 0 -> 8
+dec F039 2100 1 -> 11
+dec F039 2100 0 -> 8
+dec F039 2400 1 -> 0
+dec F039 2400 0 -> 8
+dec F039 2410 1 -> 11
+dec F039 2410 0 -> 8
+dec F039 2500 1 -> 11
+dec F039 2500 0 -> 8
+dec F039 2800 1 -> 11
+dec F039 2800 0 -> 8
+dec F039 2C01 1 -> 11
+dec F039 2C01 0 -> 8
+dec F039 3000 1 -> 0
+dec F039 3000 0 -> 8
+dec F039 3010 1 -> 0
+dec F039 3010 0 -> 8
+dec F039 30F5 1 -> 0
+dec F039 30F5 0 -> 8
+dec F039 3008 1 -> 0
+dec F039 3008 0 -> 8
+dec F039 3002 1 -> 11
+dec F039 3002 0 -> 8
+dec F039 3400 1 -> 11
+dec F039 3400 0 -> 8
+dec F039 3800 1 -> 0
+dec F039 3800 0 -> 8
+dec F039 3815 1 -> 0
+dec F039 3815 0 -> 8
+dec F039 3C15 1 -> 11
+dec F039 3C15 0 -> 8
+dec F039 3900 1 -> 11
+dec F039 3900 0 -> 8
+dec F039 4000 1 -> 0
+dec F039 4000 0 -> 8
+dec F039 4100 1 -> 0
+dec F039 4100 0 -> 8
+dec F039 4200 1 -> 0
+dec F039 4200 0 -> 8
+dec F039 4300 1 -> 11
+dec F039 4300 0 -> 8
+dec F039 4400 1 -> 11
+dec F039 4400 0 -> 8
+dec F039 4800 1 -> 0
+dec F039 4800 0 -> 8
+dec F039 4900 1 -> 0
+dec F039 4900 0 -> 8
+dec F039 4A00 1 -> 0
+dec F039 4A00 0 -> 8
+dec F039 4C00 1 -> 0
+dec F039 4C00 0 -> 8
+dec F039 4D00 1 -> 0
+dec F039 4D00 0 -> 8
+dec F039 4E00 1 -> 0
+dec F039 4E00 0 -> 8
+dec F039 5000 1 -> 11
+dec F039 5000 0 -> 8
+dec F039 5200 1 -> 11
+dec F039 5200 0 -> 8
+dec F039 4001 1 -> 11
+dec F039 4001 0 -> 8
+dec F039 6000 1 -> 0
+dec F039 6000 0 -> 8
+dec F039 6100 1 -> 11
+dec F039 6100 0 -> 8
+dec F039 6200 1 -> 0
+dec F039 6200 0 -> 8
+dec F039 6300 1 -> 11
+dec F039 6300 0 -> 8
+dec F039 6400 1 -> 11
+dec F039 6400 0 -> 8
+dec F039 6600 1 -> 11
+dec F039 6600 0 -> 8
+dec F039 6001 1 -> 11
+dec F039 6001 0 -> 8
+dec F039 7200 1 -> 11
+dec F039 7200 0 -> 8
+dec F039 7600 1 -> 11
+dec F039 7600 0 -> 8
+dec F039 8000 1 -> 0
+dec F039 8000 0 -> 8
+dec F039 8010 1 -> 0
+dec F039 8010 0 -> 8
+dec F039 8200 1 -> 0
+dec F039 8200 0 -> 8
+dec F039 8215 1 -> 0
+dec F039 8215 0 -> 8
+dec F039 8115 1 -> 11
+dec F039 8115 0 -> 8
+dec F039 8315 1 -> 11
+dec F039 8315 0 -> 8
+dec F039 8515 1 -> 0
+dec F039 8515 0 -> 8
+dec F039 8735 1 -> 0
+dec F039 8735 0 -> 8
+dec F039 9C15 1 -> 0
+dec F039 9C15 0 -> 8
+dec F039 9D15 1 -> 0
+dec F039 9D15 0 -> 8
+dec F039 9E35 1 -> 11
+dec F039 9E35 0 -> 8
+dec F039 9F15 1 -> 0
+dec F039 9F15 0 -> 8
+dec F039 9C35 1 -> 11
+dec F039 9C35 0 -> 8
+dec F039 8408 1 -> 0
+dec F039 8408 0 -> 8
+dec F039 8402 1 -> 11
+dec F039 8402 0 -> 8
+dec F039 A000 1 -> 11
+dec F039 A000 0 -> 8
+dec F039 C000 1 -> 11
+dec F039 C000 0 -> 8
+dec F039 E000 1 -> 11
+dec F039 E000 0 -> 8
+dec F03A 0000 1 -> 11
+dec F03A 0000 0 -> 8
+dec F03A 0800 1 -> 11
+dec F03A 0800 0 -> 8
+dec F03A 0900 1 -> 11
+dec F03A 0900 0 -> 8
+dec F03A 0A00 1 -> 11
+dec F03A 0A00 0 -> 8
+dec F03A 0B00 1 -> 11
+dec F03A 0B00 0 -> 8
+dec F03A 0C00 1 -> 11
+dec F03A 0C00 0 -> 8
+dec F03A 0D00 1 -> 11
+dec F03A 0D00 0 -> 8
+dec F03A 0E00 1 -> 11
+dec F03A 0E00 0 -> 8
+dec F03A 0F00 1 -> 11
+dec F03A 0F00 0 -> 8
+dec F03A 0801 1 -> 11
+dec F03A 0801 0 -> 8
+dec F03A 1000 1 -> 11
+dec F03A 1000 0 -> 8
+dec F03A 0400 1 -> 11
+dec F03A 0400 0 -> 8
+dec F03A 2000 1 -> 11
+dec F03A 2000 0 -> 8
+dec F03A 2010 1 -> 11
+dec F03A 2010 0 -> 8
+dec F03A 2200 1 -> 11
+dec F03A 2200 0 -> 8
+dec F03A 2211 1 -> 11
+dec F03A 2211 0 -> 8
+dec F03A 2008 1 -> 11
+dec F03A 2008 0 -> 8
+dec F03A 2001 1 -> 11
+dec F03A 2001 0 -> 8
+dec F03A 2002 1 -> 11
+dec F03A 2002 0 -> 8
+dec F03A 2207 1 -> 11
+dec F03A 2207 0 -> 8
+dec F03A 20F5 1 -> 11
+dec F03A 20F5 0 -> 8
+dec F03A 2100 1 -> 11
+dec F03A 2100 0 -> 8
+dec F03A 2400 1 -> 0
+dec F03A 2400 0 -> 8
+dec F03A 2410 1 -> 11
+dec F03A 2410 0 -> 8
+dec F03A 2500 1 -> 11
+dec F03A 2500 0 -> 8
+dec F03A 2800 1 -> 11
+dec F03A 2800 0 -> 8
+dec F03A 2C01 1 -> 11
+dec F03A 2C01 0 -> 8
+dec F03A 3000 1 -> 0
+dec F03A 3000 0 -> 8
+dec F03A 3010 1 -> 0
+dec F03A 3010 0 -> 8
+dec F03A 30F5 1 -> 0
+dec F03A 30F5 0 -> 8
+dec F03A 3008 1 -> 0
+dec F03A 3008 0 -> 8
+dec F03A 3002 1 -> 11
+dec F03A 3002 0 -> 8
+dec F03A 3400 1 -> 11
+dec F03A 3400 0 -> 8
+dec F03A 3800 1 -> 11
+dec F03A 3800 0 -> 8
+dec F03A 3815 1 -> 11
+dec F03A 3815 0 -> 8
+dec F03A 3C15 1 -> 11
+dec F03A 3C15 0 -> 8
+dec F03A 3900 1 -> 11
+dec F03A 3900 0 -> 8
+dec F03A 4000 1 -> 11
+dec F03A 4000 0 -> 8
+dec F03A 4100 1 -> 11
+dec F03A 4100 0 -> 8
+dec F03A 4200 1 -> 11
+dec F03A 4200 0 -> 8
+dec F03A 4300 1 -> 11
+dec F03A 4300 0 -> 8
+dec F03A 4400 1 -> 11
+dec F03A 4400 0 -> 8
+dec F03A 4800 1 -> 11
+dec F03A 4800 0 -> 8
+dec F03A 4900 1 -> 11
+dec F03A 4900 0 -> 8
+dec F03A 4A00 1 -> 11
+dec F03A 4A00 0 -> 8
+dec F03A 4C00 1 -> 11
+dec F03A 4C00 0 -> 8
+dec F03A 4D00 1 -> 11
+dec F03A 4D00 0 -> 8
+dec F03A 4E00 1 -> 11
+dec F03A 4E00 0 -> 8
+dec F03A 5000 1 -> 11
+dec F03A 5000 0 -> 8
+dec F03A 5200 1 -> 11
+dec F03A 5200 0 -> 8
+dec F03A 4001 1 -> 11
+dec F03A 4001 0 -> 8
+dec F03A 6000 1 -> 11
+dec F03A 6000 0 -> 8
+dec F03A 6100 1 -> 11
+dec F03A 6100 0 -> 8
+dec F03A 6200 1 -> 11
+dec F03A 6200 0 -> 8
+dec F03A 6300 1 -> 11
+dec F03A 6300 0 -> 8
+dec F03A 6400 1 -> 11
+dec F03A 6400 0 -> 8
+dec F03A 6600 1 -> 11
+dec F03A 6600 0 -> 8
+dec F03A 6001 1 -> 11
+dec F03A 6001 0 -> 8
+dec F03A 7200 1 -> 11
+dec F03A 7200 0 -> 8
+dec F03A 7600 1 -> 11
+dec F03A 7600 0 -> 8
+dec F03A 8000 1 -> 11
+dec F03A 8000 0 -> 8
+dec F03A 8010 1 -> 11
+dec F03A 8010 0 -> 8
+dec F03A 8200 1 -> 11
+dec F03A 8200 0 -> 8
+dec F03A 8215 1 -> 11
+dec F03A 8215 0 -> 8
+dec F03A 8115 1 -> 11
+dec F03A 8115 0 -> 8
+dec F03A 8315 1 -> 11
+dec F03A 8315 0 -> 8
+dec F03A 8515 1 -> 11
+dec F03A 8515 0 -> 8
+dec F03A 8735 1 -> 11
+dec F03A 8735 0 -> 8
+dec F03A 9C15 1 -> 11
+dec F03A 9C15 0 -> 8
+dec F03A 9D15 1 -> 11
+dec F03A 9D15 0 -> 8
+dec F03A 9E35 1 -> 11
+dec F03A 9E35 0 -> 8
+dec F03A 9F15 1 -> 11
+dec F03A 9F15 0 -> 8
+dec F03A 9C35 1 -> 11
+dec F03A 9C35 0 -> 8
+dec F03A 8408 1 -> 11
+dec F03A 8408 0 -> 8
+dec F03A 8402 1 -> 11
+dec F03A 8402 0 -> 8
+dec F03A A000 1 -> 11
+dec F03A A000 0 -> 8
+dec F03A C000 1 -> 11
+dec F03A C000 0 -> 8
+dec F03A E000 1 -> 11
+dec F03A E000 0 -> 8
+dec F03B 0000 1 -> 11
+dec F03B 0000 0 -> 8
+dec F03B 4200 1 -> 11
+dec F03B 4200 0 -> 8
+dec F03B 2400 1 -> 0
+dec F03B 2400 0 -> 8
+dec F03B 8215 1 -> 11
+dec F03B 8215 0 -> 8
+dec F03C 0000 1 -> 11
+dec F03C 0000 0 -> 8
+dec F03C 4200 1 -> 11
+dec F03C 4200 0 -> 8
+dec F03C 2400 1 -> 0
+dec F03C 2400 0 -> 8
+dec F03C 8215 1 -> 11
+dec F03C 8215 0 -> 8
+dec F03D 0000 1 -> 11
+dec F03D 0000 0 -> 8
+dec F03D 4200 1 -> 11
+dec F03D 4200 0 -> 8
+dec F03D 2400 1 -> 0
+dec F03D 2400 0 -> 8
+dec F03D 8215 1 -> 11
+dec F03D 8215 0 -> 8
+dec F03E 0000 1 -> 11
+dec F03E 0000 0 -> 8
+dec F03E 4200 1 -> 11
+dec F03E 4200 0 -> 8
+dec F03E 2400 1 -> 0
+dec F03E 2400 0 -> 8
+dec F03E 8215 1 -> 11
+dec F03E 8215 0 -> 8
+dec F03F 0000 1 -> 11
+dec F03F 0000 0 -> 8
+dec F03F 4200 1 -> 11
+dec F03F 4200 0 -> 8
+dec F03F 2400 1 -> 0
+dec F03F 2400 0 -> 8
+dec F03F 8215 1 -> 11
+dec F03F 8215 0 -> 8
+dec F048 0000 1 -> 11
+dec F048 0000 0 -> 11
+dec F048 4200 1 -> 11
+dec F048 4200 0 -> 11
+dec F048 2400 1 -> 11
+dec F048 2400 0 -> 11
+dec F048 8215 1 -> 11
+dec F048 8215 0 -> 11
+dec F050 0000 1 -> 11
+dec F050 0000 0 -> 11
+dec F050 4200 1 -> 11
+dec F050 4200 0 -> 11
+dec F050 2400 1 -> 11
+dec F050 2400 0 -> 11
+dec F050 8215 1 -> 11
+dec F050 8215 0 -> 11
+dec F07C 0000 1 -> 11
+dec F07C 0000 0 -> 11
+dec F07C 4200 1 -> 11
+dec F07C 4200 0 -> 11
+dec F07C 2400 1 -> 11
+dec F07C 2400 0 -> 11
+dec F07C 8215 1 -> 11
+dec F07C 8215 0 -> 11
+dec F080 0000 1 -> 11
+dec F080 0000 0 -> 11
+dec F080 4200 1 -> 11
+dec F080 4200 0 -> 11
+dec F080 2400 1 -> 11
+dec F080 2400 0 -> 11
+dec F080 8215 1 -> 11
+dec F080 8215 0 -> 11
+dec F0C0 0000 1 -> 11
+dec F0C0 0000 0 -> 11
+dec F0C0 4200 1 -> 11
+dec F0C0 4200 0 -> 11
+dec F0C0 2400 1 -> 11
+dec F0C0 2400 0 -> 11
+dec F0C0 8215 1 -> 11
+dec F0C0 8215 0 -> 11
+dec F110 0000 1 -> 11
+dec F110 0000 0 -> 8
+dec F110 4200 1 -> 11
+dec F110 4200 0 -> 8
+dec F110 2400 1 -> 11
+dec F110 2400 0 -> 8
+dec F110 8215 1 -> 11
+dec F110 8215 0 -> 8
+dec F108 0000 1 -> 11
+dec F108 0000 0 -> 11
+dec F108 4200 1 -> 11
+dec F108 4200 0 -> 11
+dec F108 2400 1 -> 11
+dec F108 2400 0 -> 11
+dec F108 8215 1 -> 11
+dec F108 8215 0 -> 11
+dec F118 0000 1 -> 11
+dec F118 0000 0 -> 11
+dec F118 4200 1 -> 11
+dec F118 4200 0 -> 11
+dec F118 2400 1 -> 11
+dec F118 2400 0 -> 11
+dec F118 8215 1 -> 11
+dec F118 8215 0 -> 11
+dec F120 0000 1 -> 11
+dec F120 0000 0 -> 8
+dec F120 4200 1 -> 11
+dec F120 4200 0 -> 8
+dec F120 2400 1 -> 11
+dec F120 2400 0 -> 8
+dec F120 8215 1 -> 11
+dec F120 8215 0 -> 8
+dec F128 0000 1 -> 11
+dec F128 0000 0 -> 8
+dec F128 4200 1 -> 11
+dec F128 4200 0 -> 8
+dec F128 2400 1 -> 11
+dec F128 2400 0 -> 8
+dec F128 8215 1 -> 11
+dec F128 8215 0 -> 8
+dec F13A 0000 1 -> 11
+dec F13A 0000 0 -> 11
+dec F13A 4200 1 -> 11
+dec F13A 4200 0 -> 11
+dec F13A 2400 1 -> 11
+dec F13A 2400 0 -> 11
+dec F13A 8215 1 -> 11
+dec F13A 8215 0 -> 11
+dec F150 0000 1 -> 11
+dec F150 0000 0 -> 8
+dec F150 4200 1 -> 11
+dec F150 4200 0 -> 8
+dec F150 2400 1 -> 11
+dec F150 2400 0 -> 8
+dec F150 8215 1 -> 11
+dec F150 8215 0 -> 8
+dec F158 0000 1 -> 11
+dec F158 0000 0 -> 8
+dec F158 4200 1 -> 11
+dec F158 4200 0 -> 8
+dec F158 2400 1 -> 11
+dec F158 2400 0 -> 8
+dec F158 8215 1 -> 11
+dec F158 8215 0 -> 8
+dec F160 0000 1 -> 11
+dec F160 0000 0 -> 11
+dec F160 4200 1 -> 11
+dec F160 4200 0 -> 11
+dec F160 2400 1 -> 11
+dec F160 2400 0 -> 11
+dec F160 8215 1 -> 11
+dec F160 8215 0 -> 11
+dec F17A 0000 1 -> 11
+dec F17A 0000 0 -> 8
+dec F17A 4200 1 -> 11
+dec F17A 4200 0 -> 8
+dec F17A 2400 1 -> 11
+dec F17A 2400 0 -> 8
+dec F17A 8215 1 -> 11
+dec F17A 8215 0 -> 8
+dec F180 0000 1 -> 11
+dec F180 0000 0 -> 11
+dec F180 4200 1 -> 11
+dec F180 4200 0 -> 11
+dec F180 2400 1 -> 11
+dec F180 2400 0 -> 11
+dec F180 8215 1 -> 11
+dec F180 8215 0 -> 11
+dec F1C0 0000 1 -> 11
+dec F1C0 0000 0 -> 11
+dec F1C0 4200 1 -> 11
+dec F1C0 4200 0 -> 11
+dec F1C0 2400 1 -> 11
+dec F1C0 2400 0 -> 11
+dec F1C0 8215 1 -> 11
+dec F1C0 8215 0 -> 11
+dec F200 9000 1 -> 11
+dec F200 9000 0 -> 11
+dec F310 9000 1 -> 11
+dec F310 9000 0 -> 8
+dec F350 9000 1 -> 11
+dec F350 9000 0 -> 8
+dec F328 9000 1 -> 11
+dec F328 9000 0 -> 8
+dec F508 9000 1 -> 11
+dec F508 9000 0 -> 11
+dec F518 9000 1 -> 11
+dec F518 9000 0 -> 11
+dec F568 9000 1 -> 11
+dec F568 9000 0 -> 8
+dec F4D8 9000 1 -> 11
+dec F4D8 9000 0 -> 11
+dec F620 9000 1 -> 11
+dec F620 9000 0 -> 11
+dec F710 9000 1 -> 11
+dec F710 9000 0 -> 8
+dec F758 9000 1 -> 11
+dec F758 9000 0 -> 8
+dec FF10 9000 1 -> 11
+dec FF10 9000 0 -> 8
+dec FF50 9000 1 -> 11
+dec FF50 9000 0 -> 8
+dec FE80 9000 1 -> 11
+dec FE80 9000 0 -> 11
+dec 06D0 9000 1 -> 4
+dec 06D0 9000 0 -> 4
+dec 06C0 9000 1 -> 4
+dec 06C0 9000 0 -> 4
+dec 06C8 9000 1 -> 4
+dec 06C8 9000 0 -> 4
+dec 06F9 9000 1 -> 4
+dec 06F9 9000 0 -> 4
+dec 4E71 9000 1 -> 0
+dec 4E71 9000 0 -> 0
+# the defined fields of a bus error frame
+new
+frame read 1 1 1 0 -> B008 0 0151
+frame read 1 1 1 1 -> B008 0 0151
+frame read 1 1 2 0 -> B008 0 0151
+frame read 1 1 2 1 -> B008 0 0151
+frame read 1 1 5 0 -> B008 0 0151
+frame read 1 1 5 1 -> B008 0 0151
+frame read 1 2 1 0 -> B008 0 0161
+frame read 1 2 1 1 -> B008 0 0161
+frame read 1 2 2 0 -> B008 0 0161
+frame read 1 2 2 1 -> B008 0 0161
+frame read 1 2 5 0 -> B008 0 0161
+frame read 1 2 5 1 -> B008 0 0161
+frame read 1 3 1 0 -> B008 0 0171
+frame read 1 3 1 1 -> B008 0 0171
+frame read 1 3 2 0 -> B008 0 0171
+frame read 1 3 2 1 -> B008 0 0171
+frame read 1 3 5 0 -> B008 0 0171
+frame read 1 3 5 1 -> B008 0 0171
+frame read 1 4 1 0 -> B008 0 0141
+frame read 1 4 1 1 -> B008 0 0141
+frame read 1 4 2 0 -> B008 0 0141
+frame read 1 4 2 1 -> B008 0 0141
+frame read 1 4 5 0 -> B008 0 0141
+frame read 1 4 5 1 -> B008 0 0141
+frame read 2 1 1 0 -> B008 0 0152
+frame read 2 1 1 1 -> B008 0 0152
+frame read 2 1 2 0 -> B008 0 0152
+frame read 2 1 2 1 -> B008 0 0152
+frame read 2 1 5 0 -> B008 0 0152
+frame read 2 1 5 1 -> B008 0 0152
+frame read 2 2 1 0 -> B008 0 0162
+frame read 2 2 1 1 -> B008 0 0162
+frame read 2 2 2 0 -> B008 0 0162
+frame read 2 2 2 1 -> B008 0 0162
+frame read 2 2 5 0 -> B008 0 0162
+frame read 2 2 5 1 -> B008 0 0162
+frame read 2 3 1 0 -> B008 0 0172
+frame read 2 3 1 1 -> B008 0 0172
+frame read 2 3 2 0 -> B008 0 0172
+frame read 2 3 2 1 -> B008 0 0172
+frame read 2 3 5 0 -> B008 0 0172
+frame read 2 3 5 1 -> B008 0 0172
+frame read 2 4 1 0 -> B008 0 0142
+frame read 2 4 1 1 -> B008 0 0142
+frame read 2 4 2 0 -> B008 0 0142
+frame read 2 4 2 1 -> B008 0 0142
+frame read 2 4 5 0 -> B008 0 0142
+frame read 2 4 5 1 -> B008 0 0142
+frame read 5 1 1 0 -> B008 0 0155
+frame read 5 1 1 1 -> B008 0 0155
+frame read 5 1 2 0 -> B008 0 0155
+frame read 5 1 2 1 -> B008 0 0155
+frame read 5 1 5 0 -> B008 0 0155
+frame read 5 1 5 1 -> B008 0 0155
+frame read 5 2 1 0 -> B008 0 0165
+frame read 5 2 1 1 -> B008 0 0165
+frame read 5 2 2 0 -> B008 0 0165
+frame read 5 2 2 1 -> B008 0 0165
+frame read 5 2 5 0 -> B008 0 0165
+frame read 5 2 5 1 -> B008 0 0165
+frame read 5 3 1 0 -> B008 0 0175
+frame read 5 3 1 1 -> B008 0 0175
+frame read 5 3 2 0 -> B008 0 0175
+frame read 5 3 2 1 -> B008 0 0175
+frame read 5 3 5 0 -> B008 0 0175
+frame read 5 3 5 1 -> B008 0 0175
+frame read 5 4 1 0 -> B008 0 0145
+frame read 5 4 1 1 -> B008 0 0145
+frame read 5 4 2 0 -> B008 0 0145
+frame read 5 4 2 1 -> B008 0 0145
+frame read 5 4 5 0 -> B008 0 0145
+frame read 5 4 5 1 -> B008 0 0145
+frame read 6 1 1 0 -> B008 0 0156
+frame read 6 1 1 1 -> B008 0 0156
+frame read 6 1 2 0 -> B008 0 0156
+frame read 6 1 2 1 -> B008 0 0156
+frame read 6 1 5 0 -> B008 0 0156
+frame read 6 1 5 1 -> B008 0 0156
+frame read 6 2 1 0 -> B008 0 0166
+frame read 6 2 1 1 -> B008 0 0166
+frame read 6 2 2 0 -> B008 0 0166
+frame read 6 2 2 1 -> B008 0 0166
+frame read 6 2 5 0 -> B008 0 0166
+frame read 6 2 5 1 -> B008 0 0166
+frame read 6 3 1 0 -> B008 0 0176
+frame read 6 3 1 1 -> B008 0 0176
+frame read 6 3 2 0 -> B008 0 0176
+frame read 6 3 2 1 -> B008 0 0176
+frame read 6 3 5 0 -> B008 0 0176
+frame read 6 3 5 1 -> B008 0 0176
+frame read 6 4 1 0 -> B008 0 0146
+frame read 6 4 1 1 -> B008 0 0146
+frame read 6 4 2 0 -> B008 0 0146
+frame read 6 4 2 1 -> B008 0 0146
+frame read 6 4 5 0 -> B008 0 0146
+frame read 6 4 5 1 -> B008 0 0146
+frame write 1 1 1 0 -> B008 0 0111
+frame write 1 1 1 1 -> B008 0 0111
+frame write 1 1 2 0 -> B008 0 0111
+frame write 1 1 2 1 -> B008 0 0111
+frame write 1 1 5 0 -> B008 0 0111
+frame write 1 1 5 1 -> B008 0 0111
+frame write 1 2 1 0 -> B008 0 0121
+frame write 1 2 1 1 -> B008 0 0121
+frame write 1 2 2 0 -> B008 0 0121
+frame write 1 2 2 1 -> B008 0 0121
+frame write 1 2 5 0 -> B008 0 0121
+frame write 1 2 5 1 -> B008 0 0121
+frame write 1 3 1 0 -> B008 0 0131
+frame write 1 3 1 1 -> B008 0 0131
+frame write 1 3 2 0 -> B008 0 0131
+frame write 1 3 2 1 -> B008 0 0131
+frame write 1 3 5 0 -> B008 0 0131
+frame write 1 3 5 1 -> B008 0 0131
+frame write 1 4 1 0 -> B008 0 0101
+frame write 1 4 1 1 -> B008 0 0101
+frame write 1 4 2 0 -> B008 0 0101
+frame write 1 4 2 1 -> B008 0 0101
+frame write 1 4 5 0 -> B008 0 0101
+frame write 1 4 5 1 -> B008 0 0101
+frame write 2 1 1 0 -> B008 0 0112
+frame write 2 1 1 1 -> B008 0 0112
+frame write 2 1 2 0 -> B008 0 0112
+frame write 2 1 2 1 -> B008 0 0112
+frame write 2 1 5 0 -> B008 0 0112
+frame write 2 1 5 1 -> B008 0 0112
+frame write 2 2 1 0 -> B008 0 0122
+frame write 2 2 1 1 -> B008 0 0122
+frame write 2 2 2 0 -> B008 0 0122
+frame write 2 2 2 1 -> B008 0 0122
+frame write 2 2 5 0 -> B008 0 0122
+frame write 2 2 5 1 -> B008 0 0122
+frame write 2 3 1 0 -> B008 0 0132
+frame write 2 3 1 1 -> B008 0 0132
+frame write 2 3 2 0 -> B008 0 0132
+frame write 2 3 2 1 -> B008 0 0132
+frame write 2 3 5 0 -> B008 0 0132
+frame write 2 3 5 1 -> B008 0 0132
+frame write 2 4 1 0 -> B008 0 0102
+frame write 2 4 1 1 -> B008 0 0102
+frame write 2 4 2 0 -> B008 0 0102
+frame write 2 4 2 1 -> B008 0 0102
+frame write 2 4 5 0 -> B008 0 0102
+frame write 2 4 5 1 -> B008 0 0102
+frame write 5 1 1 0 -> B008 0 0115
+frame write 5 1 1 1 -> B008 0 0115
+frame write 5 1 2 0 -> B008 0 0115
+frame write 5 1 2 1 -> B008 0 0115
+frame write 5 1 5 0 -> B008 0 0115
+frame write 5 1 5 1 -> B008 0 0115
+frame write 5 2 1 0 -> B008 0 0125
+frame write 5 2 1 1 -> B008 0 0125
+frame write 5 2 2 0 -> B008 0 0125
+frame write 5 2 2 1 -> B008 0 0125
+frame write 5 2 5 0 -> B008 0 0125
+frame write 5 2 5 1 -> B008 0 0125
+frame write 5 3 1 0 -> B008 0 0135
+frame write 5 3 1 1 -> B008 0 0135
+frame write 5 3 2 0 -> B008 0 0135
+frame write 5 3 2 1 -> B008 0 0135
+frame write 5 3 5 0 -> B008 0 0135
+frame write 5 3 5 1 -> B008 0 0135
+frame write 5 4 1 0 -> B008 0 0105
+frame write 5 4 1 1 -> B008 0 0105
+frame write 5 4 2 0 -> B008 0 0105
+frame write 5 4 2 1 -> B008 0 0105
+frame write 5 4 5 0 -> B008 0 0105
+frame write 5 4 5 1 -> B008 0 0105
+frame write 6 1 1 0 -> B008 0 0116
+frame write 6 1 1 1 -> B008 0 0116
+frame write 6 1 2 0 -> B008 0 0116
+frame write 6 1 2 1 -> B008 0 0116
+frame write 6 1 5 0 -> B008 0 0116
+frame write 6 1 5 1 -> B008 0 0116
+frame write 6 2 1 0 -> B008 0 0126
+frame write 6 2 1 1 -> B008 0 0126
+frame write 6 2 2 0 -> B008 0 0126
+frame write 6 2 2 1 -> B008 0 0126
+frame write 6 2 5 0 -> B008 0 0126
+frame write 6 2 5 1 -> B008 0 0126
+frame write 6 3 1 0 -> B008 0 0136
+frame write 6 3 1 1 -> B008 0 0136
+frame write 6 3 2 0 -> B008 0 0136
+frame write 6 3 2 1 -> B008 0 0136
+frame write 6 3 5 0 -> B008 0 0136
+frame write 6 3 5 1 -> B008 0 0136
+frame write 6 4 1 0 -> B008 0 0106
+frame write 6 4 1 1 -> B008 0 0106
+frame write 6 4 2 0 -> B008 0 0106
+frame write 6 4 2 1 -> B008 0 0106
+frame write 6 4 5 0 -> B008 0 0106
+frame write 6 4 5 1 -> B008 0 0106
+frame last_write 1 1 1 0 -> A008 2 0111
+frame last_write 1 1 1 1 -> B008 2 0111
+frame last_write 1 1 2 0 -> A008 4 0111
+frame last_write 1 1 2 1 -> B008 4 0111
+frame last_write 1 1 5 0 -> A008 A 0111
+frame last_write 1 1 5 1 -> B008 A 0111
+frame last_write 1 2 1 0 -> A008 2 0121
+frame last_write 1 2 1 1 -> B008 2 0121
+frame last_write 1 2 2 0 -> A008 4 0121
+frame last_write 1 2 2 1 -> B008 4 0121
+frame last_write 1 2 5 0 -> A008 A 0121
+frame last_write 1 2 5 1 -> B008 A 0121
+frame last_write 1 3 1 0 -> A008 2 0131
+frame last_write 1 3 1 1 -> B008 2 0131
+frame last_write 1 3 2 0 -> A008 4 0131
+frame last_write 1 3 2 1 -> B008 4 0131
+frame last_write 1 3 5 0 -> A008 A 0131
+frame last_write 1 3 5 1 -> B008 A 0131
+frame last_write 1 4 1 0 -> A008 2 0101
+frame last_write 1 4 1 1 -> B008 2 0101
+frame last_write 1 4 2 0 -> A008 4 0101
+frame last_write 1 4 2 1 -> B008 4 0101
+frame last_write 1 4 5 0 -> A008 A 0101
+frame last_write 1 4 5 1 -> B008 A 0101
+frame last_write 2 1 1 0 -> A008 2 0112
+frame last_write 2 1 1 1 -> B008 2 0112
+frame last_write 2 1 2 0 -> A008 4 0112
+frame last_write 2 1 2 1 -> B008 4 0112
+frame last_write 2 1 5 0 -> A008 A 0112
+frame last_write 2 1 5 1 -> B008 A 0112
+frame last_write 2 2 1 0 -> A008 2 0122
+frame last_write 2 2 1 1 -> B008 2 0122
+frame last_write 2 2 2 0 -> A008 4 0122
+frame last_write 2 2 2 1 -> B008 4 0122
+frame last_write 2 2 5 0 -> A008 A 0122
+frame last_write 2 2 5 1 -> B008 A 0122
+frame last_write 2 3 1 0 -> A008 2 0132
+frame last_write 2 3 1 1 -> B008 2 0132
+frame last_write 2 3 2 0 -> A008 4 0132
+frame last_write 2 3 2 1 -> B008 4 0132
+frame last_write 2 3 5 0 -> A008 A 0132
+frame last_write 2 3 5 1 -> B008 A 0132
+frame last_write 2 4 1 0 -> A008 2 0102
+frame last_write 2 4 1 1 -> B008 2 0102
+frame last_write 2 4 2 0 -> A008 4 0102
+frame last_write 2 4 2 1 -> B008 4 0102
+frame last_write 2 4 5 0 -> A008 A 0102
+frame last_write 2 4 5 1 -> B008 A 0102
+frame last_write 5 1 1 0 -> A008 2 0115
+frame last_write 5 1 1 1 -> B008 2 0115
+frame last_write 5 1 2 0 -> A008 4 0115
+frame last_write 5 1 2 1 -> B008 4 0115
+frame last_write 5 1 5 0 -> A008 A 0115
+frame last_write 5 1 5 1 -> B008 A 0115
+frame last_write 5 2 1 0 -> A008 2 0125
+frame last_write 5 2 1 1 -> B008 2 0125
+frame last_write 5 2 2 0 -> A008 4 0125
+frame last_write 5 2 2 1 -> B008 4 0125
+frame last_write 5 2 5 0 -> A008 A 0125
+frame last_write 5 2 5 1 -> B008 A 0125
+frame last_write 5 3 1 0 -> A008 2 0135
+frame last_write 5 3 1 1 -> B008 2 0135
+frame last_write 5 3 2 0 -> A008 4 0135
+frame last_write 5 3 2 1 -> B008 4 0135
+frame last_write 5 3 5 0 -> A008 A 0135
+frame last_write 5 3 5 1 -> B008 A 0135
+frame last_write 5 4 1 0 -> A008 2 0105
+frame last_write 5 4 1 1 -> B008 2 0105
+frame last_write 5 4 2 0 -> A008 4 0105
+frame last_write 5 4 2 1 -> B008 4 0105
+frame last_write 5 4 5 0 -> A008 A 0105
+frame last_write 5 4 5 1 -> B008 A 0105
+frame last_write 6 1 1 0 -> A008 2 0116
+frame last_write 6 1 1 1 -> B008 2 0116
+frame last_write 6 1 2 0 -> A008 4 0116
+frame last_write 6 1 2 1 -> B008 4 0116
+frame last_write 6 1 5 0 -> A008 A 0116
+frame last_write 6 1 5 1 -> B008 A 0116
+frame last_write 6 2 1 0 -> A008 2 0126
+frame last_write 6 2 1 1 -> B008 2 0126
+frame last_write 6 2 2 0 -> A008 4 0126
+frame last_write 6 2 2 1 -> B008 4 0126
+frame last_write 6 2 5 0 -> A008 A 0126
+frame last_write 6 2 5 1 -> B008 A 0126
+frame last_write 6 3 1 0 -> A008 2 0136
+frame last_write 6 3 1 1 -> B008 2 0136
+frame last_write 6 3 2 0 -> A008 4 0136
+frame last_write 6 3 2 1 -> B008 4 0136
+frame last_write 6 3 5 0 -> A008 A 0136
+frame last_write 6 3 5 1 -> B008 A 0136
+frame last_write 6 4 1 0 -> A008 2 0106
+frame last_write 6 4 1 1 -> B008 2 0106
+frame last_write 6 4 2 0 -> A008 4 0106
+frame last_write 6 4 2 1 -> B008 4 0106
+frame last_write 6 4 5 0 -> A008 A 0106
+frame last_write 6 4 5 1 -> B008 A 0106
+frame rmw_read 1 1 1 0 -> B008 0 01D1
+frame rmw_read 1 1 1 1 -> B008 0 01D1
+frame rmw_read 1 1 2 0 -> B008 0 01D1
+frame rmw_read 1 1 2 1 -> B008 0 01D1
+frame rmw_read 1 1 5 0 -> B008 0 01D1
+frame rmw_read 1 1 5 1 -> B008 0 01D1
+frame rmw_read 1 2 1 0 -> B008 0 01E1
+frame rmw_read 1 2 1 1 -> B008 0 01E1
+frame rmw_read 1 2 2 0 -> B008 0 01E1
+frame rmw_read 1 2 2 1 -> B008 0 01E1
+frame rmw_read 1 2 5 0 -> B008 0 01E1
+frame rmw_read 1 2 5 1 -> B008 0 01E1
+frame rmw_read 1 3 1 0 -> B008 0 01F1
+frame rmw_read 1 3 1 1 -> B008 0 01F1
+frame rmw_read 1 3 2 0 -> B008 0 01F1
+frame rmw_read 1 3 2 1 -> B008 0 01F1
+frame rmw_read 1 3 5 0 -> B008 0 01F1
+frame rmw_read 1 3 5 1 -> B008 0 01F1
+frame rmw_read 1 4 1 0 -> B008 0 01C1
+frame rmw_read 1 4 1 1 -> B008 0 01C1
+frame rmw_read 1 4 2 0 -> B008 0 01C1
+frame rmw_read 1 4 2 1 -> B008 0 01C1
+frame rmw_read 1 4 5 0 -> B008 0 01C1
+frame rmw_read 1 4 5 1 -> B008 0 01C1
+frame rmw_read 2 1 1 0 -> B008 0 01D2
+frame rmw_read 2 1 1 1 -> B008 0 01D2
+frame rmw_read 2 1 2 0 -> B008 0 01D2
+frame rmw_read 2 1 2 1 -> B008 0 01D2
+frame rmw_read 2 1 5 0 -> B008 0 01D2
+frame rmw_read 2 1 5 1 -> B008 0 01D2
+frame rmw_read 2 2 1 0 -> B008 0 01E2
+frame rmw_read 2 2 1 1 -> B008 0 01E2
+frame rmw_read 2 2 2 0 -> B008 0 01E2
+frame rmw_read 2 2 2 1 -> B008 0 01E2
+frame rmw_read 2 2 5 0 -> B008 0 01E2
+frame rmw_read 2 2 5 1 -> B008 0 01E2
+frame rmw_read 2 3 1 0 -> B008 0 01F2
+frame rmw_read 2 3 1 1 -> B008 0 01F2
+frame rmw_read 2 3 2 0 -> B008 0 01F2
+frame rmw_read 2 3 2 1 -> B008 0 01F2
+frame rmw_read 2 3 5 0 -> B008 0 01F2
+frame rmw_read 2 3 5 1 -> B008 0 01F2
+frame rmw_read 2 4 1 0 -> B008 0 01C2
+frame rmw_read 2 4 1 1 -> B008 0 01C2
+frame rmw_read 2 4 2 0 -> B008 0 01C2
+frame rmw_read 2 4 2 1 -> B008 0 01C2
+frame rmw_read 2 4 5 0 -> B008 0 01C2
+frame rmw_read 2 4 5 1 -> B008 0 01C2
+frame rmw_read 5 1 1 0 -> B008 0 01D5
+frame rmw_read 5 1 1 1 -> B008 0 01D5
+frame rmw_read 5 1 2 0 -> B008 0 01D5
+frame rmw_read 5 1 2 1 -> B008 0 01D5
+frame rmw_read 5 1 5 0 -> B008 0 01D5
+frame rmw_read 5 1 5 1 -> B008 0 01D5
+frame rmw_read 5 2 1 0 -> B008 0 01E5
+frame rmw_read 5 2 1 1 -> B008 0 01E5
+frame rmw_read 5 2 2 0 -> B008 0 01E5
+frame rmw_read 5 2 2 1 -> B008 0 01E5
+frame rmw_read 5 2 5 0 -> B008 0 01E5
+frame rmw_read 5 2 5 1 -> B008 0 01E5
+frame rmw_read 5 3 1 0 -> B008 0 01F5
+frame rmw_read 5 3 1 1 -> B008 0 01F5
+frame rmw_read 5 3 2 0 -> B008 0 01F5
+frame rmw_read 5 3 2 1 -> B008 0 01F5
+frame rmw_read 5 3 5 0 -> B008 0 01F5
+frame rmw_read 5 3 5 1 -> B008 0 01F5
+frame rmw_read 5 4 1 0 -> B008 0 01C5
+frame rmw_read 5 4 1 1 -> B008 0 01C5
+frame rmw_read 5 4 2 0 -> B008 0 01C5
+frame rmw_read 5 4 2 1 -> B008 0 01C5
+frame rmw_read 5 4 5 0 -> B008 0 01C5
+frame rmw_read 5 4 5 1 -> B008 0 01C5
+frame rmw_read 6 1 1 0 -> B008 0 01D6
+frame rmw_read 6 1 1 1 -> B008 0 01D6
+frame rmw_read 6 1 2 0 -> B008 0 01D6
+frame rmw_read 6 1 2 1 -> B008 0 01D6
+frame rmw_read 6 1 5 0 -> B008 0 01D6
+frame rmw_read 6 1 5 1 -> B008 0 01D6
+frame rmw_read 6 2 1 0 -> B008 0 01E6
+frame rmw_read 6 2 1 1 -> B008 0 01E6
+frame rmw_read 6 2 2 0 -> B008 0 01E6
+frame rmw_read 6 2 2 1 -> B008 0 01E6
+frame rmw_read 6 2 5 0 -> B008 0 01E6
+frame rmw_read 6 2 5 1 -> B008 0 01E6
+frame rmw_read 6 3 1 0 -> B008 0 01F6
+frame rmw_read 6 3 1 1 -> B008 0 01F6
+frame rmw_read 6 3 2 0 -> B008 0 01F6
+frame rmw_read 6 3 2 1 -> B008 0 01F6
+frame rmw_read 6 3 5 0 -> B008 0 01F6
+frame rmw_read 6 3 5 1 -> B008 0 01F6
+frame rmw_read 6 4 1 0 -> B008 0 01C6
+frame rmw_read 6 4 1 1 -> B008 0 01C6
+frame rmw_read 6 4 2 0 -> B008 0 01C6
+frame rmw_read 6 4 2 1 -> B008 0 01C6
+frame rmw_read 6 4 5 0 -> B008 0 01C6
+frame rmw_read 6 4 5 1 -> B008 0 01C6
+frame rmw_write 1 1 1 0 -> B008 0 0191
+frame rmw_write 1 1 1 1 -> B008 0 0191
+frame rmw_write 1 1 2 0 -> B008 0 0191
+frame rmw_write 1 1 2 1 -> B008 0 0191
+frame rmw_write 1 1 5 0 -> B008 0 0191
+frame rmw_write 1 1 5 1 -> B008 0 0191
+frame rmw_write 1 2 1 0 -> B008 0 01A1
+frame rmw_write 1 2 1 1 -> B008 0 01A1
+frame rmw_write 1 2 2 0 -> B008 0 01A1
+frame rmw_write 1 2 2 1 -> B008 0 01A1
+frame rmw_write 1 2 5 0 -> B008 0 01A1
+frame rmw_write 1 2 5 1 -> B008 0 01A1
+frame rmw_write 1 3 1 0 -> B008 0 01B1
+frame rmw_write 1 3 1 1 -> B008 0 01B1
+frame rmw_write 1 3 2 0 -> B008 0 01B1
+frame rmw_write 1 3 2 1 -> B008 0 01B1
+frame rmw_write 1 3 5 0 -> B008 0 01B1
+frame rmw_write 1 3 5 1 -> B008 0 01B1
+frame rmw_write 1 4 1 0 -> B008 0 0181
+frame rmw_write 1 4 1 1 -> B008 0 0181
+frame rmw_write 1 4 2 0 -> B008 0 0181
+frame rmw_write 1 4 2 1 -> B008 0 0181
+frame rmw_write 1 4 5 0 -> B008 0 0181
+frame rmw_write 1 4 5 1 -> B008 0 0181
+frame rmw_write 2 1 1 0 -> B008 0 0192
+frame rmw_write 2 1 1 1 -> B008 0 0192
+frame rmw_write 2 1 2 0 -> B008 0 0192
+frame rmw_write 2 1 2 1 -> B008 0 0192
+frame rmw_write 2 1 5 0 -> B008 0 0192
+frame rmw_write 2 1 5 1 -> B008 0 0192
+frame rmw_write 2 2 1 0 -> B008 0 01A2
+frame rmw_write 2 2 1 1 -> B008 0 01A2
+frame rmw_write 2 2 2 0 -> B008 0 01A2
+frame rmw_write 2 2 2 1 -> B008 0 01A2
+frame rmw_write 2 2 5 0 -> B008 0 01A2
+frame rmw_write 2 2 5 1 -> B008 0 01A2
+frame rmw_write 2 3 1 0 -> B008 0 01B2
+frame rmw_write 2 3 1 1 -> B008 0 01B2
+frame rmw_write 2 3 2 0 -> B008 0 01B2
+frame rmw_write 2 3 2 1 -> B008 0 01B2
+frame rmw_write 2 3 5 0 -> B008 0 01B2
+frame rmw_write 2 3 5 1 -> B008 0 01B2
+frame rmw_write 2 4 1 0 -> B008 0 0182
+frame rmw_write 2 4 1 1 -> B008 0 0182
+frame rmw_write 2 4 2 0 -> B008 0 0182
+frame rmw_write 2 4 2 1 -> B008 0 0182
+frame rmw_write 2 4 5 0 -> B008 0 0182
+frame rmw_write 2 4 5 1 -> B008 0 0182
+frame rmw_write 5 1 1 0 -> B008 0 0195
+frame rmw_write 5 1 1 1 -> B008 0 0195
+frame rmw_write 5 1 2 0 -> B008 0 0195
+frame rmw_write 5 1 2 1 -> B008 0 0195
+frame rmw_write 5 1 5 0 -> B008 0 0195
+frame rmw_write 5 1 5 1 -> B008 0 0195
+frame rmw_write 5 2 1 0 -> B008 0 01A5
+frame rmw_write 5 2 1 1 -> B008 0 01A5
+frame rmw_write 5 2 2 0 -> B008 0 01A5
+frame rmw_write 5 2 2 1 -> B008 0 01A5
+frame rmw_write 5 2 5 0 -> B008 0 01A5
+frame rmw_write 5 2 5 1 -> B008 0 01A5
+frame rmw_write 5 3 1 0 -> B008 0 01B5
+frame rmw_write 5 3 1 1 -> B008 0 01B5
+frame rmw_write 5 3 2 0 -> B008 0 01B5
+frame rmw_write 5 3 2 1 -> B008 0 01B5
+frame rmw_write 5 3 5 0 -> B008 0 01B5
+frame rmw_write 5 3 5 1 -> B008 0 01B5
+frame rmw_write 5 4 1 0 -> B008 0 0185
+frame rmw_write 5 4 1 1 -> B008 0 0185
+frame rmw_write 5 4 2 0 -> B008 0 0185
+frame rmw_write 5 4 2 1 -> B008 0 0185
+frame rmw_write 5 4 5 0 -> B008 0 0185
+frame rmw_write 5 4 5 1 -> B008 0 0185
+frame rmw_write 6 1 1 0 -> B008 0 0196
+frame rmw_write 6 1 1 1 -> B008 0 0196
+frame rmw_write 6 1 2 0 -> B008 0 0196
+frame rmw_write 6 1 2 1 -> B008 0 0196
+frame rmw_write 6 1 5 0 -> B008 0 0196
+frame rmw_write 6 1 5 1 -> B008 0 0196
+frame rmw_write 6 2 1 0 -> B008 0 01A6
+frame rmw_write 6 2 1 1 -> B008 0 01A6
+frame rmw_write 6 2 2 0 -> B008 0 01A6
+frame rmw_write 6 2 2 1 -> B008 0 01A6
+frame rmw_write 6 2 5 0 -> B008 0 01A6
+frame rmw_write 6 2 5 1 -> B008 0 01A6
+frame rmw_write 6 3 1 0 -> B008 0 01B6
+frame rmw_write 6 3 1 1 -> B008 0 01B6
+frame rmw_write 6 3 2 0 -> B008 0 01B6
+frame rmw_write 6 3 2 1 -> B008 0 01B6
+frame rmw_write 6 3 5 0 -> B008 0 01B6
+frame rmw_write 6 3 5 1 -> B008 0 01B6
+frame rmw_write 6 4 1 0 -> B008 0 0186
+frame rmw_write 6 4 1 1 -> B008 0 0186
+frame rmw_write 6 4 2 0 -> B008 0 0186
+frame rmw_write 6 4 2 1 -> B008 0 0186
+frame rmw_write 6 4 5 0 -> B008 0 0186
+frame rmw_write 6 4 5 1 -> B008 0 0186
