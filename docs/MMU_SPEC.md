@@ -1067,7 +1067,7 @@ matter to the target set; each is checked against it on the board.
 | D-4 | A traced instruction's last write faults | `$B` at the instruction, the instruction continued after RTE | `$B` at the next instruction with the trace pending in the record | the instruction is over in this core; the write and the trace both happen, in the same order |
 | D-5 | MOVEM's last write faults | `$B` at the instruction (F37, F38; Q19.2, Q23.1) | `$A` at the next instruction, like any last write | one rule for every instruction |
 | D-6 | Undefined bits of the special status word (11 to 9, 3; the low byte of a fetch fault) | set by rules not documented | 0 | not defined by the manual |
-| D-7 | RC, RB in a data fault; a data fault while the words behind the instruction cannot be fetched | clear when the words were fetched; when they could not be, FC, RC and RB are set in the data fault's own frame and one exception serves both (Q01.1, Q01.2) | clear when the word is held, else set (never FC or FB in a data fault's frame); the fetch fault is a second exception after RTE | the manual allows a rerun bit at any time; a handler that completes or repairs ends the same on both. S6's test expects two exceptions here |
+| D-7 | RC, RB in a data fault; a data fault while the words behind the instruction cannot be fetched | clear when the words were fetched; when they could not be, FC, RC and RB are set in the data fault's own frame and one exception serves both (Q01.1, Q01.2) | clear when the word is held, else set (never FC or FB in a data fault's frame); the fetch fault is a second exception after RTE | the manual allows a rerun bit at any time; a handler that completes or repairs ends the same on both. S6's test expects two exceptions here. Following the chip would need the pipeline's fault bits in a data fault's frame, which is structure: asked as O-171 |
 | D-8 | The frame's version nibble and internal words | `$F`, the chip's own | 2, this core's record | internal; a frame cannot be carried between the two anyway |
 | D-9 | A reset | leaves the translation cache | empties it | a stale entry after a reset can only do harm |
 | D-10 | After configuration | registers arbitrary, E clear | registers 0 | an FPGA starts from its bitstream |
@@ -1159,4 +1159,5 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 ## 17. Questions for the owner
 
 In the log entry of this session, with a recommendation each (O-110 and up). Session S4's questions are
-O-150 to O-152, in its log entry.
+O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
+2026): O-170 and O-171, in its log entry.
