@@ -20,6 +20,8 @@ CPU  ?= 020
 BD   := build/tb
 CSRC := rtl/cr68020.v
 ifeq ($(CPU),030)
+# (exc.s: its line F word in user state is one of coprocessor number 7 and type 110; number 0 is the 68030's own, see mmu-rx)
+DASF := --defsym CPU030=1
 B    := $(ROOT)/build/tb030
 BD   := build/tb030
 XDEF += +define+CR68030 +define+CR68030_STUB
@@ -41,7 +43,14 @@ $(B)/tb_ref: tb_ref.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/tools/ucode/ucode.py
 ref: $(B)/tb_ref
 	mkdir -p $(ROOT)/build/ref
 	for f in $(REFS); do python3 select.py $(SCOPE) $$f; done > $(ROOT)/build/ref/$(SCOPE).t68
+ifeq ($(CPU),030)
+	# (a 68030: a word of line F with coprocessor number 0 and type 000 is privileged in user state, MMU_SPEC section 3;
+	# ref030.py passes if those records, and no others, differ from the 68020 reference)
+	cd $(ROOT) && ($(B)/tb_ref build/ref/$(SCOPE).t68 -w $(WAITS) $(ARGS) > build/ref/$(SCOPE).030.out || true)
+	python3 mmu_rx/ref030.py $(ROOT)/build/ref/$(SCOPE).t68 $(ROOT)/build/ref/$(SCOPE).030.out
+else
 	cd $(ROOT) && $(B)/tb_ref build/ref/$(SCOPE).t68 -w $(WAITS) $(ARGS)
+endif
 
 $(B)/tb_core: tb_core.cpp $(ROOT)/rtl/cr68020.v $(wildcard $(ROOT)/rtl/gen/*)
 	mkdir -p $(B)/obj
@@ -65,13 +74,13 @@ opmap: $(B)/tb_ref
 	mkdir -p $(ROOT)/build/ref
 	python3 opmap_check.py gen > $(ROOT)/build/ref/opmap.t68
 	cd $(ROOT) && $(B)/tb_ref build/ref/opmap.t68 -c > build/ref/opmap.out
-	python3 opmap_check.py check $(ROOT)/build/ref/opmap.out
+	python3 opmap_check.py check $(ROOT)/build/ref/opmap.out $(if $(filter 030,$(CPU)),--030)
 
 # directed program tests (tests/directed): the log of the core must equal Musashi's
-D := $(ROOT)/build/directed
+D := $(ROOT)/build/directed$(if $(filter 030,$(CPU)),030)
 $(D)/%.bin: $(ROOT)/tests/directed/%.s
 	mkdir -p $(D)
-	m68k-elf-as -m68020 $< -o $(D)/$*.o
+	m68k-elf-as -m68020 $(DASF) $< -o $(D)/$*.o
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
 	m68k-elf-objcopy -O binary $(D)/$*.elf $@
 

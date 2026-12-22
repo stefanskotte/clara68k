@@ -179,6 +179,13 @@ module b64_top #(
     // ----------------------------------------------------------------- core
     wire        i_req, i_super, d_req, d_we, d_rmw, dbg_insn;
     wire        cache_en, cache_frz, cache_clr, cache_clre;
+`ifdef CR68030
+    wire        cache_dclr, cache_dclre, mmu_go, mmu_fd, mmu_rw, mmu_done, mmu_cfg;
+    wire [1:0]  mmu_op;
+    wire [2:0]  mmu_reg, mmu_mode, mmu_mask, mmu_fc;
+    wire [63:0] mmu_wdata, mmu_rdata;
+    wire [31:0] mmu_daddr;
+`endif
     wire [31:0] cache_caar, d_addr, d_wdata, dbg_pc, i_rdata, d_rdata;
     wire [31:2] i_addr;
     wire [1:0]  d_size;
@@ -203,7 +210,23 @@ module b64_top #(
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
         .ipl(ipl_core), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
-        .cache_caar(cache_caar));
+        .cache_caar(cache_caar)
+`ifdef CR68030
+        // the core as a 68030 (docs/MMU_SPEC.md section 16, session S3): its MMU control port
+        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre),
+        .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
+        .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
+        .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr)
+`endif
+        );
+`ifdef CR68030
+    // Until the MMU block of session S4 takes this place (session S5): the registers-only stub.  It translates
+    // nothing, so both ports of the core go to the adapter as they are.  The data cache is never stale, so the
+    // two pulses of CACR's CD and CED bits are not used.
+    cr_mmu_stub u_mmu (.clk(clk), .rst(core_rst), .go(mmu_go), .op(mmu_op), .rsel(mmu_reg), .fd(mmu_fd), .wdata(mmu_wdata),
+        .mode(mmu_mode), .mask(mmu_mask), .fc(mmu_fc), .rw(mmu_rw), .addr(d_addr),
+        .rdata(mmu_rdata), .done(mmu_done), .cfg(mmu_cfg), .daddr(mmu_daddr));
+`endif
 
     // ------------------------------------------------- the adapter's boards
     wire        acfg_on, z2_on, ac_wr;
