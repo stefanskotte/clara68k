@@ -384,3 +384,18 @@ mmu-rx:
 	python3 mmu_rx/rx_prog.py mutants $(RX)/rx.core
 	cd $(ROOT) && (build/tb/tb_core $(RX)/rx.bin -x 0 > $(RX)/rx.core020 || true)
 	! python3 mmu_rx/rx_prog.py check $(RX)/rx.core020 > $(RX)/rx.check020 && tail -1 $(RX)/rx.check020 && echo "mmu-rx: the core as a 68020 fails the same program, as it must"
+
+# ---------------------------------------------------------------------------
+# A Kickstart on the core, in a small model of an Amiga 500 (tb/kick/tb_kick.cpp; docs/MMU_SPEC.md section 16, S3):
+#   make kick KICK=/path/to/kickstart.rom [CPU=030] [KFPU=1] [KARGS="clocks=N chip=KB"]
+# The ROM is outside the repository and is read by its path; it is never copied.  KSHA: the SHA-256 it must have.
+KICK ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
+KSHA ?= 8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee
+KDIR := build/kick$(CPU)$(if $(KFPU),fpu)
+.PHONY: kick
+kick:
+	test "$$(shasum -a 256 < $(KICK) | cut -d' ' -f1)" = "$(KSHA)"
+	mkdir -p $(ROOT)/$(KDIR)
+	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17" \
+	  -Irtl --top-module cr68020 $(XDEF) $(if $(KFPU),+define+CR68020_FPU) $(CSRC) $(if $(KFPU),rtl/cr_fpu.v) tb/kick/tb_kick.cpp --Mdir $(KDIR)/obj -o ../tb_kick >/dev/null
+	cd $(ROOT) && $(KDIR)/tb_kick $(KICK) $(KARGS)

@@ -2226,3 +2226,77 @@ and the last idle clock would go; a return could take the stack's top
 when a guess is on its way too, if the stack were kept at the fetch as
 well as in execute; and a bigger table (measured: `docs/PIPELINE_STUDY.md`
 section 9).
+
+## 23. State after A20's session S3: the 68030 personality
+
+Session S3 of `docs/MMU_SPEC.md` section 16 (22 December 2026, branch `a20-s3`). The core is a 68030 when it
+is built with the define `CR68030`; without it the preprocessed source is token for token the 68020 of
+section 22. This section says how the 68030's part works; the port is in `docs/INTERFACE.md` ("The 68030
+build"), the numbers are in the log.
+
+### 23.1 What the define selects
+
+- **The micro-code.** `tools/ucode/ucode.py` writes four sets of ROM files: the two of the 68020 (unchanged,
+  byte for byte) and `_030`, `_030_fpu`. In the 68030's sets the entry row of `$F000` to `$F03F` is no
+  longer the line F trap, and the second flow bank (which the 68020 has only with the FPU) exists in both,
+  with a block of 26 words at entry 992 for the MMU instructions. Text that exists only for the 68030 is
+  written with the macro `` `SM() `` in the core; `` `CR_BANK2 `` is "the FPU or the 68030".
+- **CACR** keeps bits 4, 8, 9, 12 and 13 beside the 68020's two and gives the two data cache pulses.
+- **Coprocessor number 0.** `$F000` to `$F03F` are privileged: in user state they take vector 8, before the
+  command word is looked at (the chip's group X). Every other word of line F is as on the 68020 (the FPU's
+  number 1 if it is built, vector 11 otherwise), and the save and restore forms of numbers without a
+  coprocessor follow the rule the chip showed (privileged when their mode is valid), which the core had
+  already.
+
+### 23.2 The four instructions
+
+The first word's routine is the one of every instruction with an extension word: it loads the command word.
+In the ALU clock of that first word the command word is checked against the list of `MMU_SPEC.md` section 3
+(`pm_ok`: the same test as the model's): a word not in the list, or a mode the form does not allow, takes
+the line F trap (vector 11) with the instruction's own address. PFLUSHA and PFLUSH by function code alone do
+not have an address: they go straight to the flow (and do not consume extension words of the mode field,
+which they ignore). Every other form runs the ordinary routine of its control mode, which leaves the address
+in the address register of the data port and returns to the block's entry `pm_code`:
+
+| `pm_code` | Form | What the flow does |
+|---|---|---|
+| 0, 1 | PMOVE memory to TC, TT0, TT1 (32 bits), to CRP, SRP (64) | one or two long reads, shifted into `mmu_wdata`; the command; wait; configuration exception if refused; refill |
+| 2 | PMOVE memory to MMUSR | one word read; the command; wait; refill (the same path as the other registers) |
+| 3, 4, 5 | PMOVE register to memory | one or two long writes, or a word write, of `mmu_rdata` |
+| 6 | PFLUSH, PLOAD, PTEST | the function code from the word, a data register, SFC or DFC; the command; wait; for PTEST with an address register, `mmu_daddr` into it; refill but for PTEST |
+
+A few of the micro-code's codes mean something else while an MMU instruction runs (`pm_on`): the divider's
+"high word" special shifts a read into `mmu_wdata`, the two function code specials start the command and
+take the function code, three conditions read `mmu_cfg`, "not answered yet" and "not PTEST", and the
+register field of the extension word is PTEST's address register. They cost no new micro-word fields.
+
+The core begins no bus cycle between `mmu_go` and `mmu_done`. The refill is the redirect every change of
+flow uses, to the next instruction's address.
+
+### 23.3 The configuration exception
+
+Vector 56 with frame format `$2`: the stacked program counter is the next instruction's, the address field
+is the PMOVE's own. It is taken after the register was loaded (the block has cleared E), from the flow, by
+the micro-code's vector step with a number it has only for this line.
+
+### 23.4 Choices where the specification leaves room
+
+- **Trace.** With T0 set, the refill after PMOVE to a register, PFLUSH and PLOAD counts as a change of flow
+  (it is one in this core). A traced PMOVE that takes the configuration exception: the trace exception is
+  processed at once behind it, as for every exception of an instruction that ended (so its handler runs
+  first).
+- **MULU.L and DIVU.L rows** use the wider mode class of the FPU build in every 68030 build (an address
+  register is refused by the table, the result is the same).
+- **The frames' version** (the 68030's short and long bus error frames, `MMU_SPEC.md` section 10) is session
+  S6's; in S3 a bus error makes the 68020's frames.
+- **The stub** (`rtl/cr_mmu_stub.v`) answers two clocks after `mmu_go`: its check of TC (a sum of six fields
+  and a compare) has a clock of its own, because with one clock it was the build's worst path (11.43 ns).
+  The block of S4 takes its place at the same port in S5; in `b64_top` the stub stands outside the core.
+
+### 23.5 What tests it
+
+`make -C tb CPU=030 ref opmap directed smoke` (the 68020's regressions on the core as a 68030; the three
+places where they differ are written in `tb/mmu_rx/ref030.py`, `tb/opmap_check.py --030` and
+`tests/directed/exc.s`); `make -C tb mmu-rx` (the chip's groups R and X as one program, and 14 cases of our
+own for what the chip's lines cannot show with a stub); `make -C tb kick CPU=030` (a Kickstart on the core
+in a small model of an Amiga, `tb/kick/tb_kick.cpp`; the ROM is outside the repository).

@@ -349,6 +349,48 @@ what software asked for, on five outputs that are all register outputs:
 Tested by case G of `tests/directed/exc2.s` (the bench counts the pulses
 and shows the levels and `cache_caar` to the program).
 
+## The 68030 build: CACR's data cache pulses and the MMU control port
+
+Only in a build with the define `CR68030` (row A20 of `PLAN.md`, `MMU_SPEC.md` section 16, session S3). A
+build without it has none of these ports and is the 68020 as before.
+
+**CACR.** The register keeps, beside the 68020's bits 0 and 1, bits 4 (IBE), 8 (ED), 9 (FD), 12 (DBE) and 13
+(WA): it reads `$00003313` after all ones were written. The kept data cache bits change nothing in the core
+or the adapter (the caches stay physical and coherent, O-40). Two more one-clock pulses go to the adapter, in
+the clock of the write like `cache_clr` and `cache_clre`:
+
+| Port | Written bit | Meaning |
+|---|---|---|
+| `cache_dclr` | 11 (CD) | clear the data cache |
+| `cache_dclre` | 10 (CED) | clear the data cache entry CAAR names |
+
+**The MMU control port.** The core decodes PMOVE, PFLUSH, PLOAD and PTEST, reads and writes their memory
+operands itself, and hands the MMU block one command at a time. In a build with `CR68030_STUB` as well (the
+core alone on a bench) the stub `rtl/cr_mmu_stub.v` is inside the core and the port is not in the port list.
+
+| Port | Dir | Meaning |
+|---|---|---|
+| `mmu_go` | out | one clock: do the command the other outputs describe. They hold until `mmu_done` |
+| `mmu_op[1:0]` | out | 0 PMOVE to a register, 1 PFLUSH, 2 PLOAD, 3 PTEST |
+| `mmu_reg[2:0]` | out | the register: 0 TC, 1 TT0, 2 TT1, 3 MMUSR, 4 SRP, 5 CRP. It also selects `mmu_rdata` at any time |
+| `mmu_fd` | out | PMOVE with FD: load without flushing the translation cache |
+| `mmu_wdata[63:0]` | out | the value for PMOVE to a register, right-justified (32 bits for TC, TT0, TT1; 16 for MMUSR) |
+| `mmu_mode[2:0]` | out | PFLUSH: the mode field of the command word; PTEST: the level |
+| `mmu_mask[2:0]` | out | PFLUSH: the function code mask |
+| `mmu_fc[2:0]` | out | the function code of the command, already taken from the word, from a data register, SFC or DFC |
+| `mmu_rw` | out | PLOAD and PTEST: 1 for a read |
+| `d_addr` | out | the command's address (PFLUSH with an address, PLOAD, PTEST): the data port's address, no request with it |
+| `mmu_rdata[63:0]` | in | the register `mmu_reg` names, right-justified, combinational |
+| `mmu_done` | in | one clock, at least one clock after `mmu_go`: the command is finished |
+| `mmu_cfg` | in | with and after `mmu_done`, until the next `mmu_go`: the value was refused. The core then takes the configuration exception (vector 56, frame format `$2`) after the register was loaded |
+| `mmu_daddr[31:0]` | in | after `mmu_done` of PTEST: the address of the last descriptor fetched, for the form with an address register |
+
+The core does not begin a bus cycle between `mmu_go` and `mmu_done`, and it refills its instruction stream
+after PMOVE to a register, PFLUSH and PLOAD, so that words fetched before the command are not used after it.
+PTEST and PMOVE from a register do not refill (PMOVE to MMUSR does, by the path of the other registers). The stub keeps the registers with the chip's kept bits and
+makes the check of `MMU_SPEC.md` 4.2; it translates nothing (PFLUSH and PLOAD do nothing, PTEST answers
+MMUSR = `$0400`). It answers two clocks after `mmu_go`.
+
 ## Settled, and left to the adapter
 
 Settled in S-final:

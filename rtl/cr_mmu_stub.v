@@ -1,6 +1,6 @@
 // cr_mmu_stub.v -- the 68030's MMU as registers only (docs/MMU_SPEC.md section 16, session S3)
 //
-// What stands at the core's MMU control port (docs/INTERFACE.md section 9) until the MMU block of
+// What stands at the core's MMU control port (docs/INTERFACE.md, "The 68030 build") until the MMU block of
 // session S4 (rtl/mmu/) takes its place in session S5.  It has the six registers with the bits the
 // chip keeps (MMU_SPEC 2.1), the reset rule, and the check that ends in the configuration exception
 // (MMU_SPEC 4.2).  It translates nothing: it has no translation cache and makes no search.  So
@@ -13,7 +13,7 @@
 module cr_mmu_stub (
     input  wire        clk,
     input  wire        rst,
-    input  wire        go,         // one clock: do what the other inputs say
+    input  wire        go,         // one clock: do what the other inputs say; they are held until done
     input  wire [1:0]  op,         // 0 PMOVE to a register, 1 PFLUSH, 2 PLOAD, 3 PTEST
     input  wire [2:0]  rsel,       // 0 TC, 1 TT0, 2 TT1, 3 MMUSR, 4 SRP, 5 CRP
     input  wire        fd,         // (PMOVE: no flush; there is nothing to flush here)
@@ -24,7 +24,7 @@ module cr_mmu_stub (
     input  wire        rw,
     input  wire [31:0] addr,
     output reg  [63:0] rdata,      // the register rsel names, right-justified
-    output reg         done,       // one clock, the clock after go
+    output reg         done,       // one clock, two clocks after go
     output reg         cfg,        // with and after done: the value was refused
     output wire [31:0] daddr
 );
@@ -49,14 +49,21 @@ module cr_mmu_stub (
                     + ((ta != 4'd0) ? {3'd0, tb} : 7'd0)
                     + ((ta != 4'd0 && tb != 4'd0) ? {3'd0, tcf} : 7'd0)
                     + ((ta != 4'd0 && tb != 4'd0 && tcf != 4'd0) ? {3'd0, td} : 7'd0);
-    wire        tc_bad = wdata[31] & ~(ps[3] & (sum == 7'd32));
-    initial begin tc = 32'd0; tt0 = 32'd0; tt1 = 32'd0; crp = 64'd0; srp = 64'd0; mmusr = 16'd0; end
+    // The check takes a clock of its own: the sum is registered in the clock of go and compared in the next one,
+    // where the register is written (wdata to the registers through the sum in one clock was the build's worst
+    // path: 11.43 ns of 11.75 on one of eight placements, docs/LOG.md).
+    reg  [6:0]  sum_q;
+    reg         go_q;
+    wire        tc_bad = wdata[31] & ~(ps[3] & (sum_q == 7'd32));
+    initial begin go_q = 1'b0; done = 1'b0; sum_q = 7'd0; tc = 32'd0; tt0 = 32'd0; tt1 = 32'd0; crp = 64'd0; srp = 64'd0; mmusr = 16'd0; end
     always @(posedge clk) begin
-        done <= go & ~rst;
+        go_q  <= go & ~rst;
+        done  <= go_q & ~rst;
+        sum_q <= sum;
         if (rst) begin
             // a reset clears the E bits and nothing else
             tc[31] <= 1'b0; tt0[15] <= 1'b0; tt1[15] <= 1'b0; cfg <= 1'b0;
-        end else if (go) begin
+        end else if (go_q) begin
             cfg <= 1'b0;
             if (op == 2'd0) begin
                 case (rsel)

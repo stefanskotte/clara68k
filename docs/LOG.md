@@ -1,5 +1,134 @@
 # Log (newest first)
 
+## 22 December 2026: the 68030 personality (row A20, session S3 of MMU_SPEC.md section 16; branch a20-s3)
+
+**Goal (the owner's task).** Session S3: the core as a 68030, selected by a build-time define, with a stub
+for the MMU's registers so that session S4's block can take its place in S5; to its end test ("13.3's first
+two points; the chip's groups R and X as programs; a Kickstart boot in simulation reports a 68030"); and the
+cells and worst path of the 68030 build without the MMU block, 8 seeds. The 68020 stays the default and
+unchanged. `rtl/mmu/` is session S4's and was not written or read here.
+
+**What was read.** `CLAUDE.md`; `docs/MMU_SPEC.md` (sections 2 to 4, 12, 13, 16), `docs/TRIAL_68030.md`,
+`docs/PLAN.md`, this log, `docs/ARCH.md` and `docs/INTERFACE.md`; this repository's own `tools/ucode/ucode.py`,
+`rtl/cr68020.v`, `rtl/adapter/b64_top.v`, the benches under `tb/`, `tools/mmu/mmu_model.py`,
+`tools/mmu/test_chip.py`, `tools/mmu/probe/main.c` (groups R and X) and the chip's recorded lines
+`tests/mmu/chip/run1/mmuprobe.txt` (not edited). **No manual page was opened in this session**: the
+behaviour was taken from `MMU_SPEC.md`, which the specification session wrote from the manuals and the chip.
+**Musashi's source was read** (`m68k_in.c`, its table of operation words, the line F rows only) to understand
+a disagreement: Musashi takes vector 4, not 11, for general coprocessor words of numbers other than 0 and 1,
+so the directed test's line F word for the 68030 build is `$FFA3`, which both take as line F. Oracle runs:
+Musashi through `make -C tb ref directed smoke` (black box). The Kickstart 3.1 image
+(`~/Devel/m68k-docs/rom/kick40063.rom`, SHA-256 checked by the Makefile at every run) was **run as a black
+box by its path**: not copied, not committed, not disassembled; what is reported is what the system wrote
+into its own public structures (ExecBase). The small Amiga model of `tb/kick/tb_kick.cpp` and ExecBase's
+offsets were written from general knowledge of the Amiga's documented hardware registers and of exec's
+public include file; no document was opened for it. No forbidden source was opened; nothing under
+`~/Devel/base64_gateware020`; no web search.
+
+**What was produced.**
+- `tools/ucode/ucode.py`: two more sets of ROM files (`rtl/gen/*_030*.hex`, `predecode_030*.vh`); the
+  68020's files are byte for byte what they were.
+- `rtl/cr68020.v` under `CR68030` (and `CR68030_STUB` for the core alone): CACR's 68030 bits and the two data
+  cache pulses, coprocessor number 0 privileged, the command word's check, PMOVE, PFLUSH, PLOAD and PTEST
+  through an MMU control port, the configuration exception (vector 56, format `$2`), the refill. How it
+  works: `docs/ARCH.md` section 23; the port: `docs/INTERFACE.md`, "The 68030 build".
+- `rtl/cr_mmu_stub.v`: the six registers with the chip's kept bits, the reset rule, the check; no
+  translation. In `rtl/adapter/b64_top.v` (under `CR68030`) it stands outside the core, where S4's block goes.
+- Benches: `make -C tb CPU=030 ...` (the core's regressions as a 68030), `make -C tb mmu-rx`
+  (`tb/mmu_rx/rx_prog.py`: the chip's groups R and X as one program, 14 own cases, mutants),
+  `tb/mmu_rx/ref030.py`, `tb/opmap_check.py --030`, `make -C tb kick` (`tb/kick/tb_kick.cpp`).
+- `syn/a20/build.sh`: the 68030 build with the stub, placed over the seeds; no bitstream is packed.
+- `docs/ARCH.md` section 23, `docs/INTERFACE.md`, `docs/PLAN.md` (row A20 and its step table).
+
+**Results.**
+
+*The 68020 (the default build) is unchanged.* The preprocessed core without `CR68030` is, white space
+removed, the same text as before the session (commit `b56eaab`) for the define sets none, FPU, `CR_CHECK`,
+and YOSYS with FPU and IDE (checked again at the end). The synthesised netlist of the default build without
+the FPU is the same text but for source line numbers; the one with the FPU is byte for byte the same when
+old and new are synthesised from the preprocessed sources. `rtl/gen`'s existing files are unchanged.
+Regressions of the default build: `ref` 33,936 of 33,936; `opmap` 131,072 words, 0 differences; `directed`
+(berr, exc 292 lines, exc2 58, pred 280) pass; `smoke` d0=`$aee0267a`, 405 clocks; `adapter` 238 of 238;
+`ide` 27 of 27 (and its 76 checks); `restart` equal to `tb/restart/expect.txt` (1,488 lines). Not run:
+`wuae`, `wuae-fpu`, `fpu`, `fpu-int`, `est`, `prof` (the source they build from is shown the same, above).
+
+*13.3, first point: the 68030 build with every E bit clear.* `make -C tb CPU=030 ref opmap directed smoke`:
+`ref` 33,935 of 33,936, and the one that differs is a word of `$F000` to `$F03F` in user state taking vector
+8 for 11 (`ref030.py` passes exactly that); `opmap --030` 0 differences of 131,072; `directed` passes with
+the one word changed as said above; `smoke` the same 405 clocks. CALLM and RTM were traps already. The
+frames' version is session S6's. The whole design built with `CR68030` (stub outside the core) passes the
+adapter's test ROM in four settings (phase 0; random waits; DTACK at 60 ns; bus requests), with the same
+9,796,255 clocks as the 68020 at phase 0. The rest of the adapter's list and the IDE runs were not run for
+the 68030 build, and no bench of the 68030 with the FPU was run but the boot below.
+
+*13.3, second point, and the chip's groups R and X as programs.* `make -C tb mmu-rx`: **129 of 129 cases**
+(R 31 and X 84 against the chip's recorded lines, S 14 own cases against the specification and the stub:
+the configuration exception's frame, PMOVE of 64 bits, the function code sources, the refill, trace), with
+no wait states and with 0 to 3; 457 changed logs are all noticed; the core as a 68020 fails the same program
+(76 cases), as it must.
+
+*A Kickstart boot in simulation.* `make -C tb kick CPU=030` (the core alone, both ports answering in one
+clock, in a model with 512 KB of Chip RAM, the two 8520s, INTENA and INTREQ, the beam and its interrupt; no
+copper, no bitplanes, no disk in the drive). Kickstart 3.1 (40.63): exec builds ExecBase at `$000014B0` by
+clock 8.8 million (0.10 s) and writes **AttnFlags `$0007`: 68010, 68020, 68030**. The same ROM on the core
+as a 68020: `$0003`. On the 68030 with the FPU: `$8037` (68881 and 68882 too, and bit 15, which exec's
+include file marks as private). **How far it came, plainly:** in 500 million clocks (5.87 s of the machine's
+time) the system initialised exec, utility, graphics, layers, keymap, intuition, mathieeesingbas and
+expansion, seven devices (among them timer, keyboard, input, trackdisk, console) and seven resources; the
+display's DMA is on, interrupts of levels 2 and 3 are served (111 and 289), no exception ended the run, the
+processor did not halt. After 0.7 s nothing more is added: `dos.library` is not there, the first task is
+still the one running and the device tasks wait. That is what a machine without a boot disk does, but it is
+**not a full boot**: nothing was loaded from a disk, and no picture was made to show the screen. The 68020
+build stands at the same place at 0.7 s.
+
+*Cells and worst path, 8 seeds each (`syn/a20/build.sh`, 12x, the IDE board in, the stub at the MMU's
+place, no seed beyond the eight).*
+
+| Build | Cells (of 24,288) | Left | Block RAMs | Worst of 8 | Margin | The eight, ns |
+|---|---|---|---|---|---|---|
+| 68020, IDE (before, `TRIAL_68030.md`) | 13,442 | 10,846 | 33 | 10.15 | 1.60 | |
+| 68030 + stub, IDE | 14,010 | 10,278 | 37 | 10.52 | 1.23 | 9.71 10.42 10.08 10.52 9.85 9.92 9.62 9.76 |
+| 68020, FPU and IDE (before) | 18,940 | 5,348 | 48 | 10.96 | 0.79 | |
+| 68030 + stub, FPU and IDE | 19,456 | 4,832 | 48 | **12.88** | **missed** | 12.88 10.54 10.97 10.44 10.01 10.60 10.94 10.38 |
+
+- **The rule is met without the FPU and missed with it on one placement of eight** (seed 1, 12.88 ns; the
+  other seven are 10.01 to 10.97, margin 0.78 or more). The path is not in this session's logic: from the
+  instruction register's valid bit through the multiplier's and the FPU's busy terms to the clock enable of
+  the branch predictor's candidate (`ird_v` to `cand_w`), five LUTs, 1.73 ns of logic and 11.15 ns of
+  routing. None of the sixteen worst paths begins or ends in the MMU's logic. It is a path of the 68020
+  design that this fuller placement stretched; it was not repaired here (O-140).
+- **A path of the new logic did miss the margin in the first measurement and was fixed by structure**: the
+  stub's check of TC (`mmu_wdata` through the sum of six fields and the compare into the registers) was the
+  worst path of the first no-FPU measurement, 11.43 and 11.32 ns on two seeds (margin 0.32). The sum is now
+  registered and the stub answers two clocks after `mmu_go`; PMOVE to a register takes one clock more.
+  S4's block should not make that check in one clock either.
+- In the core the personality is +135 LUT4 and +128 flip-flops without the FPU (4,903 to 5,038 LUT4 in the
+  core's module), and **+4 block RAMs without the FPU** (the second flow bank, which the FPU build has
+  already: 48 and 48). The top module's mapping moves by some hundred cells between two syntheses of nearly
+  the same source (the first measurement, with the one-clock stub, gave 13,518 cells), so the totals are
+  good to a few hundred.
+
+**Not done.** `rtl/mmu/` (S4) and everything after it; the 68030's frames (S6); the whole adapter and IDE
+lists for the 68030 build; the FPU's regressions on the 68030 build; a repair of the path of O-140; a boot
+from a disk. No bitstream was made and nothing under `~/Devel/cleanroom-68020-bitstreams/` was touched.
+O-100, O-101, O-102, O-110, O-111 and O-114 were not answered or built upon; the IDE board is unchanged.
+
+**Open for the owner.**
+- **O-140.** The 68030 build with the FPU and the stub misses the timing rule on one placement of eight
+  (12.88 ns), in a path of the existing core that this session did not change. *Recommendation:* go on to
+  S4 and S5 as planned and judge the rule there, with the real block and the trial's three remedies in; if
+  that path still shows, give the candidate's enable a registered busy term (structure, not seeds) in a
+  session of its own, with the 68020's regressions and clock counts as its test. Not a reason to stop S4.
+- **O-141.** A 68030 without the FPU costs 4 block RAMs for 26 micro-words. *Recommendation:* leave it: the
+  full build has the FPU and pays nothing, and 37 of 56 are used without it; move the block into the first
+  bank only if block RAMs run short when the translation cache arrives.
+- **O-142.** Two choices the specification leaves open were made (`ARCH.md` 23.4): with T0 the refill after
+  PMOVE to a register, PFLUSH and PLOAD counts as a change of flow; and PFLUSHA and PFLUSH by function code
+  ignore the mode field. *Recommendation:* keep both, and put the two questions into the next probe of the
+  real chip if one is made; no target program is known to depend on either.
+- **O-143.** The boot in simulation ends at a machine waiting for a disk. *Recommendation:* enough for S3;
+  the boot of the whole design with the adapter (13.4) is the test that matters, on the board.
+
 ## 22 December 2026: the 68030's timing trial (step 3 of STUDY_68030.md 8.2; branch a20-trial)
 
 **Goal (the owner's task).** The owner's decision of 22 December 2026, in these words: "can you start work

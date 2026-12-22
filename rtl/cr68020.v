@@ -99,7 +99,7 @@ module cr68020 #(
     output reg         cache_dclr,
     output reg         cache_dclre,
 `ifndef CR68030_STUB
-    // 68030: the MMU's control port (docs/INTERFACE.md section 9).  The address of a command is on d_addr.
+    // 68030: the MMU's control port (docs/INTERFACE.md, "The 68030 build").  The address of a command is on d_addr.
     output reg         mmu_go,     // one clock: do what the other outputs say
     output wire [1:0]  mmu_op,     // 0 PMOVE to a register, 1 PFLUSH, 2 PLOAD, 3 PTEST
     output wire [2:0]  mmu_reg,    // 0 TC, 1 TT0, 2 TT1, 3 MMUSR, 4 SRP, 5 CRP (also selects mmu_rdata)
