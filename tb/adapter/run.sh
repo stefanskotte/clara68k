@@ -91,7 +91,15 @@ echo "~%a_write_does_not_stop_the_next_lines_look_up n=3000000 seed=5 fault=2147
 echo "%rom_writes_do_not_reach_the_instruction_cache phase=0 fault=64 expect=romfail" >> $L
 echo "%rom_cache_clr_ignored phase=0 fault=8192 expect=romfail" >> $L
 echo "%rom_strict_mode_ignored phase=0 fault=16384 expect=romfail" >> $L
+if [ -z "$IDENT" ]; then
 echo "%rom_hits_not_held_during_a_write phase=0 fault=131072 expect=romfail" >> $L
+else
+# (S5, make MMU=1 IDENT=1) Under translation this fault is not seen, and the run must pass: the MMU block does not
+# start a fetch while a write of the core has not been shown to the adapter (docs/MMU_SPEC.md 12.3), so a fetch
+# asked for after a write reaches the adapter four clocks behind it, when the write has passed through and the
+# adapter's hold of fetches is no longer what gives the fetch the new word.
+echo "under_translation_the_block_orders_a_write_and_a_later_fetch phase=0 fault=131072 bin=flt" >> $L
+fi
 echo "%rom_cache_clre_ignored phase=0 fault=262144 expect=romfail" >> $L
 echo "%rom_writes_do_not_update_the_data_cache phase=0 fault=524288 expect=romfail" >> $L
 # the control board and MapROM (session A6): one rule taken away each; the test ROM notices

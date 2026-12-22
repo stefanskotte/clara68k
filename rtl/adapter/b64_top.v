@@ -211,11 +211,13 @@ module b64_top #(
     // away is still inside the block, where b64_ports.v does not see it yet.  The level is therefore hidden
     // from the core's own request on: `ipl_blk` covers an access from the clock in which the core asks to the
     // clock in which the block shows it to the adapter (a table search's own accesses do not count), and from
-    // there b64_ports.v hides it as before.  Without translation the block passes the request on in the same
-    // clock, `ipl_blk` stays low and nothing changes.
+    // there b64_ports.v hides it as before.  Without translation (`mmu_tr_on` low) `ipl_blk` stays low and nothing
+    // changes.
     reg         c_dq = 1'b0, ipl_blk_r = 1'b0;
     wire        d_shown  = d_req && !d_walk;
-    wire        c_drise  = c_d_req && !c_dq && !d_shown;
+    // (from registers only: the block's own request, which comes late in the clock, is not on the way to the core.
+    // With TC's E set a request that the block passes in the same clock is hidden for that one clock by b64_ports.v too)
+    wire        c_drise  = c_d_req && !c_dq && mmu_tr_on;
     wire        ipl_blk  = c_drise || ipl_blk_r;
     always @(posedge clk) begin
         c_dq      <= c_d_req && !core_rst;
