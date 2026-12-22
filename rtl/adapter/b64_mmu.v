@@ -78,12 +78,17 @@ module b64_mmu (
     wire [3:0]  isf  = tc[19:16];
     wire        fcl  = tc[24], sre = tc[25];
     // the configuration check: page size, initial shift and the index fields up to the first zero add up to 32
-    wire [5:0]  cf_sum = {2'd0, tc[23:20]} + {2'd0, tc[19:16]} + {2'd0, tc[15:12]} +
-                         ((tc[15:12] != 4'd0) ? {2'd0, tc[11:8]} : 6'd0) +
-                         ((tc[15:12] != 4'd0 && tc[11:8] != 4'd0) ? {2'd0, tc[7:4]} : 6'd0) +
-                         ((tc[15:12] != 4'd0 && tc[11:8] != 4'd0 && tc[7:4] != 4'd0) ? {2'd0, tc[3:0]} : 6'd0);
-    wire        cf_bad = cf_sum != 6'd32 || !tc[23];
-    reg         tc_chk = 1'b0;           // TC was written with E set: checked in the next clock, then E is set
+    // (in three clocks after the write: two halves of the sum, the sum, then E is set)
+    reg  [5:0]  cf_s1, cf_s2;
+    reg         cf_bad;
+    always @(posedge clk) begin
+        cf_s1 <= {2'd0, tc[23:20]} + {2'd0, tc[19:16]} + {2'd0, tc[15:12]};
+        cf_s2 <= ((tc[15:12] != 4'd0) ? {2'd0, tc[11:8]} : 6'd0) +
+                 ((tc[15:12] != 4'd0 && tc[11:8] != 4'd0) ? {2'd0, tc[7:4]} : 6'd0) +
+                 ((tc[15:12] != 4'd0 && tc[11:8] != 4'd0 && tc[7:4] != 4'd0) ? {2'd0, tc[3:0]} : 6'd0);
+        cf_bad <= (cf_s1 + cf_s2) != 6'd32 || !tc[23];
+    end
+    reg  [2:0]  tc_chk = 3'd0;           // TC was written with E set: checked, then E is set
     reg  [6:0]  pmask;                   // address bits 14-8 that are inside a page
 
     // ---- the request in hand
@@ -338,7 +343,7 @@ module b64_mmu (
     always @(posedge clk) begin
         mmu_chg <= 1'b0;
         if (reg_wr) case (reg_ws)
-            4'd0: begin tc <= {6'd0, reg_wd[25:0]}; tc_chk <= reg_wd[31]; cfg_bad <= 1'b0; end
+            4'd0: begin tc <= {6'd0, reg_wd[25:0]}; tc_chk <= {2'd0, reg_wd[31]}; cfg_bad <= 1'b0; end
             4'd1: tt0 <= reg_wd & 32'hFFFF8777;
             4'd2: tt1 <= reg_wd & 32'hFFFF8777;
             4'd3: mmusr <= reg_wd[15:0] & 16'hEE47;
@@ -355,7 +360,8 @@ module b64_mmu (
             mmu_chg <= 1'b1; atc_gen <= atc_gen + 4'd1;
             if (&atc_gen) clr_pend <= 1'b1;
         end
-        if (tc_chk) begin tc_chk <= 1'b0; tc[31] <= !cf_bad; cfg_bad <= cf_bad; mmu_chg <= 1'b1; end
+        if (tc_chk != 3'd0 && !reg_wr) tc_chk <= {tc_chk[1:0], 1'b0};
+        if (tc_chk[2] && !reg_wr) begin tc[31] <= !cf_bad; cfg_bad <= cf_bad; mmu_chg <= 1'b1; end
         mmu_act <= tc[31] | tt0[15] | tt1[15];
         pmask   <= (7'd1 << ps[2:0]) - 7'd1;
         nmask   <= (tc[31] | tt0[15] | tt1[15]) ? {4'd0, (7'd1 << ps[2:0]) - 7'd1, 4'hF} : 15'h7FFF;

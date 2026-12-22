@@ -413,10 +413,25 @@ module b64_top #(
     wire [7:0]  sdc_bwd, sdc_brd;
     wire [24:0] sdc_dbg;
     wire [19:0] ide_dbg;
+`ifdef A20_R3
+    reg         ide_st_q = 1'b0, ide_we_q;
+    reg  [15:0] ide_a_q;
+    reg  [1:0]  ide_sz_q;
+    reg  [31:0] ide_wd_q;
+    always @(posedge clk) begin
+        ide_st_q <= ctl_start && ide_hit;
+        ide_a_q <= {d_addr[15:8], c_addr[7:0]}; ide_sz_q <= c_size; ide_we_q <= c_we; ide_wd_q <= c_wdata;
+    end
+`endif
     b64_ide u_ide (
         .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
 `ifdef B64_MMU
+`ifdef A20_R3
+        // (remedy 3 of the trial) the IDE board takes its access from registers, one clock later
+        .start(ide_st_q), .d_addr(ide_a_q), .d_size(ide_sz_q), .d_we(ide_we_q), .d_wdata(ide_wd_q),
+`else
         .start(ctl_start && ide_hit), .d_addr({d_addr[15:8], c_addr[7:0]}), .d_size(c_size), .d_we(c_we), .d_wdata(c_wdata),
+`endif
 `else
         .start(ctl_start && ide_hit), .d_addr(d_addr[15:0]), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata),
 `endif
