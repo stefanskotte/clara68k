@@ -2345,3 +2345,22 @@ around; with the block an access reaches the adapter three clocks, or a table se
 The translation cache's memory has an output register (a look-up is three clocks), a command's value has a
 register in the glue, and the adapter's fetch answer goes to the core beside the block. The block is not
 kept as a unit of its own in synthesis (`keep_hierarchy` only on the core, as before).
+
+### 24.5 After session S5b: the function code in the translation cache's index (O-180)
+
+Session S5b (23 December 2026, branch `a20-s5b`). Only `rtl/mmu/cr_mmu.v` changed.
+
+- **The index** of the translation cache is the 9 address bits above the page offset with the top bit
+  flipped by function code bit 2 and the next by function code bit 0 (one exclusive-or at the end of
+  `tlb_ix`). A page's code and data, and its user and supervisor accesses, have entries of their own: four
+  places for one page. Function codes that differ only in bit 1 share a place and replace each other, as
+  before.
+- **PFLUSH with an address** walks the page's four places with a counter of its own (`fx`, exclusive-ored
+  into the two top index bits of the look and of the write), one look of four clocks each, and clears an
+  entry when the page is the same and the entry's function code is the command's under the mask (`gM`, a
+  registered part beside the others). It removes exactly what the chip removes.
+- **Why a counter and not the function code register:** the first form counted the places by changing the
+  held function code (`wfc`). That put logic in front of the registers a search starts from, on the path
+  from the core's supervisor bit, and two of eight placements without the FPU had only 0.10 and 0.11 ns of
+  margin (11.65 and 11.64 ns).
+  With `fx` the search's registers have S5's logic.

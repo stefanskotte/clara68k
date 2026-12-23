@@ -945,7 +945,7 @@ clock longer than the table above says:
 | Data, an entry in the translation cache | **3** |
 | Instruction, an entry there | 3, and the answer is passed in the clock after the adapter's |
 | No entry | 4, then the search |
-| A command | 3, and for PTEST of level 0 and PFLUSH with an address 3 more |
+| A command | 3, and for PTEST of level 0 3 more; PFLUSH with an address looks at the page's four places (section 7), 4 clocks each: 16 in all (S5b; 4 in S5) |
 
 Two more changes for timing, neither seen by software: a command's 64-bit value goes through a register in the
 glue (`rtl/mmu/cr030_mmu.v`), and the block's two words about a fetch's answer ("this answer is the core's",
@@ -965,23 +965,22 @@ fetch that was asked for before the write goes on (without the block it could se
 **What it costs, measured (O-41, O-150)**: the five profiler loads in the whole design, clocks per instruction
 of the timed pass.
 
-| Load | 68020 | 68030, MMU present, E clear | 68030, translating, as specified | the same with the function code in the index (a trial, not in the design) |
+| Load | 68020 | 68030, MMU present, E clear | 68030, translating, as S5 built it (one entry for a page's code and data) | 68030, translating, with the function code in the index (S5b: the design) |
 |---|---|---|---|---|
-| bench c | 4.425 | 4.425 (32,659 clocks: the same to the clock) | 50.8 | 5.891 (+33 %) |
-| cc | 5.157 | 5.157 (86,708) | 40.1 | 6.846 (+33 %) |
-| copy | 6.812 | 6.812 (33,851) | 45.4 | 9.301 (+37 %) |
-| os | 5.639 | 5.639 (129,940) | 72.3 | 7.421 (+32 %) |
-| fp (with the FPU) | 11.989 | 11.989 (60,413) | 43.8 | 13.223 (+10 %) |
+| bench c | 4.425 | 4.425 (32,659 clocks: the same to the clock) | 50.8 | 5.891 (43,479 clocks; +33 %) |
+| cc | 5.157 | 5.157 (86,708) | 40.1 | 6.846 (115,116; +33 %) |
+| copy | 6.812 | 6.812 (33,851) | 45.4 | 9.301 (46,215; +37 %) |
+| os | 5.639 | 5.639 (129,940) | 72.3 | 7.421 (170,984; +32 %) |
+| fp (with the FPU) | 11.989 | 11.989 (60,413) | 43.8 | 13.223 (66,629; +10 %) |
 
 "Translating" is an identity mapping (one table of 256 early-termination descriptors in Chip RAM, pages of
-4 KB; `tb/adapter/rom/ident.s`). **As specified the simple form is not usable for a program whose code and data
-share a page**: the page has one entry in the translation cache (section 7, question O-110), instruction and
-data accesses take turns in it, and every turn is a search of the tables (here two reads of Chip RAM, about
-150 clocks). Pages of 32 KB give the same numbers. With the index's two top bits flipped by function code
-bits 2 and 0 (what the timing trial's stand-in did; `tb/mmu30/trial_ixfc.sh` builds it from a copy of the RTL,
-nothing of it is in the design) the cost is what the three clocks of a look-up cost: 32 % to 37 % on the
-integer loads and 10 % on the floating-point load, against the 3 % to 13 % estimated for one clock. The
-decision is the owner's (O-180); the faster form (12.5) is what takes the three clocks away again.
+4 KB; `tb/adapter/rom/ident.s`). **As S5 built it the simple form was not usable for a program whose code and
+data share a page**: the page had one entry in the translation cache, instruction and data accesses took turns
+in it, and every turn was a search of the tables (here two reads of Chip RAM, about 150 clocks). **Since S5b
+(O-180, the owner: "yes, before S6") the function code is in the index** (section 7), and the cost is what the
+three clocks of a look-up cost: 32 % to 37 % on the integer loads and 10 % on the floating-point load, against
+the 3 % to 13 % estimated for one clock. The numbers are those of S5's trial to the clock. With the E bit clear
+and in the 68020 build nothing moved. The faster form (12.5) is what takes the three clocks away again.
 
 **The chip's times (C-6), measured in S5.** Group Z of the second probe on core and block alone (memory that
 answers in the next clock, no adapter; `tb/mmu30/build.sh` makes the probe with only that group, because the
@@ -1005,7 +1004,8 @@ its own clocks of 20 ns:
 In time every line but PFLUSHA alone is shorter than the chip's. In clocks the search is shorter too (PLOADR
 of three short levels, Z03 less Z02: 48 against the chip's 60), a hit is the same (9), and PFLUSHA with what
 follows it is three times the chip's (64 against 21; why the chip's is so short is not known: its loop's page
-has to be found again too). These are times of the bench:
+has to be found again too). Run again in S5b: every line is the same to the tenth of a clock (none of them is a PFLUSH with an
+address). These are times of the bench:
 in the design a search's reads are the adapter's (2 clocks on a hit of the data cache, a bus cycle of the Amiga
 for Chip RAM). Nothing is checked against them.
 
@@ -1036,6 +1036,12 @@ mean 10.77 ns; every worst path starts at the translation cache's memory. That i
 flip-flops, 2 block RAMs. At 12x on 8 seeds: 9.99 to 11.03 ns, **worst 11.03 ns (margin 0.72)**, mean
 10.60 ns. Seven flip-flops more; the 98 LUT4 more are mostly the mapper's other choice of cells for the same
 logic (the three changes are a constant, two flags and a one-bit choice).
+
+**After S5b** (the function code in the index, the mask and the four places of PFLUSH with an address): one
+exclusive-or of two bits in the index, a counter of two bits (`fx`), one compare of three bits under the mask
+and its register (`gM`): 3 flip-flops more in the whole design. In cells the whole design moved by the
+mapper's and the placer's choices more than by the logic: 16,537 cells without the FPU (S5: 16,795) and 22,498
+with it (S5: 22,336; 1,790 left of 24,288). The block alone was not placed again.
 
 Counted in the study, not synthesised: about 1,500 cells (1,100 to 2,100) and 2 block RAMs for the MMU, on
 18,940 to 19,120 cells of today's full build with the FPU and the IDE disk (5,168 left of 24,288). **The
@@ -1092,13 +1098,13 @@ timings, 0 differ). Every difference and every case not asked is listed with its
 ### 13.2 The unit bench of the block
 
 The block alone in Verilator, driven from the vector files of `tests/mmu/vec/` (made by
-`tools/mmu/gen_vectors.py`; 758 blocks, 38,172 steps: both probes' cases, directed cases, random trees
+`tools/mmu/gen_vectors.py`; 767 blocks, 43,072 steps since S5b (758 and 38,172 in S5): both probes' cases, directed cases, random trees
 and operations): register writes, the memory's contents, searches, translations, accesses, flushes, loads and
 tests, each with the model's answer (MMUSR, the descriptor's address, the physical address or the fault, the
 value), and the memory at the end of each block. `tools/mmu/check_vectors.py` reads the files the same way
-and is the bench's pattern. **Must-fail checks:** each of the model's 82 rules has a switch that breaks it
+and is the bench's pattern. **Must-fail checks:** each of the model's 85 rules (82 before S5b) has a switch that breaks it
 (`tools/mmu/mutants.py`); every switch fails at least one of the chip's cases or one block of the vectors
-(79 are noticed by the chip's cases, 3 only by the vectors). The bench's own must-fail checks are fault bits
+(80 are noticed by the chip's cases, 5 only by the vectors). The bench's own must-fail checks are fault bits
 in the RTL, as in the other benches.
 
 **As built in S4** (`tb/mmu`, `make -C tb mmu`, `make -C tb mmu-mutants`):
@@ -1124,6 +1130,23 @@ in the RTL, as in the other benches.
   traffic test on each; its result is in the log entry of S4. Two of the model's rules have no copy of their
   own: `pload_replaces` (an entry has one place, so a new one always replaces) and `pflush_mask_ones` (the
   mask is not used by a cache indexed this way, D-2).
+- **S5b:** 767 blocks, 38,236 steps and 4,836 more that are not the block's, at six settings of the waits. The
+  directed vectors hold the places: the four function codes of one page each with an entry of its own; the
+  pairs of function codes that share a place; the pages 128, 256 and 384 further on that share a place under
+  another function code; PTEST of level 0 for each function code, and levels 1 to 7 making no entry; PLOAD at
+  its own function code's place; PFLUSH with an address for 15 combinations of function code and mask, alone
+  and beside other pages' entries in the four places; PFLUSH by function code and PFLUSHA; accesses after each
+  flush. The random part loads entries of a page under several function codes before a PFLUSH with an address
+  and tests them after it. The traffic test's directed part adds: a flush under function code 5 with mask 7
+  leaves the entry of function code 1, and mask 3 removes it; a supervisor fetch is answered from the entry of
+  its own function code. Its random part flushes a changed page under every function code (mask 0). The
+  must-fail copies are 121: `pflush_mask_ones` now has one, and there are copies for each bit of the index
+  rule, for the index of each port and of the write, and for each way the four places can be walked wrongly.
+  **A weakness that was there before:** the random traffic does not notice an entry that should have been
+  removed and was not (a flush that removes nothing passes it); the vectors and the directed part hold those
+  rules. One more directed case came from the must-fail runs: indirect descriptors whose targets are 4, 8 and
+  12 bytes above a multiple of 16 (the copy `indirect_low_bits` was noticed in S5 only by a chance of the
+  random part, which the new random part no longer had).
 
 ### 13.3 The core
 
@@ -1164,6 +1187,14 @@ clock counts between a run with the board and the reference without it are made 
 not on the clocks (`tb/ide/top.sh`): with the table in Chip RAM the timed part has bus cycles of the Amiga,
 and the two runs, which start at different moments, make the same accesses in the same order with a few of
 them 2 clocks apart.
+
+**S5b:** `tb/mmu30/fl.s` (run by `tb/mmu30/run.sh`, part of `make -C tb mmu30`) is a program of 71 table rows on
+core and block with the instructions themselves: it loads entries of pages under the four function codes
+with PLOAD, asks with PTEST of level 0 which are there, and runs every form of PFLUSH (with an address and
+masks 7, 4, 1, 3 and 0; by function code alone; PFLUSHA) between them. It ends with status 0 or the number of
+the first row that differed. Its must-fail builds are `tb/mmu30/mutants_fl.sh` (in `make -C tb
+mmu-top-mutants`): the mask stuck in the glue, two mask bits swapped in the core, the block's index without the
+function code, its flush looking at one place, its flush removing every function code.
 
 Without `IDENT` the ROM is byte for byte what it was. The designs of `make -C tb a7` are the first
 bitstreams' own top levels and have no MMU block; with `MMU=1` they are built with the core as a 68030 with
@@ -1291,6 +1322,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S3 | The 68030 personality | `CR68030`: CACR and CAAR, the decode of section 3, the MMU instructions' decode with a stub block (registers only), the configuration exception, the second flow bank without the FPU | 13.3's first two points; the chip's groups R and X as programs; a Kickstart boot in simulation reports a 68030 |
 | S4 | **(done, 22 December 2026)** The block: registers, transparent translation, the translation cache, the search | `rtl/mmu/cr_mmu.v`, alone; `tb/mmu`, `syn/mmu` | 13.2 with all vectors and the must-fail runs; synthesised alone: cells and block RAMs. Results: 12.2, 12.3, 12.6, 13.2 |
 | S5 | **(done, 22 December 2026; see its log entry for what is open)** The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
+| S5b | **(done, 23 December 2026)** The function code in the translation cache's index (O-180) | the index rule in the model, the vectors and the block; PFLUSH with an address at the page's four places, by its mask | the chip's cases as in S5 or better; every PFLUSH form, PLOAD and PTEST against entries at places that depend on the function code; clocks per instruction; 8 seeds with and without the FPU |
 | S6 | The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e | the restart sweep's row e without a halt; the chip's F18 to F22, F41 to F44 |
 | S7 | The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace | the restart sweep by 10.9; the chip's F29 to F47; the FPU's fault tests |
 | S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
@@ -1302,6 +1334,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry (O-185 to O-189 not used). Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

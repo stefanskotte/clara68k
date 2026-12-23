@@ -567,6 +567,32 @@ def gen_directed():
                0x06D0, 0x06C0, 0x06C8, 0x06F9, 0x4E71):
         for sup in (1, 0):
             m.decode_f(w0, 0x9000, bool(sup))
+    # An indirect descriptor's address: only its two low bits are not part of it. (The random trees put every
+    # target at a multiple of 16, so they do not ask this.)
+    for long in (False, True):
+        m, mem = case('indirect descriptors (%s) whose targets are 4, 8 and 12 bytes above a multiple of 16'
+                      % ('long' if long else 'short'), {lp + i: P + i * 0x1000 for i in range(4)}, long=long)
+        for i, (off, junk) in enumerate(((4, 0), (8, 1), (12, 2), (4, 3))):
+            if long:
+                a_t = T + 0x40
+                b_t = mem.rd32(a_t + ((lp >> 13) & 127) * 8 + 4) & ~15
+                c_t = mem.rd32(b_t + ((lp >> 6) & 127) * 8 + 4) & ~15
+                pd = c_t + ((lp + i) & 63) * 8
+                tgt = T + 0x6000 + i * 0x40 + off
+                mem.wr32(tgt, 0xFC00 | 1)
+                mem.wr32(tgt + 4, P + 0x10000 + i * 0x1000)
+                mem.wr32(pd, 0xFC00 | 3)
+                mem.wr32(pd + 4, tgt | junk)
+            else:
+                pd = mem_pd(mem, lp + i)
+                tgt = T + 0x6000 + i * 0x40 + off
+                mem.wr32(tgt, (P + 0x10000 + i * 0x1000) | 1)
+                mem.wr32(pd, tgt | 2)
+        for i in range(4):
+            m.ptest(True, 5, L + i * 0x1000, 7)
+            m.xl('r', 5, L + i * 0x1000 + 0x24)
+            m.access(1, L + i * 0x1000 + 0x40, 4, True, 0x11110000 + i)
+            m.ptest(True, 1, L + i * 0x1000, 0)
     flush_blocks()
     Block.out.append('# the defined fields of a bus error frame')
     m, mem, _ = new()
