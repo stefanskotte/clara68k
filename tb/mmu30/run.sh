@@ -14,6 +14,10 @@ $P/tb_p30 $P/c1/c1.bin -o $P/c1/out -c 100000 2>&1 | tail -1 | grep -q 'ended, s
 for w in 0 3; do
   $P/tb_p30 $P/fl/fl.bin -o $P/fl/out -c 1000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  fl (the places of the translation cache, waits 0 to $w)" || { echo "FAIL  fl, waits $w"; exit 1; }
 done
+# and the directed program for a write and a guessed fetch beside a table search, translating (tb/mmu30/gw.s)
+for w in 0 3; do
+  $P/tb_p30 $P/gw/gw.bin -o $P/gw/out -c 5000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  gw (a write and a guessed fetch beside a search, waits 0 to $w)" || { echo "FAIL  gw, waits 0 to $w"; exit 1; }
+done
 # the second probe's group Z alone: the times of the MMU's instructions beside the chip's (for information)
 $P/tb_p30 $P/probe2z/p.bin -o $P/probe2z/out -q -c 400000000 2>&1 | tail -1 | grep -q 'ended, status 00000000' || { echo "FAIL  group Z did not end"; exit 1; }
 python3 tb/mmu30/ztimes.py $P/probe2z/out.1 tests/mmu/chip/probe2/run1/mmuprobe2.txt

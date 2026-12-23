@@ -1196,6 +1196,18 @@ the first row that differed. Its must-fail builds are `tb/mmu30/mutants_fl.sh` (
 mmu-top-mutants`): the mask stuck in the glue, two mask bits swapped in the core, the block's index without the
 function code, its flush looking at one place, its flush removing every function code.
 
+`tb/mmu30/gw.s` (also in `make -C tb mmu30`) runs translating under an identity mapping and makes the two
+orders of events that need a table search at the right moment: a word of code written to a page that has an
+entry for fetches and none for data, and run at once (12.3: the fetch must not pass the write, 400 times with
+another word each time); and a learned branch to a page whose entry for fetches has just been flushed, with
+eight forms of what stands in front of the branch and with random waits (11.3: the guess that comes true
+around the block's refusal, 4,000 jumps that must all arrive). In S5 the adapter's test ROM and the IDE
+board's program reached these by themselves, because every change between code and data of a page was a
+search; since S5b they do not, and the two must-fail builds for them (`blk_no_order`, `core_guess_refused` in
+`tb/mmu30/mutants_top.sh`) are run with this program. For the same reason the adapter's must-fail run
+"instruction-cache hits are not held during a write" is a must-fail run under the identity mapping again
+(`tb/adapter/run.sh`): S5 had a run that had to pass in its place.
+
 Without `IDENT` the ROM is byte for byte what it was. The designs of `make -C tb a7` are the first
 bitstreams' own top levels and have no MMU block; with `MMU=1` they are built with the core as a 68030 with
 the stub inside, so they run only without translation.

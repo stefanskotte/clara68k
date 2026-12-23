@@ -35,8 +35,9 @@ sed '/^    group_[rxsatfq](); flush(); sync(handler());$/d' tools/mmu/probe2/mai
 m68k-elf-gcc $CF -iquote tools/mmu/probe2 -Wno-unused-function -c build/p30/probe2z/main.c -o build/p30/probe2z/main.o
 m68k-elf-ld -Ttext 0 -e shim_vec build/p30/shim.o build/p30/probe2/harness.o build/p30/probe2z/main.o -o build/p30/probe2z/p.elf 2>/dev/null
 m68k-elf-objcopy -O binary build/p30/probe2z/p.elf build/p30/probe2z/p.bin
-# the directed programs: PTEST's address register (C-1), and the translation cache's places (O-180)
-for d in c1 fl; do
+# the directed programs: PTEST's address register (C-1), the translation cache's places (O-180), and a write and a
+# guessed fetch beside a table search (gw.s)
+for d in c1 fl gw; do
   mkdir -p build/p30/$d
   m68k-elf-as -m68030 tb/mmu30/$d.s -o build/p30/$d/$d.o
   m68k-elf-ld -Ttext 0 -e vec build/p30/$d/$d.o -o build/p30/$d/$d.elf 2>/dev/null
