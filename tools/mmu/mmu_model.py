@@ -18,7 +18,9 @@ the vectors notice each of them (the must-fail checks).
 The translation cache has three policies:
   'unbounded'  every entry stays until it is flushed or reloaded (what software may at most rely on);
   'chip22'     22 entries, the oldest replaced (the chip's own rule of replacement is not defined);
-  'idx512'     this design: 512 entries, one for each value of the 9 address bits above the page offset.
+  'idx512'     this design: 512 entries. An entry's place is the 9 address bits above the page offset with the
+               two upper ones flipped by bits 2 and 0 of the function code (section 7; O-180), so one page has a
+               place for each of supervisor and user, program and data.
 """
 
 M32 = 0xFFFFFFFF
@@ -97,6 +99,10 @@ RULES = {
     'm_second_search':    'a write through an entry with M clear searches again and sets M',
     'pflush_mask_ones':   'PFLUSH compares the function code bits whose mask bit is 1',
     'pflush_ea_page':     'PFLUSH with an address removes only that page',
+    'pflush_ea_sel':      'PFLUSH with an address removes only the function codes that the mask selects',
+    # this design's 512 entries (policy idx512)
+    'ix_fc':              'an entry\'s place takes in the function code: bits 2 and 0 flip the two upper index bits (O-180)',
+    'pflush_ea_places':   'PFLUSH with an address looks at every place the page can have, one for each pair of those bits',
     # PTEST level 0
     'pt0_t':              'PTEST level 0 reports a transparent match in T',
     'pt0_i':              'PTEST level 0 reports no entry as I',
@@ -170,13 +176,19 @@ class Entry:
 
 
 class Atc:
-    def __init__(self, policy):
+    def __init__(self, policy, broken=frozenset()):
         assert policy in ('unbounded', 'chip22', 'idx512')
         self.policy = policy
+        self.broken = broken
         self.e = {}             # unbounded, chip22: key -> Entry (insertion order); idx512: index -> Entry
 
     def _ix(self, key):
-        return key[1] & 511
+        """The place of an entry among the 512: the page's low 9 bits, the two upper ones flipped by function code
+        bits 2 and 0 (rtl/mmu/cr_mmu.v: tlb_ix).  Function codes that differ only in bit 1 share a place."""
+        fc, page = key
+        if 'ix_fc' in self.broken:
+            return page & 511
+        return (page ^ ((fc >> 2 & 1) << 8) ^ ((fc & 1) << 7)) & 511
 
     def get(self, key):
         if self.policy == 'idx512':
@@ -203,16 +215,22 @@ class Atc:
     def clear(self):
         self.e.clear()
 
-    def flush(self, sel, page=None):
-        """Remove the entries whose function code sel(fc) selects; of one page if page is given."""
+    def flush(self, sel, page=None, fc=0):
+        """Remove the entries whose function code sel(fc) selects; of one page if page is given (fc: the function
+        code the instruction named, which matters only to a model with a rule broken)."""
         if self.policy == 'idx512':
-            # this design removes more than asked: everything, or the indexed entry whatever its function code
+            # without an address this design removes more than asked: everything.  With an address it looks at the
+            # page's four places and removes exactly the entries of that page whose function code is selected.
             if page is None:
                 self.e.clear()
             else:
-                e = self.e.get(page & 511)
-                if e is not None and e.key[1] == page:
-                    del self.e[page & 511]
+                places = {self._ix((f, page)) for f in range(8)}
+                if 'pflush_ea_places' in self.broken:
+                    places = {self._ix((fc, page))}
+                for i in places:
+                    e = self.e.get(i)
+                    if e is not None and e.key[1] == page and sel(e.key[0]):
+                        del self.e[i]
             return
         for k in [k for k in self.e if sel(k[0]) and (page is None or k[1] == page)]:
             del self.e[k]
@@ -227,7 +245,7 @@ class MMU:
         self.broken = frozenset(broken)
         for b in self.broken:
             assert b in RULES, b
-        self.atc = Atc(policy)
+        self.atc = Atc(policy, self.broken)
         self.tc = 0
         self.crp = [0, 0]
         self.srp = [0, 0]
@@ -560,7 +578,8 @@ class MMU:
 
     def pflush_ea(self, fc, mask, la):
         if self.ok('pflush_ea_page'):
-            self.atc.flush(self._sel(fc, mask), self.key(fc, la)[1])
+            sel = self._sel(fc, mask) if self.ok('pflush_ea_sel') else (lambda f: True)
+            self.atc.flush(sel, self.key(fc, la)[1], self.key(fc, la)[0])
         else:
             self.atc.flush(self._sel(fc, mask))
 

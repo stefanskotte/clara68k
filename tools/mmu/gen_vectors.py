@@ -253,6 +253,14 @@ def tree3(mem, pages, wp=(), long=False, s=()):
     return (0x7FFF0000 | dt, a_t)
 
 
+def mem_pd(mem, lp):
+    """The address of the page descriptor of logical page lp in a three-level tree of short descriptors (tree3)."""
+    ia, ib, ic = (lp >> 13) & 127, (lp >> 6) & 127, lp & 63
+    b_t = mem.rd32(T + 0x40 + ia * 4) & ~15
+    c_t = mem.rd32(b_t + ib * 4) & ~15
+    return c_t + ic * 4
+
+
 def data(a):
     return (a * 0x9E3779B1 ^ 0x5bd1e995) & M32 if a >= P else 0
 
@@ -360,27 +368,143 @@ def gen_directed():
     m.xl('r', 5, L + 0x200000)
     m.xl('r', 5, L)
 
-    m, mem = case('the 512 entries: one page under two function codes shares one entry', {lp: P})
+    # ---- the function code in the index (section 7; O-180) ----
+    # An entry's place is the page's low 9 bits with bit 8 flipped by function code bit 2 and bit 7 by bit 0.
+    # So: function codes 1, 2, 5, 6 of one page have four places; function codes that differ only in bit 1
+    # (1 and 3, 5 and 7, 0 and 2, 4 and 6) share one; and page X under one function code shares its place with
+    # page X + 128, X + 256 or X + 384 under another.
+    m, mem = case('the 512 entries: one page under the four usual function codes has four entries',
+                  {lp: P})
+    for fc in (5, 1, 6, 2):
+        m.pload(True, fc, L)
+    for fc in (5, 1, 6, 2):
+        m.ptest(True, fc, L, 0)
+    for fc in (5, 1, 6, 2, 5, 1, 6, 2):
+        m.xl('r', fc, L + 4 * fc)
+    m.xl('w', 5, L)                     # the second search of a write replaces its own entry and no other
+    for fc in (5, 1, 6, 2):
+        m.ptest(True, fc, L, 0)
+
+    m, mem = case('the 512 entries: function codes that differ only in bit 1 share a place (1 and 3, 5 and 7, 0 and 2, 4 and 6)',
+                  {lp: P})
+    for a, b in ((1, 3), (5, 7), (0, 2), (4, 6)):
+        m.pload(True, a, L)
+        m.pload(True, b, L)
+        m.ptest(True, a, L, 0)
+        m.ptest(True, b, L, 0)
+        m.pload(True, a, L)
+        m.ptest(True, b, L, 0)
+    for fc in range(8):
+        m.ptest(True, fc, L, 0)
+
+    q = [lp, lp + 128, lp + 256, lp + 384]
+    m, mem = case('the 512 entries: page X under one function code and pages X + 128, + 256, + 384 under another share a place',
+                  {q[0]: P, q[1]: P + 0x1000, q[2]: P + 0x2000, q[3]: P + 0x3000})
+    m.pload(True, 2, L)                                 # place X
+    m.pload(True, 1, L + 128 * 0x1000)                  # user data of X + 128: place X
+    m.ptest(True, 2, L, 0)
+    m.ptest(True, 1, L + 128 * 0x1000, 0)
+    m.pload(True, 6, L + 256 * 0x1000)                  # supervisor program of X + 256: place X
+    m.ptest(True, 1, L + 128 * 0x1000, 0)
+    m.ptest(True, 6, L + 256 * 0x1000, 0)
+    m.pload(True, 5, L + 384 * 0x1000)                  # supervisor data of X + 384: place X
+    m.ptest(True, 6, L + 256 * 0x1000, 0)
+    m.ptest(True, 5, L + 384 * 0x1000, 0)
+    m.xl('r', 2, L)
+    m.xl('r', 5, L + 384 * 0x1000 + 8)
+    m.xl('r', 2, L + 4)
+    for k, fc in ((0, 5), (1, 5), (2, 5), (3, 2), (0, 1), (1, 6)):      # each of these has a place of its own
+        m.pload(True, fc, L + k * 128 * 0x1000)
+    for k, fc in ((0, 5), (1, 5), (2, 5), (3, 2), (0, 1), (1, 6), (0, 2), (3, 5)):
+        m.ptest(True, fc, L + k * 128 * 0x1000, 0)
+
+    m, mem = case('PTEST of level 0 looks at the place of its own function code; levels 1 to 7 make no entry in any place',
+                  {lp: P, lp + 128: P + 0x1000})
     m.pload(True, 5, L)
-    m.pload(True, 1, L)
+    for fc in range(8):
+        m.ptest(True, fc, L, 0)
+        m.ptest(False, fc, L, 0)
+    for fc in (1, 2, 6):
+        m.ptest(True, fc, L, 7)
+        m.ptest(True, fc, L, 0)
+    m.ptest(True, 1, L + 128 * 0x1000, 7)               # a search for the page that would share the place: no entry made
     m.ptest(True, 5, L, 0)
+
+    m, mem = case('PLOAD removes and makes the entry at the place of its own function code and leaves the page\'s others',
+                  {lp: P, lp + 128: P + 0x1000})
+    for fc in (5, 1, 6, 2):
+        m.pload(True, fc, L)
+    mem.wr32(mem_pd(mem, lp), 0)                        # the page is now invalid in the tables
+    m.pload(True, 1, L)                                 # only user data learns it
+    for fc in (5, 1, 6, 2):
+        m.ptest(True, fc, L, 0)
+    m.pload(False, 6, L + 128 * 0x1000)                 # PLOADW of the page that shares the place of (1, X): it replaces it
     m.ptest(True, 1, L, 0)
-    m.xl('r', 5, L)
+    m.ptest(True, 6, L + 128 * 0x1000, 0)
+    for fc in (5, 6, 2):
+        m.xl('r', fc, L)
     m.xl('r', 1, L)
 
-    m, mem = case('the 512 entries and PFLUSH: by function code everything goes; by address the indexed entry, whatever its function code',
+    def four(m):
+        for fc in (5, 1, 6, 2):
+            m.pload(True, fc, L)
+            m.pload(True, fc, L + 0x1000)
+
+    def show(m):
+        for fc in (5, 1, 6, 2):
+            m.ptest(True, fc, L, 0)
+            m.ptest(True, fc, L + 0x1000, 0)
+
+    m, mem = case('PFLUSH with an address: the page\'s entries in the selected function codes go, wherever they are; no other page\'s',
                   {lp: P, lp + 1: P + 0x1000, lp + 2: P + 0x2000})
-    m.pload(True, 5, L)
-    m.pload(True, 1, L + 0x1000)
+    for fc, mask in ((5, 7), (1, 7), (6, 7), (2, 7),    # one function code each
+                     (5, 4), (1, 4),                    # supervisor, user: two places each
+                     (6, 1), (5, 1),                    # program (bit 0 clear), data
+                     (2, 3), (0, 0), (7, 0),            # low two bits; mask 0: all four places
+                     (3, 7), (7, 7), (0, 7), (4, 7)):   # function codes that have no entry
+        four(m)
+        m.pflush_ea(fc, mask, L + 0x123)
+        show(m)
+    four(m)
+    m.pflush_ea(5, 0, L + 0x2000)                       # a page with no entry
+    show(m)
+
+    m, mem = case('PFLUSH with an address beside other pages\' entries in the page\'s four places: they stay',
+                  {q[0]: P, q[1]: P + 0x1000, q[2]: P + 0x2000, q[3]: P + 0x3000})
+    for sel in ((5, 0), (2, 7), (1, 4), (6, 1)):
+        m.pload(True, 2, L)                             # place X
+        m.pload(True, 2, L + 128 * 0x1000)              # place X + 128: where (1, X) would be
+        m.pload(True, 2, L + 256 * 0x1000)              # place X + 256: where (6, X) would be
+        m.pload(True, 2, L + 384 * 0x1000)              # place X + 384: where (5, X) would be
+        m.pflush_ea(sel[0], sel[1], L)
+        for k in range(4):
+            m.ptest(True, 2, L + k * 128 * 0x1000, 0)
+    m.pload(True, 5, L)                                 # (5, X) at place X + 384, in the place of (2, X + 384)
+    m.pflush_ea(2, 0, L + 384 * 0x1000)                 # X + 384 under every function code: (5, X) is another page and stays
+    m.ptest(True, 5, L, 0)
+    m.pflush_ea(1, 4, L)                                # user codes of X: (5, X) stays
+    m.ptest(True, 5, L, 0)
+    m.pflush_ea(1, 0, L)
+    m.ptest(True, 5, L, 0)
+
+    m, mem = case('PFLUSH by function code without an address, and PFLUSHA: everything goes, in every place',
+                  {lp: P, lp + 1: P + 0x1000})
+    for fl in (lambda: m.pflush_fc(2, 7), lambda: m.pflush_fc(5, 4), lambda: m.pflush_fc(0, 0), lambda: m.pflusha()):
+        four(m)
+        fl()
+        show(m)
+
+    m, mem = case('an access after a flush with an address searches again, in each function code that was flushed and in no other',
+                  {lp: P})
+    for fc in (5, 1, 6, 2):
+        m.xl('r', fc, L)
+    mem.wr32(mem_pd(mem, lp), 0)                        # the page is now invalid in the tables
+    m.pflush_ea(1, 4, L)                                # user: function codes 1 and 2
+    for fc in (5, 6, 1, 2):
+        m.xl('r', fc, L)
     m.pflush_ea(6, 7, L)
-    m.ptest(True, 5, L, 0)
-    m.ptest(True, 1, L + 0x1000, 0)
-    m.pload(True, 5, L)
-    m.pflush_ea(5, 7, L + 0x2000)
-    m.ptest(True, 5, L, 0)
-    m.pflush_fc(2, 7)
-    m.ptest(True, 5, L, 0)
-    m.ptest(True, 1, L + 0x1000, 0)
+    for fc in (5, 6):
+        m.xl('r', fc, L)
 
     m, mem = case('accesses that cross a page: both parts; the second page invalid; the second write-protected',
                   {lp: P, lp + 1: P + 0x3000, lp + 2: None, lp + 3: P + 0x5000, lp + 4: P + 0x6000}, wp=(lp + 4,))
@@ -443,6 +567,32 @@ def gen_directed():
                0x06D0, 0x06C0, 0x06C8, 0x06F9, 0x4E71):
         for sup in (1, 0):
             m.decode_f(w0, 0x9000, bool(sup))
+    # An indirect descriptor's address: only its two low bits are not part of it. (The random trees put every
+    # target at a multiple of 16, so they do not ask this.)
+    for long in (False, True):
+        m, mem = case('indirect descriptors (%s) whose targets are 4, 8 and 12 bytes above a multiple of 16'
+                      % ('long' if long else 'short'), {lp + i: P + i * 0x1000 for i in range(4)}, long=long)
+        for i, (off, junk) in enumerate(((4, 0), (8, 1), (12, 2), (4, 3))):
+            if long:
+                a_t = T + 0x40
+                b_t = mem.rd32(a_t + ((lp >> 13) & 127) * 8 + 4) & ~15
+                c_t = mem.rd32(b_t + ((lp >> 6) & 127) * 8 + 4) & ~15
+                pd = c_t + ((lp + i) & 63) * 8
+                tgt = T + 0x6000 + i * 0x40 + off
+                mem.wr32(tgt, 0xFC00 | 1)
+                mem.wr32(tgt + 4, P + 0x10000 + i * 0x1000)
+                mem.wr32(pd, 0xFC00 | 3)
+                mem.wr32(pd + 4, tgt | junk)
+            else:
+                pd = mem_pd(mem, lp + i)
+                tgt = T + 0x6000 + i * 0x40 + off
+                mem.wr32(tgt, (P + 0x10000 + i * 0x1000) | 1)
+                mem.wr32(pd, tgt | 2)
+        for i in range(4):
+            m.ptest(True, 5, L + i * 0x1000, 7)
+            m.xl('r', 5, L + i * 0x1000 + 0x24)
+            m.access(1, L + i * 0x1000 + 0x40, 4, True, 0x11110000 + i)
+            m.ptest(True, 1, L + i * 0x1000, 0)
     flush_blocks()
     Block.out.append('# the defined fields of a bus error frame')
     m, mem, _ = new()
@@ -633,7 +783,9 @@ def gen_random(ncases=160, nops=44, seed=20261222):
                 las.append(la & M32)
             for la in list(las)[:4]:
                 las.append((la + (1 << ps)) & M32)                          # the next page
-                las.append((la ^ (1 << (ps + 9))) & M32 if ps + 9 < 32 else la)   # the same index among the 512
+                las.append((la ^ (1 << (ps + 9))) & M32 if ps + 9 < 32 else la)   # the same 9 bits among the 512
+                # the page whose entry under another function code has this page's place (the two upper index bits)
+                las.append((la ^ (rng.choice([1, 2, 3]) << (ps + 7))) & M32 if ps + 9 < 32 else la)
                 las.append((la ^ (1 << ps)) & M32)
             crp = tr.root(las[0], 5)
             srp = tr.root(las[0], 5) if tc & 0x02000000 else list(crp)
@@ -675,7 +827,15 @@ def gen_random(ncases=160, nops=44, seed=20261222):
             elif r < 0.74:
                 m.pload(rng.random() < 0.5, fc_(), addr())
             elif r < 0.79:
-                m.pflush_ea(fc_(), rng.choice([7, 7, 4, 0, 3]), addr())
+                # often with entries of the page made first and looked for afterwards, under function codes that
+                # the flush selects and that it does not (their places differ: section 7)
+                la = addr()
+                near = [fc_() for _ in range(rng.choice([0, 2, 3]))]
+                for g in near:
+                    m.pload(rng.random() < 0.5, g, la)
+                m.pflush_ea(fc_(), rng.choice([7, 7, 4, 0, 3, 1, 5]), la)
+                for g in near + ([fc_()] if near else []):
+                    m.ptest(True, g, la, 0)
             elif r < 0.82:
                 m.pflush_fc(fc_(), rng.choice([7, 4, 0, 3]))
             elif r < 0.84:

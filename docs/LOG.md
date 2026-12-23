@@ -1,5 +1,156 @@
 # Log (newest first)
 
+## 23 December 2026: the function code in the translation cache's index (row A20, session S5b, between S5 and S6; branch a20-s5b)
+
+**Goal (the coordinator's task).** O-180: the function code in the translation cache's index, in the
+specification, the model, the vectors, the block and PFLUSH's by-address forms together, so that code and
+data of one page no longer share one entry. S6 is not part of it. What must not move: the default 68020 build
+and the behaviour and clocks with TC's E clear.
+
+**The owner's answers recorded here** (23 December 2026, given to this session by the coordinator):
+- **O-180: "yes, before S6."** It is built in this session.
+- **O-183: as recommended.** S5 is merged with 0.24 ns (no FPU) and 0.38 ns (FPU) of margin on one seed of
+  each build; the margin is settled when S6 and S7 are in; the register on the core's command to the block is
+  taken into S6. The margin is reported at each step. A placement that misses 11.75 ns is reported to the
+  owner and stops the work.
+- **O-181, O-182 and O-184 have not been put to the owner yet**: their recommendations are kept to.
+
+**What was read.** `CLAUDE.md`; `docs/LOG.md` (the entry of S5), `docs/PLAN.md` (row A20), `docs/MMU_SPEC.md`
+in full, `docs/ARCH.md` section 24, `docs/INTERFACE.md`'s MMU parts; this repository's own tools, benches and
+RTL. **No manual was opened and nothing was fetched from the web**: the rule built is the specification's own
+(section 7 and question O-180) and the chip's recorded answers (`tests/mmu/chip/`, read through the tools,
+not edited). Oracles: none run; the reference records of `tests/` (Musashi's, recorded earlier) were replayed
+by `make -C tb ref` and `mmu-ref`. The Kickstart image (`~/Devel/m68k-docs/rom/kick40063.rom`) and `lide.rom`
+were used by path by the benches and are not in the repository. No source of a target program was read.
+Nothing under `~/Devel/base64_gateware020/` was opened, and no text about that project was seen.
+
+**What was made.**
+
+- **The rule** (`docs/MMU_SPEC.md` section 7): an entry's place is the 9 address bits above the page offset,
+  with the top bit flipped by function code bit 2 and the next by function code bit 0. One page has four
+  places (function codes 1, 2, 5, 6 each have their own); function codes that differ only in bit 1 share a
+  place and replace each other, as all eight did before. Page X under one function code shares a place with
+  page X+128, X+256 or X+384 under another.
+- **PFLUSH with an address** looks at the page's four places and removes the entries of that page whose
+  function code the command's mask selects. This is what the chip does: the model with this design's cache
+  now gives the chip's answers in A12, A13 and A16, which were explained differences (O-110) before. D-2
+  (a flush may remove more than asked) is left only for PFLUSH by function code without an address, which
+  still empties the cache (the chip's A10, A11, A14, A15).
+- **The model** (`tools/mmu/mmu_model.py`, policy `idx512`): the index, the flush; three new rules with a
+  switch each (`ix_fc`, `pflush_ea_sel`, `pflush_ea_places`): 85 rules.
+- **The vectors** (`tools/mmu/gen_vectors.py`, `tests/mmu/vec/`): 767 blocks, 43,072 steps (758 and 38,172).
+  Directed: the four function codes of one page; the pairs that share a place; the pages 128, 256 and 384
+  further on; PTEST of level 0 per function code and levels 1 to 7 making no entry; PLOAD at its own place;
+  PFLUSH with an address for 15 combinations of function code and mask, alone and beside other pages' entries
+  in the four places; PFLUSH by function code and PFLUSHA; accesses after each flush; and indirect descriptors
+  whose targets are not at a multiple of 16 (below). Random: addresses that share a place under another
+  function code, and around each PFLUSH with an address PLOADs of the page before it and PTESTs of level 0
+  after it (2,585 translations, 1,416 accesses, 1,763 PTESTs, 1,198 PLOADs, 674 flushes of which 336 with an
+  address).
+- **The block** (`rtl/mmu/cr_mmu.v`, the only RTL file changed): one exclusive-or of two bits at the end of
+  the index function; a counter of two bits (`fx`) that walks the four places of a PFLUSH with an address,
+  four clocks a place; the compare of the entry's function code with the command's under the mask, as a
+  registered part beside the others (`gM`). `k_mask` is now used. **PFLUSH with an address takes 16 clocks
+  in the block, 12 more than in S5.** Nothing else takes a clock more or less.
+- **The benches.** `tb/mmu/tb_mmu.cpp`: the directed flush check follows the rule; a new directed check (a
+  supervisor fetch is answered from the entry of its own function code); the traffic test flushes a changed
+  page under every function code. `tb/mmu/mutants.py`: 121 copies (104). `tb/mmu30/fl.s`: 71 table rows on
+  core and block with the instructions themselves (PLOAD, PTEST of level 0, every PFLUSH form), and
+  `tb/mmu30/mutants_fl.sh`, five must-fail builds for it (the mask stuck in the glue, mask bits swapped in
+  the core, the index without the function code, the flush at one place, the flush of every function code).
+  `tb/mmu30/gw.s`: a write and a guessed fetch beside a table search, translating (found 6 below).
+  `tb/mmu30/explained_s5.txt`: A12, A13, A16 taken out. `tb/mmu30/trial_ixfc.sh` (S5's trial) is removed:
+  what it tried is the design.
+- **Documents:** `docs/MMU_SPEC.md` sections 7, 8.2, 12.2, 12.3, 12.6, 12.7, 13.2, 13.4, 14 (D-2), 16, 17;
+  `docs/ARCH.md` 24.5; `docs/INTERFACE.md` (`mmu_mask`); `tools/mmu/README.md`; `docs/PLAN.md`.
+
+**Results, on the committed source** (the RTL is that of `91a4643`, not changed after the placements).
+
+| Item | Result |
+|---|---|
+| The 68020 build | Not moved. Since the merge of S5 (`829fde2`) the only file under `rtl/` and `syn/` that changed is `rtl/mmu/cr_mmu.v`, which the 68020 build does not read. `make -C tb ref`: 33,936 of 33,936 records. The five profiler loads have S5's clocks. Its `adapter`, `ide` and `a7` benches were not run again (no input of theirs changed, but for the one line of `tb/adapter/run.sh` below, which is the same for it as before) |
+| TC's E clear | The five loads in the 68030 build with the block: 32,659, 86,708, 33,851, 129,940 and 60,413 clocks, **to the clock those of the 68020 build and of S5**. `make -C tb MMU=1 adapter`: 238 of 238 runs pass. `MMU=1 ide`: passes (the RTL beside the model: 330,648 accesses compared, 0 mismatches; 27 of 27 runs of the whole design) |
+| Clocks per instruction, translating (identity mapping) | bench c **5.891** (43,479 clocks), cc **6.846** (115,116), copy **9.301** (46,215), os **7.421** (170,984), fp **13.223** (66,629). S5 as built: 50.8, 40.1, 45.4, 72.3, 43.8. Off and absent: 4.425, 5.157, 6.812, 5.639, 11.989. So translating costs 32 to 37 % on the integer loads and 10 % on fp: the three clocks of a look-up (O-181, S9). These are S5's trial numbers to the clock |
+| The chip's cases, the model | `test_chip.py`: passes with all three policies. With this design's cache: probe 1 550 the same and 6 explained (547 and 9 in S5), probe 2 691 and 9 (688 and 12): A12, A13, A16 are now the same |
+| The chip's cases as programs | Probe 1, groups X, S, A, T on core and block: **487 cases, 461 the same as the chip, 26 explained, 0 differ** (S5: 458 and 29). The 26: A10, A11, A14, A15 (D-2), A40, A41 (D-1), A60, A62 and 18 of group S (the frames, S6). It halts in group F as in S5 |
+| The second probe | Without group F: group Q as far as it ran is as in S5: of the 95 cases Q04 to Q21 that reach the file, **89 the same, 6 that differ in the frame's SSW only** (S6); then the processor halts in Q01 at a fetch's fault (S6, O-184; clock 1,634,510,808). Group Z alone ends; its times are S5's to the tenth of a clock |
+| The block alone | `make -C tb mmu`: passes (767 blocks, 38,236 steps as the model at six settings of the waits, 4,836 more not the block's; four traffic runs of 500,000 clocks) |
+| Must-fail, the model | `make -C tools/mmu check mutants`: 85 rules, 80 noticed by the chip's cases, 5 only by the vectors, 0 by nothing |
+| Must-fail, the block | `tb/mmu/mutants.py`: **121 of 121 noticed.** The full run had 120: `indirect_low_bits` was not noticed (below); with the new directed case it is |
+| Must-fail, core and block | `make -C tb mmu-top-mutants`: **10 of 10 noticed**: S5's five (`FAIL 0C41`, `FAIL 0C41`, no end, and the two below with `gw.s`) and the five for `fl.s` (rows `$17`, `$14`, `$05`, `$17`, `$0F`). In the first run two of S5's five were not noticed (below) |
+| `make -C tb mmu30` | c1 status 0; `fl.s` and `gw.s` status 0 with waits 0 and 0 to 3 (run by hand after the last change to the scripts; the probes as above, run before it on the same RTL) |
+| `make -C tb mmu-ref` | 9 of 9 runs pass (33,935 of 33,936 records each: the one is the 68030's own line-F record) |
+| `make -C tb mmu-rx` | passes (129 cases, 0 differ; 457 changed logs noticed; the 68020 fails it, as it must) |
+| Kickstart boot in simulation | `make -C tb kick CPU=030 KMMU=1`, and with `KFPU=1`: pass (AttnFlags `$0007` from clock 8,781,824 on, as S5; `$8037` with the FPU) |
+| Under the identity mapping | `make -C tb MMU=1 IDENT=1 adapter`: **238 of 238** (237 in the full run and the one run changed below, run alone after it). `MMU=1 IDENT=1 ide`: passes, 27 of 27 runs |
+| Timing at 12x, 8 seeds, with the IDE board | **All 16 placements meet 11.75 ns.** No FPU: 11.15, 11.38, 11.10, 10.97, 11.48, 11.25, 10.99, 11.30 ns: **worst 11.48 ns, margin 0.27** (S5: 0.24). With the FPU: 10.64, 10.71, 10.59, 10.65, 10.85, 10.87, 10.58, 11.20 ns: **worst 11.20 ns, margin 0.55** (S5: 0.38). So the rule of about 0.5 ns holds with the FPU and not without it, as O-183 has it reported |
+| Cells | No FPU: 16,537 cells (S5: 16,795), 7,070 flip-flops (7,067), 39 block RAMs, 4 multipliers. With the FPU: **22,498 cells (S5: 22,336), 1,790 left of 24,288**; 9,172 flip-flops (9,169), 50 block RAMs, 8 multipliers. The addition itself is 3 flip-flops and a few cells of logic; the counts moved by 258 down and 162 up, which is the mapper's and the placer's choice on a changed netlist, not the logic |
+
+**Found on the way.**
+
+1. **The first form missed the margin, and was rebuilt.** It walked the four places by changing the held
+   function code (`wfc`). Without the FPU the eight placements were 11.01, 11.65, 10.89, 11.26, 10.70, 11.06,
+   11.14 and 11.64 ns (16,885 cells): all meet, two with 0.10 and 0.11 ns, on the path from the core's
+   supervisor bit through the start of an instruction search into `wfc`'s control. The form with a counter of
+   its own (`fx`) leaves the search's registers with S5's logic; its placements are the table's. The worst
+   paths of the final no-FPU build: the core's supervisor bit to the search's address register (4 seeds), the
+   core's command to the block's sequencer (1), inside the block (1), the core's fetch address into the
+   instruction cache (1) and into the block (1).
+2. **A must-fail copy that had been noticed by chance.** `indirect_low_bits` (the address of an indirect
+   descriptor's target masked by four bits instead of two) was not noticed by the new vectors. The random
+   trees put every target at a multiple of 16, so only a randomly changed descriptor had asked this in S5. A
+   directed case now asks it (targets 4, 8 and 12 bytes above a multiple of 16, short and long).
+3. **A must-fail copy that only costs time.** A fetch looked up at the wrong place (`x_ix_fc_fetch`) was not
+   noticed at first: a look in the wrong place finds nothing, the search makes the entry again, and every
+   answer is right. The new directed check of the traffic test (an entry loaded under the supervisor's
+   function code, the descriptor changed without a flush, a supervisor fetch that must still get the old
+   page) notices it.
+4. **The random traffic test does not notice a stale entry** (a flush that removes nothing passes its random
+   part). That was so before this session; the vectors and the directed part hold those rules (O-188).
+5. **One run of the adapter's regression under the identity mapping changed back** (`tb/adapter/run.sh`).
+   S5 had replaced the must-fail run "instruction-cache hits are not held during a write" by a run that had
+   to pass there, saying the block's own ordering of a write and a later fetch covers it. That held only
+   because a page's code and data shared one entry: a fetch behind a write to its page came after a search.
+   Now the fetch is three clocks behind the write and the test ROM notices the adapter's fault again
+   (`FAIL 1901`, as in the 68020 build), so it is a must-fail run in every build. The design without the
+   fault passes all the ROM's phases under the mapping.
+
+6. **Two of S5's five core-level must-fail builds were no longer noticed** (`make -C tb mmu-top-mutants`, first
+   run): `blk_no_order` (a fetch passes a write that waits in the block) by the test ROM under the identity
+   mapping, and `core_guess_refused` (a guess that comes true in the clock of the block's refusal) by the IDE
+   board's program with lide.rom. Both need a table search at the right moment, and S5's design searched at
+   every change between code and data of a page; this one does not. The rules are still needed: `tb/mmu30/gw.s`
+   makes both cases on core and block (a word of code written to a page with an entry for fetches and none for
+   data, run at once, 400 times; a learned branch to a page whose entry for fetches was just flushed, 4,000
+   times with eight forms in front of the branch). The design passes it with no waits and with random waits;
+   `blk_no_order` ends with a wrong word or does not end, `core_guess_refused` does not end with random waits
+   (with no waits it passes: the coincidence needs them). `tb/mmu30/mutants_top.sh` runs the two with it, and
+   no longer needs lide.rom. Point 5 is the same effect from the adapter's side.
+
+**What was not done.**
+- S6 and everything of it (the frames, the register on the core's command to the block).
+- The block was not placed alone again (`syn/mmu/run.sh`); its cost is reported from the whole design.
+- Not run again, because no file they are built from changed: the 68020 build's `adapter`, `ide` and `a7`
+  benches (`tb/adapter/run.sh`'s list is unchanged for it); `MMU=1 a7`, and `restart`, `opmap`, `directed` and
+  `smoke` of the 68030 build (the core with the stub, not the block).
+- `make -C tb mmu30` and `MMU=1 IDENT=1 adapter` were not run once more as wholes after their scripts' last
+  change: the probes' runs and 237 of the 238 runs are of the same RTL and programs, and the parts that
+  changed (`gw.s`, the one must-fail run) were run by themselves.
+- No bitstream was packed; the tester's files are not touched; the 68020 stays the default build.
+- The chip's own time for PFLUSH with an address is not among the second probe's timings, so the 16 clocks
+  are not compared with anything.
+
+**Questions for the owner** (O-185 to O-189). O-181, O-182 and O-184 of S5 are still to be
+put.
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-185 | **PFLUSH with an address now removes exactly the entries the chip removes** (the page, under the function codes the mask selects), where S5 removed the page's one entry whatever its function code. D-2 (a flush may remove more) is left for PFLUSH by function code alone, which empties the cache. Confirm | **Confirm.** It is the chip's behaviour and the specification's section 7 says it |
+| O-186 | **PFLUSH with an address takes 16 clocks in the block** (four places, four clocks each; 4 in S5). A form that reads only the places the mask selects, or two a clock, would be faster and larger | **Accept 16.** The instruction is rare beside translated accesses, and the part is 92 % full |
+| O-187 | **The margin without the FPU is 0.27 ns on one seed** (0.55 ns with the FPU). The path is S5's: the core's supervisor bit, through "is this fetch the one already looked up", into the registers a search starts from. By O-183 it is reported and settled after S6 and S7. Is anything wanted on it before then? | **No.** S6 puts a register on the command port and moves this netlist anyway; if this path is still the worst after S7, it is the first to take a register |
+| O-188 | **The traffic test's random part does not notice an entry that should have been removed.** The vectors (directed and random) and the traffic test's directed part do. Should the traffic test get a model of the entries? | **In S8** (acceptance), not before: it is a bench change of some size, and the rules it would hold are held by 767 blocks of vectors and 121 must-fail copies |
+| O-189 | **Two of S5's must-fail builds and one must-fail run of the adapter's regression had to be given back their teeth** (found 5 and 6): S5's tests of the rules of O-182 leaned on the searches that S5b removes. They now have a directed program of their own (`tb/mmu30/gw.s`). When the faster form (S9) changes the clocks of a hit again, the same can happen. Should each later session of row A20 run all must-fail builds again as part of its end test? | **Yes**: add "all must-fail runs, old and new, noticed" to the "ends when" of S6 to S9, as this session's task had it |
+
 ## 22 and 23 December 2026: the MMU block in the design (row A20, session S5 of MMU_SPEC.md section 16; branch a20-s5)
 
 **Goal (the coordinator's task).** Session S5 of `docs/MMU_SPEC.md` section 16: the MMU block between core and

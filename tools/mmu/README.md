@@ -7,7 +7,7 @@ packages.
 
 | File | What |
 |---|---|
-| `mmu_model.py` | The model: the six registers, the configuration exception, transparent translation, the table search with its writes of U and M, the translation cache (three policies: `chip22`, `unbounded`, `idx512` = this design), PTEST, PLOAD, PFLUSH, the access rule with page crossing, the decode of line F for coprocessor number 0, the defined fields of a bus error frame. 82 named rules (`RULES`), each of which can be broken on purpose |
+| `mmu_model.py` | The model: the six registers, the configuration exception, transparent translation, the table search with its writes of U and M, the translation cache (three policies: `chip22`, `unbounded`, `idx512` = this design), PTEST, PLOAD, PFLUSH, the access rule with page crossing, the decode of line F for coprocessor number 0, the defined fields of a bus error frame. 85 named rules (`RULES`; three of them are this design's cache alone: the function code in the index, and the two of PFLUSH with an address), each of which can be broken on purpose |
 | `probe1.py` | The first probe's cases (`probe/main.c`) built again for the model: the same tables at the same offsets |
 | `probe2.py` | The second probe's cases (`probe2/main.c`): all of the first probe's again, R4B and the groups Q01 to Q28 |
 | `test_chip.py` | The model against every recorded line of the four files of `tests/mmu/chip/` (two runs of each probe), field by field |
@@ -55,8 +55,10 @@ descriptor was fetched), Q13.1 (a root pointer of type 0), and M at level 0 with
 
 With the other two policies the same run passes with these further differences, which are the cache's size
 and shape and nothing else: `unbounded`: A40, A41, Q10.1, Q10.2 (nothing is replaced). `idx512` (this
-design): those, and A10 to A16 (one page under three function codes shares one entry; a flush by function
-code empties the cache).
+design): those, and A10, A11, A14 and A15 (a flush by function code without an address empties the cache,
+D-2). Until 23 December 2026 also A12, A13 and A16: one page under three function codes then shared one
+entry; since the function code is in the index (O-180) and PFLUSH with an address looks at the page's four
+places and removes what the mask selects, these three are the same as the chip.
 
 **Not asked of the model** (16; 20 in probe 2): R00, R08 and R51 (the machine as found; the probe's own safety
 check); F17 to F22, F28, F41 to F44 (instruction fetches and trace are the core's: sections 9.3 and 10 of the
@@ -80,13 +82,13 @@ with another mode it takes the line-F trap in both states (X65, X67 against X69,
 | File | Blocks | Steps | What |
 |---|---|---|---|
 | `chip.vec` | 581 | 11,702 | the cases of both probes (`probe2.py`) |
-| `directed.vec` | 17 | 5,058 | what the probe did not ask: function code 7, E clear, read-modify-write, reset, a bus error in a search, the 512 entries' index, page crossing, the low bits of addresses, S; CACR; 4,238 decodes of line F; 480 frames |
-| `random.vec` | 160 | 21,412 | random layouts (page sizes 256 bytes to 32 KB, 1 to 4 levels, initial shifts, FCL, SRE), random trees with every kind of descriptor, 44 random operations each; seed 20261222 |
+| `directed.vec` | 26 | 5,805 | what the probe did not ask: indirect descriptors whose targets are not at a multiple of 16, function code 7, E clear, read-modify-write, reset, a bus error in a search, page crossing, the low bits of addresses, S; **the 512 entries' places (9 blocks): one page under four function codes, the pairs of function codes that share a place, pages 128, 256 and 384 apart under other function codes, and PTEST of level 0, PLOAD, each form of PFLUSH and an access against entries in those places**; CACR; 4,238 decodes of line F; 480 frames |
+| `random.vec` | 160 | 25,565 | random layouts (page sizes 256 bytes to 32 KB, 1 to 4 levels, initial shifts, FCL, SRE), random trees with every kind of descriptor, 44 random operations each (a PFLUSH with an address often has PLOADs of its page in front and PTESTs of level 0 behind, under function codes it selects and does not); the addresses include pages that share a place under another function code; seed 20261222 |
 
-In `random.vec`: 2,534 translations (1,244 of them bus errors) and 1,360 accesses (714 bus errors, 36 of them
-after the first part of a page crossing), 1,024 PTESTs with every MMUSR bit and N from 0 to 6, 707 PLOADs,
-700 flushes, 331 descriptors changed by the program, 37 configuration exceptions, 73 resets, 15 cases with a
-bus error in the tables.
+In `random.vec`: 2,585 translations (1,287 of them bus errors) and 1,416 accesses (690 bus errors, 35 of them
+after the first part of a page crossing), 1,763 PTESTs, 1,198 PLOADs, 674 flushes (336 with an address),
+340 descriptors changed by the program, 31 configuration exceptions, 63 resets, 16 cases with a bus error in
+the tables.
 
 ## The must-fail checks
 

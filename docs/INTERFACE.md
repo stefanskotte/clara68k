@@ -376,7 +376,7 @@ core alone on a bench) the stub `rtl/cr_mmu_stub.v` is inside the core and the p
 | `mmu_fd` | out | PMOVE with FD: load without flushing the translation cache |
 | `mmu_wdata[63:0]` | out | the value for PMOVE to a register, right-justified (32 bits for TC, TT0, TT1; 16 for MMUSR) |
 | `mmu_mode[2:0]` | out | PFLUSH: the mode field of the command word; PTEST: the level |
-| `mmu_mask[2:0]` | out | PFLUSH: the function code mask |
+| `mmu_mask[2:0]` | out | PFLUSH: the function code mask. The block uses it in the form with an address (an entry of the page is removed if its function code equals `mmu_fc` in every bit whose mask bit is 1, `MMU_SPEC.md` section 7); the form without an address removes every entry |
 | `mmu_fc[2:0]` | out | the function code of the command, already taken from the word, from a data register, SFC or DFC |
 | `mmu_rw` | out | PLOAD and PTEST: 1 for a read |
 | `d_addr` | out | the command's address (PFLUSH with an address, PLOAD, PTEST): the data port's address, no request with it |

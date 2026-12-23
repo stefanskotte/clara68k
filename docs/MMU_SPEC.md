@@ -346,19 +346,23 @@ Made by an access's miss and by PLOAD; never by PTEST.
 
 ## 7. The translation cache, as software sees it
 
-This design's cache has **512 entries, one for each value of the 9 logical address bits just above the page
-offset** (O-39) **[trial: its place among the data path's registers]**. The chip's has 22 that hold any pages.
-What software can see of either, and what this design does:
+This design's cache has **512 entries** (O-39). **An entry's place is given by the 9 logical address bits just
+above the page offset and by the function code: function code bit 2 flips the upper of the nine bits and
+function code bit 0 the one below it** (O-180, the owner on 23 December 2026: "yes, before S6"; until then the
+nine bits alone). So one page has four places, one each for user data (function code 1), user program (2),
+supervisor data (5) and supervisor program (6), and code and data of one page, or supervisor and user accesses
+to it, each keep their entry. The chip's cache has 22 entries that hold any pages. What software can see of
+either, and what this design does:
 
 | Property | The chip | This design |
 |---|---|---|
-| An entry is found by | function code and the 24 upper address bits, less the bits inside the page; the bits the initial shift skips are compared (A51) | the same compare, on the one entry that the 9 bits select |
+| An entry is found by | function code and the 24 upper address bits, less the bits inside the page; the bits the initial shift skips are compared (A51) | the same compare, on the one entry that the 9 bits and the function code select |
 | An entry of a failed search (B) stays until flushed, reloaded or replaced; so does WP | yes (A60 to A63, F25) | **the same** |
-| A new entry replaces | an invalid one, or one chosen by a rule not defined (A40, A41) | the entry of the same 9 bits. So two pages whose 9 bits are equal cannot both have an entry, and PTEST of level 0 may report "no entry" where the chip would still have one |
+| A new entry replaces | an invalid one, or one chosen by a rule not defined (A40, A41) | the entry in its place. So these cannot both have an entry, and PTEST of level 0 may report "no entry" where the chip would still have one: two pages whose 9 bits are equal, under function codes with the same bits 2 and 0; one page under two function codes that differ only in bit 1 (1 and 3, 5 and 7, 0 and 2, 4 and 6: none of these pairs is two of the four codes a program's accesses have); and page X under one function code with page X + 128, X + 256 or X + 384 (counted in pages, within the 512) under a function code whose bits 2 and 0 differ in just that way |
 | PLOAD | removes an entry for the address, then makes the new one | the same |
 | PFLUSHA; PMOVE to TC, CRP, SRP, TT0, TT1 without FD | empty it | the same |
 | PFLUSH by function code and mask | removes the entries of the selected function codes | **may remove more: all entries.** Removing more than asked is always allowed |
-| PFLUSH by function code, mask and address | removes that page's entries in the selected function codes | removes the entry that the address's 9 bits select if its page is that page, whatever its function code (more than asked is allowed), and no other |
+| PFLUSH by function code, mask and address | removes that page's entries in the selected function codes | **the same** (chip: A12, A13, A16 compare the same): it looks at the page's four places in turn, and at each removes the entry if it is of that page and its function code is one the mask selects; no entry of another page is removed |
 | A reset | does not empty it | **empties it** (choice: section 14) |
 | A block mapped by one early termination descriptor | one entry for each page used (A50) | the same |
 
@@ -366,20 +370,25 @@ What software can see of either, and what this design does:
 searches the tables; an access never uses a translation that a flush covering it has removed; without a flush
 an old entry may or may not still be used. A handler that repairs a table must flush or reload the entry.
 
-**One page under two function codes shares one entry** (the function code is part of the entry's tag, not of
-its index). With the usual tables (no FCL, SRE clear) a page that supervisor and user code both touch, or that
-is read as data and fetched as program, is searched for again each time the function code changes. That is
-correct and may be slow; it is measured in step 5 with the profiler loads, and the index is the first thing to
-change if it shows (question O-110). **The timing trial has seen it** (`docs/TRIAL_68030.md` section 8,
-finding 4): with the page number alone as the index, a program's code and its data in one page took turns in
-one entry and every access was a table search; the trial's stand-in flipped the two top index bits with
-function code bits 0 and 2. O-110 is not answered, so the rule above stands and the vectors hold it; in the
-block the index is one function of the function code and the address (section 12.7), so that it can change
-in one place, with the model's `_ix` and the vectors.
+**Why the function code is in the index.** Until 23 December 2026 the place was the nine address bits alone
+and the function code was only in the entry's tag. With the usual tables (no FCL, SRE clear) a page that is read
+as data and fetched as program, or that supervisor and user code both touch, then had one entry, and the
+entry was searched for again each time the function code changed. The timing trial saw it first
+(`docs/TRIAL_68030.md` section 8, finding 4), and session S5 measured it in the design: 40 to 72 clocks per
+instruction on the five profiler loads, because every turn was a search of the tables (question O-110, then
+O-180). With the two flips the same loads cost what the look-up's three clocks cost (12.3). The index is one
+function of the function code and the address in the block (`tlb_ix` in `rtl/mmu/cr_mmu.v`) and in the model
+(`_ix`), and the vectors hold it.
+
+**What the choice of bits 2 and 0 means.** Bit 2 tells supervisor from user and bit 0 data from program, for
+the four function codes that the core's own accesses have. Function codes 0, 3, 4 and 7 can come only from
+MOVES, PLOAD, PTEST and PFLUSH; each shares its place with the code that differs in bit 1, and the tag (which
+holds all three bits) keeps them apart, so the only cost is that the two cannot have an entry for one page at
+the same time.
 
 **The rule for the unit bench** (section 13.2): the block's translation cache is the model's `idx512` exactly:
-which entry a load replaces and what each flush removes are as this section says, so the vectors' answers
-are exact. The model's other two policies (`chip22`, `unbounded`) are for the comparison with the chip.
+which entry a load replaces (the place is the model's `_ix`) and what each flush removes are as this section
+says, so the vectors' answers are exact. The model's other two policies (`chip22`, `unbounded`) are for the comparison with the chip.
 
 ## 8. PTEST, PLOAD and PFLUSH in full
 
@@ -399,7 +408,8 @@ entry is made also for an address that a TT register covers (chip: Q20.1, Q20.2)
 | by function code and mask | the entries whose function code equals the given one in every bit whose **mask bit is 1** (chip: A10, A11, A14, A15) |
 | by function code, mask and address | of those, the entries for the page of the effective address (A12, A13, A16) |
 
-MMUSR is not changed. Section 7 says what this design removes beyond that.
+MMUSR is not changed. Section 7 says what this design removes beyond that: the form without an address
+removes every entry; the form with an address removes exactly what the table says.
 
 ### 8.3 PTEST
 
@@ -874,7 +884,7 @@ also in a build without the FPU), the decode of section 3, the configuration exc
 |---|---|---|
 | Core, instruction | `ci_req`, `ci_addr` (30 bits), `ci_super`, `ci_spec`; `ci_ack`, `ci_berr` | the instruction port's own rules. With TC's E set an answer is passed only for the address the core showed in the clock before. A bus error of the MMU is `ci_ack` with `ci_berr` and no answer from the adapter. A guessed fetch (`ci_spec`) that has no entry is answered as a bus error and not searched for (parameter `SPEC_NOSEARCH`, 11.3) |
 | Core, data | the data port, with `cd_fc` and `cd_rmw`; `cd_part` (2 bits) and `cd_pdata` (bits 31 to 8) | with `cd_berr`, `cd_part` is the count of bytes already done (9.5) and `cd_pdata` holds the bytes already read, in their place in the whole value. A read-modify-write is checked as a write |
-| Core, control | `k_req` (a level, held with its operands until `k_done`, then low for a clock), `k_op` (0 PMOVE to a register, 1 PFLUSHA, 2 PFLUSH by function code, 3 PFLUSH by function code and address, 4 PLOAD, 5 PTEST), `k_reg` (0 TC, 1 MMUSR, 2 SRP, 3 CRP, 4 TT0, 5 TT1), `k_fd`, `k_wr`, `k_fc` (the function code as a value: the core has already taken it from SFC, DFC or a register), `k_mask`, `k_level`, `k_addr`, `k_wdata` (64 bits); `k_done` (one clock), `k_inv` (with `k_done` of a PMOVE: the configuration exception), `k_rdata` (the register `k_reg`, at any time), `k_a` (with `k_done` of a PTEST: the value for the address register, 8.3), `k_aw` (with `k_done` of a PTEST: the address register is written; low at level 0 and with a root pointer of type 0) | a command is taken in the third clock of `k_req` (the check of a TC value has two clocks of its own), and only when no access and no search is on its way; the core starts no access while a command waits. PMOVE from a register is a read of `k_rdata` and needs no command |
+| Core, control | `k_req` (a level, held with its operands until `k_done`, then low for a clock), `k_op` (0 PMOVE to a register, 1 PFLUSHA, 2 PFLUSH by function code, 3 PFLUSH by function code and address, 4 PLOAD, 5 PTEST), `k_reg` (0 TC, 1 MMUSR, 2 SRP, 3 CRP, 4 TT0, 5 TT1), `k_fd`, `k_wr`, `k_fc` (the function code as a value: the core has already taken it from SFC, DFC or a register), `k_mask` (used by PFLUSH with an address; held like the other operands), `k_level`, `k_addr`, `k_wdata` (64 bits); `k_done` (one clock), `k_inv` (with `k_done` of a PMOVE: the configuration exception), `k_rdata` (the register `k_reg`, at any time), `k_a` (with `k_done` of a PTEST: the value for the address register, 8.3), `k_aw` (with `k_done` of a PTEST: the address register is written; low at level 0 and with a root pointer of type 0) | a command is taken in the third clock of `k_req` (the check of a TC value has two clocks of its own), and only when no access and no search is on its way; the core starts no access while a command waits. PMOVE from a register is a read of `k_rdata` and needs no command |
 | Adapter | `ai_*` and `ad_*`: both ports with physical addresses; `ad_walk` (the access is a search's own: function code 5, an aligned long word, `ad_rmw` low) | every output is a register, or one choice between the block's register and the core's with registered selects, or (the two requests) an AND and OR of registers |
 | For S5 and S9 | `x_own`, `x_low` (bits 31 to 8, bits 7 to 0 of `ad_addr` are the block's register), `x_adr` (that register), `x_chg` (one clock: the translation has changed), `tr_on` (TC's E) | 12.7 |
 
@@ -935,7 +945,7 @@ clock longer than the table above says:
 | Data, an entry in the translation cache | **3** |
 | Instruction, an entry there | 3, and the answer is passed in the clock after the adapter's |
 | No entry | 4, then the search |
-| A command | 3, and for PTEST of level 0 and PFLUSH with an address 3 more |
+| A command | 3, and for PTEST of level 0 3 more; PFLUSH with an address looks at the page's four places (section 7), 4 clocks each: 16 in all (S5b; 4 in S5) |
 
 Two more changes for timing, neither seen by software: a command's 64-bit value goes through a register in the
 glue (`rtl/mmu/cr030_mmu.v`), and the block's two words about a fetch's answer ("this answer is the core's",
@@ -955,23 +965,22 @@ fetch that was asked for before the write goes on (without the block it could se
 **What it costs, measured (O-41, O-150)**: the five profiler loads in the whole design, clocks per instruction
 of the timed pass.
 
-| Load | 68020 | 68030, MMU present, E clear | 68030, translating, as specified | the same with the function code in the index (a trial, not in the design) |
+| Load | 68020 | 68030, MMU present, E clear | 68030, translating, as S5 built it (one entry for a page's code and data) | 68030, translating, with the function code in the index (S5b: the design) |
 |---|---|---|---|---|
-| bench c | 4.425 | 4.425 (32,659 clocks: the same to the clock) | 50.8 | 5.891 (+33 %) |
-| cc | 5.157 | 5.157 (86,708) | 40.1 | 6.846 (+33 %) |
-| copy | 6.812 | 6.812 (33,851) | 45.4 | 9.301 (+37 %) |
-| os | 5.639 | 5.639 (129,940) | 72.3 | 7.421 (+32 %) |
-| fp (with the FPU) | 11.989 | 11.989 (60,413) | 43.8 | 13.223 (+10 %) |
+| bench c | 4.425 | 4.425 (32,659 clocks: the same to the clock) | 50.8 | 5.891 (43,479 clocks; +33 %) |
+| cc | 5.157 | 5.157 (86,708) | 40.1 | 6.846 (115,116; +33 %) |
+| copy | 6.812 | 6.812 (33,851) | 45.4 | 9.301 (46,215; +37 %) |
+| os | 5.639 | 5.639 (129,940) | 72.3 | 7.421 (170,984; +32 %) |
+| fp (with the FPU) | 11.989 | 11.989 (60,413) | 43.8 | 13.223 (66,629; +10 %) |
 
 "Translating" is an identity mapping (one table of 256 early-termination descriptors in Chip RAM, pages of
-4 KB; `tb/adapter/rom/ident.s`). **As specified the simple form is not usable for a program whose code and data
-share a page**: the page has one entry in the translation cache (section 7, question O-110), instruction and
-data accesses take turns in it, and every turn is a search of the tables (here two reads of Chip RAM, about
-150 clocks). Pages of 32 KB give the same numbers. With the index's two top bits flipped by function code
-bits 2 and 0 (what the timing trial's stand-in did; `tb/mmu30/trial_ixfc.sh` builds it from a copy of the RTL,
-nothing of it is in the design) the cost is what the three clocks of a look-up cost: 32 % to 37 % on the
-integer loads and 10 % on the floating-point load, against the 3 % to 13 % estimated for one clock. The
-decision is the owner's (O-180); the faster form (12.5) is what takes the three clocks away again.
+4 KB; `tb/adapter/rom/ident.s`). **As S5 built it the simple form was not usable for a program whose code and
+data share a page**: the page had one entry in the translation cache, instruction and data accesses took turns
+in it, and every turn was a search of the tables (here two reads of Chip RAM, about 150 clocks). **Since S5b
+(O-180, the owner: "yes, before S6") the function code is in the index** (section 7), and the cost is what the
+three clocks of a look-up cost: 32 % to 37 % on the integer loads and 10 % on the floating-point load, against
+the 3 % to 13 % estimated for one clock. The numbers are those of S5's trial to the clock. With the E bit clear
+and in the 68020 build nothing moved. The faster form (12.5) is what takes the three clocks away again.
 
 **The chip's times (C-6), measured in S5.** Group Z of the second probe on core and block alone (memory that
 answers in the next clock, no adapter; `tb/mmu30/build.sh` makes the probe with only that group, because the
@@ -995,7 +1004,8 @@ its own clocks of 20 ns:
 In time every line but PFLUSHA alone is shorter than the chip's. In clocks the search is shorter too (PLOADR
 of three short levels, Z03 less Z02: 48 against the chip's 60), a hit is the same (9), and PFLUSHA with what
 follows it is three times the chip's (64 against 21; why the chip's is so short is not known: its loop's page
-has to be found again too). These are times of the bench:
+has to be found again too). Run again in S5b: every line is the same to the tenth of a clock (none of them is a PFLUSH with an
+address). These are times of the bench:
 in the design a search's reads are the adapter's (2 clocks on a hit of the data cache, a bus cycle of the Amiga
 for Chip RAM). Nothing is checked against them.
 
@@ -1027,6 +1037,12 @@ flip-flops, 2 block RAMs. At 12x on 8 seeds: 9.99 to 11.03 ns, **worst 11.03 ns 
 10.60 ns. Seven flip-flops more; the 98 LUT4 more are mostly the mapper's other choice of cells for the same
 logic (the three changes are a constant, two flags and a one-bit choice).
 
+**After S5b** (the function code in the index, the mask and the four places of PFLUSH with an address): one
+exclusive-or of two bits in the index, a counter of two bits (`fx`), one compare of three bits under the mask
+and its register (`gM`): 3 flip-flops more in the whole design. In cells the whole design moved by the
+mapper's and the placer's choices more than by the logic: 16,537 cells without the FPU (S5: 16,795) and 22,498
+with it (S5: 22,336; 1,790 left of 24,288). The block alone was not placed again.
+
 Counted in the study, not synthesised: about 1,500 cells (1,100 to 2,100) and 2 block RAMs for the MMU, on
 18,940 to 19,120 cells of today's full build with the FPU and the IDE disk (5,168 left of 24,288). **The
 continuation is not in that count.** Estimated here, from its parts and not from a design: the record's
@@ -1044,7 +1060,7 @@ RTL is thrown away; this is what lasts of it for the sessions that build.
 | 1 | An ordinary hit of the instruction cache needs the **physical** index at its memories: the logical address at the address pins is right only for a page whose index bits (13 to 8, with pages below 16 KB) are the same in both addresses | the faster form (12.5, S9) | In the simple form everything behind the block has physical addresses only, so it does not arise. S9: a choice on those bits, and a line of such a page is not noted in the recent lines |
 | 2 | The data cache's recent lines have logical keys in the faster form and **must be emptied when the translation changes**: valid bits in flip-flops, not in the table | 12.5, S9 | The block gives one pulse for "the translation has changed" (every write of TC, CRP, SRP, TT0, TT1, every PFLUSH and PLOAD, a reset): `x_chg` |
 | 3 | An access over two lines: the recent-line entry of the second line has the first line's logical address plus one line | 12.5, S9 | |
-| 4 | The translation cache's index should take in the function code | section 7, O-110 | **Not decided.** The block's index is one function (`tlb_ix` in `rtl/mmu/cr_mmu.v`) |
+| 4 | The translation cache's index should take in the function code | section 7, O-110, O-180 | **Decided and built** (the owner, 23 December 2026): function code bits 2 and 0 flip the two upper index bits, in the block's one function (`tlb_ix` in `rtl/mmu/cr_mmu.v`), the model's `_ix` and the vectors |
 | 5 | A table address is a descriptor's bits 31 to 4 | 6.3 step 5 | In the specification (6.1) and now said in 6.3; the block takes the address from the descriptor as fetched |
 | 6 | The instruction cache's tag memory has two askers in the faster form (the look-ahead, and the translated fetch that comes back): the second waits | 12.5, S9 | |
 | 7 | Descriptors are not read from the adapter's own boards (they read as zero there) | 12.4, O-102 | **Not decided.** The block marks its own accesses on the adapter's side (`ad_walk`), so that either answer can be built in S5 |
@@ -1082,13 +1098,13 @@ timings, 0 differ). Every difference and every case not asked is listed with its
 ### 13.2 The unit bench of the block
 
 The block alone in Verilator, driven from the vector files of `tests/mmu/vec/` (made by
-`tools/mmu/gen_vectors.py`; 758 blocks, 38,172 steps: both probes' cases, directed cases, random trees
+`tools/mmu/gen_vectors.py`; 767 blocks, 43,072 steps since S5b (758 and 38,172 in S5): both probes' cases, directed cases, random trees
 and operations): register writes, the memory's contents, searches, translations, accesses, flushes, loads and
 tests, each with the model's answer (MMUSR, the descriptor's address, the physical address or the fault, the
 value), and the memory at the end of each block. `tools/mmu/check_vectors.py` reads the files the same way
-and is the bench's pattern. **Must-fail checks:** each of the model's 82 rules has a switch that breaks it
+and is the bench's pattern. **Must-fail checks:** each of the model's 85 rules (82 before S5b) has a switch that breaks it
 (`tools/mmu/mutants.py`); every switch fails at least one of the chip's cases or one block of the vectors
-(79 are noticed by the chip's cases, 3 only by the vectors). The bench's own must-fail checks are fault bits
+(80 are noticed by the chip's cases, 5 only by the vectors). The bench's own must-fail checks are fault bits
 in the RTL, as in the other benches.
 
 **As built in S4** (`tb/mmu`, `make -C tb mmu`, `make -C tb mmu-mutants`):
@@ -1114,6 +1130,23 @@ in the RTL, as in the other benches.
   traffic test on each; its result is in the log entry of S4. Two of the model's rules have no copy of their
   own: `pload_replaces` (an entry has one place, so a new one always replaces) and `pflush_mask_ones` (the
   mask is not used by a cache indexed this way, D-2).
+- **S5b:** 767 blocks, 38,236 steps and 4,836 more that are not the block's, at six settings of the waits. The
+  directed vectors hold the places: the four function codes of one page each with an entry of its own; the
+  pairs of function codes that share a place; the pages 128, 256 and 384 further on that share a place under
+  another function code; PTEST of level 0 for each function code, and levels 1 to 7 making no entry; PLOAD at
+  its own function code's place; PFLUSH with an address for 15 combinations of function code and mask, alone
+  and beside other pages' entries in the four places; PFLUSH by function code and PFLUSHA; accesses after each
+  flush. The random part loads entries of a page under several function codes before a PFLUSH with an address
+  and tests them after it. The traffic test's directed part adds: a flush under function code 5 with mask 7
+  leaves the entry of function code 1, and mask 3 removes it; a supervisor fetch is answered from the entry of
+  its own function code. Its random part flushes a changed page under every function code (mask 0). The
+  must-fail copies are 121: `pflush_mask_ones` now has one, and there are copies for each bit of the index
+  rule, for the index of each port and of the write, and for each way the four places can be walked wrongly.
+  **A weakness that was there before:** the random traffic does not notice an entry that should have been
+  removed and was not (a flush that removes nothing passes it); the vectors and the directed part hold those
+  rules. One more directed case came from the must-fail runs: indirect descriptors whose targets are 4, 8 and
+  12 bytes above a multiple of 16 (the copy `indirect_low_bits` was noticed in S5 only by a chance of the
+  random part, which the new random part no longer had).
 
 ### 13.3 The core
 
@@ -1154,6 +1187,26 @@ clock counts between a run with the board and the reference without it are made 
 not on the clocks (`tb/ide/top.sh`): with the table in Chip RAM the timed part has bus cycles of the Amiga,
 and the two runs, which start at different moments, make the same accesses in the same order with a few of
 them 2 clocks apart.
+
+**S5b:** `tb/mmu30/fl.s` (run by `tb/mmu30/run.sh`, part of `make -C tb mmu30`) is a program of 71 table rows on
+core and block with the instructions themselves: it loads entries of pages under the four function codes
+with PLOAD, asks with PTEST of level 0 which are there, and runs every form of PFLUSH (with an address and
+masks 7, 4, 1, 3 and 0; by function code alone; PFLUSHA) between them. It ends with status 0 or the number of
+the first row that differed. Its must-fail builds are `tb/mmu30/mutants_fl.sh` (in `make -C tb
+mmu-top-mutants`): the mask stuck in the glue, two mask bits swapped in the core, the block's index without the
+function code, its flush looking at one place, its flush removing every function code.
+
+`tb/mmu30/gw.s` (also in `make -C tb mmu30`) runs translating under an identity mapping and makes the two
+orders of events that need a table search at the right moment: a word of code written to a page that has an
+entry for fetches and none for data, and run at once (12.3: the fetch must not pass the write, 400 times with
+another word each time); and a learned branch to a page whose entry for fetches has just been flushed, with
+eight forms of what stands in front of the branch and with random waits (11.3: the guess that comes true
+around the block's refusal, 4,000 jumps that must all arrive). In S5 the adapter's test ROM and the IDE
+board's program reached these by themselves, because every change between code and data of a page was a
+search; since S5b they do not, and the two must-fail builds for them (`blk_no_order`, `core_guess_refused` in
+`tb/mmu30/mutants_top.sh`) are run with this program. For the same reason the adapter's must-fail run
+"instruction-cache hits are not held during a write" is a must-fail run under the identity mapping again
+(`tb/adapter/run.sh`): S5 had a run that had to pass in its place.
 
 Without `IDENT` the ROM is byte for byte what it was. The designs of `make -C tb a7` are the first
 bitstreams' own top levels and have no MMU block; with `MMU=1` they are built with the core as a 68030 with
@@ -1196,7 +1249,7 @@ matter to the target set; each is checked against it on the board.
 | # | Subject | The chip | Here | Why |
 |---|---|---|---|---|
 | D-1 | The translation cache | 22 entries, any pages | 512 by index (section 7) | O-39 |
-| D-2 | PFLUSH by function code | exactly the selected entries | may remove all, or the indexed entry whatever its function code | removing more is always allowed; no search of 512 entries |
+| D-2 | PFLUSH by function code and mask, without an address | exactly the selected entries (A10, A11, A14, A15) | removes all entries | removing more is always allowed; no search of 512 entries. The form with an address removes exactly the selected entries of the page since 23 December 2026 (section 7), as the chip does |
 | D-3 | A fetch fault on the next instruction's first word | `$B` (or `$A`) with the PC of the instruction before, which has not run yet when the fault is taken (Q01.5: FB and RB, the frame at the two-word instruction, its register still unchanged) | `$B` with the PC of the instruction that could not be fetched | this core has no pipeline whose state would be the previous instruction's; both return correctly by RTE, and PC = the faulted address is what a handler expects to print |
 | D-4 | A traced instruction's last write faults | `$B` at the instruction, the instruction continued after RTE | `$B` at the next instruction with the trace pending in the record | the instruction is over in this core; the write and the trace both happen, in the same order |
 | D-5 | MOVEM's last write faults | `$B` at the instruction (F37, F38; Q19.2, Q23.1) | `$A` at the next instruction, like any last write | one rule for every instruction |
@@ -1281,6 +1334,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S3 | The 68030 personality | `CR68030`: CACR and CAAR, the decode of section 3, the MMU instructions' decode with a stub block (registers only), the configuration exception, the second flow bank without the FPU | 13.3's first two points; the chip's groups R and X as programs; a Kickstart boot in simulation reports a 68030 |
 | S4 | **(done, 22 December 2026)** The block: registers, transparent translation, the translation cache, the search | `rtl/mmu/cr_mmu.v`, alone; `tb/mmu`, `syn/mmu` | 13.2 with all vectors and the must-fail runs; synthesised alone: cells and block RAMs. Results: 12.2, 12.3, 12.6, 13.2 |
 | S5 | **(done, 22 December 2026; see its log entry for what is open)** The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
+| S5b | **(done, 23 December 2026)** The function code in the translation cache's index (O-180) | the index rule in the model, the vectors and the block; PFLUSH with an address at the page's four places, by its mask | the chip's cases as in S5 or better; every PFLUSH form, PLOAD and PTEST against entries at places that depend on the function code; clocks per instruction; 8 seeds with and without the FPU |
 | S6 | The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e | the restart sweep's row e without a halt; the chip's F18 to F22, F41 to F44 |
 | S7 | The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace | the restart sweep by 10.9; the chip's F29 to F47; the FPU's fault tests |
 | S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
@@ -1292,6 +1346,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry (O-185 to O-189 not used). Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

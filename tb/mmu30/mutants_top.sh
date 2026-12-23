@@ -1,6 +1,7 @@
 #!/bin/sh
 # tb/mmu30/mutants_top.sh: the two rules that session S5 added around the MMU block, broken on purpose.
-# From the repository root, after the identity ROM has been built (make -C tb MMU=1 IDENT=1 adapter builds it):
+# From the repository root, after the identity ROM has been built (make -C tb MMU=1 IDENT=1 adapter builds it)
+# and after sh tb/mmu30/build.sh:
 #
 #   sh tb/mmu30/mutants_top.sh [NAME ...]
 #
@@ -9,18 +10,18 @@
 # prints the test ROM's FAIL line or the bench's first message.  A mutant that passes is an error.
 #   top_no_hide        b64_top.v: the interrupt level is not hidden while an access is inside the block
 #   top_hide_one_clock b64_top.v: it is hidden only in the request's first clock
-#   blk_no_order       cr_mmu.v: a fetch does not wait for a write that the adapter has not seen
 #   glue_ok_stuck      cr030_mmu.v: the block's word that an answer is the core's is stuck high (i_ok)
+#   blk_no_order       cr_mmu.v: a fetch does not wait for a write that the adapter has not seen
 #   core_guess_refused cr68020.v: a guess that comes true in the clock in which the block refuses its fetch is recorded
-#                      as a bad word behind the jump (the core then fetches nothing more).  This one is run with the
-#                      IDE board's program and lide.rom under the identity mapping (make -C tb MMU=1 IDENT=1 ide
-#                      builds the program; the file of lide.rom is taken by path as tb/ide/top.sh does, and the
-#                      run is left out with a message if it is not there); the run must not end.  About 10 minutes.
+#                      as a bad word behind the jump (the core then fetches nothing more)
+# The last two are run with tb/mmu30/gw.s on the bench of core and block (tb_p30; sh tb/mmu30/build.sh makes the
+# program), with no waits and with random waits: one of the two runs must not end with status 0.  (In S5 the test
+# ROM and the IDE board's program with lide.rom noticed them.  They no longer do since the function code is in the
+# translation cache's index, O-180: both need a table search at the right moment, and searches are now rare.)
 set -e
 ROM=build/adapter030id/rom.bin
 [ -f $ROM ] || { echo "no $ROM: make -C tb MMU=1 IDENT=1 first"; exit 2; }
 ALL="top_no_hide top_hide_one_clock blk_no_order glue_ok_stuck core_guess_refused"
-LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}; IPROG=build/adapter030id/ide_0.bin
 [ $# -gt 0 ] && ALL="$*"
 bad=0
 for m in $ALL; do
@@ -52,21 +53,16 @@ else:
     s = s.replace(a, b)
 open(p, 'w').write(s)
 EOF
-  if [ $m = core_guess_refused ]; then
-    [ -f "$LIDE" ] && [ -f $IPROG ] || { echo "left out $m: no lide.rom or no $IPROG"; continue; }
-    ( cd $D && verilator --cc --exe --build -j 3 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl \
-        --pins-inout-enables --public-flat-rw -CFLAGS "-O2 -std=c++17" +define+CR68030 -CFLAGS "-DTB_MMU" -CFLAGS "-DTB_IDE" +define+B64_IDE \
-        -GPWRUP_BIT=10 -GDBG_BAUD=8 -GDBG_SEC=400000 -GSDC_MS=1000 --top-module b64_top rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v rtl/cr68020.v \
-        rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v \
-        rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v \
-        rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v \
-        tb/adapter/pll_sim.v rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_flash.v tb/adapter/tb_adapter.cpp \
-        --Mdir obj -o ../tb_adapter > build.log 2>&1 ) || { echo "ERROR $m: does not build"; bad=1; continue; }
-    if ( cd $D && ./tb_adapter $(pwd | sed 's|/build/mut_top/.*||')/$IPROG lide="$LIDE" card=8192 cardcheck=1 max=200e6 > run.out 2> run.err ); then
-      echo "SURVIVES $m"; bad=1
-    else
-      echo "noticed  $m: $(grep -m1 'FAIL' $D/run.err | cut -c1-120)"
-    fi
+  if [ $m = blk_no_order ] || [ $m = core_guess_refused ]; then
+    [ -f build/p30/gw/gw.bin ] || { echo "ERROR $m: no build/p30/gw/gw.bin (sh tb/mmu30/build.sh)"; bad=1; continue; }
+    P30_DIR=$D P30_SRC="$D/rtl/mmu/cr68030.v $D/rtl/mmu/cr030_mmu.v $D/rtl/mmu/cr_mmu.v $D/rtl/cr68020.v" sh tb/mmu30/build.sh \
+      || { echo "ERROR $m: does not build"; bad=1; continue; }
+    seen=""
+    for w in 0 3; do
+      r=$($D/tb_p30 build/p30/gw/gw.bin -o $D/out -c 5000000 -w $w 2>&1 | tail -1)
+      case "$r" in *"ended, status 00000000"*) ;; *) seen="$seen waits 0 to $w: $(echo "$r" | sed 's/;.*//; s/tb_p30: //');" ;; esac
+    done
+    if [ -z "$seen" ]; then echo "SURVIVES $m"; bad=1; else echo "noticed  $m:$seen"; fi
     continue
   fi
   ( cd $D && verilator --cc --exe --build -j 3 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl \

@@ -289,7 +289,8 @@ static std::string step(std::vector<std::string> &t) {
 // as the core is.  A fixed mapping (4 KB pages, two levels; some pages invalid, some write-protected; TT0 makes
 // $40xxxxxx transparent), fetches that change their address at any time, data accesses of every size and place
 // (also over a page's end and over the end of the transparent 16 MB), and commands between them: PFLUSHA (often
-// enough for the generation counter to wrap), PFLUSH with an address, PLOAD, PTEST, and PMOVE to TC that turns
+// enough for the generation counter to wrap), PFLUSH with an address (also of a page whose descriptor was just
+// changed: then under every function code, and sometimes with a PLOAD behind it), PLOAD, PTEST, and PMOVE to TC that turns
 // translation off and on.  Checked: every answer the core gets on the instruction port is the adapter's answer
 // for the translation of the address the core shows; every data access reaches the right physical bytes or
 // faults as it must, with the right count of bytes done; the memory at the end; PTEST's MMUSR; no rule of the
@@ -336,7 +337,12 @@ static int stress() {
         command(3, 0, false, false, 1, 7, 0, 0x00003000 + (512u << 12), 0);
         command(5, 0, false, false, 1, 0, 0, 0x00003000, 0);
         if ((u32)(getreg(1) >> 32) & 0x0400) { bad0++; first0 = "PFLUSH with an address removed another page's entry"; }
+        // ... and the page's entry under a function code that the mask does not select (O-180: the entry of
+        // function code 1 is in another place than the one of function code 5, and is looked at all the same)
         command(3, 0, false, false, 5, 7, 0, 0x00003004, 0);
+        command(5, 0, false, false, 1, 0, 0, 0x00003000, 0);
+        if ((u32)(getreg(1) >> 32) & 0x0400) { bad0++; first0 = "PFLUSH with an address removed the page's entry of a function code not selected"; }
+        command(3, 0, false, false, 5, 3, 0, 0x00003004, 0);       // function codes 1 and 5 (the mask's ones are compared)
         command(5, 0, false, false, 1, 0, 0, 0x00003000, 0);
         if (!((u32)(getreg(1) >> 32) & 0x0400)) { bad0++; first0 = "PFLUSH with an address left the page's entry"; }
         // TC's sum of fields stops at the first index field that is zero, also at the second (4.2): the vectors
@@ -344,6 +350,28 @@ static int stress() {
         command(0, 0, false, false, 0, 0, 0, 0, 0x80C5F05000000000ULL);
         if (o.k_inv) { bad0++; first0 = "a TC with TIB zero and TIC not zero was refused"; }
         command(0, 0, false, false, 0, 0, 0, 0, 0x80C0AA0000000000ULL);
+        {   // A fetch is answered from the entry of its own function code, which has its own place (O-180): the
+            // entry of supervisor program (6) is made, the page's descriptor is changed with no flush, and a
+            // supervisor fetch must still be answered by the entry.  (A look in the wrong place would only cost
+            // a search, and the search's answer is the other one.)
+            const u32 R = 0x13;
+            command(4, 0, false, false, 6, 0, 0, R << 12, 0);
+            wr32(0x00201000 + 4 * R, x_ppage(R, true) | 1);
+            top->ci_req = 1; top->ci_addr = (R << 12) >> 2; top->ci_super = 1; top->ci_spec = 0;
+            bool id = false;
+            for (int t = 0; t < 400 && !id; t++) {
+                settle();
+                if (t >= 1 && o.ci_ack) {
+                    id = true;
+                    if (o.ci_berr || !i_acked || i_ack_addr != x_ppage(R, false) >> 2) { bad0++; first0 = "a supervisor fetch was not answered from the entry of its function code"; }
+                }
+                cycle();
+            }
+            if (!id) { bad0++; first0 = "a supervisor fetch got no answer"; }
+            top->ci_req = 0; top->ci_super = 0; cycle(); settle();
+            wr32(0x00201000 + 4 * R, x_ppage(R, false) | 1);
+            command(1, 0, false, false, 0, 0, 0, 0, 0);
+        }
         // A fetch that starts while the data port or a search has the translation cache waits for it, and is
         // then answered from its own entry: the entry is made, the page's descriptor is changed with no flush
         // (so a search would give another answer than the entry), and a fetch is started in each clock of a
@@ -423,7 +451,7 @@ static int stress() {
     // the data port's driver
     int dstate = 0; u32 dla = 0, dval = 0; int dsize = 0; bool dwe = false, drmw = false; int dage = 0, dgap = 0; long dwaitc = 0;
     // the control port's driver
-    int kstate = 0, kop = 0; u32 kla = 0; bool knew_on = false; long kwait = 0;
+    int kstate = 0, kop = 0; u32 kla = 0; bool knew_on = false, kchain = false; long kwait = 0;
     for (long c = 0; c < xclocks || dstate || kstate; c++) {     // (what is on its way at the end is finished)
         settle();
         bool n_ireq = ireq; u32 n_ia = ia; bool n_isup = isup;
@@ -480,7 +508,9 @@ static int stress() {
                 if (kop == 6 || kop == 7) x_on = knew_on;
                 kstate = 2; k_clr = true;
             }
-        } else { kstate = 0; i_either = false; }
+        } else if (kop == 10 && !kchain && (dstate == 0 || dwe)) {
+            kchain = true; kstate = 1; k_set = true; kwait = 0;     // the flush is done: now the PLOAD of the same page
+        } else { kstate = 0; i_either = false; kchain = false; }
         // ---- data accesses
         bool d_set = false, d_clr = false;
         if (dstate == 0) {
@@ -534,9 +564,14 @@ static int stress() {
                      top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); { static const int fcs[4] = {1, 5, 2, 6}; top->cd_fc = fcs[rnd() & 3]; } top->cd_rmw = drmw; }
         if (d_clr) { top->cd_req = 0; top->cd_rmw = 0; }
         if (k_set) {
-            static const int ops[11] = {1, 1, 3, 4, 5, 5, 0, 0, 1, 3, 4};  // PFLUSHA x2, PFLUSH ea, PLOAD, PTEST 0, PTEST 7, PMOVE TC x2; after a change of the tables: PFLUSHA, PFLUSH ea, PLOAD
-            top->k_req = 1; top->k_op = ops[kop]; top->k_reg = 0; top->k_fd = kop == 7 && (rnd() & 1); top->k_wr = rnd() & 1;
-            top->k_fc = kop >= 8 ? ((rnd() & 1) ? 5 : 2) : 1; top->k_mask = 7; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
+            // PFLUSHA x2, PFLUSH ea, PLOAD, PTEST 0, PTEST 7, PMOVE TC x2; after a change of the tables: PFLUSHA, PFLUSH ea,
+            // and PFLUSH ea with a PLOAD behind it.  A page has an entry for each function code (O-180), so the
+            // program that has changed a page's descriptor flushes the page with mask 0, under every function code,
+            // as it must on the chip too; a PLOAD alone would leave the entries of the other function codes.
+            static const int ops[11] = {1, 1, 3, 4, 5, 5, 0, 0, 1, 3, 3};
+            top->k_req = 1; top->k_op = kchain ? 4 : ops[kop]; top->k_reg = 0; top->k_fd = kop == 7 && (rnd() & 1); top->k_wr = rnd() & 1;
+            { static const int fcs[4] = {1, 5, 2, 6}; top->k_fc = kop >= 8 ? fcs[rnd() & 3] : 1; }
+            top->k_mask = kop >= 8 ? 0 : 7; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
             top->k_wdata = knew_on ? 0x80C0AA0000000000ULL : 0x00C0AA0000000000ULL;
         }
         if (k_clr) top->k_req = 0;
