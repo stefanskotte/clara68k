@@ -172,7 +172,8 @@ static std::string frames(const Run &r, int &rcrb, int &dataf) {
         // (a fetch fault's status word: stages C and B; B alone; or C, with B not yet asked for)
         if (fm == 'B' && (f.ver & 0xFF80) != 0x2000) no("ver");
         bool rc = f.ssw & 0x2000, rb = f.ssw & 0x1000;
-        if (f.fetch) { if (f.ssw != 0xF000 && f.ssw != 0x5000 && f.ssw != 0xB000) no("ssw"); if (fm != 'B') no("fshort"); }
+        if (f.fetch) { if (f.ssw != 0xF000 && f.ssw != 0x5000 && f.ssw != 0xB000) no("ssw"); if (fm != 'B') no("fshort");
+                       if (f.fa != (rc ? f.sba - 2 : f.sba)) no("faddr"); }       // (the address of the first word that is missing)
         if (!rc && f.imc != f.mc) no("imc");
         if (!rb && f.imb != f.mb) no("imb");
         if (rc && !rb) no("rcrb");

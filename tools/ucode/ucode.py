@@ -376,7 +376,9 @@ def build(fpu=False, m030=False):
         WRK = lambda k, **f: dict(ra='SP', bsel='IMM', src='K', k=k, fn='SUM', mar='ALU', bus='WRITE', sz='L', **f)
         w('bf_s0', asel='SPC', bsel='IMM', src='K', k=2, fn='SUM', wa='T0', we=1, sz='L', next='bf_s1')
         w('bf_s1', next='bf_s2', **WRK(12, rb='T0', dsel='RFB'))
-        w('bf_s2', next='bfx_r0', **WRK(20, dsel='DIN'))
+        # (a fetch fault, cond RRW here: the fault address is that of the first word that is missing, as on the chip)
+        w('bf_s2', cond='RRW', next=('bfx_r0', 'bfx_f'), **WRK(20, dsel='DIN'))
+        w('bfx_f', asel='SPC', bsel='XBUS', src='FMTVEC', k=13, fn='SUM', wa='T2', we=1, sz='L', next='bfx_r0')
         for i in range(6):
             w('bfx_r%d' % i, next='bfx_r%d' % (i + 1) if i < 5 else 'bf_c', **WRK(36 + 4 * i, dsel='RPC'))
         w('bf_c', next='bf_i', **PUSHK(8, 'L', rb='T2', dsel='RFB'))
@@ -884,12 +886,24 @@ def build(fpu=False, m030=False):
     # is latched over it; EWRST brings the first back.  When both compares hold, (Rn1) := Du1 and
     # then (Rn2) := Du2.  When one fails, Dc1 := operand 1 and then Dc2 := operand 2 (so operand 2
     # when they are the same register: the first one is then not written at all).
-    chain('c2_', dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ'),
-          dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
-          dict(ra='T0', sp='EWLD', cons='C1', **CMPDC),
-          dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ', cond='Z', next=('c2_f1', 'c2_4')),
-          dict(asel='DIN', **CMPDC),
-          dict(DCDIN, cond='Z', next=('done', 'c2_6')),
+    # (S6, the 68030 only) The second extension word is taken before the first read: a fault of that read then
+    # finds the whole instruction taken from the stream, so a handler that marks the cycle as done (DF cleared;
+    # docs/MMU_SPEC.md 10.3) continues behind the instruction and not at its last word.  Rn1's address and Dc1's
+    # value wait in T1 and T2.  Two more micro-words and clocks than the 68020's flow.
+    chain('c2_', *([MOVR('T1', 'EW_R'),
+                    dict(wa='T2', we=1, rb='EW_D0', bsel='RFB', fn='PASSB', sz='L', sp='EWLD', cons='C1'),
+                    dict(ra='T1', mar='A', bus='RMWRD', sz='ISZ'),
+                    dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
+                    dict(CMPDC, ra='T0', rb='T2'),
+                    dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ', cond='Z', next=('c2_f1', 'c2_6')),
+                    dict(asel='DIN', **CMPDC),
+                    dict(DCDIN, cond='Z', next=('done', 'c2_8'))] if m030 else
+                   [dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ'),
+                    dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
+                    dict(ra='T0', sp='EWLD', cons='C1', **CMPDC),
+                    dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ', cond='Z', next=('c2_f1', 'c2_4')),
+                    dict(asel='DIN', **CMPDC),
+                    dict(DCDIN, cond='Z', next=('done', 'c2_6'))]),
           MOVR('T1', 'EW_R'),
           dict(wa='T2', we=1, rb='KREG', k=KREG_DU, bsel='RFB', fn='PASSB', sz='L', sp='EWRST'),
           dict(ra='EW_R', mar='A', **DU),

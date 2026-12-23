@@ -48,8 +48,11 @@
 `define RF1V (rte_v ? 4'd2 : 4'd1)
 `define SSWD {2'b00, rc_q, rb_q}
 `define SSWF (f_ae ? 4'b0011 : {rc_q, fb_q, rc_q, rb_q})
-`define FMTK ((kk[3:0] == 4'd12) ? 4'd2 : kk[3:0])
-`define FMTLO ((kk[3:0] == 4'd12) ? {5'd0, ipc[1], f_data ? dpd : 2'd0, nwf} : {2'b00, vec, 2'b00})
+// (k = 12: the long frame's version word; k = 13: 2 if stage C's word is held, else 0: what is added to the stream
+// pointer for the address of the first word a fetch fault is missing)
+`define FMTK ((kk[3:0] == 4'd12) ? 4'd2 : (kk[3:0] == 4'd13) ? 4'd0 : kk[3:0])
+`define FMTLO ((kk[3:0] == 4'd12) ? {5'd0, ipc[1], f_data ? dpd : 2'd0, nwf} : (kk[3:0] == 4'd13) ? {10'd0, ~rc_q, 1'b0} : {2'b00, vec, 2'b00})
+`define RRWC (rte_v ? rsw[5] : (~f_data & ~f_ae))
 `define SUBA ((pdl != 2'd0) ? {din[31:8] - 24'd1, 6'h3F, 2'd0 - pdl} : din)
 `else
 `define SM(x)
@@ -64,6 +67,7 @@
 `define SSWF ~f_ae, 1'b0, 2'b11
 `define FMTK kk[3:0]
 `define FMTLO 2'b00, vec, 2'b00
+`define RRWC rsw[5]
 `define SUBA din
 `endif
 `ifdef CR68020_FPU
@@ -1575,7 +1579,7 @@ module cr68020 #(
 `else
             COND_ROX:     cnd_s = `SM(pm_on ? ~pm_ek[15] :) (ir[4:3] == 2'd2);
 `endif
-            COND_RRW:     cnd_s = rsw[5];                   // RTE: the frame's write is to be rerun
+            COND_RRW:     cnd_s = `RRWC;                   // RTE: the frame's write is to be rerun
             COND_FB12:    cnd_s = din[12];
             COND_EAIMM:   cnd_s = (mc == 4'd11);
             COND_EACPLX:  cnd_s = (mc == 4'd6) | (mc == 4'd10);
@@ -1661,7 +1665,7 @@ module cr68020 #(
 `else
             COND_ROX:     cond_o = `SM(pm_line ? cnd_q :) (ir[4:3] == 2'd2);
 `endif
-            COND_RRW:     cond_o = rsw[5];                   // RTE: the frame's write is to be rerun
+            COND_RRW:     cond_o = `RRWC;                   // RTE: the frame's write is to be rerun
             COND_FB12:    cond_o = din[12];
             COND_EAIMM:   cond_o = (mc == 4'd11);
             COND_EACPLX:  cond_o = (mc == 4'd6) | (mc == 4'd10);
@@ -2119,7 +2123,7 @@ module cr68020 #(
     (* ram_style = "distributed" *) reg [15:0] rwo [0:7];
     integer rwk;
     initial for (rwk = 0; rwk < 8; rwk = rwk + 1) begin rwe[rwk] = 16'd0; rwo[rwk] = 16'd0; end
-    reg         rm0, rfb;                               // RTE: RM with DF clear in the status word; the frame is long
+    reg         rm0, rfb;                               // RTE: a read of a read-modify-write with DF clear; the frame is long
     wire [3:0]  fb0   = wix - nwf;                      // the ring's place of the frame's first word
     wire [2:0]  fpr   = (fq == 3'd7) ? (wix[3:1] + 3'd1) : (fb0[3:1] + (fq - 3'd1));   // (7: the images' pair)
     wire [2:0]  rra   = bfm ? fpr : rp;
@@ -2155,7 +2159,7 @@ module cr68020 #(
             if (ld_disp | evt_take) smov <= 1'b0;
             // RTE of a bus fault frame
             if (bf_ssw) begin
-                rte_v <= 1'b1; rrc <= din[13]; rrb <= din[12]; rm0 <= din[7] & ~din[8];
+                rte_v <= 1'b1; rrc <= din[13]; rrb <= din[12]; rm0 <= din[7] & din[6] & ~din[8];
                 rmd <= 1'b0; rfb <= 1'b0; nwl <= 4'd0; pdl <= 2'd0; roff <= 1'b0; lix <= 3'd0;
             end
             if (bf_ver) begin nwl <= din[3:0]; pdl <= din[5:4]; roff <= din[6]; rmd <= rm0; rfb <= 1'b1; end
@@ -2420,11 +2424,6 @@ module cr68020 #(
             if (fok) begin
                 if (!wsl) begin q0 <= `FDAT[31:16]; q1 <= `FDAT[15:0]; end
                 else      begin q2 <= `FDAT[31:16]; q3 <= `FDAT[15:0]; end
-`ifdef CR68030
-                // (S6: a fetch for a long word's second word leaves the slot of its first as it is: after a record
-                // that ended with the first word, that slot still holds it)
-                if (fskip) begin if (!wsl) q0 <= q0; else q2 <= q2; end
-`endif
                 // (a hit: the fetch goes on at the target.  A hit that waits leaves the fetch where it is.)
                 if (!(hpre & jv)) begin
                     fpc <= (hpre ? ptg[31:2] : fpc + 30'd1); fskip <= hpre & ptg[1];
@@ -2432,7 +2431,8 @@ module cr68020 #(
                 end
 `ifdef CR68030
                 // (S6) the record ends with this long word's first word: the second is fetched, as after a jump
-                // to it (the first word's slot is not written then: its valid bit is not set)
+                // to it.  That fetch is asked for only when both slots of the pair are free (freq, below), so the
+                // first word has left the queue by then and its slot may be written again.
                 if (rhalf) begin fpc <= fpc; fskip <= 1'b1; wsl_r <= wsl_r; end
 `endif
             end

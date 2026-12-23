@@ -756,28 +756,28 @@ cas_b_eq t1 rep: d1:R1L@60080=ok/BT1 d2:W1L@60080=WRONG:t/BS1 x3:W4@6bffc=WRONG:
 cas_b_eq t1 cmp: b@60080+1=WRONG:cstm/BT1 p@60000=WRONG:cstm/BT1 f@37d00=ok/BT1 f@37d04=ok/BS1!sr f@37d08=ok/BS1!sr f@37d0c=nofault/0
 cas2_l_eq t0 cycles: R4L@60080 R4L@62080 W4L@60080 W4L@62080
 cas2_l_eq t0 rep: d1:R4L@60080=ok/BT1 d2:R4L@62080=ok/BT1 d3:W4L@60080=WRONG:rcsm/BT1 d4:W4L@62080=ok/AO1 f@37e00=ok/BT1 f@37e04=ok/BT1 f@37e08=ok/BS1 f@37e0c=nofault/0
-cas2_l_eq t0 cmp: b@60080+4=WRONG:rcsm/BT1 b@62080+4=WRONG:m/BT1 p@60000=WRONG:rcsm/BT1 p@62000=WRONG:m/BT1 f@37e00=ok/BT1 f@37e04=ok/BT1 f@37e08=ok/BS1 f@37e0c=nofault/0
+cas2_l_eq t0 cmp: b@60080+4=WRONG:csm/BT1 b@62080+4=WRONG:m/BT1 p@60000=WRONG:csm/BT1 p@62000=WRONG:m/BT1 f@37e00=ok/BT1 f@37e04=ok/BT1 f@37e08=ok/BS1 f@37e0c=nofault/0
 cas2_l_eq t1 cycles: R4L@60080 R4L@62080 W4L@60080 W4L@62080 W4@6bffc W2@6bffa W4@6bff6 W2@6bff4 R4@14c74
 cas2_l_eq t1 rep: d1:R4L@60080=ok/BT1 d2:R4L@62080=ok/BT1 d3:W4L@60080=WRONG:rcsm/BT1 d4:W4L@62080=WRONG:t/BS1 x5:W4@6bffc=WRONG:t/BS1 x6:W2@6bffa=WRONG:t/BS1 x7:W4@6bff6=WRONG:st/BS1 x8:W2@6bff4=WRONG:st/BS1 x9:R4@14c74=WRONG:st/BS1 f@37e00=ok/BT1 f@37e04=ok/BT1 f@37e08=nofault/0 f@37e0c=nofault/0
-cas2_l_eq t1 cmp: b@60080+4=WRONG:rcsm/BT1 b@62080+4=WRONG:tm/BT1 p@60000=WRONG:rcsm/BT1 p@62000=WRONG:tm/BT1 f@37e00=ok/BT1 f@37e04=ok/BT2 f@37e08=ok/BS1!sr f@37e0c=nofault/0
+cas2_l_eq t1 cmp: b@60080+4=WRONG:cstm/BT1 b@62080+4=WRONG:tm/BT1 p@60000=WRONG:cstm/BT1 p@62000=WRONG:tm/BT1 f@37e00=ok/BT1 f@37e04=ok/BT2 f@37e08=ok/BS1!sr f@37e0c=nofault/0
 cas2_l_ne1 t0 cycles: R4L@60080 R4L@62080
 cas2_l_ne1 t0 rep: d1:R4L@60080=ok/BT1 d2:R4L@62080=ok/BT1 f@37f00=ok/BT1 f@37f04=ok/BT1 f@37f08=ok/BS1 f@37f0c=nofault/0
 cas2_l_ne1 t0 cmp: b@60080+4=WRONG:rcs/BT1 b@62080+4=WRONG:r/BT1 p@60000=WRONG:rcs/BT1 p@62000=WRONG:r/BT1 f@37f00=ok/BT1 f@37f04=ok/BT1 f@37f08=ok/BS1 f@37f0c=nofault/0
 cas2_l_ne1 t1 cycles: R4L@60080 R4L@62080 W4@6bffc W2@6bffa W4@6bff6 W2@6bff4 R4@14c74
 cas2_l_ne1 t1 rep: d1:R4L@60080=ok/BT1 d2:R4L@62080=ok/BT1 x3:W4@6bffc=WRONG:t/BS1 x4:W2@6bffa=WRONG:t/BS1 x5:W4@6bff6=WRONG:st/BS1 x6:W2@6bff4=WRONG:st/BS1 x7:R4@14c74=WRONG:st/BS1 f@37f00=ok/BT1 f@37f04=ok/BT1 f@37f08=nofault/0 f@37f0c=nofault/0
-cas2_l_ne1 t1 cmp: b@60080+4=WRONG:rcs/BT1 b@62080+4=WRONG:rt/BT1 p@60000=WRONG:rcs/BT1 p@62000=WRONG:rt/BT1 f@37f00=ok/BT1 f@37f04=ok/BT2 f@37f08=ok/BS1!sr f@37f0c=nofault/0
+cas2_l_ne1 t1 cmp: b@60080+4=WRONG:rcst/BT1 b@62080+4=WRONG:rt/BT1 p@60000=WRONG:rcst/BT1 p@62000=WRONG:rt/BT1 f@37f00=ok/BT1 f@37f04=ok/BT2 f@37f08=ok/BS1!sr f@37f0c=nofault/0
 cas2_l_ne2 t0 cycles: R4L@60080 R4L@62080
 cas2_l_ne2 t0 rep: d1:R4L@60080=ok/BT1 d2:R4L@62080=ok/BT1 f@38000=ok/BT1 f@38004=ok/BT1 f@38008=ok/BS1 f@3800c=nofault/0
 cas2_l_ne2 t0 cmp: b@60080+4=WRONG:rcs/BT1 b@62080+4=WRONG:rcs/BT1 p@60000=WRONG:rcs/BT1 p@62000=WRONG:rcs/BT1 f@38000=ok/BT1 f@38004=ok/BT1 f@38008=ok/BS1 f@3800c=nofault/0
 cas2_l_ne2 t1 cycles: R4L@60080 R4L@62080 W4@6bffc W2@6bffa W4@6bff6 W2@6bff4 R4@14c74
 cas2_l_ne2 t1 rep: d1:R4L@60080=ok/BT1 d2:R4L@62080=ok/BT1 x3:W4@6bffc=WRONG:t/BS1 x4:W2@6bffa=WRONG:t/BS1 x5:W4@6bff6=WRONG:st/BS1 x6:W2@6bff4=WRONG:st/BS1 x7:R4@14c74=WRONG:st/BS1 f@38000=ok/BT1 f@38004=ok/BT1 f@38008=nofault/0 f@3800c=nofault/0
-cas2_l_ne2 t1 cmp: b@60080+4=WRONG:rcs/BT1 b@62080+4=WRONG:rcst/BT1 p@60000=WRONG:rcs/BT1 p@62000=WRONG:rcst/BT1 f@38000=ok/BT1 f@38004=ok/BT2 f@38008=ok/BS1!sr f@3800c=nofault/0
+cas2_l_ne2 t1 cmp: b@60080+4=WRONG:rcst/BT1 b@62080+4=WRONG:rcst/BT1 p@60000=WRONG:rcst/BT1 p@62000=WRONG:rcst/BT1 f@38000=ok/BT1 f@38004=ok/BT2 f@38008=ok/BS1!sr f@3800c=nofault/0
 cas2_w_eq t0 cycles: R2L@60080 R2L@62080 W2L@60080 W2L@62080
 cas2_w_eq t0 rep: d1:R2L@60080=ok/BT1 d2:R2L@62080=ok/BT1 d3:W2L@60080=WRONG:rcsm/BT1 d4:W2L@62080=ok/AO1 f@38100=ok/BT1 f@38104=ok/BT1 f@38108=ok/BS1 f@3810c=nofault/0
-cas2_w_eq t0 cmp: b@60080+2=WRONG:rcsm/BT1 b@62080+2=WRONG:m/BT1 p@60000=WRONG:rcsm/BT1 p@62000=WRONG:m/BT1 f@38100=ok/BT1 f@38104=ok/BT1 f@38108=ok/BS1 f@3810c=nofault/0
+cas2_w_eq t0 cmp: b@60080+2=WRONG:csm/BT1 b@62080+2=WRONG:m/BT1 p@60000=WRONG:csm/BT1 p@62000=WRONG:m/BT1 f@38100=ok/BT1 f@38104=ok/BT1 f@38108=ok/BS1 f@3810c=nofault/0
 cas2_w_eq t1 cycles: R2L@60080 R2L@62080 W2L@60080 W2L@62080 W4@6bffc W2@6bffa W4@6bff6 W2@6bff4 R4@14c74
 cas2_w_eq t1 rep: d1:R2L@60080=ok/BT1 d2:R2L@62080=ok/BT1 d3:W2L@60080=WRONG:rcsm/BT1 d4:W2L@62080=WRONG:t/BS1 x5:W4@6bffc=WRONG:t/BS1 x6:W2@6bffa=WRONG:t/BS1 x7:W4@6bff6=WRONG:st/BS1 x8:W2@6bff4=WRONG:st/BS1 x9:R4@14c74=WRONG:st/BS1 f@38100=ok/BT1 f@38104=ok/BT1 f@38108=nofault/0 f@3810c=nofault/0
-cas2_w_eq t1 cmp: b@60080+2=WRONG:rcsm/BT1 b@62080+2=WRONG:tm/BT1 p@60000=WRONG:rcsm/BT1 p@62000=WRONG:tm/BT1 f@38100=ok/BT1 f@38104=ok/BT2 f@38108=ok/BS1!sr f@3810c=nofault/0
+cas2_w_eq t1 cmp: b@60080+2=WRONG:cstm/BT1 b@62080+2=WRONG:tm/BT1 p@60000=WRONG:cstm/BT1 p@62000=WRONG:tm/BT1 f@38100=ok/BT1 f@38104=ok/BT2 f@38108=ok/BS1!sr f@3810c=nofault/0
 bfchg_5 t0 cycles: R4@60080 R1@60084 W1@60084 W4@60080
 bfchg_5 t0 rep: d1:R4@60080=ok/BT1 d2:R1@60084=ok/BT1 d3:W1@60084=WRONG:m/BT1 d4:W4@60080=ok/AO1 f@38200=ok/BT1 f@38204=ok/BS1 f@38208=ok/BS1 f@3820c=nofault/0
 bfchg_5 t0 cmp: b@60080+4=ok/BT2 b@60084+1=NEVER/BT60 p@60000=NEVER/BT60 f@38200=ok/BT1 f@38204=ok/BS1 f@38208=ok/BS1 f@3820c=nofault/0

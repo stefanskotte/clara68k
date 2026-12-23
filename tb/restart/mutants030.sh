@@ -1,0 +1,52 @@
+#!/bin/sh
+# tb/restart/mutants030.sh: the stream record of session S6 (docs/MMU_SPEC.md sections 9 and 10), broken on purpose,
+# one fault at a time, in a copy of rtl/cr68020.v under build/.  Each copy is built as the restart sweep's 68030
+# bench and the sweep is run (its first step only): the results must differ from tb/restart/expect030.txt.
+# From the repository root, after `RT_CPU=030 sh tb/restart/run.sh`.  About 3 minutes for each copy.
+#   sh tb/restart/mutants030.sh            all of them
+#   sh tb/restart/mutants030.sh NAME ...   those named
+set -e
+cd "$(dirname "$0")/../.."
+export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
+M=build/restart030m
+mkdir -p $M
+python3 - "$M" "$@" <<'EOF'
+import sys, os
+M, want = sys.argv[1], sys.argv[2:]
+src = open('rtl/cr68020.v').read()
+# name, the text as it is (it must be there exactly once), the broken text, what is broken
+L = [
+ ('rc_never',   "rc_q <= ~hcq;", "rc_q <= 1'b0;", 'RC is never set: a word the queue did not hold is taken from the frame'),
+ ('rb_never',   "rb_q <= ~(hcq & rv[1]);", "rb_q <= 1'b0;", 'RB is never set'),
+ ('fb_never',   "fb_q <= fbad & ~(hcq & rv[1]) & (hcq | ~spc[1]);", "fb_q <= 1'b0;", 'FB is never set: a handler that completes fetches does not see stage B'),
+ ('berr_seen',  "| i_flt) & ~rp_on;", "| i_flt);", 'the bus error of a fetch that the record answers is taken'),
+ ('bfm_kept',   "if (redir & rte_v) bfm <= 1'b0;", "if (1'b0) bfm <= 1'b0;", 'a fetch fault at the target of RTE is a double fault again'),
+ ('no_align',   "wire [3:0]  wtk    = ld_disp ? wix + {3'd0, wix[0] ^ spc[1]} : wix;", "wire [3:0]  wtk    = wix;", "an instruction's first word is not put at a place of its address's kind"),
+ ('img_wrong',  "s_b <= rl ? din[15:0]  : qw0;", "s_b <= rl ? din[15:0]  : ird;", "stage B's image is stage C's word"),
+ ('no_half',    "wire        rhalf = rp_on & ~fskip & (rn == 4'd1);", "wire        rhalf = 1'b0;", 'a record that ends with the first word of a long word gives the second word too'),
+ ('rn_long',    "rn <= (rmd ? 4'd0 : nwl) + (rrc ? 4'd0 : rrb ? 4'd1 : 4'd2);", "rn <= (rmd ? 4'd0 : nwl) + 4'd2;", 'RC and RB of the frame are not looked at: both images are always used'),
+ ('nw_zero',    "wire [3:0]  nwf = (fmid & ~f_ae) ? nw : 4'd0;", "wire [3:0]  nwf = 4'd0;", "the version word says the instruction has taken no word"),
+ ('rm_rerun',   "rm0 <= din[7] & din[6] & ~din[8];", "rm0 <= 1'b0;", 'a read-modify-write cycle marked as done is run again (C-4)'),
+ ('no_replay',  "rp_on <= redir & rp_arm & (rn != 4'd0) & (qtg[1] == wix[0]);", "rp_on <= 1'b0;", 'RTE answers no fetch from the record'),
+ ('fq_stuck',   "fq <= ((fq == 3'd0) & ~`FLONG) ? 3'd7 : fq + 3'd1;", "fq <= ((fq == 3'd0) & ~`FLONG) ? 3'd7 : (fq == 3'd3) ? 3'd3 : fq + 3'd1;", "the frame's third long word of the record is written again and again"),
+]
+for name, a, b, why in L:
+    if want and name not in want: continue
+    assert src.count(a) == 1, (name, src.count(a))
+    d = os.path.join(M, name); os.makedirs(os.path.join(d, 'rtl'), exist_ok=True)
+    open(os.path.join(d, 'rtl', 'cr68020.v'), 'w').write(src.replace(a, b))
+    open(os.path.join(d, 'why.txt'), 'w').write(why + '\n')
+open(os.path.join(M, 'list.txt'), 'w').write(''.join(n + '\n' for n, a, b, w in L if not want or n in want))
+EOF
+bad=0; n=0
+for m in $(cat $M/list.txt); do
+  n=$((n + 1))
+  nice verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020 \
+    +define+CR68020_FPU +define+CR68030 +define+CR68030_STUB -CFLAGS "-O2 -DCPU030" $M/$m/rtl/cr68020.v rtl/cr_fpu.v rtl/cr_mmu_stub.v \
+    tb/restart/tb_restart.cpp --Mdir $M/$m/obj -o ../tb_restart > $M/$m/verilator.log 2>&1 || { echo "FAIL  $m: no build"; bad=1; continue; }
+  nice $M/$m/tb_restart build/restart030/rt.bin build/restart030/cases.txt > $M/$m/out.txt 2>/dev/null || true
+  python3 tb/restart/report.py $M/$m/out.txt build/restart030/cases.txt $M/$m/results.txt > $M/$m/tables.txt 2>/dev/null || true
+  if diff -q tb/restart/expect030.txt $M/$m/results.txt > /dev/null 2>&1; then echo "FAIL  $m: not noticed ($(cat $M/$m/why.txt))"; bad=1
+  else echo "noticed  $m: $(diff tb/restart/expect030.txt $M/$m/results.txt | grep -c '^>') lines differ ($(cat $M/$m/why.txt))"; fi
+done
+[ $bad = 0 ] && echo "restart, 68030: all $n must-fail builds of the stream record were noticed" || { echo "restart, 68030: FAIL"; exit 1; }
