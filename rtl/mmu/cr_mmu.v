@@ -232,6 +232,10 @@ module cr_mmu #(
     reg        upd = 1'b0;
     reg [1:0]  src = 2'd0;
     reg [2:0]  kop = 3'd0;
+    // PFLUSH with an address looks at the four places the page can have (one for each value of function code bits
+    // 2 and 0): `fx` counts them and flips the two upper index bits, from the place of the instruction's own
+    // function code on.  It is 0 at every other time.
+    reg [1:0]  fx = 2'd0;
 
     // the search
     reg [31:0] sh = 32'd0, d0 = 32'd0, d1 = 32'd0, last = 32'd0, ea_r = 32'd0;
@@ -276,7 +280,7 @@ module cr_mmu #(
         gA  <= q_v && q_tag[14:11] == wla[31:28];
         gB  <= q_tag[10:3] == wla[27:20];
         gP  <= eq_p;
-        gM  <= ((q_fc ^ k_fc) & k_mask) == 3'd0;                            // PFLUSH with an address: the entry's function code is selected (8.2)
+        gM  <= ((q_fc ^ wfc) & k_mask) == 3'd0;                             // PFLUSH with an address: the entry's function code is selected (8.2)
         gCr <= eq_p && eq_f;
         gC  <= eq_p && eq_f && !q_b && !q_wpw && !(wr_w && !q_m);           // 5.2 rule 5 (rules 1 and 4: a search)
         gFl <= q_b || q_wpw;                                                // rules 2 and 3
@@ -317,7 +321,7 @@ module cr_mmu #(
 
     always @* begin
         if (d_new)      tlb_ra = tlb_ix(cd_fc, cd_addr, ps3);
-        else if (w_sel) tlb_ra = tlb_ix(wfc, wla, ps3);
+        else if (w_sel) tlb_ra = tlb_ix(wfc, wla, ps3) ^ {fx, 7'd0};
         else            tlb_ra = tlb_ix(i_fc, {ci_addr, 2'b00}, ps3);
     end
 
@@ -348,7 +352,7 @@ module cr_mmu #(
 
     always @* begin
         tlb_we = 1'b0;
-        tlb_wa = tlb_ix(wfc, wla, ps3);
+        tlb_wa = tlb_ix(wfc, wla, ps3) ^ {fx, 7'd0};
         tlb_wd = {gen, wfc, wla[31:17], e_b, wp, e_b ? fm : m, ci, phys[31:8]};
         if (m_st == S_CLR) begin
             tlb_we = 1'b1;
@@ -490,9 +494,7 @@ module cr_mmu #(
                                 if (gen == 4'd15) begin clr_cnt <= 9'd0; clr_k <= 1'b1; m_st <= S_CLR; end
                                 else begin gen <= gen + 4'd1; k_done <= 1'b1; m_st <= S_KDONE; end
                             end
-                            // with an address: the page's four places in turn, from the one of function codes 0
-                            // and 2 on (`wfc` is here the place's number and not the instruction's function code)
-                            OP_FLE: begin wfc <= 3'b000; m_st <= S_K1; end
+                            OP_FLE: m_st <= S_K1;                   // with an address: the page's four places in turn (`fx`)
                             OP_PLOAD: begin /* no look at TT0 and TT1 (Q17) */ src <= SRC_PLOAD; upd <= 1'b1; level <= 3'd7; d_gate <= 1'b0; m_st <= W_INIT; end
                             OP_PTEST: begin
                                 src <= SRC_PTEST; upd <= 1'b0; level <= k_level;
@@ -565,10 +567,10 @@ module cr_mmu #(
                     mmusr <= {w_hit && rb, 3'b000, w_hit && !rb && rwp, !w_hit || rb, w_hit && rm, 2'b00, tt_w, 6'd0};
                     k_a <= 32'd0; k_aw <= 1'b0;
                 end
-                if (kop == OP_FLE && wfc != 3'b101) begin           // the next of the four places: 000, 001, 100, 101
-                    wfc <= {wfc[2] ^ wfc[0], 1'b0, !wfc[0]};
+                if (kop == OP_FLE && fx != 2'd3) begin              // the next of the four places
+                    fx <= fx + 2'd1;
                     m_st <= S_K1;
-                end else begin k_done <= 1'b1; m_st <= S_KDONE; end
+                end else begin fx <= 2'd0; k_done <= 1'b1; m_st <= S_KDONE; end
             end
             S_KDONE: begin
                 x_chg <= chg;
@@ -706,7 +708,7 @@ module cr_mmu #(
             m_st <= S_CLR; clr_cnt <= 9'd0; clr_k <= 1'b0;
             d_gate <= 1'b1;
             x_req <= 1'b0; x_ownr <= 1'b0; x_lowr <= 1'b0; x_walk <= 1'b0; x_we <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
-            x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0; x_try <= 1'b0;
+            x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0; x_try <= 1'b0; fx <= 2'd0;
             i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1; i_try <= 1'b0;
             k_done <= 1'b0; x_chg <= 1'b1;
         end

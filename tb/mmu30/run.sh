@@ -9,6 +9,11 @@
 P=build/p30
 # first the directed program for PTEST's address register (tb/mmu30/c1.s), a few thousand clocks
 $P/tb_p30 $P/c1/c1.bin -o $P/c1/out -c 100000 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  c1 (PTEST's address register)" || { echo "FAIL  c1"; exit 1; }
+# then the directed program for the translation cache's places and the function code (tb/mmu30/fl.s; O-180), with
+# no waits and with random waits of the memory
+for w in 0 3; do
+  $P/tb_p30 $P/fl/fl.bin -o $P/fl/out -c 1000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  fl (the places of the translation cache, waits 0 to $w)" || { echo "FAIL  fl, waits $w"; exit 1; }
+done
 # the second probe's group Z alone: the times of the MMU's instructions beside the chip's (for information)
 $P/tb_p30 $P/probe2z/p.bin -o $P/probe2z/out -q -c 400000000 2>&1 | tail -1 | grep -q 'ended, status 00000000' || { echo "FAIL  group Z did not end"; exit 1; }
 python3 tb/mmu30/ztimes.py $P/probe2z/out.1 tests/mmu/chip/probe2/run1/mmuprobe2.txt

@@ -801,7 +801,15 @@ def gen_random(ncases=160, nops=44, seed=20261222):
             elif r < 0.74:
                 m.pload(rng.random() < 0.5, fc_(), addr())
             elif r < 0.79:
-                m.pflush_ea(fc_(), rng.choice([7, 7, 4, 0, 3]), addr())
+                # often with entries of the page made first and looked for afterwards, under function codes that
+                # the flush selects and that it does not (their places differ: section 7)
+                la = addr()
+                near = [fc_() for _ in range(rng.choice([0, 2, 3]))]
+                for g in near:
+                    m.pload(rng.random() < 0.5, g, la)
+                m.pflush_ea(fc_(), rng.choice([7, 7, 4, 0, 3, 1, 5]), la)
+                for g in near + ([fc_()] if near else []):
+                    m.ptest(True, g, la, 0)
             elif r < 0.82:
                 m.pflush_fc(fc_(), rng.choice([7, 4, 0, 3]))
             elif r < 0.84:

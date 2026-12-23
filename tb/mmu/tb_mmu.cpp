@@ -350,6 +350,28 @@ static int stress() {
         command(0, 0, false, false, 0, 0, 0, 0, 0x80C5F05000000000ULL);
         if (o.k_inv) { bad0++; first0 = "a TC with TIB zero and TIC not zero was refused"; }
         command(0, 0, false, false, 0, 0, 0, 0, 0x80C0AA0000000000ULL);
+        {   // A fetch is answered from the entry of its own function code, which has its own place (O-180): the
+            // entry of supervisor program (6) is made, the page's descriptor is changed with no flush, and a
+            // supervisor fetch must still be answered by the entry.  (A look in the wrong place would only cost
+            // a search, and the search's answer is the other one.)
+            const u32 R = 0x13;
+            command(4, 0, false, false, 6, 0, 0, R << 12, 0);
+            wr32(0x00201000 + 4 * R, x_ppage(R, true) | 1);
+            top->ci_req = 1; top->ci_addr = (R << 12) >> 2; top->ci_super = 1; top->ci_spec = 0;
+            bool id = false;
+            for (int t = 0; t < 400 && !id; t++) {
+                settle();
+                if (t >= 1 && o.ci_ack) {
+                    id = true;
+                    if (o.ci_berr || !i_acked || i_ack_addr != x_ppage(R, false) >> 2) { bad0++; first0 = "a supervisor fetch was not answered from the entry of its function code"; }
+                }
+                cycle();
+            }
+            if (!id) { bad0++; first0 = "a supervisor fetch got no answer"; }
+            top->ci_req = 0; top->ci_super = 0; cycle(); settle();
+            wr32(0x00201000 + 4 * R, x_ppage(R, false) | 1);
+            command(1, 0, false, false, 0, 0, 0, 0, 0);
+        }
         // A fetch that starts while the data port or a search has the translation cache waits for it, and is
         // then answered from its own entry: the entry is made, the page's descriptor is changed with no flush
         // (so a search would give another answer than the entry), and a fetch is started in each clock of a

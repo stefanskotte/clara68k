@@ -346,19 +346,23 @@ Made by an access's miss and by PLOAD; never by PTEST.
 
 ## 7. The translation cache, as software sees it
 
-This design's cache has **512 entries, one for each value of the 9 logical address bits just above the page
-offset** (O-39) **[trial: its place among the data path's registers]**. The chip's has 22 that hold any pages.
-What software can see of either, and what this design does:
+This design's cache has **512 entries** (O-39). **An entry's place is given by the 9 logical address bits just
+above the page offset and by the function code: function code bit 2 flips the upper of the nine bits and
+function code bit 0 the one below it** (O-180, the owner on 23 December 2026: "yes, before S6"; until then the
+nine bits alone). So one page has four places, one each for user data (function code 1), user program (2),
+supervisor data (5) and supervisor program (6), and code and data of one page, or supervisor and user accesses
+to it, each keep their entry. The chip's cache has 22 entries that hold any pages. What software can see of
+either, and what this design does:
 
 | Property | The chip | This design |
 |---|---|---|
-| An entry is found by | function code and the 24 upper address bits, less the bits inside the page; the bits the initial shift skips are compared (A51) | the same compare, on the one entry that the 9 bits select |
+| An entry is found by | function code and the 24 upper address bits, less the bits inside the page; the bits the initial shift skips are compared (A51) | the same compare, on the one entry that the 9 bits and the function code select |
 | An entry of a failed search (B) stays until flushed, reloaded or replaced; so does WP | yes (A60 to A63, F25) | **the same** |
-| A new entry replaces | an invalid one, or one chosen by a rule not defined (A40, A41) | the entry of the same 9 bits. So two pages whose 9 bits are equal cannot both have an entry, and PTEST of level 0 may report "no entry" where the chip would still have one |
+| A new entry replaces | an invalid one, or one chosen by a rule not defined (A40, A41) | the entry in its place. So these cannot both have an entry, and PTEST of level 0 may report "no entry" where the chip would still have one: two pages whose 9 bits are equal, under function codes with the same bits 2 and 0; one page under two function codes that differ only in bit 1 (1 and 3, 5 and 7, 0 and 2, 4 and 6: none of these pairs is two of the four codes a program's accesses have); and page X under one function code with page X + 128, X + 256 or X + 384 (counted in pages, within the 512) under a function code whose bits 2 and 0 differ in just that way |
 | PLOAD | removes an entry for the address, then makes the new one | the same |
 | PFLUSHA; PMOVE to TC, CRP, SRP, TT0, TT1 without FD | empty it | the same |
 | PFLUSH by function code and mask | removes the entries of the selected function codes | **may remove more: all entries.** Removing more than asked is always allowed |
-| PFLUSH by function code, mask and address | removes that page's entries in the selected function codes | removes the entry that the address's 9 bits select if its page is that page, whatever its function code (more than asked is allowed), and no other |
+| PFLUSH by function code, mask and address | removes that page's entries in the selected function codes | **the same** (chip: A12, A13, A16 compare the same): it looks at the page's four places in turn, and at each removes the entry if it is of that page and its function code is one the mask selects; no entry of another page is removed |
 | A reset | does not empty it | **empties it** (choice: section 14) |
 | A block mapped by one early termination descriptor | one entry for each page used (A50) | the same |
 
@@ -366,20 +370,25 @@ What software can see of either, and what this design does:
 searches the tables; an access never uses a translation that a flush covering it has removed; without a flush
 an old entry may or may not still be used. A handler that repairs a table must flush or reload the entry.
 
-**One page under two function codes shares one entry** (the function code is part of the entry's tag, not of
-its index). With the usual tables (no FCL, SRE clear) a page that supervisor and user code both touch, or that
-is read as data and fetched as program, is searched for again each time the function code changes. That is
-correct and may be slow; it is measured in step 5 with the profiler loads, and the index is the first thing to
-change if it shows (question O-110). **The timing trial has seen it** (`docs/TRIAL_68030.md` section 8,
-finding 4): with the page number alone as the index, a program's code and its data in one page took turns in
-one entry and every access was a table search; the trial's stand-in flipped the two top index bits with
-function code bits 0 and 2. O-110 is not answered, so the rule above stands and the vectors hold it; in the
-block the index is one function of the function code and the address (section 12.7), so that it can change
-in one place, with the model's `_ix` and the vectors.
+**Why the function code is in the index.** Until 23 December 2026 the place was the nine address bits alone
+and the function code was only in the entry's tag. With the usual tables (no FCL, SRE clear) a page that is read
+as data and fetched as program, or that supervisor and user code both touch, then had one entry, and the
+entry was searched for again each time the function code changed. The timing trial saw it first
+(`docs/TRIAL_68030.md` section 8, finding 4), and session S5 measured it in the design: 40 to 72 clocks per
+instruction on the five profiler loads, because every turn was a search of the tables (question O-110, then
+O-180). With the two flips the same loads cost what the look-up's three clocks cost (12.3). The index is one
+function of the function code and the address in the block (`tlb_ix` in `rtl/mmu/cr_mmu.v`) and in the model
+(`_ix`), and the vectors hold it.
+
+**What the choice of bits 2 and 0 means.** Bit 2 tells supervisor from user and bit 0 data from program, for
+the four function codes that the core's own accesses have. Function codes 0, 3, 4 and 7 can come only from
+MOVES, PLOAD, PTEST and PFLUSH; each shares its place with the code that differs in bit 1, and the tag (which
+holds all three bits) keeps them apart, so the only cost is that the two cannot have an entry for one page at
+the same time.
 
 **The rule for the unit bench** (section 13.2): the block's translation cache is the model's `idx512` exactly:
-which entry a load replaces and what each flush removes are as this section says, so the vectors' answers
-are exact. The model's other two policies (`chip22`, `unbounded`) are for the comparison with the chip.
+which entry a load replaces (the place is the model's `_ix`) and what each flush removes are as this section
+says, so the vectors' answers are exact. The model's other two policies (`chip22`, `unbounded`) are for the comparison with the chip.
 
 ## 8. PTEST, PLOAD and PFLUSH in full
 
@@ -399,7 +408,8 @@ entry is made also for an address that a TT register covers (chip: Q20.1, Q20.2)
 | by function code and mask | the entries whose function code equals the given one in every bit whose **mask bit is 1** (chip: A10, A11, A14, A15) |
 | by function code, mask and address | of those, the entries for the page of the effective address (A12, A13, A16) |
 
-MMUSR is not changed. Section 7 says what this design removes beyond that.
+MMUSR is not changed. Section 7 says what this design removes beyond that: the form without an address
+removes every entry; the form with an address removes exactly what the table says.
 
 ### 8.3 PTEST
 
@@ -874,7 +884,7 @@ also in a build without the FPU), the decode of section 3, the configuration exc
 |---|---|---|
 | Core, instruction | `ci_req`, `ci_addr` (30 bits), `ci_super`, `ci_spec`; `ci_ack`, `ci_berr` | the instruction port's own rules. With TC's E set an answer is passed only for the address the core showed in the clock before. A bus error of the MMU is `ci_ack` with `ci_berr` and no answer from the adapter. A guessed fetch (`ci_spec`) that has no entry is answered as a bus error and not searched for (parameter `SPEC_NOSEARCH`, 11.3) |
 | Core, data | the data port, with `cd_fc` and `cd_rmw`; `cd_part` (2 bits) and `cd_pdata` (bits 31 to 8) | with `cd_berr`, `cd_part` is the count of bytes already done (9.5) and `cd_pdata` holds the bytes already read, in their place in the whole value. A read-modify-write is checked as a write |
-| Core, control | `k_req` (a level, held with its operands until `k_done`, then low for a clock), `k_op` (0 PMOVE to a register, 1 PFLUSHA, 2 PFLUSH by function code, 3 PFLUSH by function code and address, 4 PLOAD, 5 PTEST), `k_reg` (0 TC, 1 MMUSR, 2 SRP, 3 CRP, 4 TT0, 5 TT1), `k_fd`, `k_wr`, `k_fc` (the function code as a value: the core has already taken it from SFC, DFC or a register), `k_mask`, `k_level`, `k_addr`, `k_wdata` (64 bits); `k_done` (one clock), `k_inv` (with `k_done` of a PMOVE: the configuration exception), `k_rdata` (the register `k_reg`, at any time), `k_a` (with `k_done` of a PTEST: the value for the address register, 8.3), `k_aw` (with `k_done` of a PTEST: the address register is written; low at level 0 and with a root pointer of type 0) | a command is taken in the third clock of `k_req` (the check of a TC value has two clocks of its own), and only when no access and no search is on its way; the core starts no access while a command waits. PMOVE from a register is a read of `k_rdata` and needs no command |
+| Core, control | `k_req` (a level, held with its operands until `k_done`, then low for a clock), `k_op` (0 PMOVE to a register, 1 PFLUSHA, 2 PFLUSH by function code, 3 PFLUSH by function code and address, 4 PLOAD, 5 PTEST), `k_reg` (0 TC, 1 MMUSR, 2 SRP, 3 CRP, 4 TT0, 5 TT1), `k_fd`, `k_wr`, `k_fc` (the function code as a value: the core has already taken it from SFC, DFC or a register), `k_mask` (used by PFLUSH with an address; held like the other operands), `k_level`, `k_addr`, `k_wdata` (64 bits); `k_done` (one clock), `k_inv` (with `k_done` of a PMOVE: the configuration exception), `k_rdata` (the register `k_reg`, at any time), `k_a` (with `k_done` of a PTEST: the value for the address register, 8.3), `k_aw` (with `k_done` of a PTEST: the address register is written; low at level 0 and with a root pointer of type 0) | a command is taken in the third clock of `k_req` (the check of a TC value has two clocks of its own), and only when no access and no search is on its way; the core starts no access while a command waits. PMOVE from a register is a read of `k_rdata` and needs no command |
 | Adapter | `ai_*` and `ad_*`: both ports with physical addresses; `ad_walk` (the access is a search's own: function code 5, an aligned long word, `ad_rmw` low) | every output is a register, or one choice between the block's register and the core's with registered selects, or (the two requests) an AND and OR of registers |
 | For S5 and S9 | `x_own`, `x_low` (bits 31 to 8, bits 7 to 0 of `ad_addr` are the block's register), `x_adr` (that register), `x_chg` (one clock: the translation has changed), `tr_on` (TC's E) | 12.7 |
 
@@ -1044,7 +1054,7 @@ RTL is thrown away; this is what lasts of it for the sessions that build.
 | 1 | An ordinary hit of the instruction cache needs the **physical** index at its memories: the logical address at the address pins is right only for a page whose index bits (13 to 8, with pages below 16 KB) are the same in both addresses | the faster form (12.5, S9) | In the simple form everything behind the block has physical addresses only, so it does not arise. S9: a choice on those bits, and a line of such a page is not noted in the recent lines |
 | 2 | The data cache's recent lines have logical keys in the faster form and **must be emptied when the translation changes**: valid bits in flip-flops, not in the table | 12.5, S9 | The block gives one pulse for "the translation has changed" (every write of TC, CRP, SRP, TT0, TT1, every PFLUSH and PLOAD, a reset): `x_chg` |
 | 3 | An access over two lines: the recent-line entry of the second line has the first line's logical address plus one line | 12.5, S9 | |
-| 4 | The translation cache's index should take in the function code | section 7, O-110 | **Not decided.** The block's index is one function (`tlb_ix` in `rtl/mmu/cr_mmu.v`) |
+| 4 | The translation cache's index should take in the function code | section 7, O-110, O-180 | **Decided and built** (the owner, 23 December 2026): function code bits 2 and 0 flip the two upper index bits, in the block's one function (`tlb_ix` in `rtl/mmu/cr_mmu.v`), the model's `_ix` and the vectors |
 | 5 | A table address is a descriptor's bits 31 to 4 | 6.3 step 5 | In the specification (6.1) and now said in 6.3; the block takes the address from the descriptor as fetched |
 | 6 | The instruction cache's tag memory has two askers in the faster form (the look-ahead, and the translated fetch that comes back): the second waits | 12.5, S9 | |
 | 7 | Descriptors are not read from the adapter's own boards (they read as zero there) | 12.4, O-102 | **Not decided.** The block marks its own accesses on the adapter's side (`ad_walk`), so that either answer can be built in S5 |
@@ -1196,7 +1206,7 @@ matter to the target set; each is checked against it on the board.
 | # | Subject | The chip | Here | Why |
 |---|---|---|---|---|
 | D-1 | The translation cache | 22 entries, any pages | 512 by index (section 7) | O-39 |
-| D-2 | PFLUSH by function code | exactly the selected entries | may remove all, or the indexed entry whatever its function code | removing more is always allowed; no search of 512 entries |
+| D-2 | PFLUSH by function code and mask, without an address | exactly the selected entries (A10, A11, A14, A15) | removes all entries | removing more is always allowed; no search of 512 entries. The form with an address removes exactly the selected entries of the page since 23 December 2026 (section 7), as the chip does |
 | D-3 | A fetch fault on the next instruction's first word | `$B` (or `$A`) with the PC of the instruction before, which has not run yet when the fault is taken (Q01.5: FB and RB, the frame at the two-word instruction, its register still unchanged) | `$B` with the PC of the instruction that could not be fetched | this core has no pipeline whose state would be the previous instruction's; both return correctly by RTE, and PC = the faulted address is what a handler expects to print |
 | D-4 | A traced instruction's last write faults | `$B` at the instruction, the instruction continued after RTE | `$B` at the next instruction with the trace pending in the record | the instruction is over in this core; the write and the trace both happen, in the same order |
 | D-5 | MOVEM's last write faults | `$B` at the instruction (F37, F38; Q19.2, Q23.1) | `$A` at the next instruction, like any last write | one rule for every instruction |
