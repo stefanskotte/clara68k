@@ -2127,7 +2127,11 @@ module cr68020 #(
     wire [3:0]  fb0   = wix - nwf;                      // the ring's place of the frame's first word
     wire [2:0]  fpr   = (fq == 3'd7) ? (wix[3:1] + 3'd1) : (fb0[3:1] + (fq - 3'd1));   // (7: the images' pair)
     wire [2:0]  rra   = bfm ? fpr : rp;
-    wire [31:0] rpair = {rwe[rra], rwo[rra]};
+    // (S7, O-192) the pair is read one clock ahead into a register: a fetch takes two clocks at least and so does a
+    // write of the frame, and the place of the pair (`rp`, `fq`) changes only with the answer or the write before, so
+    // the register holds the pair of the place when it is used.  The ring's read is then no part of the fetch path.
+    reg  [31:0] rpair;
+    always @(posedge clk) rpair <= {rwe[rra], rwo[rra]};
     wire [31:0] fdat  = rp_on ? rpair : i_rdata;
     wire        rhalf = rp_on & ~fskip & (rn == 4'd1);  // the pair's second word is not the record's
     wire [3:0]  rused = fskip ? 4'd1 : 4'd2;
