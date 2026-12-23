@@ -425,6 +425,7 @@ kick:
 #   mmu-top-mutants  the rules around the block in the whole design, broken on purpose (after MMU=1 IDENT=1 adapter and mmu30; two of them with tb/mmu30/gw.s)
 #             and the must-fail runs of tb/mmu30/fl.s on core and block (tb/mmu30/mutants_fl.sh; after mmu30)
 #             and those of tb/mmu30/fr.s, the frames and the stream of session S6 (tb/mmu30/mutants_s6.sh)
+#             and those of tb/mmu30/rc.s, the record of session S7 (tb/mmu30/mutants_s7.sh)
 .PHONY: mmu-ref mmu30 mmu-top-mutants
 MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v
 mmu-ref:
@@ -440,6 +441,7 @@ mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_top.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_fl.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s6.sh
+	cd $(ROOT) && sh tb/mmu30/mutants_s7.sh
 
 # ---------------------------------------------------------------------------
 # The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec

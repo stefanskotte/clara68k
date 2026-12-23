@@ -2329,6 +2329,15 @@ module cr68020 #(
             if (flt_r) begin r_arm <= 1'b0; larm <= 1'b0; rec_ok <= ~exf; tpf <= evx & evt_tr; end
         end
     end
+`ifndef SYNTHESIS
+    // The record's size, counted where it is used (docs/MMU_SPEC.md section 10.4): a frame holds six values, so an
+    // instruction that is no register list must not start an access behind seven reads.  Every bench stops here.
+    always @(posedge clk)
+        if (!hrst && bus_go && cnt_on && !lmode && !lfix && !rep && (nv == 3'd7)) begin
+            $display("cr68020: an access behind seven recorded reads, the record holds six (pc %h)", ipc);
+            $stop;
+        end
+`endif
 `endif
 
     // ---- (A14b) the branch predictor: table, return stack, the recorded jump (docs/ARCH.md sections 22.4 to 22.8)
