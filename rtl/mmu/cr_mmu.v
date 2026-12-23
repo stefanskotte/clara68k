@@ -6,8 +6,9 @@
 // in session S5.  The core's addresses are logical, the adapter's physical.  It holds
 //   - the six registers (TC, CRP, SRP, TT0, TT1, MMUSR) and the configuration check;
 //   - the transparent translation compare for each port;
-//   - the translation cache: 512 entries in block RAM, one for each value of the 9 address bits above
-//     the page offset (section 7; `tlb_ix` is the one place that says which entry an address has);
+//   - the translation cache: 512 entries in block RAM.  An entry's place is the 9 address bits above the
+//     page offset with the two upper ones flipped by function code bits 2 and 0 (section 7, O-180;
+//     `tlb_ix` is the one place that says which entry a function code and an address have);
 //   - the table search (section 6.3), which reads and writes the tables over the adapter's data port;
 //   - PFLUSH, PLOAD and PTEST, and the bus errors of section 9.1.
 //
@@ -65,7 +66,7 @@ module cr_mmu #(
     input  wire        k_fd,        // PMOVE: no flush
     input  wire        k_wr,        // PLOADW, PTESTW
     input  wire [2:0]  k_fc,        // the function code, already found by the core (the field of section 4)
-    input  wire [2:0]  k_mask,      // PFLUSH's mask: not used by this translation cache (section 7, D-2)
+    input  wire [2:0]  k_mask,      // PFLUSH's mask: used by the form with an address (section 7); held like k_fc until k_done
     input  wire [2:0]  k_level,     // PTEST's level
     input  wire [31:0] k_addr,      // the effective address
     input  wire [63:0] k_wdata,     // CRP, SRP: all 64 bits; TC, TT0, TT1: bits 63 to 32; MMUSR: bits 47 to 32
@@ -148,8 +149,11 @@ module cr_mmu #(
     endfunction
 
     // ---- the translation cache (section 7) -------------------------------------------------------------------
-    // Which entry an address has.  Today the 9 address bits above the page offset; the function code is in the
-    // entry's tag and not in its index (O-110 is open: this function, the model's _ix and the vectors change together).
+    // Which entry a function code and an address have: the 9 address bits above the page offset, the two upper
+    // ones flipped by function code bits 2 and 0 (O-180; the model's _ix).  So a page has four places, one each
+    // for user data (1), user program (2), supervisor data (5) and supervisor program (6), and code and data of
+    // one page do not take turns in one entry.  Function codes that differ only in bit 1 share a place, and so do
+    // page X under one function code and page X + 128, + 256 or + 384 under another: the tag tells them apart.
     function [8:0] tlb_ix(input [2:0] fc, input [31:0] la, input [2:0] ps);
         case (ps)
             3'd0: tlb_ix = la[16:8];
@@ -161,6 +165,7 @@ module cr_mmu #(
             3'd6: tlb_ix = la[22:14];
             default: tlb_ix = la[23:15];
         endcase
+        tlb_ix = tlb_ix ^ {fc[2], fc[0], 7'd0};
     endfunction
 
     // an entry: generation (4), function code (3), address bits 31 to 17 (15), B, WP, M, CI, physical bits 31 to 8 (24)
@@ -216,7 +221,7 @@ module cr_mmu #(
     // logic and each a register.  The address and the choice are loaded as for a hit in every case, and the
     // request leaves in the next clock as `x_try && v_go` (`i_try && iv_go`).
     reg        x_try = 1'b0, i_try = 1'b0;
-    reg        gA = 1'b0, gB = 1'b0, gP = 1'b0, gCr = 1'b0, gC = 1'b0, gFl = 1'b0, rb = 1'b0, rwp = 1'b0, rm = 1'b0;
+    reg        gA = 1'b0, gB = 1'b0, gP = 1'b0, gM = 1'b0, gCr = 1'b0, gC = 1'b0, gFl = 1'b0, rb = 1'b0, rwp = 1'b0, rm = 1'b0;
     reg        iA = 1'b0, iB = 1'b0, iCr = 1'b0, iC = 1'b0;
 
     // the address in hand: of a search, of a command, of an access's part
@@ -271,6 +276,7 @@ module cr_mmu #(
         gA  <= q_v && q_tag[14:11] == wla[31:28];
         gB  <= q_tag[10:3] == wla[27:20];
         gP  <= eq_p;
+        gM  <= ((q_fc ^ k_fc) & k_mask) == 3'd0;                            // PFLUSH with an address: the entry's function code is selected (8.2)
         gCr <= eq_p && eq_f;
         gC  <= eq_p && eq_f && !q_b && !q_wpw && !(wr_w && !q_m);           // 5.2 rule 5 (rules 1 and 4: a search)
         gFl <= q_b || q_wpw;                                                // rules 2 and 3
@@ -278,6 +284,7 @@ module cr_mmu #(
     end
     wire        w_hit   = gA && gB && gCr;
     wire        w_pgeq  = gA && gB && gP;                                   // the same page, whatever the function code
+    wire        w_fsel  = w_pgeq && gM;                                     // ... and a function code that PFLUSH's mask selects
     wire        v_go    = gA && gB && gC;
     wire        v_flt   = w_hit && gFl;
     wire [31:8] w_pa    = {q_pp[23:7], (wla[14:8] & pgm) | (q_pp[6:0] & ~pgm)};
@@ -348,7 +355,7 @@ module cr_mmu #(
             tlb_wa = clr_cnt;
             tlb_wd = 50'd0;
         end else if (m_st == S_K3 && kop == OP_FLE) begin
-            tlb_we = w_pgeq;
+            tlb_we = w_fsel;
             tlb_wd = 50'd0;
         end else if (m_st == W_FIN)
             tlb_we = src != SRC_PTEST;                                      // PTEST makes no entry
@@ -483,7 +490,9 @@ module cr_mmu #(
                                 if (gen == 4'd15) begin clr_cnt <= 9'd0; clr_k <= 1'b1; m_st <= S_CLR; end
                                 else begin gen <= gen + 4'd1; k_done <= 1'b1; m_st <= S_KDONE; end
                             end
-                            OP_FLE: m_st <= S_K1;
+                            // with an address: the page's four places in turn, from the one of function codes 0
+                            // and 2 on (`wfc` is here the place's number and not the instruction's function code)
+                            OP_FLE: begin wfc <= 3'b000; m_st <= S_K1; end
                             OP_PLOAD: begin /* no look at TT0 and TT1 (Q17) */ src <= SRC_PLOAD; upd <= 1'b1; level <= 3'd7; d_gate <= 1'b0; m_st <= W_INIT; end
                             OP_PTEST: begin
                                 src <= SRC_PTEST; upd <= 1'b0; level <= k_level;
@@ -546,7 +555,8 @@ module cr_mmu #(
             end
             S_DFLT: begin x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0; m_st <= S_IDLE; end
 
-            // PTEST of level 0 and PFLUSH with an address: one look
+            // PTEST of level 0: one look.  PFLUSH with an address: four, one for each place the page can have; at
+            // each the entry is removed if it is of that page and its function code is one the mask selects
             S_K1: m_st <= S_K1B;
             S_K1B: m_st <= S_K2;                                    // (the memory's own output register)
             S_K2: m_st <= S_K3;                                     // (the compare's parts are registered)
@@ -555,7 +565,10 @@ module cr_mmu #(
                     mmusr <= {w_hit && rb, 3'b000, w_hit && !rb && rwp, !w_hit || rb, w_hit && rm, 2'b00, tt_w, 6'd0};
                     k_a <= 32'd0; k_aw <= 1'b0;
                 end
-                k_done <= 1'b1; m_st <= S_KDONE;
+                if (kop == OP_FLE && wfc != 3'b101) begin           // the next of the four places: 000, 001, 100, 101
+                    wfc <= {wfc[2] ^ wfc[0], 1'b0, !wfc[0]};
+                    m_st <= S_K1;
+                end else begin k_done <= 1'b1; m_st <= S_KDONE; end
             end
             S_KDONE: begin
                 x_chg <= chg;
@@ -699,6 +712,6 @@ module cr_mmu #(
         end
     end
 
-    wire _unused = &{1'b0, k_mask, tlb_q[24], pg, 1'b0};
+    wire _unused = &{1'b0, tlb_q[24], pg, 1'b0};
 endmodule
 `default_nettype wire

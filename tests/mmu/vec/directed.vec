@@ -213,7 +213,7 @@ chk 2002C0 20044A
 chk 2002E0 20054A
 chk 200440 400009
 chk 200540 402009
-# the 512 entries: one page under two function codes shares one entry
+# the 512 entries: one page under the four usual function codes has four entries
 new
 mem 200040 200242
 mem 2002C0 200442
@@ -226,14 +226,204 @@ reg tc 80C07760 0 0 -> 0
 get tc -> 80C07760 0
 pload r 5 800000
 pload r 1 800000
-ptest r 5 800000 0 -> 0400 0
+pload r 6 800000
+pload r 2 800000
+ptest r 5 800000 0 -> 0000 0
 ptest r 1 800000 0 -> 0000 0
-xl r 5 800000 -> ok 400000
-xl r 1 800000 -> ok 400000
+ptest r 6 800000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+xl r 5 800014 -> ok 400014
+xl r 1 800004 -> ok 400004
+xl r 6 800018 -> ok 400018
+xl r 2 800008 -> ok 400008
+xl r 5 800014 -> ok 400014
+xl r 1 800004 -> ok 400004
+xl r 6 800018 -> ok 400018
+xl r 2 800008 -> ok 400008
+xl w 5 800000 -> ok 400000
+ptest r 5 800000 0 -> 0200 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400019
+# the 512 entries: function codes that differ only in bit 1 share a place (1 and 3, 5 and 7, 0 and 2, 4 and 6)
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 1 800000
+pload r 3 800000
+ptest r 1 800000 0 -> 0400 0
+ptest r 3 800000 0 -> 0000 0
+pload r 1 800000
+ptest r 3 800000 0 -> 0400 0
+pload r 5 800000
+pload r 7 800000
+ptest r 5 800000 0 -> 0400 0
+ptest r 7 800000 0 -> 0000 0
+pload r 5 800000
+ptest r 7 800000 0 -> 0400 0
+pload r 0 800000
+pload r 2 800000
+ptest r 0 800000 0 -> 0400 0
+ptest r 2 800000 0 -> 0000 0
+pload r 0 800000
+ptest r 2 800000 0 -> 0400 0
+pload r 4 800000
+pload r 6 800000
+ptest r 4 800000 0 -> 0400 0
+ptest r 6 800000 0 -> 0000 0
+pload r 4 800000
+ptest r 6 800000 0 -> 0400 0
+ptest r 0 800000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 3 800000 0 -> 0400 0
+ptest r 4 800000 0 -> 0000 0
+ptest r 5 800000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 7 800000 0 -> 0400 0
 chk 200040 20024A
 chk 2002C0 20044A
 chk 200440 400009
-# the 512 entries and PFLUSH: by function code everything goes; by address the indexed entry, whatever its function code
+# the 512 entries: page X under one function code and pages X + 128, + 256, + 384 under another share a place
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 2002C8 200542
+mem 2002D0 200642
+mem 2002D8 200742
+mem 200440 400001
+mem 200540 401001
+mem 200640 402001
+mem 200740 403001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 2 800000
+pload r 1 880000
+ptest r 2 800000 0 -> 0400 0
+ptest r 1 880000 0 -> 0000 0
+pload r 6 900000
+ptest r 1 880000 0 -> 0400 0
+ptest r 6 900000 0 -> 0000 0
+pload r 5 980000
+ptest r 6 900000 0 -> 0400 0
+ptest r 5 980000 0 -> 0000 0
+xl r 2 800000 -> ok 400000
+xl r 5 980008 -> ok 403008
+xl r 2 800004 -> ok 400004
+pload r 5 800000
+pload r 5 880000
+pload r 5 900000
+pload r 2 980000
+pload r 1 800000
+pload r 6 880000
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 880000 0 -> 0000 0
+ptest r 5 900000 0 -> 0400 0
+ptest r 2 980000 0 -> 0400 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 6 880000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 5 980000 0 -> 0400 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 2002C8 20054A
+chk 2002D0 20064A
+chk 2002D8 20074A
+chk 200440 400009
+chk 200540 401009
+chk 200640 402009
+chk 200740 403009
+# PTEST of level 0 looks at the place of its own function code; levels 1 to 7 make no entry in any place
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 2002C8 200542
+mem 200440 400001
+mem 200540 401001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 5 800000
+ptest r 0 800000 0 -> 0400 0
+ptest w 0 800000 0 -> 0400 0
+ptest r 1 800000 0 -> 0400 0
+ptest w 1 800000 0 -> 0400 0
+ptest r 2 800000 0 -> 0400 0
+ptest w 2 800000 0 -> 0400 0
+ptest r 3 800000 0 -> 0400 0
+ptest w 3 800000 0 -> 0400 0
+ptest r 4 800000 0 -> 0400 0
+ptest w 4 800000 0 -> 0400 0
+ptest r 5 800000 0 -> 0000 0
+ptest w 5 800000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest w 6 800000 0 -> 0400 0
+ptest r 7 800000 0 -> 0400 0
+ptest w 7 800000 0 -> 0400 0
+ptest r 1 800000 7 -> 0003 200440
+ptest r 1 800000 0 -> 0400 0
+ptest r 2 800000 7 -> 0003 200440
+ptest r 2 800000 0 -> 0400 0
+ptest r 6 800000 7 -> 0003 200440
+ptest r 6 800000 0 -> 0400 0
+ptest r 1 880000 7 -> 0003 200540
+ptest r 5 800000 0 -> 0000 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400009
+# PLOAD removes and makes the entry at the place of its own function code and leaves the page's others
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 2002C8 200542
+mem 200440 400001
+mem 200540 401001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 5 800000
+pload r 1 800000
+pload r 6 800000
+pload r 2 800000
+poke 200440 0
+pload r 1 800000
+ptest r 5 800000 0 -> 0000 0
+ptest r 1 800000 0 -> 8400 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+pload w 6 880000
+ptest r 1 800000 0 -> 8400 0
+ptest r 6 880000 0 -> 0200 0
+xl r 5 800000 -> berr
+xl r 6 800000 -> ok 400000
+xl r 2 800000 -> ok 400000
+xl r 1 800000 -> berr
+chk 200040 20024A
+chk 2002C0 20044A
+chk 2002C8 20054A
+chk 200440 0
+chk 200540 401019
+# PFLUSH with an address: the page's entries in the selected function codes go, wherever they are; no other page's
 new
 mem 200040 200242
 mem 2002C0 200442
@@ -247,20 +437,461 @@ get srp -> 7FFF0002 200040
 reg tc 80C07760 0 0 -> 0
 get tc -> 80C07760 0
 pload r 5 800000
+pload r 5 801000
+pload r 1 800000
 pload r 1 801000
-pflushe 6 7 800000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 5 7 800123
 ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
 ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
 pload r 5 800000
-pflushe 5 7 802000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 1 7 800123
 ptest r 5 800000 0 -> 0000 0
-pflushf 2 7
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 6 7 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 2 7 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 5 4 800123
 ptest r 5 800000 0 -> 0400 0
-ptest r 1 801000 0 -> 0400 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 1 4 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 6 1 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 5 1 800123
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 2 3 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 0 0 800123
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 7 0 800123
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 3 7 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 7 7 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 0 7 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 4 7 800123
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushe 5 0 802000
+ptest r 5 800000 0 -> 0000 0
+ptest r 5 801000 0 -> 0000 0
+ptest r 1 800000 0 -> 0000 0
+ptest r 1 801000 0 -> 0000 0
+ptest r 6 800000 0 -> 0000 0
+ptest r 6 801000 0 -> 0000 0
+ptest r 2 800000 0 -> 0000 0
+ptest r 2 801000 0 -> 0000 0
 chk 200040 20024A
 chk 2002C0 20044A
 chk 200440 400009
 chk 200444 401009
+# PFLUSH with an address beside other pages' entries in the page's four places: they stay
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 2002C8 200542
+mem 2002D0 200642
+mem 2002D8 200742
+mem 200440 400001
+mem 200540 401001
+mem 200640 402001
+mem 200740 403001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 2 800000
+pload r 2 880000
+pload r 2 900000
+pload r 2 980000
+pflushe 5 0 800000
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 880000 0 -> 0000 0
+ptest r 2 900000 0 -> 0000 0
+ptest r 2 980000 0 -> 0000 0
+pload r 2 800000
+pload r 2 880000
+pload r 2 900000
+pload r 2 980000
+pflushe 2 7 800000
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 880000 0 -> 0000 0
+ptest r 2 900000 0 -> 0000 0
+ptest r 2 980000 0 -> 0000 0
+pload r 2 800000
+pload r 2 880000
+pload r 2 900000
+pload r 2 980000
+pflushe 1 4 800000
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 880000 0 -> 0000 0
+ptest r 2 900000 0 -> 0000 0
+ptest r 2 980000 0 -> 0000 0
+pload r 2 800000
+pload r 2 880000
+pload r 2 900000
+pload r 2 980000
+pflushe 6 1 800000
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 880000 0 -> 0000 0
+ptest r 2 900000 0 -> 0000 0
+ptest r 2 980000 0 -> 0000 0
+pload r 5 800000
+pflushe 2 0 980000
+ptest r 5 800000 0 -> 0000 0
+pflushe 1 4 800000
+ptest r 5 800000 0 -> 0000 0
+pflushe 1 0 800000
+ptest r 5 800000 0 -> 0400 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 2002C8 20054A
+chk 2002D0 20064A
+chk 2002D8 20074A
+chk 200440 400009
+chk 200540 401009
+chk 200640 402009
+chk 200740 403009
+# PFLUSH by function code without an address, and PFLUSHA: everything goes, in every place
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+mem 200444 401001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushf 2 7
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0400 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0400 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0400 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0400 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushf 5 4
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0400 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0400 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0400 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0400 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflushf 0 0
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0400 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0400 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0400 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0400 0
+pload r 5 800000
+pload r 5 801000
+pload r 1 800000
+pload r 1 801000
+pload r 6 800000
+pload r 6 801000
+pload r 2 800000
+pload r 2 801000
+pflusha
+ptest r 5 800000 0 -> 0400 0
+ptest r 5 801000 0 -> 0400 0
+ptest r 1 800000 0 -> 0400 0
+ptest r 1 801000 0 -> 0400 0
+ptest r 6 800000 0 -> 0400 0
+ptest r 6 801000 0 -> 0400 0
+ptest r 2 800000 0 -> 0400 0
+ptest r 2 801000 0 -> 0400 0
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 400009
+chk 200444 401009
+# an access after a flush with an address searches again, in each function code that was flushed and in no other
+new
+mem 200040 200242
+mem 2002C0 200442
+mem 200440 400001
+reg crp 7FFF0002 200040 0 -> 0
+get crp -> 7FFF0002 200040
+reg srp 7FFF0002 200040 0 -> 0
+get srp -> 7FFF0002 200040
+reg tc 80C07760 0 0 -> 0
+get tc -> 80C07760 0
+xl r 5 800000 -> ok 400000
+xl r 1 800000 -> ok 400000
+xl r 6 800000 -> ok 400000
+xl r 2 800000 -> ok 400000
+poke 200440 0
+pflushe 1 4 800000
+xl r 5 800000 -> ok 400000
+xl r 6 800000 -> ok 400000
+xl r 1 800000 -> berr
+xl r 2 800000 -> berr
+pflushe 6 7 800000
+xl r 5 800000 -> ok 400000
+xl r 6 800000 -> berr
+chk 200040 20024A
+chk 2002C0 20044A
+chk 200440 0
 # accesses that cross a page: both parts; the second page invalid; the second write-protected
 new
 mem 200040 200242

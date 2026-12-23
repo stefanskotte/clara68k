@@ -49,8 +49,8 @@ BY_POLICY = {
     'unbounded': {c: ('bits bits64 count', 'D-1: a cache without a limit keeps every entry') for c in ('A40', 'A41', 'Q10.1', 'Q10.2')},
     'idx512': dict(
         [(c, ('bits bits64 count', 'D-1: 512 entries hold all of these pages')) for c in ('A40', 'A41', 'Q10.1', 'Q10.2')] +
-        [('A1%d' % i, ('vals', 'D-1, D-2: one page under three function codes shares one of the 512 entries, so only the last '
-                               'loaded is there before the flush; and a flush by function code empties the cache')) for i in range(7)]),
+        [('A1%d' % i, ('vals', 'D-2: a flush by function code without an address empties the cache of 512 entries (the '
+                               'forms with an address, A12, A13 and A16, are the same as the chip since O-180)')) for i in (0, 1, 4, 5)]),
 }
 
 
