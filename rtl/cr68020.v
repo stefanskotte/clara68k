@@ -2046,6 +2046,9 @@ module cr68020 #(
     // for it (MMU_SPEC 11.3).  It decides that a clock before its answer.  If the guess has come true in between,
     // the answer is not a fault of the program: it is not taken, and the request stays up and is answered again,
     // as a fetch that is no guess.
+    // The same holds when the guess comes true in the very clock of the answer (jxo): the answer is then not
+    // recorded as a bad word behind the jump (bbad), which would end all fetching with no redirect left to clear
+    // it; the request falls for a clock and comes again as a fetch that is no guess.
     wire        spx = spq & ~(jv | jp);
     assign      i_spec = (PRED != 0) & (jv | jp);
     always @(posedge clk) spq <= (PRED != 0) & (jv | jp) & ~hrst;
@@ -2235,7 +2238,7 @@ module cr68020 #(
                 nopred <= pflush & ~redir & nopred;         // (set with pflush where it is needed, see below)
             end else begin
                 if (fok) nopred <= 1'b0;
-                if (facc & `I_BERR & (jv | jp)) bbad <= 1'b1;
+                if (facc & `I_BERR & (jv | jp)`SM( & ~jxo)) bbad <= 1'b1;
                 if (hit | dprom) begin
                     jv <= 1'b1; js <= {wsl, pe_end}; bs <= {~wsl, ptg[1]}; jT <= ptg; ji <= {pix, pe_end}; jn <= pn; dh <= 1'b0;
                     jTm <= ptg[PWB + 3:4] - 1'b1; jT1 <= ptg[PWB + 3:4] + 1'b1;

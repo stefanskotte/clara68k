@@ -46,6 +46,7 @@
 //                   FPU was first busy, while it was busy, and after.  Printed and cleared at each write to $09000028
 //     trace=1       print every instruction's address;  v=1  model messages
 //     dport=1       (68030 build) print every access of the data port, on both sides of the MMU block
+//     blk=N blkn=M  (68030 build) print the MMU block's state in every clock from clock N on, for M clocks (200)
 //   Only in a build with the IDE board (B64_IDE, the bench with TB_IDE; docs/IDE_SPEC.md):
 //     lide=FILE     the configuration flash has this file at $100000 (lide.rom); without it the flash is empty ($FF)
 //     flashimg=FILE the configuration flash's contents from address 0 (what tools/ide/mkflash.py makes)
@@ -142,6 +143,7 @@ int main(int argc, char **argv) {
     m.verbose = num("v", 0) != 0; m.dump_from = num("from", -1); m.dump_to = num("to", -1);
     long pwrup = (long)num("pwrup", 1024), max_clk = (long)num("max", 40e6);
     bool expect_fail = kv.count("expect") && kv["expect"] == "fail", trace = num("trace", 0) != 0, dport = num("dport", 0) != 0; (void)dport;
+    long blk_from = (long)num("blk", 0), blk_n = (long)num("blkn", 200); (void)blk_from; (void)blk_n;
     TCO = num("tco", 8.0);
     m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
@@ -379,6 +381,25 @@ int main(int argc, char **argv) {
             if (r->b64_top__DOT__d_ack)
                 fprintf(stderr, "%10ld  bus   %s %08x s%d w=%08x r=%08x walk=%d\n", k, r->b64_top__DOT__d_we ? "W" : "R", r->b64_top__DOT__d_addr,
                         r->b64_top__DOT__d_size, r->b64_top__DOT__d_wdata, r->b64_top__DOT__d_rdata, r->b64_top__DOT__d_walk);
+        }
+        if (blk_from && k >= blk_from && k < blk_from + blk_n) {   // the block's state, every clock (blk=CLOCK blkn=CLOCKS)
+            auto *r = top->rootp;
+            fprintf(stderr, "%10ld  blk i_st=%d m_st=%d ireq=%d iok=%d try=%d iflt=%d xreq=%d walk=%d gate=%d | core i %d %08x ack=%d berr=%d d %d we=%d %08x ack=%d | bus i %d %08x ack=%d d %d ack=%d\n", k,
+                    r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__i_st, r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__m_st, r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__x_ireq,
+                    r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__iok, r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__i_try, r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__x_iflt,
+                    r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__x_req, r->b64_top__DOT__d_walk, r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__d_gate,
+                    r->b64_top__DOT__c_i_req, r->b64_top__DOT__c_i_addr << 2, r->b64_top__DOT__c_i_ack, r->b64_top__DOT__c_i_berr,
+                    r->b64_top__DOT__c_d_req, r->b64_top__DOT__c_d_we, r->b64_top__DOT__c_d_addr, r->b64_top__DOT__c_d_ack,
+                    r->b64_top__DOT__i_req, r->b64_top__DOT__i_addr << 2, r->b64_top__DOT__i_ack, r->b64_top__DOT__d_req, r->b64_top__DOT__d_ack);
+#ifdef TB_BLK_CORE
+            auto *c = top->rootp;
+            fprintf(stderr, "%10ld  cor freq=%d fen=%d fbad=%d rv=%x jv=%d jp=%d dh=%d hpre=%d irdv=%d bbad=%d bv=%x fdrop=%d farm=%d starve=%d qclr=%d redir=%d fraw=%d dprom=%d pdv=%d\n", k,
+                    c->b64_top__DOT__core__DOT__freq, c->b64_top__DOT__core__DOT__fen, c->b64_top__DOT__core__DOT__fbad, c->b64_top__DOT__core__DOT__rv,
+                    c->b64_top__DOT__core__DOT__jv, c->b64_top__DOT__core__DOT__jp, c->b64_top__DOT__core__DOT__dh, c->b64_top__DOT__core__DOT__hpre,
+                    c->b64_top__DOT__core__DOT__ird_v, c->b64_top__DOT__core__DOT__bbad, c->b64_top__DOT__core__DOT__bv, c->b64_top__DOT__core__DOT__fdrop,
+                    c->b64_top__DOT__core__DOT__farm, c->b64_top__DOT__core__DOT__istarve, c->b64_top__DOT__core__DOT__qclr, c->b64_top__DOT__core__DOT__redir,
+                    c->b64_top__DOT__core__DOT__fraw, c->b64_top__DOT__core__DOT__dprom, c->b64_top__DOT__core__DOT__pdv);
+#endif
         }
 #endif
         if (getenv("TB_GRID") && k < atoi(getenv("TB_GRID")))
