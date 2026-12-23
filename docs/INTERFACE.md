@@ -391,6 +391,24 @@ PTEST and PMOVE from a register do not refill (PMOVE to MMUSR does, by the path 
 makes the check of `MMU_SPEC.md` 4.2; it translates nothing (PFLUSH and PLOAD do nothing, PTEST answers
 MMUSR = `$0400`). It answers two clocks after `mmu_go`.
 
+### The ports beside the MMU block (session S5)
+
+Only with `CR68030`. With `CR68030_STUB` as well the three inputs marked * are constants inside the core
+(`mmu_aw` 1, `i_ok` 1, `i_flt` 0) and are not in the port list. `rtl/mmu/cr030_mmu.v` joins these ports and
+the control port above to the block (`rtl/mmu/cr_mmu.v`); `rtl/mmu/cr68030.v` is core and block with the
+core's own ports, for benches.
+
+| Port | Dir | Meaning |
+|---|---|---|
+| `i_spec` | out | with `i_req`: the fetch is a guess of the branch predictor, not yet the program's path. The block does not search the tables for a guess; it answers a guess without a translation as a bus error, which the core drops with the guess. If the guess turns out right the core asks for the same address again with `i_spec` low |
+| `d_part[1:0]` | in | with `d_berr`: the number of bytes of this access that were already done (an access over the end of a page whose second part faults, `MMU_SPEC.md` 9.5). The fault address in the frame is advanced by it and the size is what is left. 0 for every bus error of the adapter |
+| `mmu_aw` * | in | with `mmu_done` of a PTEST: the address register of the instruction is written with `mmu_daddr`. Low for level 0 and for a root pointer of type 0 (`MMU_SPEC.md` 8.3) |
+| `i_ok` * | in | the adapter's `i_ack` or `i_berr` in this clock is the answer to the fetch the core shows. The block holds it low while a translated fetch is on its way and for an answer that belongs to an address the core has left |
+| `i_flt` * | in | one clock: a bus error of the MMU for the fetch the core shows (no translation, or a page it may not fetch from). The core takes it as `i_ack` with `i_berr` |
+
+Inside the core the fetch's answer is `(i_ack & i_ok) | i_flt` and its error `(i_berr & i_ok) | i_flt`; the
+adapter's `i_ack` and `i_berr` go to the core directly and not through the block (timing).
+
 ## Settled, and left to the adapter
 
 Settled in S-final:

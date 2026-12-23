@@ -1,0 +1,13 @@
+# tb/mmu30/explained_s5.txt: where the probe's text from core and block differs from the chip's file in session S5,
+# and why.  A name (regular expression), the reason, and what alone may differ (regular expression).
+# Frames as the chip's are session S6 of docs/MMU_SPEC.md section 16: until then a bus error frame of a fault of
+# the MMU has the core's own special status word and may have the other long format.
+S0[0-9][0-9][a-z] read	S6: the fault frame's special status word is the core's, not yet the chip's	ssw=[0-9A-F]{4}
+A60	S6: the fault frame's special status word is the core's, not yet the chip's	ssw=[0-9A-F]{4}
+A62	S6: the frame's format ($A008 on the chip, $B008 here) and its special status word	\[[AB]008 pc=slot\+\$[0-9A-F]+ ssw=[0-9A-F]{4}
+# One page under two function codes shares one entry (MMU_SPEC section 6, question O-110): of the three entries
+# the case makes for one page only the last (function code 6) is there before the flush.  And D-2 of section 15:
+# PFLUSH by function code may remove more than the entries selected.
+A1[0-6]	O-110 and D-2: one entry for the page's three function codes; a flush by function code may remove more	fc[156]=0[04]00|\| (OK|exp entries left.*)$
+# D-1: the translation cache has 512 entries, the chip's 22
+A4[01]	D-1: 512 entries against the chip's 22: every page still has its entry	[0-9A-F]{8}, [0-9]+ entries

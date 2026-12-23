@@ -181,11 +181,14 @@ static int ifetch(u32 la, bool super, u32 &phys, bool &stale) {
         bool real = d == decoys;
         if (real && only_guesses && searches_acc != s0) proto("a guessed fetch was searched for");
         u32 a = la;
-        bool spec = false;
+        bool spec = false, came_true = false;
         if (!real) {
             if (rnd() & 1) {                           // a guess: a page seen before, or one near it (it may have no entry)
                 a = seen_pages.empty() ? rnd() : seen_pages[rnd() % seen_pages.size()] + (rnd() & 0xFC);
                 if (rnd() & 1) a += ((rnd() % 129) - 64) << 8;
+                // (S5) one guess in four is the address the program then fetches: the guess that comes true, with
+                // no clock between.  The block must not answer the program's fetch with the refusal of the guess
+                if (rnd() % 4 == 0) { a = la; came_true = true; }
                 spec = true;
             } else { spec = false; only_guesses = false; }   // the real address, shown for a while and left again
         }
@@ -210,7 +213,7 @@ static int ifetch(u32 la, bool super, u32 &phys, bool &stale) {
             cycle();
             if (real && i == hold - 1) timed_out = true;
         }
-        if (!real && (rnd() & 1)) { cycle(); top->ci_req = 0; cycle(); }
+        if (!real && !came_true && (rnd() & 1)) { cycle(); top->ci_req = 0; cycle(); }
     }
     top->ci_req = 0;
     return 1;

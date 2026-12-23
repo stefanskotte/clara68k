@@ -10,7 +10,7 @@
 # bits are listed in tb/adapter/README.md).  Runs marked "+" use the build that
 # takes the SDRAM's read data at the rising edge; "+!" must fail there.
 # Runs marked "~" are the random test of the caches (tb_cache_rt.cpp).
-A=build/adapter
+A=${ADIR:-build/adapter}
 L=$A/runs.txt
 : > $L
 for p in 0 1 2 3 4 5 6 7 8 9 10 11; do
@@ -91,7 +91,15 @@ echo "~%a_write_does_not_stop_the_next_lines_look_up n=3000000 seed=5 fault=2147
 echo "%rom_writes_do_not_reach_the_instruction_cache phase=0 fault=64 expect=romfail" >> $L
 echo "%rom_cache_clr_ignored phase=0 fault=8192 expect=romfail" >> $L
 echo "%rom_strict_mode_ignored phase=0 fault=16384 expect=romfail" >> $L
+if [ -z "$IDENT" ]; then
 echo "%rom_hits_not_held_during_a_write phase=0 fault=131072 expect=romfail" >> $L
+else
+# (S5, make MMU=1 IDENT=1) Under translation this fault is not seen, and the run must pass: the MMU block does not
+# start a fetch while a write of the core has not been shown to the adapter (docs/MMU_SPEC.md 12.3), so a fetch
+# asked for after a write reaches the adapter four clocks behind it, when the write has passed through and the
+# adapter's hold of fetches is no longer what gives the fetch the new word.
+echo "under_translation_the_block_orders_a_write_and_a_later_fetch phase=0 fault=131072 bin=flt" >> $L
+fi
 echo "%rom_cache_clre_ignored phase=0 fault=262144 expect=romfail" >> $L
 echo "%rom_writes_do_not_update_the_data_cache phase=0 fault=524288 expect=romfail" >> $L
 # the control board and MapROM (session A6): one rule taken away each; the test ROM notices
@@ -187,8 +195,8 @@ echo "!fpu_rom_on_the_build_without_it phase=0 rom=fpu expect=romfail" >> $L
 # ONLY=text: just the runs with that text in their line
 [ -z "$ONLY" ] || { grep -e "$ONLY" $L > $L.only; mv $L.only $L; }
 # eight runs at a time
-xargs < $L -P 8 -L 1 sh -c '
-  A=build/adapter
+xargs < $L -P ${TBJ:-8} -L 1 sh -c '
+  A=${ADIR:-build/adapter}
   name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp
   case $name in
     ~%*) must=fail; bin=$A/tb_cache_rt ;;

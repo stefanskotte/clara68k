@@ -13,6 +13,9 @@ start:  move.w  #0x2700,%sr
         move.b  #0x03,CIAA+0x200
         move.b  #0x02,CIAA
         lea     0x40000,%sp
+        .ifdef  IDENT
+        .include "adapter/rom/ident.s"  | (S5) the 68030's translation on, every address onto itself
+        .endif
         lea     bcbin(%pc),%a0
         lea     BCLOAD,%a1
         move.l  #bcend-bcbin,%d0

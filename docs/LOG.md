@@ -1,5 +1,189 @@
 # Log (newest first)
 
+## 22 and 23 December 2026: the MMU block in the design (row A20, session S5 of MMU_SPEC.md section 16; branch a20-s5)
+
+**Goal (the coordinator's task).** Session S5 of `docs/MMU_SPEC.md` section 16: the MMU block between core and
+adapter in the simple form, PFLUSH, PLOAD and PTEST complete, `d_part`, the MMU's faults as today's restart
+takes them, and the S5 items of the list C-1 to C-6; to S5's end test (the chip's groups S, A and T as
+programs, random programs under mappings, 13.4's adapter benches, timing on 8 seeds, clocks per instruction).
+To settle by measuring: O-140, O-150, O-151. To record: the owner's answers to O-160 and O-162. What must not
+move: the default 68020 build and the behaviour with translation off.
+
+**The owner's answers recorded here** (22 December 2026, given to this session by the coordinator):
+- **O-160**: the IDE change (branch `o100-ide`) is merged although one placement of each build with the FPU
+  had 0.29 and 0.21 ns of margin.
+- **O-162**: the core's two long-wire paths behind that are to be dealt with within the 68030 build.
+
+**Results, in short.**
+
+| Item | Result |
+|---|---|
+| The 68020 build | Not moved: `rtl/cr68020.v`, `rtl/adapter/b64_top.v` and `b64_ports.v` are, as the preprocessor gives them without `CR68030`, identical to `4f0cd93` under seven sets of defines (checked again after the last change to the RTL). The plain test ROM is byte for byte what it was. Its tests pass: `make -C tb ref` 33,936 of 33,936 records, `adapter` 238 of 238 runs, `ide` (27 of 27 runs of the whole design), `a7` 15 of 15 and 76 of 76 |
+| Translation off (TC's E clear) | The 68030 build with the block runs the five profiler loads **to the clock the same** as the 68020 build; `make -C tb MMU=1 adapter`: 238 of 238 runs pass; `MMU=1 ide`: passes (the RTL beside the model 0 mismatches, 27 of 27 runs of the whole design); `MMU=1 a7` (the core as a 68030 with the stub; those designs have no block): 15 of 15 and 76 of 76 runs pass |
+| Under an identity mapping | The adapter's test ROM passes with translation on (11,971,087 clocks against 9,796,255); `make -C tb MMU=1 IDENT=1 adapter`: 238 of 238 runs pass; `MMU=1 IDENT=1 ide`: passes, 27 of 27 (the three runs that drive the disk through lide.rom did not end before the repair in the core; seven comparisons of clock counts are made on the instructions under identity, below) |
+| The chip's groups as programs | Both probes' own sources run on core and block behind an OS stand-in (`tb/mmu30`). Probe 1, groups X, S, A, T: **487 cases, 458 the same as the chip's file, 29 explained** (the frame of a fault, S6; D-1, D-2; O-110), 0 differ. Probe 2 without its group F, group Q: the cases Q04 to Q21 are 89 the same and 6 that differ in the frame's SSW only (S6); Q13.1 was C-1 and is the same since the fix; Q21 to Q27 (seen in a variant that writes its file after every case) 11 the same; Q10 shows the 64 entries of 64 pages where the chip keeps 22 (O-39: 512 entries here); then the processor halts in Q01, which asks for a fault with a fetch that cannot be made (S6). Group Z alone runs to its end: the times beside the chip's are in `docs/MMU_SPEC.md` 12.3 |
+| Random programs under mappings | `make -C tb mmu-ref`: the 33,936 reference records on core and block, 9 runs (identity and scattered mappings, three layouts, random waits): all pass but the 68030's own line-F record |
+| C-1, C-5, C-6 | C-1: PTEST writes its address register only when the block says so (a fault found by the second probe's Q13.1: the condition was only in the checker's copy of the microcode's conditions; `tb/mmu30/c1.s`, status 2 before, 0 after). C-5: the line-F decode stands (the reference records and `make CPU=030 opmap`). C-6: compared, for information (12.3) |
+| Kickstart boot in simulation | The 68030 with the block boots Kickstart 3.1 (40.63) to the same point as the 68020 build, the same output but for exec's AttnFlags: `$0007` (68010, 68020, 68030) for `$0003`; with the FPU `$8037` for `$8033` (68881 and 68882 as before); ExecBase from clock 8,781,824 in all four |
+| Clocks per instruction | bench c 4.425, cc 5.157, copy 6.812, os 5.639, fp 11.989 in the 68020 build; **the same to the clock with the MMU present and off**; translating as specified 50.8, 40.1, 45.4, 72.3, 43.8 (O-110, question O-180); with the function code in the index (a trial outside the design) 5.891, 6.846, 9.301, 7.421, 13.223 (+33, +33, +37, +32, +10 %) |
+| Timing at 12x, 8 seeds | The final source (`3e70084`), the 68030 with the block and the IDE board: **all 16 placements meet 11.75 ns; the rule of about 0.5 ns does not hold on one seed of each build.** No FPU: 16,795 cells, worst 11.51 ns (margin 0.24; the other seven 10.36 to 10.96). With the FPU: 22,336 cells, worst 11.37 ns (margin 0.38; the other seven 10.33 to 11.10). Three netlists of nearly the same source gave worst paths of 11.12, 10.89, 11.51 ns without the FPU and 11.19, 11.66, 11.37 ns with it (tables below; question O-183) |
+| O-140, O-150, O-151 | O-140: the build with the FPU that missed with the stub (12.88 ns) meets 11.75 ns on all 8 seeds with the block in. O-150: a hit of the translation cache is **3 clocks**, not 2. O-151: the output register is needed: the 2-clock form missed on one seed of eight (11.91 ns) |
+| Must-fail runs | The top level's two rules, the glue and the core's repair: 5 of 5 noticed (`make -C tb mmu-top-mutants`). The block's: 104 of 104 (`tb/mmu/mutants.py`; two needed the script repaired, below) |
+
+**What was read.** `CLAUDE.md`; the newest entries of this log (o100-ide, a20-chip2, a20-s4, a20-s3, the
+trial); row A20 of `docs/PLAN.md`; `docs/MMU_SPEC.md` in full; `docs/INTERFACE.md`; of
+`docs/ADAPTER_SPEC.md` **only parts** (how the interrupt level is hidden, and the rule for code that changes
+itself: what a fetch sees of a write), not the whole document; `tb/mmu` has no README (its scripts' heads
+were read); the RTL and benches that were changed. **No manual was opened.** Nothing was fetched from the web.
+Oracles: Musashi's recorded reference records (`make -C tb ref`, `mmu-ref`) and the Musashi runs inside
+`make -C tb CPU=030 directed smoke`; Musashi's source was not read; WinUAE was not run. No source of a target
+program was read. The Kickstart image (`~/Devel/m68k-docs/rom/kick40063.rom`) and `lide.rom` were used by path
+only, as data, and are in no commit. Nothing under `~/Devel/base64_gateware020/` was opened, listed or
+searched, and no text about that project was seen. `tests/mmu/chip/` was read and not edited.
+
+**What was made** (branch `a20-s5`, eleven commits from `2e5b545` on; the RTL's last change is `3e70084`; nothing
+merged or pushed, nobody contacted).
+- RTL, all of it only with `CR68030`: `rtl/mmu/cr68030.v` (core, glue and block as one module),
+  `rtl/mmu/cr030_mmu.v` (the glue: the core's control port to the block's commands), `rtl/mmu/cr_mmu.v` (the
+  translation cache's memory has an output register, states for it; the fetch's two words `ci_ok`, `ci_flt`;
+  the ordering rule), `rtl/cr68020.v` (`i_spec`, `d_part`, `mmu_aw`, `i_ok`, `i_flt`; C-1),
+  `rtl/adapter/b64_top.v` (the block between core and ports; the hiding of the interrupt level).
+- **Two rules the specification did not have**, both found by the adapter's test ROM under an identity mapping
+  and now in `docs/MMU_SPEC.md` 11.5 and 12.3 (question O-182):
+  1. *The interrupt level is hidden from the core from the clock of its own data request until the block shows
+     the access to the adapter.* The adapter hides the level behind an access it has seen; an access waiting
+     inside the block for its look-up or a search was not seen yet, and a handler was entered twice.
+  2. *A fetch does not start in the block while a write of the core is in the block and not yet shown to the
+     adapter.* Otherwise a fetch that finds its translation at once passes a write that waits for a search, and
+     code that changes itself reads the old word, against what the adapter promises.
+- **A fault of this session's own logic, found late by the IDE board's runs under the identity mapping and
+  repaired** (`3e70084`): the block answers a guessed fetch whose page it does not know with a refusal (11.3).
+  When the guess came true in the very clock of that answer, the core recorded a bad word behind the jump
+  (`bbad`) and, with no redirect left to clear it, fetched nothing more: lide's code stood still from clock
+  30,547,563 on (a JSR whose target's page was not in the translation cache). In a program with interrupts
+  the next interrupt ends the stand-still, so there it only cost clocks, which is why the test ROM, the
+  profiler loads and the adapter's regression under identity passed with it. The repair is one term in the
+  core (`CR68030` only): such an answer is not recorded, the request falls for a clock and comes again as a
+  fetch that is no guess. Its must-fail run is `core_guess_refused` of `tb/mmu30/mutants_top.sh`. Everything
+  below was measured again after it; the first round's results (on `cc2bde4`) are named where they are used.
+- Benches: `tb/mmu30/` (the probes behind `shim.s` on `tb_p30.cpp`; `cmp_chip.py` with checked explanations
+  in `explained_s5.txt`; `c1.s`; `ref.sh`; `mutants_top.sh`; `trial_ixfc.sh`; `ztimes.py`); `tb/tb_ref.cpp`
+  with `TB_MMU`; `tb/adapter/rom/ident.s` and the `IDENT` forms of the test ROMs; `tb/Makefile` (`MMU=1`,
+  `IDENT=1`, `IDENT32K=1`, `KMMU=1`, the targets `mmu-ref`, `mmu30`, `mmu-top-mutants`); `TBJ` sets the
+  parallel runs of the adapter's and the IDE's regressions; `tb/a7` takes `MMU=1`.
+  `tb_adapter` prints the data port on both sides of the block (`dport=1`) and the block's state per clock
+  (`blk=N`); the hang was found with them.
+- Documents: `docs/MMU_SPEC.md` (11.5, 12.2, 12.3 with the measured cost and the chip's times, 13.4, 16, 17),
+  `docs/INTERFACE.md` (the ports beside the block), `docs/ARCH.md` (section 24), `docs/PLAN.md`, this entry.
+
+**Placements** (`syn/a20/build.sh`: the 68030 with the block and the IDE board, falling edge;
+`yowasp-yosys` `synth_ecp5 -abc9`, `yowasp-nextpnr-ecp5` at 85.13 MHz, seeds 1 to 8; of the final source
+`3e70084`):
+
+| Build | Seeds 1 to 8 (ns) | Worst | Margin | Mean | Cells (left of 24,288) | Flip-flops | Block RAMs | DSPs |
+|---|---|---|---|---|---|---|---|---|
+| 68030, block, IDE, no FPU | **11.51** 10.37 10.96 10.56 10.93 10.47 10.56 10.36 | **11.51** | **0.24** | 10.72 | 16,795 (7,493) | 7,067 | 39 | 4 |
+| 68030, block, IDE, FPU | 10.78 10.62 10.55 11.10 10.33 10.74 **11.37** 10.42 | **11.37** | **0.38** | 10.74 | 22,336 (1,952) | 9,169 | 50 | 8 |
+
+Earlier netlists of this session, for the picture (each 8 seeds):
+
+| Source | No FPU: cells, worst | FPU: cells, worst | Note |
+|---|---|---|---|
+| With the stub at the block's place (S3's form) | 14,010, 10.52 | 19,456, **12.88** | O-140 |
+| The block with a 2-clock hit (first form) | 16,929, **11.91** (one seed misses) | not placed | O-150, O-151 |
+| `03b0487` (output register, 3-clock hit) | 16,790, 10.95 | 22,686, 11.17 | |
+| `255eed1` (C-1) | 16,450, 11.12 | 22,326, 11.19 | the FPU build's worst path was new logic: the block's "shown" into the core's interrupt logic; that term starts from registers since `cc2bde4` |
+| `cc2bde4` | 16,896, 10.89 | 22,399, **11.66** | 11.66: a path inside the FPU (from the rounded result `wdr` through the exponent's adder into the microprogram counter), 8.56 ns of it routing; the FPU's own text, the same in the 68020 build |
+| `3e70084` (final: one term more in the core) | 16,795, **11.51** | 22,336, 11.37 | the table above |
+
+**Where the timing rule does not hold, plainly.** Every placement of the four netlists with the output
+register (64 placements) meets 11.75 ns. The rule of about 0.5 ns on all eight held for both builds in two of
+the four netlists (`03b0487`, `255eed1`), for the build without the FPU in a third (`cc2bde4`), and for
+neither build in the final one: 0.24 ns without the FPU (seed 1) and 0.38 ns with it (seed 7). Between these
+netlists the source differs by a few terms; the worst of eight moves by about 0.4 ns from one to the next, so
+the design is at the edge of the rule in both builds, not safely inside it. No seed was chosen and nothing was
+changed after the last placement. The paths of the final source:
+
+- **11.51 ns, no FPU, seed 1**: the core's data request, through the adapter's hiding of the interrupt level
+  and this session's term beside it, into the core's interrupt logic (`core.d_req` to `core.nmi_p`); 9.30 ns of
+  it is routing. The same loop from the block's side is the worst path of two more placements (10.56 and
+  10.93 ns). It is the 68020 design's own loop (the level is hidden from the core's own request on, without a
+  register) with the block's choice of port and S5's term added; without the block it was not among the worst.
+- **11.37 ns, FPU, seed 7**: the core's command to the block into the block's sequencer (`core.pm_ek` to
+  `u_blk.m_st`); 8.15 ns routing. This session's logic.
+- 11.10 ns, FPU, seed 4: inside the FPU. The others are 10.96 ns and less.
+
+Remedies by structure that were seen and not built, because each changes behaviour to the clock or the 68020's
+text and needs a full round of its own (question O-183): a register on the command from the core to the block
+(one clock more for each of the MMU's instructions, nothing else); the hiding of the interrupt level started
+from a register, which needs the core to hold its own sampling of the level for a clock after a data request
+(a change in the core, for both processors or behind `CR68030`); a register in the FPU between the exponent's
+sum and the microprogram's branch.
+
+**The core's two long paths (O-162).** In none of the 32 placements of the last two netlists (the reports
+of the earlier ones were not kept) is `u_fn` to `dgo` or `ird_v` to `eaddr` the worst path. The worst paths of
+the final 16: the interrupt loop above (3), the block's search and sequencer (3), the core's request or
+address into the adapter (4), the multiplier (2), the FPU (1), the flash's pin (2), the core's stream (1).
+Two paths of this session's logic that decided earlier netlists were remedied by structure (the translation
+cache's memory: its output register, `03b0487`; the block's "shown" into the interrupt logic, `cc2bde4`).
+**No structural step was taken on the two core paths of O-162**: no placement measured here had them as its
+worst. What decides the 68030 build's worst placements is the logic between core, block and adapter, and the
+fill of the chip with the FPU (92 %).
+
+**Tests on the final source** (`3e70084`; the round was run again after the repair in the core; where a result
+is of the round before, on `cc2bde4`, the table says so):
+
+| Test | Result |
+|---|---|
+| `make -C tb mmu` (the block alone) | passes |
+| `make -C tb mmu-ref` | 9 of 9 runs pass |
+| `make -C tb mmu30` | passes: c1; probe 1's groups X, S, A, T 487 cases, 458 the same, 29 explained, 0 differ |
+| Probe 2 without group F | group Q to Q10, then the processor halts in Q01 (a fetch's fault, S6); group Z alone ends |
+| `make -C tb mmu-top-mutants` | 5 of 5 noticed (FAIL 0C41, 0C41, 1901, no end, no end of the IDE board's program) |
+| `tb/mmu/mutants.py` | Run in the first round (the block is unchanged since): 102 of 104 noticed; the two others were the script's: `x_i_fault`'s text had changed with the block (repaired, noticed), and `x_spec_came_true` needs a coincidence of clocks that seed 7 no longer reaches since the output register (the vectors are now also run with seed 1 when seed 7 sees nothing; noticed). The RTL was not changed for either |
+| `make -C tb mmu-rx` | passes (129 cases, 0 differ; 457 changed logs noticed; the 68020 fails it, as it must) |
+| `make -C tb CPU=030 ref opmap directed smoke` | passes (33,935 of 33,936 records, the one is the 68030's line-F record) |
+| `make -C tb restart` | passes (1,488 lines as expected) |
+| `make -C tb kick CPU=030 KMMU=1`, and with `KFPU=1` | pass (AttnFlags `$0007`, `$8037`) |
+| `make -C tb MMU=1 prof`, and with `IDENT=1` | pass; the numbers above |
+| `make -C tb MMU=1 adapter` | 238 of 238 runs pass |
+| `make -C tb MMU=1 IDENT=1 adapter` | 238 of 238 runs pass |
+| `make -C tb MMU=1 ide`, and with `IDENT=1` | passes (the RTL beside the model 0 mismatches, 27 of 27 runs of the whole design); passes, 27 of 27 (the three runs that drive the disk through lide.rom did not end before the repair in the core; seven comparisons of clock counts are made on the instructions under identity, below) |
+| `make -C tb MMU=1 a7` | 15 of 15 and 76 of 76 runs pass |
+| The 68020 build: `make -C tb ref`, `adapter`, `ide`, `a7` | pass: 33,936 of 33,936 records; 238 of 238; the model's and the RTL's parts and 27 of 27 runs of the whole design; 15 of 15 and 76 of 76. Run in the first round, after the benches' last change; the repair in the core is inside `CR68030` and the 68020's source as preprocessed was checked again after it |
+
+**What was not done, and limits.**
+- The frames of a fault of the MMU are today's (S6, S7): probe 1's group F is not compared, both probes halt
+  at their first fault of a fetch, and 29 cases of groups S, A, T are explained, not the same. Group R is not
+  in S5's list (machine state and addresses of the stand-in).
+- The FPU's own core-level benches (`tb/fpu`) are not built with `CR68030`; the FPU in the 68030 build was run
+  in the whole design (the fp load, the Kickstart boot, the adapter's FPU ROM).
+- The designs of `make -C tb a7` have no MMU block: with `MMU=1` they run the core as a 68030 with the stub.
+- Under the identity mapping the IDE bench's seven comparisons of clock counts between a run with the board
+  and its reference are made on the instructions, not on the clocks (`tb/ide/top.sh`). Looked at for the load
+  cc: both runs make the same 46,466 accesses of the data port in the same order with the same values, the run
+  with the board 1,065,360 clocks later, with 42 places where two accesses are 2 clocks further apart or
+  closer and the difference is gone again at the next bus cycle. Why exactly those 2 clocks was not followed
+  to its end (a supposition: the SDRAM's refresh, which runs from power-up, meets the later run's accesses at
+  other moments, and under translation a write's moment reaches the core through the ordering rule).
+- Under the identity mapping one must-fail run of the adapter's regression is replaced by a run that passes
+  (`tb/adapter/run.sh`): a fault in the adapter's hold of fetches behind a write is not seen behind the block's
+  own ordering rule.
+- An identity table in Chip RAM is under the ROM's overlay after a reset of the Amiga: the test ROM switches
+  translation off around RESET, as a system must on the real machine too.
+- `cd_pdata` (C-2) is not connected (S6). No bitstream was packed; the tester's files are not touched; the
+  68020 stays the default build.
+
+**Questions for the owner** (O-180 to O-184; O-185 to O-189 not used).
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-180 | **The translation cache's index (O-110, now measured).** As specified, code and data of one page share one entry and take turns in it, each turn a search: 40 to 72 clocks per instruction on the five loads. With the function code in the index (bits 2 and 0 flip the two top index bits) it is 5.9 to 13.2. May the index take the function code? | **Yes, before S6**: in the model, the vectors, the block and PFLUSH's by-address forms together (an entry's place then depends on its function code; the chip's recorded cases must still pass). Without it the simple form is not usable for any program whose code and data share a page |
+| O-181 | **Three clocks for every translated access** cost 32 to 37 % on the integer loads and 10 % on the floating-point load (the estimate for one clock was 3 to 13 %). Is the faster form (S9, translations beside the recent lines) wanted before a 68030 build goes to the tester? | **Yes: S9 before the 68030 becomes the default or is handed over**; S6 to S8 first, as the plan has them, since they decide whether the target programs run at all |
+| O-182 | **Two rules were added beyond the specification** (the interrupt level hidden while the core's access is inside the block; a fetch does not start while a write of the core has not been shown to the adapter). Both are in 11.5 and 12.3 and have a directed test and a must-fail run each. Confirm them | **Confirm.** Both keep promises the adapter already makes to the core; neither costs a clock with translation off |
+| O-183 | **The timing rule's margin.** Both 68030 builds meet 11.75 ns on all 8 seeds, but the final source has 0.24 ns (no FPU) and 0.38 ns (FPU) on one seed each, and the netlist before it 0.09 ns on a path inside the FPU; the worst of eight moves by about 0.4 ns between netlists of nearly the same source. The paths are between core, block and adapter (the interrupt loop; the command into the block's sequencer) and, with the chip 92 % full, inside the FPU. Which is wanted: (a) go on to S6 and S7 with the rule reported at each step, and settle the margin when the 68030's logic is complete; (b) first a session for the three remedies by structure (a register on the core's command to the block; the hiding of the interrupt level from a register, which needs the core's sampling of the level looked at: tried outside the design from the register alone, the identity test ROM passes with the same clocks, but one clock is then not hidden and that is not shown to be harmless; a register in the FPU's exponent path, which moves the 68020 build with the FPU) | **(a), with the first remedy (the command's register, one clock per MMU instruction) taken into S6**, since S6 works on that port anyway. The other two change what the 68020 build does or how the core samples interrupts and deserve their own measurement; S6 to S9 will move the netlist more than these 0.4 ns. The rule of O-81 covers a hand-over meanwhile: the file shipped is a placement with margin |
+| O-184 | **Probe 2's groups Q (from Q01 on) and F, and probe 1's group F, cannot be compared before the frames of S6.** Is it right that S6's end test takes them over? | **Yes**: add "both probes run to END on core and block; groups F and Q compared" to S6's "ends when" |
+
 ## 22 December 2026: the IDE board's inputs behind registers (the owner's answer to O-100; branch `o100-ide`)
 
 **Goal (the coordinator's task).** The owner answered O-100 on 22 December 2026: "yes, take the extra clock on

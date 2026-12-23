@@ -769,6 +769,14 @@ RWM clear does not match. In the frame RM is set and RW says which cycle faulted
   translation cache as a miss of the guess (the core fetches again when the jump is real). So a wrong guess
   sets no used bit and costs no search. If the trial shows that the mark costs time on the port, the fallback
   is to search for guesses too, which software can see only in used bits.
+  **As built in S5:** the block decides the refusal a clock before it answers, and the guess can come true in
+  between. Three cases (the first and the last have a must-fail run): the guess came true before the block's answer was decided
+  (the block searches for the page instead: `x_spec_came_true` of `tb/mmu/mutants.py`); it came true a clock
+  before the answer (the core does not take the answer and keeps its request up); it comes true in the very
+  clock of the answer (the core does not record a bad word behind the jump, lets its request fall for a
+  clock and asks again as a fetch that is no guess: `core_guess_refused` of `tb/mmu30/mutants_top.sh`). The
+  last case was missing at first: the core then fetched nothing more until an interrupt came, and the IDE
+  board's program under an identity mapping stood still.
 - **Guesses and the queue end when the mapping changes:** PMOVE to a register, PFLUSH and PLOAD end with a
   refill of the stream (4.2), which also ends every guess. A handler's RTE is a change of flow already.
 - **The predictor's rule that ROM space is never guessed** is a rule on the address the core fetches, the
@@ -792,6 +800,19 @@ kept words of the first run: the fault entry resets the FPU's operand state, as 
 The interrupt acknowledge is a CPU space cycle and is not translated. Interrupts are taken between
 instructions as today; the vector and the frame's pushes are translated accesses with function code 5.
 Section 10.3 says what an interrupt does to an armed record.
+
+**The level while an access is inside the block (found and built in S5).** The adapter shows the core no
+interrupt level from the first clock of an access that can take a request away (a write to INTENA or INTREQ,
+any access to a CIA) to its acknowledge (`docs/ADAPTER_SPEC.md`, the hiding), because the core runs on while a
+write waits and can lower its mask before the request is gone. With the block between them the adapter sees
+such an access only after the look-up, or after a search of the tables, and in those clocks the level was
+shown: a handler that cleared its request and lowered the mask in its next instruction was entered a second
+time (the adapter's test ROM under an identity mapping, with the translation cache emptied inside the
+handler). The top level therefore hides the level (level 7 excepted, as before) from the clock in which the
+core asks for any data access to the clock in which the block shows that access to the adapter; a search's
+own accesses do not count as shown. From there the adapter's own hiding goes on. With TC's E clear the block
+passes the request in the same clock and nothing is added. It is in `rtl/adapter/b64_top.v`, inside
+`CR68030`.
 
 ### 11.6 Reset
 
@@ -859,6 +880,20 @@ also in a build without the FPU), the decode of section 3, the configuration exc
 
 `rst` clears E of TC, TT0 and TT1 and empties the translation cache (512 clocks), as 11.6 says.
 
+**As built in S5** (the block in the design):
+
+| Where | What |
+|---|---|
+| `rtl/mmu/cr030_mmu.v` | the glue: the core's MMU control port (`mmu_*`, as the stub had it) onto the block's `k_*` port, with the request held until `k_done` and low for a clock, the operation and register numbers mapped, the value through a register; all other ports pass through |
+| `rtl/mmu/cr68030.v` | core and block as one module with the core's ports, for the core's benches (`tb/mmu30`, `make -C tb mmu-ref`, the Kickstart boot) |
+| `rtl/adapter/b64_top.v`, with `CR68030` | the block between the core and the adapter's ports; the hiding of the interrupt level of 11.5 |
+| The block, new | `ci_ok` (the adapter's answer in this clock is for the address the core shows) and `ci_flt` (a bus error of the MMU for the fetch); the core forms its `i_ack` and `i_berr` from the adapter's and these two. `ci_ack` and `ci_berr` remain for the unit bench |
+| The core, new ports (only with `CR68030`) | `i_spec` (out: the fetch is a guess of the branch predictor), `d_part` (in, with `d_berr`: bytes already done), `mmu_aw` (in, with the command's done: PTEST writes its address register, C-1 of section 15), `i_ok` and `i_flt` (in). With the stub inside (`CR68030_STUB`) they are constants |
+| Not connected yet | `cd_pdata` (the bytes already read of an access in two parts, C-2: S6) |
+
+A guess that is refused (no entry: answered as a bus error and not searched for) and then turns out to be the
+program's path is asked for again by the core as an ordinary fetch, and the block searches for it then.
+
 ### 12.3 The simple form (step 5) [trial]
 
 With every E bit clear the block is a wire: both ports pass in the request's own clock as today, and no clock
@@ -887,6 +922,82 @@ compared in the same clock as the memory answered; built in full that path was 1
 this session) and was restructured twice (the compare in registered parts; the check of TC in two clocks).
 One clock is possible only with the translation of the last page of each port in flip-flops beside the
 memory, which is the idea of the faster form (12.5); it is not built here (question O-150).
+
+**As built in S5: a hit costs three clocks, and two rules were added.** Placed in the whole design
+(68030, block, IDE board, no FPU) the S4 form missed 11.75 ns on one seed of eight (11.91 ns), on the path from
+the translation cache's memory (its clock-to-output is 5.6 ns) into the compare's registers. The memory's
+output now has a register of its own (question O-151, settled by this measurement), so every look-up is one
+clock longer than the table above says:
+
+| Access, with TC's E set | Clocks more than the wire |
+|---|---|
+| Data or instruction, function code 7 or a transparent match | 1 (unchanged) |
+| Data, an entry in the translation cache | **3** |
+| Instruction, an entry there | 3, and the answer is passed in the clock after the adapter's |
+| No entry | 4, then the search |
+| A command | 3, and for PTEST of level 0 and PFLUSH with an address 3 more |
+
+Two more changes for timing, neither seen by software: a command's 64-bit value goes through a register in the
+glue (`rtl/mmu/cr030_mmu.v`), and the block's two words about a fetch's answer ("this answer is the core's",
+`i_ok`, and "a bus error of the MMU", `i_flt`) go to the core beside the adapter's own `i_ack` and `i_berr` and
+are joined inside the core, so that the adapter's answer does not pass through the block on its way.
+
+*The order of a write and a later fetch.* The core runs on while a write waits for its acknowledge, and the
+adapter's caches give a fetch that is asked for after a write the new word (code that changes itself and runs
+on without a cache clear works on this design, and the adapter's test ROM checks it). Inside the block a write
+can wait for its look-up, or for a search, while a fetch finds its translation at once: the fetch then reached
+the adapter first and read the old word (the test ROM under an identity mapping failed there). **A fetch does
+not start in the block while a write of the core is in the block and has not been shown to the adapter.** A
+fetch that was asked for before the write goes on (without the block it could see either word too).
+
+*The interrupt level* while an access is inside the block: section 11.5.
+
+**What it costs, measured (O-41, O-150)**: the five profiler loads in the whole design, clocks per instruction
+of the timed pass.
+
+| Load | 68020 | 68030, MMU present, E clear | 68030, translating, as specified | the same with the function code in the index (a trial, not in the design) |
+|---|---|---|---|---|
+| bench c | 4.425 | 4.425 (32,659 clocks: the same to the clock) | 50.8 | 5.891 (+33 %) |
+| cc | 5.157 | 5.157 (86,708) | 40.1 | 6.846 (+33 %) |
+| copy | 6.812 | 6.812 (33,851) | 45.4 | 9.301 (+37 %) |
+| os | 5.639 | 5.639 (129,940) | 72.3 | 7.421 (+32 %) |
+| fp (with the FPU) | 11.989 | 11.989 (60,413) | 43.8 | 13.223 (+10 %) |
+
+"Translating" is an identity mapping (one table of 256 early-termination descriptors in Chip RAM, pages of
+4 KB; `tb/adapter/rom/ident.s`). **As specified the simple form is not usable for a program whose code and data
+share a page**: the page has one entry in the translation cache (section 7, question O-110), instruction and
+data accesses take turns in it, and every turn is a search of the tables (here two reads of Chip RAM, about
+150 clocks). Pages of 32 KB give the same numbers. With the index's two top bits flipped by function code
+bits 2 and 0 (what the timing trial's stand-in did; `tb/mmu30/trial_ixfc.sh` builds it from a copy of the RTL,
+nothing of it is in the design) the cost is what the three clocks of a look-up cost: 32 % to 37 % on the
+integer loads and 10 % on the floating-point load, against the 3 % to 13 % estimated for one clock. The
+decision is the owner's (O-180); the faster form (12.5) is what takes the three clocks away again.
+
+**The chip's times (C-6), measured in S5.** Group Z of the second probe on core and block alone (memory that
+answers in the next clock, no adapter; `tb/mmu30/build.sh` makes the probe with only that group, because the
+groups in front of it need the frames of S6; `tb/mmu30/ztimes.py` prints the table). One turn of each loop with
+the loop itself taken off, ours in clocks of 11.75 ns, the chip's (the owner's 68030 at 50 MHz, caches off) in
+its own clocks of 20 ns:
+
+| Line | What one turn does | Ours: clocks (ns) | The chip: clocks (ns) |
+|---|---|---|---|
+| Z01 | PTESTR of level 7, three short levels | 50.0 (588) | 61.9 (1,238) |
+| Z02 | PFLUSHA (and the search for the loop's own page that follows it) | 64.4 (757) | 21.2 (424) |
+| Z03 | PFLUSHA, PLOADR, three short levels | 112.5 (1,321) | 80.8 (1,615) |
+| Z04 | the same with three long levels | 121.5 (1,427) | 96.1 (1,923) |
+| Z05 | the same with four short levels, pages of 256 bytes | 115.5 (1,356) | 89.3 (1,786) |
+| Z06 | MOVE.L (A0),D0 with its entry in the translation cache | 9.0 (106) | 9.3 (186) |
+| Z07 | PFLUSHA, then that MOVE.L | 91.4 (1,074) | 76.1 (1,521) |
+| Z08 | PMOVE to TC with the flush | 72.4 (851) | 48.7 (974) |
+| Z30, Z31 | three writes, PFLUSHA, PLOADR; used bits set, clear | 145.5, 151.5 (1,709, 1,780) | 113.3, 131.5 (2,265, 2,629) |
+| Z32, Z33 | three writes, PFLUSHA, the MOVE.L; used bits set, clear | 122.5, 128.5 (1,439, 1,510) | 110.0, 128.7 (2,201, 2,574) |
+
+In time every line but PFLUSHA alone is shorter than the chip's. In clocks the search is shorter too (PLOADR
+of three short levels, Z03 less Z02: 48 against the chip's 60), a hit is the same (9), and PFLUSHA with what
+follows it is three times the chip's (64 against 21; why the chip's is so short is not known: its loop's page
+has to be found again too). These are times of the bench:
+in the design a search's reads are the adapter's (2 clocks on a hit of the data cache, a bus cycle of the Amiga
+for Chip RAM). Nothing is checked against them.
 
 ### 12.4 The search over the data path
 
@@ -1025,6 +1136,29 @@ in the RTL, as in the other benches.
 - Clocks per instruction on the five profiler loads: translation off (must equal the 68020 build), on with
   the simple form, and later with the faster form.
 
+**As run in S5.** `make -C tb MMU=1 ...` builds the adapter's benches with `CR68030` and the block in
+`build/adapter030`; with `IDENT=1` too the test ROMs are assembled with `tb/adapter/rom/ident.s` behind their
+first instructions and run with translation on (in `build/adapter030id`). What the identity mapping changes
+in the test ROM, and why:
+
+- The table is in Chip RAM, and a reset of the Amiga puts the ROM over Chip RAM (the overlay). The RESET
+  instruction leaves TC as it is (11.6), so the ROM switches translation off before each RESET and on again
+  when the overlay is off, as an operating system does before it resets the machine.
+- Three steps measure time (fast RAM goes on while another master has the bus; Chip RAM writes from fast RAM
+  do not hold the core): there the translations the step needs are loaded first, because a search of the
+  tables is an access to Chip RAM and waits for the bus.
+- One step is added: the interrupt handler that empties the translation cache before its clearing write (11.5).
+
+`make -C tb MMU=1 IDENT=1 ide` runs the IDE board's programs under the same mapping. Its comparisons of
+clock counts between a run with the board and the reference without it are made on the instructions there,
+not on the clocks (`tb/ide/top.sh`): with the table in Chip RAM the timed part has bus cycles of the Amiga,
+and the two runs, which start at different moments, make the same accesses in the same order with a few of
+them 2 clocks apart.
+
+Without `IDENT` the ROM is byte for byte what it was. The designs of `make -C tb a7` are the first
+bitstreams' own top levels and have no MMU block; with `MMU=1` they are built with the core as a 68030 with
+the stub inside, so they run only without translation.
+
 ### 13.5 The acceptance list
 
 **In simulation** (this is "the 68030 has passed its simulation acceptance", after which the owner may make
@@ -1146,7 +1280,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S2 | The timing trial (branch `a20-trial`, step 3) | throw-away logic in the address paths | a number: the cost of the block as a wire, and of a compare of both ports' addresses, at 12x on 8 seeds. It settles the paragraphs marked [trial] |
 | S3 | The 68030 personality | `CR68030`: CACR and CAAR, the decode of section 3, the MMU instructions' decode with a stub block (registers only), the configuration exception, the second flow bank without the FPU | 13.3's first two points; the chip's groups R and X as programs; a Kickstart boot in simulation reports a 68030 |
 | S4 | **(done, 22 December 2026)** The block: registers, transparent translation, the translation cache, the search | `rtl/mmu/cr_mmu.v`, alone; `tb/mmu`, `syn/mmu` | 13.2 with all vectors and the must-fail runs; synthesised alone: cells and block RAMs. Results: 12.2, 12.3, 12.6, 13.2 |
-| S5 | The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
+| S5 | **(done, 22 December 2026; see its log entry for what is open)** The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
 | S6 | The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e | the restart sweep's row e without a halt; the chip's F18 to F22, F41 to F44 |
 | S7 | The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace | the restart sweep by 10.9; the chip's F29 to F47; the FPU's fault tests |
 | S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
@@ -1158,6 +1292,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry (O-185 to O-189 not used). Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

@@ -2300,3 +2300,48 @@ places where they differ are written in `tb/mmu_rx/ref030.py`, `tb/opmap_check.p
 `tests/directed/exc.s`); `make -C tb mmu-rx` (the chip's groups R and X as one program, and 14 cases of our
 own for what the chip's lines cannot show with a stub); `make -C tb kick CPU=030` (a Kickstart on the core
 in a small model of an Amiga, `tb/kick/tb_kick.cpp`; the ROM is outside the repository).
+
+## 24. State after A20's session S5: the MMU block in the design
+
+Session S5 of `docs/MMU_SPEC.md` section 16 (22 December 2026, branch `a20-s5`). What is said here is only
+with `CR68030`; without it the core's and the top level's source is, as the preprocessor gives it, that of
+the 68020 (checked against commit 4f0cd93 for seven define sets). The numbers are in the log.
+
+### 24.1 Where the block sits
+
+`rtl/adapter/b64_top.v` has `cr030_mmu` (the glue with `cr_mmu` inside) between the core's two ports and the
+adapter's. The adapter is not changed. With TC's E clear both ports pass through the block in the same clock.
+`rtl/mmu/cr68030.v` is the same pair for the core's benches.
+
+### 24.2 What the core does for the block
+
+- **`i_spec`** marks a fetch that is the branch predictor's guess. A guess the block refuses (its page has no
+  entry in the translation cache) comes back as a bus error and is dropped with the guess; if the guess was
+  right the core asks again (`spq`, `spx`) and the block searches the tables then.
+- **`i_ok`, `i_flt`**: the fetch's answer is the adapter's own `i_ack`, valid only when the block says it
+  belongs to the address the core shows, or the block's own fault.
+- **`d_part`**: a data fault in the second part of an access over the end of a page moves the address in the
+  frame on by the bytes done and shrinks the size.
+- **`mmu_aw`**: PTEST writes its address register only when the block says so. The flow's branch on bit 8
+  of the command word is taken in the ALU clock from the registered select (`CS_EW8`), and that is where the
+  block's word is joined in (and in the checker's copy, `COND_EW8`).
+- A fault of the MMU is taken as today's bus error is: the long frame, the instruction run again by RTE.
+  The frame's special status word is the core's, not yet the chip's (S6, S7), and a fault of a fetch of the
+  exception's own first instruction is still a double fault.
+
+### 24.3 Two rules the block's delay made necessary
+
+Both come from the core running on while a write waits for its acknowledge, which the adapter was built
+around; with the block an access reaches the adapter three clocks, or a table search, after the core asked.
+
+- **The interrupt level** is hidden from the core from the clock it asks for a data access until the block
+  shows that access to the adapter (`ipl_blk` in `b64_top.v`); from there the adapter's own hiding goes on
+  (`MMU_SPEC.md` 11.5).
+- **A fetch does not start in the block while a write of the core is in the block** and has not been shown
+  to the adapter (`d_wpend` in `cr_mmu.v`; `MMU_SPEC.md` 12.3).
+
+### 24.4 Timing
+
+The translation cache's memory has an output register (a look-up is three clocks), a command's value has a
+register in the glue, and the adapter's fetch answer goes to the core beside the block. The block is not
+kept as a unit of its own in synthesis (`keep_hierarchy` only on the core, as before).

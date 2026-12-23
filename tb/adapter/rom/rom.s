@@ -86,10 +86,29 @@
         OK      \id
         .endm
         | the RESET instruction, and the overlay off again
+        | (S5, the ROM assembled with IDENT) The table of the identity mapping is in Chip RAM, and a reset of
+        | the Amiga puts the ROM over Chip RAM (the overlay): a search of the tables would then read the ROM.
+        | The RESET instruction leaves the 68030's TC as it is, so translation is switched off before it, as
+        | an operating system does before it resets the machine, and on again when the overlay is off.
+        | PMOVE (xxx).L,TC written as words (the ROM is assembled for a 68020).
+        .macro  TROFF
+        .ifdef  IDENT
+        .word   0xF039,0x4000
+        .long   ident_off
+        .endif
+        .endm
+        .macro  TRON
+        .ifdef  IDENT
+        .word   0xF039,0x4000
+        .long   ident_tc
+        .endif
+        .endm
         .macro  RSTAMIGA
+        TROFF
         reset
         move.b  #0x03,CIAA+0x200
         move.b  #0x02,CIAA
+        TRON
         .endm
 
         .text
@@ -112,6 +131,9 @@ start:  move.w  #0x2700,%sr
         move.b  #0x03,CIAA+0x200        | data direction: bits 0 and 1 are outputs
         move.b  #0x02,CIAA              | overlay off (bit 1 is the power LED, off)
         | now address 0 is Chip RAM
+        .ifdef  IDENT
+        .include "adapter/rom/ident.s"  | (S5) the 68030's translation on, every address onto itself
+        .endif
         move.l  #0x11111111,(%a0)
         move.l  #0x2222FFFF,4(%a0)
         cmp.l   #0x11111111,(%a0)
@@ -583,6 +605,21 @@ irq1:   moveq   #0,%d7
         move.w  #0x2700,%sr
         cmp.l   #1,%d7
         OK      0x0C40
+        .ifdef  IDENT
+        | (S5) the same with the translation cache emptied inside the handler: the clearing write then waits
+        | for a search of the tables inside the MMU block while the core goes on to lower its mask
+        lea     hsetwf(%pc),%a0
+        move.l  %a0,0x6C
+        moveq   #0,%d7
+        move.w  %d3,%sr
+        move.w  #0x8020,INTREQ(%a5)
+        bsr     irqwait
+        moveq   #20,%d0
+1:      dbra    %d0,1b
+        move.w  #0x2700,%sr
+        cmp.l   #1,%d7
+        OK      0x0C41
+        .endif
         lea     CIAA+0xD00,%a1
         move.b  #0x81,(%a1)
         move.b  #2,CIAA+0x400
@@ -983,6 +1020,10 @@ irq1:   moveq   #0,%d7
 1:      move.w  (%a0)+,(%a1)+
         dbra    %d0,1b
         lea     FAST32+0x61000,%a2
+        .ifdef  IDENT
+        moveq   #0,%d1                  | (S5) one turn first: the loop's three pages are then in the translation
+        jsr     FAST32+0x60000          | cache, and no search of the tables (in Chip RAM) has to wait for the bus
+        .endif
         clr.l   (%a2)
         move.w  BENCH+0x34,%d5
         move.w  BENCH+0x20,%d3
@@ -1010,6 +1051,9 @@ irq1:   moveq   #0,%d7
 1:      move.w  (%a0)+,(%a1)+
         dbra    %d0,1b
         lea     0x34600,%a1
+        .ifdef  IDENT
+        tst.b   (%a1)                   | (S5) the page's translation is in the cache before the bench measures
+        .endif
         lea     FAST32+0x63000,%a2
         move.l  #0x0A0B0C0D,%d0
         move.l  #0x71727374,%d7
@@ -1132,6 +1176,7 @@ irq1:   moveq   #0,%d7
         bsr     puts
 
         | ---- the RESET instruction: the Amiga is reset, the core is not
+        TROFF
         move.l  #0x600DCAFE,%d4
         lea     0x34500,%a1
         movem.l %d0-%d7,(%a1)           | eight writes in the queue: the reset pulse waits for them
@@ -1142,6 +1187,7 @@ irq1:   moveq   #0,%d7
         OK      0x0901
         move.b  #0x03,CIAA+0x200
         move.b  #0x02,CIAA
+        TRON
         cmp.l   #0x11111111,(%a0)       | Chip RAM kept its contents
         OK      0x0902
         cmp.l   #0x600DCAFE,%d4
@@ -1266,6 +1312,14 @@ hsetw:  addq.l  #1,%d7
         move.w  %d3,%sr
         nop
         rte
+        .ifdef  IDENT
+hsetwf: addq.l  #1,%d7
+        .word   0xF000,0x2400           | pflusha
+        move.w  %d1,(%a1)
+        move.w  %d3,%sr
+        nop
+        rte
+        .endif
 hsetr:  addq.l  #1,%d7
         move.b  (%a1),%d4
         move.w  %d3,%sr

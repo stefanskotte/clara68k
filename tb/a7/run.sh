@@ -2,7 +2,7 @@
 # Session A7's simulations, from the repository root (make -C tb a7).
 # The memory test runs on 256 KB here; `make -C tb a7full` runs one pass over
 # all 32 MB with the bitstream's own parameters.
-A=build/a7
+A=${A7DIR:-build/a7}
 n=0; t=0
 ok()  { t=$((t + 1)); n=$((n + 1)); echo "pass  $1"; }
 bad() { t=$((t + 1)); echo "FAIL  $1"; }

@@ -1,11 +1,18 @@
 # Session A7, the first bitstreams (rtl/a7, docs/PLAN.md "A7, step by step").  Included by tb/Makefile:
 #   make a7        simulate the hello design, the pins design and the memory test
 #   make memtest   the memory test's program into fw/memtest.hex (which is checked in)
-A7    := $(ROOT)/build/a7
-CAD   := rtl/cr68020.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v
+# MMU=1 (session S5 of docs/MMU_SPEC.md): the same designs with the core as a 68030, in build/a7030.  These top
+# levels have no MMU block (they are the first bitstreams' own designs), so the core has the registers-only stub
+# inside (CR68030_STUB) and translation cannot be switched on in them.
+A7D   := a7$(if $(MMU),030)
+export A7DIR := build/$(A7D)
+A7    := $(ROOT)/build/$(A7D)
+A7X   := $(if $(MMU),+define+CR68030 +define+CR68030_STUB)
+A7S   := $(if $(MMU),rtl/cr_mmu_stub.v)
+CAD   := rtl/cr68020.v $(A7S) rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v
 MTRTL := $(CAD) rtl/a7/a7_uart_tx.v rtl/a7/a7_memtest.v rtl/a7/a7_0_sdram.v tb/adapter/ecp5_sim.v tb/a7/ecp5_pll_sim.v
 P7    := rtl/a7/a7_uart_tx.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/a7/a7_pins.v tb/adapter/ecp5_sim.v
-A7VF  := --cc --exe --build -j 8 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables -CFLAGS "-O2 -std=c++17"
+A7VF  := --cc --exe --build -j 8 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables -CFLAGS "-O2 -std=c++17" $(A7X)
 MTQ   := -GLOCK_BIT=6 -GRST_BIT=6 -GBAUD=8 -GMEM_BYTES=262144
 MTDEP := a7/a7.mk a7/tb_memtest.cpp adapter/sdram_model.h $(addprefix $(ROOT)/,$(MTRTL)) $(ROOT)/fw/memtest.hex
 
@@ -20,37 +27,37 @@ $(ROOT)/fw/memtest.hex: $(ROOT)/fw/memtest.s $(ROOT)/fw/mkhex.py
 
 $(A7)/tb_hello: a7/tb_text.cpp $(ROOT)/rtl/a7/a7_uart_tx.v $(ROOT)/rtl/a7/a7_hello.v
 	mkdir -p $(A7)
-	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-DHELLO" -GSEC=20000 -GBAUD=8 --top-module a7_hello rtl/a7/a7_uart_tx.v rtl/a7/a7_hello.v tb/a7/tb_text.cpp --Mdir build/a7/obj_hello -o ../tb_hello >/dev/null
+	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-DHELLO" -GSEC=20000 -GBAUD=8 --top-module a7_hello rtl/a7/a7_uart_tx.v rtl/a7/a7_hello.v tb/a7/tb_text.cpp --Mdir build/$(A7D)/obj_hello -o ../tb_hello >/dev/null
 
 $(A7)/tb_pins: a7/tb_text.cpp $(addprefix $(ROOT)/,$(P7))
 	mkdir -p $(A7)
-	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-DPINS" -GPWRUP_BIT=12 -GBAUD=8 -GSEC7=2000 -GBL=6 --top-module a7_pins $(P7) tb/a7/tb_text.cpp --Mdir build/a7/obj_pins -o ../tb_pins >/dev/null
+	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-DPINS" -GPWRUP_BIT=12 -GBAUD=8 -GSEC7=2000 -GBL=6 --top-module a7_pins $(P7) tb/a7/tb_text.cpp --Mdir build/$(A7D)/obj_pins -o ../tb_pins >/dev/null
 
 # the memory test's whole top level, with stand-ins for the PLL and the clock gate
 $(A7)/mt_fall: $(MTDEP)
 	mkdir -p $(A7)
-	cd $(ROOT) && verilator $(A7VF) $(MTQ) -GSD_RD_EDGE=0 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/a7/obj_fall -o ../mt_fall >/dev/null
+	cd $(ROOT) && verilator $(A7VF) $(MTQ) -GSD_RD_EDGE=0 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/$(A7D)/obj_fall -o ../mt_fall >/dev/null
 $(A7)/mt_rise: $(MTDEP)
 	mkdir -p $(A7)
-	cd $(ROOT) && verilator $(A7VF) $(MTQ) -GSD_RD_EDGE=1 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/a7/obj_rise -o ../mt_rise >/dev/null
+	cd $(ROOT) && verilator $(A7VF) $(MTQ) -GSD_RD_EDGE=1 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/$(A7D)/obj_rise -o ../mt_rise >/dev/null
 # step 2's top level (the Amiga's clock, the switches off)
 $(A7)/mt_s2: $(MTDEP) $(ROOT)/rtl/a7/a7_2_sdram.v
 	mkdir -p $(A7)
-	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-DSTEP2" $(filter-out -GLOCK_BIT=6,$(MTQ)) -GSD_RD_EDGE=1 --top-module a7_2_sdram $(subst a7_0_sdram,a7_2_sdram,$(MTRTL)) tb/a7/tb_memtest.cpp --Mdir build/a7/obj_s2 -o ../mt_s2 >/dev/null
+	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-DSTEP2" $(filter-out -GLOCK_BIT=6,$(MTQ)) -GSD_RD_EDGE=1 --top-module a7_2_sdram $(subst a7_0_sdram,a7_2_sdram,$(MTRTL)) tb/a7/tb_memtest.cpp --Mdir build/$(A7D)/obj_s2 -o ../mt_s2 >/dev/null
 # a watchdog that is too impatient: its interrupt must come and be reported
 $(A7)/mt_wd: $(MTDEP)
 	mkdir -p $(A7)
-	cd $(ROOT) && verilator $(A7VF) $(MTQ) -GWD_BIT=17 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/a7/obj_wd -o ../mt_wd >/dev/null
+	cd $(ROOT) && verilator $(A7VF) $(MTQ) -GWD_BIT=17 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/$(A7D)/obj_wd -o ../mt_wd >/dev/null
 # the bitstream's own parameters: all 32 MB, the real serial rate, the real waits
 $(A7)/mt_full: $(MTDEP)
 	mkdir -p $(A7)
-	cd $(ROOT) && verilator $(A7VF) -O3 -GSD_RD_EDGE=1 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/a7/obj_full -o ../mt_full >/dev/null
+	cd $(ROOT) && verilator $(A7VF) -O3 -GSD_RD_EDGE=1 --top-module a7_0_sdram $(MTRTL) tb/a7/tb_memtest.cpp --Mdir build/$(A7D)/obj_full -o ../mt_full >/dev/null
 
 # ---- bench tests 0c (the configuration flash) and 0d (an SD card in SPI mode): rtl/a7/a7_bench.v with a
 # program in C (fw/a7b/), and models of the flash and of a card (tb/a7/tb_bench.cpp).
 #   make a7b-fw      the two programs into fw/a7_0c_flash.hex and fw/a7_0d_sd.hex (which are checked in)
 #   make a7b         the runs of both tests and their must-fail runs (tb/a7/run_b.sh); part of `make a7`
-BRTL  := rtl/cr68020.v rtl/a7/a7_uart_tx.v rtl/a7/a7_spi.v rtl/a7/a7_bench.v rtl/a7/a7_clk85.v tb/a7/ecp5_pll_sim.v
+BRTL  := rtl/cr68020.v $(A7S) rtl/a7/a7_uart_tx.v rtl/a7/a7_spi.v rtl/a7/a7_bench.v rtl/a7/a7_clk85.v tb/a7/ecp5_pll_sim.v
 BQ    := -GLOCK_BIT=6 -GRST_BIT=6 -GBAUD=8
 BDEP  := a7/a7.mk a7/tb_bench.cpp $(addprefix $(ROOT)/,$(BRTL))
 BCC   := m68k-elf-gcc -m68020 -Os -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pie \
@@ -84,7 +91,7 @@ $(A7)/fw/a7_0d_wr.hex: $(ROOT)/fw/a7b/a7_0d_sd.c $(BFW)
 define a7b_sim
 	mkdir -p $(A7)
 	cd $(ROOT) && verilator $(A7VF) -CFLAGS "-D$(2)" $(BQ) $(4) --top-module $(3) $(BRTL) rtl/a7/$(3).v \
-	  $(if $(filter FLASH,$(2)),tb/a7/usrmclk_sim.v) tb/a7/tb_bench.cpp --Mdir build/a7/obj_$(1) -o ../$(1) >/dev/null
+	  $(if $(filter FLASH,$(2)),tb/a7/usrmclk_sim.v) tb/a7/tb_bench.cpp --Mdir build/$(A7D)/obj_$(1) -o ../$(1) >/dev/null
 endef
 B0C := $(BDEP) $(ROOT)/rtl/a7/a7_0c_flash.v $(ROOT)/tb/a7/usrmclk_sim.v $(ROOT)/fw/a7_0c_flash.hex
 B0D := $(BDEP) $(ROOT)/rtl/a7/a7_0d_sd.v $(ROOT)/fw/a7_0d_sd.hex
@@ -98,13 +105,13 @@ $(A7)/tb_0c_f%: $(B0C)
 $(A7)/tb_0d_f%: $(B0D)
 	$(call a7b_sim,tb_0d_f$*,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GSPI_FAULT=$*)
 $(A7)/tb_0c_wr: $(B0C) $(A7)/fw/a7_0c_wr.hex
-	$(call a7b_sim,tb_0c_wr,FLASH,a7_0c_flash,-GCFG="$(CFG0C)" -GFW='"build/a7/fw/a7_0c_wr.hex"')
+	$(call a7b_sim,tb_0c_wr,FLASH,a7_0c_flash,-GCFG="$(CFG0C)" -GFW='"build/$(A7D)/fw/a7_0c_wr.hex"')
 $(A7)/tb_0c_wr1: $(B0C) $(A7)/fw/a7_0c_wr.hex
-	$(call a7b_sim,tb_0c_wr1,FLASH,a7_0c_flash,-GCFG="$(CFG0C)" -GFW='"build/a7/fw/a7_0c_wr.hex"' -GSPI_FAULT=1)
+	$(call a7b_sim,tb_0c_wr1,FLASH,a7_0c_flash,-GCFG="$(CFG0C)" -GFW='"build/$(A7D)/fw/a7_0c_wr.hex"' -GSPI_FAULT=1)
 $(A7)/tb_0d_wr: $(B0D) $(A7)/fw/a7_0d_wr.hex
-	$(call a7b_sim,tb_0d_wr,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/a7/fw/a7_0d_wr.hex"')
+	$(call a7b_sim,tb_0d_wr,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/$(A7D)/fw/a7_0d_wr.hex"')
 $(A7)/tb_0d_wr1: $(B0D) $(A7)/fw/a7_0d_wr.hex
-	$(call a7b_sim,tb_0d_wr1,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/a7/fw/a7_0d_wr.hex"' -GSPI_FAULT=1)
+	$(call a7b_sim,tb_0d_wr1,SD,a7_0d_sd,-GCFG="$(CFG0D)" -GFW='"build/$(A7D)/fw/a7_0d_wr.hex"' -GSPI_FAULT=1)
 # ---- bench test 0e, the card write test (rtl/a7/a7_0e_sdwrite.v, fw/a7b/a7_0e_sdwrite.c)
 $(ROOT)/fw/a7_0e_sdwrite.hex: $(ROOT)/fw/a7b/a7_0e_sdwrite.c $(BFW)
 	$(call a7b_prog,a7_0e_sdwrite,$@,)
@@ -120,11 +127,11 @@ $(A7)/tb_0e: $(B0E)
 $(A7)/tb_0e_f%: $(B0E)
 	$(call a7b_sim,tb_0e_f$*,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GSPI_FAULT=$*)
 $(A7)/tb_0e_out: $(B0E) $(A7)/fw/a7_0e_out.hex
-	$(call a7b_sim,tb_0e_out,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/a7/fw/a7_0e_out.hex"')
+	$(call a7b_sim,tb_0e_out,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/$(A7D)/fw/a7_0e_out.hex"')
 $(A7)/tb_0e_out1: $(B0E) $(A7)/fw/a7_0e_out.hex
-	$(call a7b_sim,tb_0e_out1,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/a7/fw/a7_0e_out.hex"' -GSPI_FAULT=1)
+	$(call a7b_sim,tb_0e_out1,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/$(A7D)/fw/a7_0e_out.hex"' -GSPI_FAULT=1)
 $(A7)/tb_0e_nor: $(B0E) $(A7)/fw/a7_0e_nor.hex
-	$(call a7b_sim,tb_0e_nor,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/a7/fw/a7_0e_nor.hex"')
+	$(call a7b_sim,tb_0e_nor,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/$(A7D)/fw/a7_0e_nor.hex"')
 # (faults 3 and 6, the CRC and the burst's length, cannot show in the flash test: it compares two CRCs of its own)
 A7B := $(A7)/tb_0c $(A7)/tb_0d $(foreach f,2 4 5,$(A7)/tb_0c_f$(f)) $(foreach f,2 3 4 5 6,$(A7)/tb_0d_f$(f)) \
        $(A7)/tb_0c_wr $(A7)/tb_0c_wr1 $(A7)/tb_0d_wr $(A7)/tb_0d_wr1 \

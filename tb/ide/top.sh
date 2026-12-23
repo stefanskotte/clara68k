@@ -19,8 +19,8 @@
 #    card, and no ROM in the flash.
 # lide.rom is not in this repository (docs/IDE_SPEC.md section 10): without the file the runs that need it are
 # skipped and the script says so.
-A=build/adapter
-O=build/ide/top
+A=${ADIR:-build/adapter}
+case $A in build/adapter) O=build/ide/top ;; *) O=$A/idetop ;; esac
 LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
 SHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
 mkdir -p $O
@@ -30,6 +30,8 @@ elif [ "$(shasum -a 256 < "$LIDE" | cut -d' ' -f1)" != "$SHA" ]; then echo "FAIL
 : > $O/results.txt
 
 # run NAME BINARY ROM ARGS...: the bench's output to $O/NAME.err, the console to $O/NAME.out
+# With TBJ=N in the environment at most N runs go at once (go waits for a free place); without it all of a group do.
+go() { while [ -n "$TBJ" ] && [ "$(jobs -pr | wc -l)" -ge "$TBJ" ]; do sleep 2; done; }
 run() { n=$1; b=$2; r=$3; shift 3; $A/$b $A/$r "$@" > $O/$n.out 2> $O/$n.err; echo $? > $O/$n.rc; }
 # the clocks of a run: the whole run's, and the timed pass's
 clk() { grep -E '^bench c from|^phase [0-9]+, waits' $O/$1.err | sed -e 's/; cycles.*//' ; }
@@ -41,17 +43,17 @@ if [ "$1" = mutants ]; then
   # 1 the data bytes swapped, 16 the card's busy time not waited for, 20 the card's status not read after a
   # write, 21 what it says not looked at, 22 an error reported after every write, 23 the board's inputs not
   # behind registers (an access is answered a clock sooner, which the bench's count of clocks must notice)
-  run m18 tb_adapter_ideflt ide_2.bin fault2=262144 &
+  go; run m18 tb_adapter_ideflt ide_2.bin fault2=262144 &
   if [ $have = 1 ]; then
-    run m19 tb_adapter_ideflt ide_1.bin lide=$LIDE fault2=524288 &
-    run m1  tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=2 max=60e6 &
-    run m16 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=65536 max=120e6 &
-    run m20 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=1048576 max=400e6 &
-    run m21 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=2097152 max=400e6 &
-    run m22 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=4194304 max=400e6 &
-    run m23 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=8388608 max=400e6 &
-    run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
-    run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
+    go; run m19 tb_adapter_ideflt ide_1.bin lide=$LIDE fault2=524288 &
+    go; run m1  tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=2 max=60e6 &
+    go; run m16 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=65536 max=120e6 &
+    go; run m20 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=1048576 max=400e6 &
+    go; run m21 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=2097152 max=400e6 &
+    go; run m22 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=4194304 max=400e6 &
+    go; run m23 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=8388608 max=400e6 &
+    go; run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
+    go; run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
   fi
   wait
   k=0; t=0
@@ -68,32 +70,32 @@ if [ "$1" = mutants ]; then
 fi
 
 # ---- 1. compatibility
-run c_rom_ref tb_adapter     rom.bin &
-run c_rom_ide tb_adapter_ide rom.bin &
-run c_rom_ref7 tb_adapter     rom.bin phase=7 waits=3 seed=9 &
-run c_rom_ide7 tb_adapter_ide rom.bin phase=7 waits=3 seed=9 &
+go; run c_rom_ref tb_adapter     rom.bin &
+go; run c_rom_ide tb_adapter_ide rom.bin &
+go; run c_rom_ref7 tb_adapter     rom.bin phase=7 waits=3 seed=9 &
+go; run c_rom_ide7 tb_adapter_ide rom.bin phase=7 waits=3 seed=9 &
 for l in bench_c cc copy os; do
-  run p_${l}_ref tb_adapter     prof_$l.bin &
-  run p_${l}_ide tb_adapter_ide prof_$l.bin &
-  [ $have = 1 ] && run p_${l}_brd tb_adapter_ide prof_$l.bin lide=$LIDE card=8192 &
-  [ $have = 1 ] && run p_${l}_r288 tb_adapter    prof_$l.bin refph=288 &
+  go; run p_${l}_ref tb_adapter     prof_$l.bin &
+  go; run p_${l}_ide tb_adapter_ide prof_$l.bin &
+  [ $have = 1 ] && { go; run p_${l}_brd tb_adapter_ide prof_$l.bin lide=$LIDE card=8192 & }
+  [ $have = 1 ] && { go; run p_${l}_r288 tb_adapter    prof_$l.bin refph=288 & }
 done
-run p_fp_ref tb_adapter_fpu    prof_fp.bin &
-run p_fp_ide tb_adapter_idefpu prof_fp.bin &
-[ $have = 1 ] && run p_fp_brd tb_adapter_idefpu prof_fp.bin lide=$LIDE card=8192 cardkind=1 &
-[ $have = 1 ] && run p_fp_r288 tb_adapter_fpu prof_fp.bin refph=288 &
+go; run p_fp_ref tb_adapter_fpu    prof_fp.bin &
+go; run p_fp_ide tb_adapter_idefpu prof_fp.bin &
+[ $have = 1 ] && { go; run p_fp_brd tb_adapter_idefpu prof_fp.bin lide=$LIDE card=8192 cardkind=1 & }
+[ $have = 1 ] && { go; run p_fp_r288 tb_adapter_fpu prof_fp.bin refph=288 & }
 wait
 # ---- 2. the acceptance program
 if [ $have = 1 ]; then
   printf 'not a bitstream: the bench does not load it\n' > $O/fake.bit
   python3 -I tools/ide/mkflash.py --bit $O/fake.bit --rom "$LIDE" -o $O/flash.img > $O/mkflash.txt 2>&1 || { echo "FAIL: mkflash.py"; cat $O/mkflash.txt; exit 1; }
-  run a_card_blocks      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
-  run a_card_bytes_image tb_adapter_ide    ide_0.bin flashimg=$O/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 phase=5 waits=2 seed=3 max=400e6 &
-  run a_card_v1_fpu      tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 phase=9 seed=4 max=400e6 &
-  run a_no_card          tb_adapter_ide    ide_1.bin lide=$LIDE &
+  go; run a_card_blocks      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
+  go; run a_card_bytes_image tb_adapter_ide    ide_0.bin flashimg=$O/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 phase=5 waits=2 seed=3 max=400e6 &
+  go; run a_card_v1_fpu      tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 phase=9 seed=4 max=400e6 &
+  go; run a_no_card          tb_adapter_ide    ide_1.bin lide=$LIDE &
 fi
-run a_no_rom             tb_adapter_ide    ide_2.bin &
-run a_no_rom_card        tb_adapter_ide    ide_2.bin card=8192 &
+go; run a_no_rom             tb_adapter_ide    ide_2.bin &
+go; run a_no_rom_card        tb_adapter_ide    ide_2.bin card=8192 &
 wait
 
 for n in c_rom_ref c_rom_ide c_rom_ref7 c_rom_ide7; do
@@ -108,7 +110,17 @@ cmpclk "test ROM, board absent" c_rom_ref c_rom_ide cat
 cmpclk "test ROM with waits, board absent" c_rom_ref7 c_rom_ide7 cat
 for l in bench_c cc copy os fp; do
   cmpclk "load $l, board absent" p_${l}_ref p_${l}_ide cat
-  if [ $have = 1 ]; then
+  if [ $have = 1 ] && [ -n "$IDENT" ]; then
+    # (S5, make MMU=1 IDENT=1) Under the identity mapping the timed part has bus cycles of the Amiga (every search
+    # of the tables reads Chip RAM), and the run with the board starts at another moment of everything that runs
+    # from power-up: the same accesses in the same order, a few of them 2 clocks apart.  So the instructions are
+    # compared, not the clocks.
+    ins() { clk $1 | grep ^bench | sed 's/ clocks=.*//'; }
+    if [ "$(cat $O/p_${l}_r288.rc)" = 0 ] && [ "$(cat $O/p_${l}_brd.rc)" = 0 ] && [ -n "$(ins p_${l}_brd)" ] && [ "$(ins p_${l}_r288)" = "$(ins p_${l}_brd)" ]; then
+      res pass "load $l, board there and idle, under the identity mapping: both end, the same instructions ($(ins p_${l}_brd | sed 's/.*instructions=//')); clocks $(clk p_${l}_r288 | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/') and $(clk p_${l}_brd | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/'), not compared"
+    else res FAIL "load $l, board there and idle, under the identity mapping: $(ins p_${l}_r288) / $(ins p_${l}_brd)"; fi
+    res pass "load $l, board there and idle, under the identity mapping: the whole run's clocks are not compared"
+  elif [ $have = 1 ]; then
     cmpclk "load $l, board there and idle" p_${l}_r288 p_${l}_brd "grep ^bench"
     d=$(( $(whole p_${l}_brd) - $(whole p_${l}_r288) ))
     if [ $d = 1056288 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1056288 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1056288"; fi

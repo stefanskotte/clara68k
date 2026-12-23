@@ -186,6 +186,14 @@ module b64_top #(
     wire [2:0]  mmu_reg, mmu_mode, mmu_mask, mmu_fc;
     wire [63:0] mmu_wdata, mmu_rdata;
     wire [31:0] mmu_daddr;
+    // (S5) the core's own ports, with logical addresses: the MMU block stands between them and the adapter's, which
+    // keep their names (i_*, d_*) and are physical from here on
+    wire        c_i_req, c_i_super, c_i_spec, c_i_ack, c_i_berr, c_i_ok, c_i_flt, c_d_req, c_d_we, c_d_rmw, c_d_ack, c_d_berr, mmu_aw;
+    wire [31:2] c_i_addr;
+    wire [31:0] c_d_addr, c_d_wdata, c_d_rdata;
+    wire [1:0]  c_d_size, c_d_part;
+    wire [2:0]  c_d_fc;
+    wire        d_walk, mmu_tr_on;
 `endif
     wire [31:0] cache_caar, d_addr, d_wdata, dbg_pc, i_rdata, d_rdata;
     wire [31:2] i_addr;
@@ -196,7 +204,29 @@ module b64_top #(
     wire        ipl_gate, ipl7;
     // no interrupt is shown while an access that can take a request away is in progress (b64_ports.v).
     // Level 7 is passed on: the core takes it on its edge, and a gap would make a second edge.
+`ifdef CR68030
+    // (S5) With the MMU block between the core and the adapter, an access reaches the adapter some clocks after
+    // the core asked for it (the look-up of a translation, or a search of the tables), and the core runs on in
+    // those clocks: a handler's move to the status register can execute while its write that takes the request
+    // away is still inside the block, where b64_ports.v does not see it yet.  The level is therefore hidden
+    // from the core's own request on: `ipl_blk` covers an access from the clock in which the core asks to the
+    // clock in which the block shows it to the adapter (a table search's own accesses do not count), and from
+    // there b64_ports.v hides it as before.  Without translation (`mmu_tr_on` low) `ipl_blk` stays low and nothing
+    // changes.
+    reg         c_dq = 1'b0, ipl_blk_r = 1'b0;
+    wire        d_shown  = d_req && !d_walk;
+    // (from registers only: the block's own request, which comes late in the clock, is not on the way to the core.
+    // With TC's E set a request that the block passes in the same clock is hidden for that one clock by b64_ports.v too)
+    wire        c_drise  = c_d_req && !c_dq && mmu_tr_on;
+    wire        ipl_blk  = c_drise || ipl_blk_r;
+    always @(posedge clk) begin
+        c_dq      <= c_d_req && !core_rst;
+        ipl_blk_r <= (c_drise || ipl_blk_r) && !d_shown && !c_d_ack && !c_d_berr && !core_rst;
+    end
+    wire [2:0]  ipl_core = ((ipl_gate || ipl_blk) && !ipl7 && !tb_fault[2]) ? 3'd0 : ipl;
+`else
     wire [2:0]  ipl_core = (ipl_gate && !ipl7 && !tb_fault[2]) ? 3'd0 : ipl;
+`endif
     // The core is synthesized as a unit of its own (measured in session A2: flattened into the
     // adapter, its logic came out up to two levels deeper).
     // (A14b, the branch predictor: no jump into the ROM space, $F80000-$FFFFFF and $E00000-$E7FFFF, is guessed, so
@@ -206,27 +236,45 @@ module b64_top #(
         .PRED_X0M(16'hFFF8), .PRED_X0V(16'h00F8), .PRED_X1M(16'hFFF8), .PRED_X1V(16'h00E0)
     ) core (
         .clk(clk), .rst(core_rst),
+`ifdef CR68030
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_super(c_i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
+        .d_req(c_d_req), .d_we(c_d_we), .d_addr(c_d_addr), .d_size(c_d_size), .d_wdata(c_d_wdata), .d_fc(c_d_fc),
+        .d_rmw(c_d_rmw), .d_ack(c_d_ack), .d_rdata(c_d_rdata), .d_berr(c_d_berr), .d_avec(d_avec),
+`else
         .i_req(i_req), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(d_req), .d_we(d_we), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata), .d_fc(d_fc),
         .d_rmw(d_rmw), .d_ack(d_ack), .d_rdata(d_rdata), .d_berr(d_berr), .d_avec(d_avec),
+`endif
         .ipl(ipl_core), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar)
 `ifdef CR68030
         // the core as a 68030 (docs/MMU_SPEC.md section 16, session S3): its MMU control port
-        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre),
+        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .mmu_aw(mmu_aw), .i_ok(c_i_ok), .i_flt(c_i_flt),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr)
 `endif
         );
 `ifdef CR68030
-    // Until the MMU block of session S4 takes this place (session S5): the registers-only stub.  It translates
-    // nothing, so both ports of the core go to the adapter as they are.  The data cache is never stale, so the
-    // two pulses of CACR's CD and CED bits are not used.
-    cr_mmu_stub u_mmu (.clk(clk), .rst(core_rst), .go(mmu_go), .op(mmu_op), .rsel(mmu_reg), .fd(mmu_fd), .wdata(mmu_wdata),
-        .mode(mmu_mode), .mask(mmu_mask), .fc(mmu_fc), .rw(mmu_rw), .addr(d_addr),
-        .rdata(mmu_rdata), .done(mmu_done), .cfg(mmu_cfg), .daddr(mmu_daddr));
+    // The MMU block (rtl/mmu/, docs/MMU_SPEC.md section 12; session S5), in the simple form: between the core's two
+    // ports and everything of the adapter.  With TC's E clear both ports pass in the request's own clock, through
+    // one choice whose selects are registers.  The adapter behind it is the 68020 build's and sees physical
+    // addresses only.  The data cache is never stale, so the two pulses of CACR's CD and CED bits are not used.
+    // A search's own accesses (d_walk) go where their addresses say, like any access (O-102 is not answered).
+    cr030_mmu u_mmu (
+        .clk(clk), .rst(core_rst),
+        .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr), .c_i_ok(c_i_ok), .c_i_flt(c_i_flt),
+        .c_d_req(c_d_req), .c_d_we(c_d_we), .c_d_addr(c_d_addr), .c_d_size(c_d_size), .c_d_wdata(c_d_wdata), .c_d_fc(c_d_fc),
+        .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(),
+        .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
+        .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
+        .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw),
+        .a_i_req(i_req), .a_i_addr(i_addr), .a_i_super(i_super), .a_i_ack(i_ack), .a_i_berr(i_berr),
+        .a_d_req(d_req), .a_d_we(d_we), .a_d_addr(d_addr), .a_d_size(d_size), .a_d_wdata(d_wdata), .a_d_fc(d_fc),
+        .a_d_rmw(d_rmw), .a_d_walk(d_walk), .a_d_ack(d_ack), .a_d_berr(d_berr), .a_d_rdata(d_rdata),
+        .x_own(), .x_low(), .x_adr(), .x_chg(), .tr_on(mmu_tr_on));
+    wire _unused3 = &{1'b0, cache_dclr, cache_dclre, d_walk, mmu_tr_on, 1'b0};
 `endif
 
     // ------------------------------------------------- the adapter's boards
