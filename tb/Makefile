@@ -92,7 +92,10 @@ directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
 	# (its frame is not the 68020's and its RTE does not accept it): the first fault's tag, SR pair and PC
 	($(ROOT)/build/oracle/musashi_prog $(D)/berr.bin 2>/dev/null || true) | grep -E '^00[048c]:' > $(D)/berr.musashi
 	grep -E '^00[048c]:' $(D)/berr.core | diff $(D)/berr.musashi - && echo "directed berr: first data fault (vector, SR, stacked SR and PC) equal to Musashi"
-	diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core && diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core3 && echo "directed berr: equal to the spec-derived log ($$(wc -l < $(D)/berr.core) lines), with and without wait states"
+	# (S6: as a 68030 the frames are those of docs/MMU_SPEC.md section 9: berr030.exp is berr.exp with 18 lines changed,
+	# the format word and the special status word of every fault: RC and RB say what the queue held, a fetch that
+	# faults gives the long frame with FC and FB)
+	diff $(ROOT)/tests/directed/$(if $(filter 030,$(CPU)),berr030.exp,berr.exp) $(D)/berr.core && diff $(ROOT)/tests/directed/$(if $(filter 030,$(CPU)),berr030.exp,berr.exp) $(D)/berr.core3 && echo "directed berr: equal to the spec-derived log ($$(wc -l < $(D)/berr.core) lines), with and without wait states"
 	$(ROOT)/build/oracle/musashi_prog $(D)/exc.bin > $(D)/exc.musashi
 	cd $(ROOT) && $(B)/tb_core $(D)/exc.bin -x 0 | grep -v '^#' > $(D)/exc.core
 	cd $(ROOT) && $(B)/tb_core $(D)/exc.bin -x 3 | grep -v '^#' > $(D)/exc.core3
