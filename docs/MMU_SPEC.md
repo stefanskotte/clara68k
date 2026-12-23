@@ -769,6 +769,14 @@ RWM clear does not match. In the frame RM is set and RW says which cycle faulted
   translation cache as a miss of the guess (the core fetches again when the jump is real). So a wrong guess
   sets no used bit and costs no search. If the trial shows that the mark costs time on the port, the fallback
   is to search for guesses too, which software can see only in used bits.
+  **As built in S5:** the block decides the refusal a clock before it answers, and the guess can come true in
+  between. Three cases (the first and the last have a must-fail run): the guess came true before the block's answer was decided
+  (the block searches for the page instead: `x_spec_came_true` of `tb/mmu/mutants.py`); it came true a clock
+  before the answer (the core does not take the answer and keeps its request up); it comes true in the very
+  clock of the answer (the core does not record a bad word behind the jump, lets its request fall for a
+  clock and asks again as a fetch that is no guess: `core_guess_refused` of `tb/mmu30/mutants_top.sh`). The
+  last case was missing at first: the core then fetched nothing more until an interrupt came, and the IDE
+  board's program under an identity mapping stood still.
 - **Guesses and the queue end when the mapping changes:** PMOVE to a register, PFLUSH and PLOAD end with a
   refill of the stream (4.2), which also ends every guess. A handler's RTE is a change of flow already.
 - **The predictor's rule that ROM space is never guessed** is a rule on the address the core fetches, the
@@ -1140,6 +1148,12 @@ in the test ROM, and why:
   do not hold the core): there the translations the step needs are loaded first, because a search of the
   tables is an access to Chip RAM and waits for the bus.
 - One step is added: the interrupt handler that empties the translation cache before its clearing write (11.5).
+
+`make -C tb MMU=1 IDENT=1 ide` runs the IDE board's programs under the same mapping. Its comparisons of
+clock counts between a run with the board and the reference without it are made on the instructions there,
+not on the clocks (`tb/ide/top.sh`): with the table in Chip RAM the timed part has bus cycles of the Amiga,
+and the two runs, which start at different moments, make the same accesses in the same order with a few of
+them 2 clocks apart.
 
 Without `IDENT` the ROM is byte for byte what it was. The designs of `make -C tb a7` are the first
 bitstreams' own top levels and have no MMU block; with `MMU=1` they are built with the core as a 68030 with
