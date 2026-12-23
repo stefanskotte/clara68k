@@ -43,6 +43,7 @@ module cr68030 (
     wire [31:2] c_i_addr;
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, mmu_daddr;
     wire [1:0]  c_d_size, c_d_part, mmu_op;
+    wire [31:8] c_d_pdata;      // (S6) with a bus error after a part of a read: the bytes already read
     wire [2:0]  c_d_fc, mmu_reg, mmu_mode, mmu_mask, mmu_fc;
     wire        mmu_go, mmu_fd, mmu_rw, mmu_done, mmu_cfg, mmu_aw;
     wire [63:0] mmu_wdata, mmu_rdata;
@@ -53,7 +54,7 @@ module cr68030 (
         .d_rmw(c_d_rmw), .d_ack(c_d_ack), .d_rdata(c_d_rdata), .d_berr(c_d_berr), .d_avec(d_avec),
         .ipl(ipl), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre), .cache_caar(cache_caar),
-        .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .i_ok(c_i_ok), .i_flt(c_i_flt),
+        .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .d_pdata(c_d_pdata), .i_ok(c_i_ok), .i_flt(c_i_flt),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw));
@@ -61,7 +62,7 @@ module cr68030 (
         .clk(clk), .rst(rst),
         .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr), .c_i_ok(c_i_ok), .c_i_flt(c_i_flt),
         .c_d_req(c_d_req), .c_d_we(c_d_we), .c_d_addr(c_d_addr), .c_d_size(c_d_size), .c_d_wdata(c_d_wdata), .c_d_fc(c_d_fc),
-        .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(),
+        .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(c_d_pdata),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw),

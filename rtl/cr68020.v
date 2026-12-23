@@ -40,10 +40,35 @@
 `define I_ACK i_ack_e
 `define I_BERR i_berr_e
 `define CR_BANK2
+// (S6: the frames of MMU_SPEC sections 9 and 10.  The 68020's text for each is the second definition.)
+`define FOKA (fok & ~rhalf)
+`define FDAT fdat
+`define FLONG (fmid | ~f_data)
+`define FLONGC (rte_v ? rmd : (fmid | ~f_data))
+`define RF1V (rte_v ? 4'd2 : 4'd1)
+`define SSWD {2'b00, rc_q, rb_q}
+`define SSWF (f_ae ? 4'b0011 : {rc_q, fb_q, rc_q, rb_q})
+// (k = 12: the long frame's version word; k = 13: 2 if stage C's word is held, else 0: what is added to the stream
+// pointer for the address of the first word a fetch fault is missing)
+`define FMTK ((kk[3:0] == 4'd12) ? 4'd2 : (kk[3:0] == 4'd13) ? 4'd0 : kk[3:0])
+`define FMTLO ((kk[3:0] == 4'd12) ? {5'd0, ipc[1], f_data ? dpd : 2'd0, nwf} : (kk[3:0] == 4'd13) ? {10'd0, ~rc_q, 1'b0} : {2'b00, vec, 2'b00})
+`define RRWC (rte_v ? rsw[5] : (~f_data & ~f_ae))
+`define SUBA ((pdl != 2'd0) ? {din[31:8] - 24'd1, 6'h3F, 2'd0 - pdl} : din)
 `else
 `define SM(x)
 `define I_ACK i_ack
 `define I_BERR i_berr
+`define FOKA fok
+`define FDAT i_rdata
+`define FLONG fmid | f_ae
+`define FLONGC fmid | f_ae
+`define RF1V 4'd1
+`define SSWD 4'b0011
+`define SSWF ~f_ae, 1'b0, 2'b11
+`define FMTK kk[3:0]
+`define FMTLO 2'b00, vec, 2'b00
+`define RRWC rsw[5]
+`define SUBA din
 `endif
 `ifdef CR68020_FPU
 `define CR_BANK2
@@ -126,6 +151,8 @@ module cr68020 #(
     // the port it was one level of logic more on the way from the instruction cache into the fetch unit).
     input  wire        i_ok,       // i_ack and i_berr count (0: the answer is for an address the core has left)
     input  wire        i_flt,      // the block refuses the fetch: as i_ack with i_berr
+    // (S6, MMU_SPEC 9.5) with d_berr and d_part of a read: the bytes already read, in their place in the whole value
+    input  wire [31:8] d_pdata,
 `endif
 `endif
     // debug / test bench
@@ -161,10 +188,33 @@ module cr68020 #(
     wire [31:0] mmu_daddr;
     wire        mmu_aw = 1'b1;
     wire        i_ok = 1'b1, i_flt = 1'b0;
+    wire [31:8] d_pdata = 24'd0;
 `endif
+    // (S6) the record of the instruction's stream words, the frame's fields and the replay behind RTE: the logic is
+    // beside the queue ("the stream record"), the rules are in docs/MMU_SPEC.md sections 9 and 10 and ARCH.md 25
+    reg  [3:0]  wix;          // ring index the next word taken from the stream gets
+    reg  [3:0]  nw;           // words the instruction has taken
+    reg  [15:0] s_a, s_b;     // the ring's write stage: one or two words,
+    reg  [3:0]  s_w;          // ... the first one's index,
+    reg  [1:0]  s_n;          // ... how many
+    reg  [2:0]  rp;           // replay: the pair that answers the next fetch
+    reg  [3:0]  rn;           // ... words left
+    reg         rp_on;        // ... the fetch is answered from the ring
+    reg         rp_arm;       // ... from RTE's redirect on
+    reg  [3:0]  nwl;          // RTE: the frame's number of words
+    reg  [2:0]  lix;          // RTE: the pair the next long word of the frame goes to
+    reg  [1:0]  pdl;          // RTE: the frame's bytes done (a read over a page's end)
+    reg  [1:0]  dpd;          // the bytes done of the data fault
+    reg         roff;         // RTE: the frame's words begin at the first long word's second word
+    reg         rrc, rrb;     // RTE: the frame's RC and RB
+    reg         rmd;          // RTE: a read-modify-write cycle with DF cleared: the instruction is taken as done
+    reg         rte_v;        // RTE has read a bus fault frame's status word
+    reg         rc_q, rb_q, fb_q;     // the fault taken: stage C's word is not held, stage B's; stage B's fetch faulted
+    reg         smov;         // the instruction has redirected: the queue's words are not the ones behind it
+    reg  [2:0]  fq;           // bus fault processing: which long word the next write of the frame's own data is
     reg         pm_aw;        // PTEST: the block says that the address register is written (C-1; read by CS_EW8 and COND_EW8)
     wire        i_ack_e  = (i_ack & i_ok) | i_flt;      // the fetch answer with the block's two words (`I_ACK, `I_BERR)
-    wire        i_berr_e = (i_berr & i_ok) | i_flt;
+    wire        i_berr_e = ((i_berr & i_ok) | i_flt) & ~rp_on;  // (S6: an answer the record replaces is no fault)
     reg         spq;          // a guess was on its way a clock ago
     reg         pm_line;      // the instruction is one of $F000 to $F03F (it changes with `ir`)
     reg  [15:0] pm_ek;        // its command word
@@ -337,6 +387,9 @@ module cr68020 #(
     reg         flt_r;        // the fault is taken in this clock
     reg         bfm;          // reset, bus fault processing or RTE of a bus fault frame: another fault halts
     reg         f_data, f_ae, fmid, f_rm;   // the fault taken: data access, odd address, mid-instruction, read-modify-write
+`ifdef CR68030
+    wire [3:0]  nwf = (fmid & ~f_ae) ? nw : 4'd0;       // (S6) the words of the instruction the frame is for
+`endif
     reg  [9:0]  ul0, ul1;     // undo log: {register, subtracted, amount} of the last two address register updates
     reg  [6:0]  sr_sh;        // T1, T0, S, M and the mask as they were before exception processing changed them
     reg         srsh_v;
@@ -598,8 +651,8 @@ module cr68020 #(
     // special sources that are stable when a flow word is decoded
 `ifdef CR68020_FPU
     // (two of them once more through registers: nothing changes them in the clock before they are read)
-    wire [31:0] ssw_n = f_data ? {16'd0, 4'b0011, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
-                               : {16'd0, ~f_ae, 1'b0, 2'b11, 12'd0};
+    wire [31:0] ssw_n = f_data ? {16'd0, `SSWD, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
+                               : {16'd0, `SSWF, 12'd0};
     wire [2:0]  ctl_n = (ew[1:0] == 2'd0) ? sfc : (ew[1:0] == 2'd1) ? dfc : {1'b0, cacr};
     reg  [15:0] ssw_q;
     reg  [2:0]  ctl_q;
@@ -636,7 +689,7 @@ module cr68020 #(
             XBUS_IPC:    xstat = {ipc, ipc0};
             XBUS_VECA:   xstat = {22'd0, vec, 2'b00};
             // (k = 10: a bus fault frame, $A at a boundary and $B inside an instruction)
-            XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, fmid | f_ae} : kk[3:0], 2'b00, vec, 2'b00};
+            XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, `FLONG} : `FMTK, `FMTLO};
 `ifndef CR68020_FPU
             XBUS_BCD:    xstat = {24'd0, bcd_res};
 `else
@@ -654,8 +707,8 @@ module cr68020 #(
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
             // special status word: a data fault with the port's own registers, which nothing has
             // changed since; else a fetch fault (FC) or an odd address; RC and RB are always set
-            XBUS_SSW:    xstat = f_data ? {16'd0, 4'b0011, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
-                                        : {16'd0, ~f_ae, 1'b0, 2'b11, 12'd0};
+            XBUS_SSW:    xstat = f_data ? {16'd0, `SSWD, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
+                                        : {16'd0, `SSWF, 12'd0};
 `endif
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
             // rearrangements of the last result (PACK, UNPK), and the bit-field values: see xmisc
@@ -1526,7 +1579,7 @@ module cr68020 #(
 `else
             COND_ROX:     cnd_s = `SM(pm_on ? ~pm_ek[15] :) (ir[4:3] == 2'd2);
 `endif
-            COND_RRW:     cnd_s = rsw[5];                   // RTE: the frame's write is to be rerun
+            COND_RRW:     cnd_s = `RRWC;                   // RTE: the frame's write is to be rerun
             COND_FB12:    cnd_s = din[12];
             COND_EAIMM:   cnd_s = (mc == 4'd11);
             COND_EACPLX:  cnd_s = (mc == 4'd6) | (mc == 4'd10);
@@ -1550,9 +1603,9 @@ module cr68020 #(
 `endif
             COND_RF2:     cnd_s = din[13];
 `ifdef CR68020_FPU
-            COND_RF1:     cnd_s = fp_line ? fp_i0 : (din[15:12] == 4'd1);
+            COND_RF1:     cnd_s = fp_line ? fp_i0 : (din[15:12] == `RF1V);
 `else
-            COND_RF1:     cnd_s = (din[15:12] == 4'd1);
+            COND_RF1:     cnd_s = (din[15:12] == `RF1V);
 `endif
             COND_M:       cnd_s = sr_m;
 `ifdef CR68020_FPU
@@ -1563,7 +1616,7 @@ module cr68020 #(
             COND_EW10:    cs_s = CS_EW10;
             COND_EW15:    cs_s = CS_EW15;
             COND_DCSAME:  cs_s = CS_SAME;
-            default:      cnd_s = fmid | f_ae;              // (COND_FMID: the long frame)
+            default:      cnd_s = `FLONGC;              // (COND_FMID: the long frame)
         endcase
     end
     always @(posedge clk) if (hrst) begin cnd_q <= 1'b0; cs_q <= CS_Q; end else begin cnd_q <= cnd_s; cs_q <= cs_s; end
@@ -1612,7 +1665,7 @@ module cr68020 #(
 `else
             COND_ROX:     cond_o = `SM(pm_line ? cnd_q :) (ir[4:3] == 2'd2);
 `endif
-            COND_RRW:     cond_o = rsw[5];                   // RTE: the frame's write is to be rerun
+            COND_RRW:     cond_o = `RRWC;                   // RTE: the frame's write is to be rerun
             COND_FB12:    cond_o = din[12];
             COND_EAIMM:   cond_o = (mc == 4'd11);
             COND_EACPLX:  cond_o = (mc == 4'd6) | (mc == 4'd10);
@@ -1637,9 +1690,9 @@ module cr68020 #(
 `endif
             COND_RF2:     cond_o = din[13];
 `ifdef CR68020_FPU
-            COND_RF1:     cond_o = fp_line ? cnd_q : (din[15:12] == 4'd1);
+            COND_RF1:     cond_o = fp_line ? cnd_q : (din[15:12] == `RF1V);
 `else
-            COND_RF1:     cond_o = (din[15:12] == 4'd1);
+            COND_RF1:     cond_o = (din[15:12] == `RF1V);
 `endif
             COND_M:       cond_o = sr_m;
 `ifdef CR68020_FPU
@@ -1655,7 +1708,7 @@ module cr68020 #(
 `else
             COND_DCSAME:  cond_o = (ew[2:0] == iw[2:0]);
 `endif
-            default:      cond_o = fmid | f_ae;              // (COND_FMID: the long frame)
+            default:      cond_o = `FLONGC;              // (COND_FMID: the long frame)
         endcase
     end
     always @(posedge clk) if (!rst && (ph == 2'd2) && !frc && (cond_o !== cond_t)) $display("CHECK cond %d", u_cond);
@@ -2057,6 +2110,87 @@ module cr68020 #(
     wire        facc = fraw & ~fdrop;
     wire        fok  = facc & ~`I_BERR;         // (a pair with a bus error never becomes valid)
     wire [1:0]  fslot = {wsl, 1'b0};
+`ifdef CR68030
+    // ---- (S6) the stream record (docs/MMU_SPEC.md sections 9.2 and 10.3; docs/ARCH.md section 25)
+    // A ring of 16 words holds the words the stream has given, each at the place after the one before it; an
+    // instruction's first word goes to a place of the kind of its address (even: the first word of a long word), so
+    // that a pair of places is a long word of the program.  Two memories, the even and the odd places: an instruction
+    // can take three words in two clocks.  A bus fault frame gets the six pairs from the instruction's first word on
+    // and, as its stage images, the two words the queue holds behind the last word taken.  RTE writes the pairs and
+    // the images back, and the fetches behind its redirect are answered from the ring (their requests are made as
+    // always; data and bus error of the answers are not looked at) for as many words as the frame holds.
+    (* ram_style = "distributed" *) reg [15:0] rwe [0:7];
+    (* ram_style = "distributed" *) reg [15:0] rwo [0:7];
+    integer rwk;
+    initial for (rwk = 0; rwk < 8; rwk = rwk + 1) begin rwe[rwk] = 16'd0; rwo[rwk] = 16'd0; end
+    reg         rm0, rfb;                               // RTE: a read of a read-modify-write with DF clear; the frame is long
+    wire [3:0]  fb0   = wix - nwf;                      // the ring's place of the frame's first word
+    wire [2:0]  fpr   = (fq == 3'd7) ? (wix[3:1] + 3'd1) : (fb0[3:1] + (fq - 3'd1));   // (7: the images' pair)
+    wire [2:0]  rra   = bfm ? fpr : rp;
+    wire [31:0] rpair = {rwe[rra], rwo[rra]};
+    wire [31:0] fdat  = rp_on ? rpair : i_rdata;
+    wire        rhalf = rp_on & ~fskip & (rn == 4'd1);  // the pair's second word is not the record's
+    wire [3:0]  rused = fskip ? 4'd1 : 4'd2;
+    wire        hcq    = ird_v & ~(fmid & smov);         // the queue holds the word behind the last one taken
+    wire        bf_k   = run & (u_sp == SP_BF) & (u_bus == BUS_NONE);
+    wire        bf_ssw = bf_k & u_k[0];                 // RTE has the status word in `din`,
+    wire        bf_ver = bf_k & (u_k == 6'd8);          // ... the long frame's version word,
+    wire        bf_rng = bf_k & (u_k == 6'd16);         // ... a long word of the record,
+    wire        bf_pc  = bf_k & (u_k == 6'd24);         // ... the PC,
+    wire        bf_img = bf_k & (u_k == 6'd32);         // ... the stage images
+    wire        rl     = bf_rng | bf_img;
+    wire [3:0]  widx   = {3'd0, roff} + (rmd ? nwl : 4'd0);                 // the place of the first word behind RTE
+    wire [3:0]  wtk    = ld_disp ? wix + {3'd0, wix[0] ^ spc[1]} : wix;     // the place of the word taken now
+    always @(posedge clk) begin
+        if (hrst) begin
+            wix <= 4'd0; nw <= 4'd0; s_n <= 2'd0; rp_on <= 1'b0; rp_arm <= 1'b0; rn <= 4'd0; rte_v <= 1'b0; smov <= 1'b0;
+            fq <= 3'd0; rmd <= 1'b0; rm0 <= 1'b0; rfb <= 1'b0; nwl <= 4'd0; pdl <= 2'd0; roff <= 1'b0; lix <= 3'd0;
+            rc_q <= 1'b1; rb_q <= 1'b1; fb_q <= 1'b0; rrc <= 1'b1; rrb <= 1'b1; rp <= 3'd0;
+        end else begin
+            // the write stage: the words taken; at a fault the two words the queue holds, into the pair above the
+            // record; in RTE a long word of the frame
+            s_a <= rl ? din[31:16] : ird;
+            s_b <= rl ? din[15:0]  : qw0;
+            s_w <= bf_rng ? {lix, 1'b0} : bf_img ? ({3'd0, roff} + nwl) : flt_r ? {wix[3:1] + 3'd1, 1'b0} : wtk;
+            s_n <= (rl | flt_r) ? 2'd2 : take;
+            wix <= wtk + {2'd0, take};
+            nw  <= ld_disp ? 4'd1 : evt_take ? 4'd0 : nw + {2'd0, take_e};
+            if (redir) smov <= 1'b1;
+            if (ld_disp | evt_take) smov <= 1'b0;
+            // RTE of a bus fault frame
+            if (bf_ssw) begin
+                rte_v <= 1'b1; rrc <= din[13]; rrb <= din[12]; rm0 <= din[7] & din[6] & ~din[8];
+                rmd <= 1'b0; rfb <= 1'b0; nwl <= 4'd0; pdl <= 2'd0; roff <= 1'b0; lix <= 3'd0;
+            end
+            if (bf_ver) begin nwl <= din[3:0]; pdl <= din[5:4]; roff <= din[6]; rmd <= rm0; rfb <= 1'b1; end
+            if (bf_rng) lix <= lix + 3'd1;
+            if (bf_pc & ~rfb) roff <= din[1];           // (a short frame's images are the words at its PC)
+            if (bf_img) begin
+                wix <= widx; nw <= 4'd0; rp_arm <= 1'b1;
+                rn <= (rmd ? 4'd0 : nwl) + (rrc ? 4'd0 : rrb ? 4'd1 : 4'd2);
+            end
+            if (ld_disp | flt_r) rte_v <= 1'b0;
+            // the fault: what the queue holds; the frame's writes count its long words
+            if (flt_r) begin
+                rc_q <= ~hcq; rb_q <= ~(hcq & rv[1]); fb_q <= fbad & ~(hcq & rv[1]) & (hcq | ~spc[1]);
+                fq <= 3'd0; rp_on <= 1'b0; rp_arm <= 1'b0;
+            end
+            if (bus_go & (u_bus == BUS_WRITE) & (u_dsel == DSEL_RPC) & bfm) fq <= ((fq == 3'd0) & ~`FLONG) ? 3'd7 : fq + 3'd1;
+            // the replay
+            if (fok & rp_on) begin
+                rp <= rp + 3'd1; rn <= (rn <= rused) ? 4'd0 : rn - rused;
+                if (rn <= rused) rp_on <= 1'b0;
+            end
+            if (qclr) begin
+                rp_on <= redir & rp_arm & (rn != 4'd0) & (qtg[1] == wix[0]); rp <= wix[3:1]; rp_arm <= 1'b0;
+            end
+        end
+    end
+    always @(posedge clk) begin
+        if ((s_n != 2'd0) & (~s_w[0] | s_n[1])) rwe[s_w[3:1] + {2'd0, s_w[0]}] <= s_w[0] ? s_b : s_a;
+        if ((s_n != 2'd0) & ( s_w[0] | s_n[1])) rwo[s_w[3:1]] <= s_w[0] ? s_a : s_b;
+    end
+`endif
 
     // ---- (A14b) the branch predictor: table, return stack, the recorded jump (docs/ARCH.md sections 22.4 to 22.8)
     // The table is read with the address of the long word being fetched and its entry registered: a fetch takes
@@ -2099,7 +2233,7 @@ module cr68020 #(
     reg  [31:1] ptg;
     reg  [1:0]  pn;
     // a hit: from flip-flops, the arriving long word (fok) decides
-    wire        hpre = (PRED != 0) & ph_hit & ~nopred & ~dh;
+    wire        hpre = (PRED != 0) & ph_hit & ~nopred & ~dh`SM( & ~rp_on);
     wire        hit  = fok & hpre & ~jv;       // recorded at once
     wire        dhit = fok & hpre & jv;        // behind a recorded jump: kept until that one is passed
     wire        dprom = (PRED != 0) & dh & ~jv; // ... and recorded then, from the same flip-flops (they hold meanwhile)
@@ -2120,7 +2254,7 @@ module cr68020 #(
     wire        jh_n = jv & lv & (((take == 2'd2) ? qptr1 : qptr) == js);   // the word that goes into IRD is the jump's last
     wire        pass = (p1 & (take != 2'd0)) | (p2 & (take == 2'd2));
     // the redirect of the instruction that took it: the queue stays, the compare follows
-    wire        rkeep = (PRED != 0) & redir & jp & ~jc;
+    wire        rkeep = (PRED != 0) & redir & jp & ~jc`SM( & ~rp_arm);
     // The compare is made in the redirect's own clock, so that the head becomes valid a clock earlier, but not on
     // the ALU's result, which is the end of the adder's carry chain: "A + B + carry = K" is true when every bit's
     // carry in, as A, B and K ask for it, is the carry the bit below gives; that needs no carry chain.  A word that
@@ -2191,7 +2325,7 @@ module cr68020 #(
         reg [3:0] x;
         begin
             x = rotr(v, t);
-            if (fokv) begin x[e] = ~fskip; x[e + 2'd1] = ~k2; end
+            if (fokv) begin x[e] = ~fskip; x[e + 2'd1] = ~k2`SM( & ~rhalf); end
             rvnext = x;
         end
     endfunction
@@ -2200,10 +2334,10 @@ module cr68020 #(
     wire [3:0] rv_t0 = rvnext(rv & {3'b111, ird_v | (jp & ~jxo)}, 2'd0, frel);
     wire [3:0] rv_t1 = rvnext(rv & 4'b1101, 2'd1, frel - 2'd1);
     wire [3:0] rv_t2 = rvnext(rv & 4'b1001, 2'd2, frel - 2'd2);
-    wire [1:0] nrel = {wsl ^ fok, 1'b0} - sl;        // pair the next fetch would fill
+    wire [1:0] nrel = {wsl ^ `FOKA, 1'b0} - sl;        // pair the next fetch would fill
     // the words behind the recorded jump: relative to their first slot
     wire [1:0] brel  = fslot - bs;
-    wire [1:0] nrelb = {wsl ^ fok, 1'b0} - bs;
+    wire [1:0] nrelb = {wsl ^ `FOKA, 1'b0} - bs;
     reg  [3:0] bv_n;
     always @* begin
         bv_n = bv;
@@ -2288,13 +2422,19 @@ module cr68020 #(
             pfa <= {fok & wsl, fok & ~wsl}; pfb <= pfa;
             if (facc & `I_BERR & ~((PRED != 0) & (jv | jp))`SM( & ~spx)) fbad <= 1'b1;
             if (fok) begin
-                if (!wsl) begin q0 <= i_rdata[31:16]; q1 <= i_rdata[15:0]; end
-                else      begin q2 <= i_rdata[31:16]; q3 <= i_rdata[15:0]; end
+                if (!wsl) begin q0 <= `FDAT[31:16]; q1 <= `FDAT[15:0]; end
+                else      begin q2 <= `FDAT[31:16]; q3 <= `FDAT[15:0]; end
                 // (a hit: the fetch goes on at the target.  A hit that waits leaves the fetch where it is.)
                 if (!(hpre & jv)) begin
                     fpc <= (hpre ? ptg[31:2] : fpc + 30'd1); fskip <= hpre & ptg[1];
                     wsl_r <= ~wsl_r;
                 end
+`ifdef CR68030
+                // (S6) the record ends with this long word's first word: the second is fetched, as after a jump
+                // to it.  That fetch is asked for only when both slots of the pair are free (freq, below), so the
+                // first word has left the queue by then and its slot may be written again.
+                if (rhalf) begin fpc <= fpc; fskip <= 1'b1; wsl_r <= wsl_r; end
+`endif
             end
             if (dprom) begin fpc <= ptg[31:2]; fskip <= ptg[1]; wsl_r <= ~wsl_r; end
             // (the valid bits of that pair can only be cleared in this clock, so the
@@ -2540,6 +2680,9 @@ module cr68020 #(
             rst_cnt <= 8'd0; bfm <= 1'b1; rsw <= 6'd0; rsub <= 1'b0; sub_arm <= 1'b0; sub_v <= 1'b0;
         end else begin
             if (ld_disp) bfm <= 1'b0;                 // the handler's first instruction has begun
+`ifdef CR68030
+            if (redir & rte_v) bfm <= 1'b0;           // (S6) ... or RTE of a bus fault frame has redirected (MMU_SPEC 9.4)
+`endif
             // the substitution serves the first instruction after the RTE, and only that
             if (ld_disp) begin sub_v <= sub_arm; sub_arm <= 1'b0; end
             if (evt_take | flt_r) begin sub_arm <= 1'b0; sub_v <= 1'b0; end
@@ -2597,7 +2740,10 @@ module cr68020 #(
                                    rsub <= ~din[8] & din[6] & ~din[7]; sub_arm <= 1'b0;
                                end
                                else if (u_k[1]) begin sub_d <= din; sub_arm <= rsub; end     // (long frame)
-                               else if (u_k[2]) sub_a <= din;
+                               else if (u_k[2]) sub_a <= `SUBA;
+`ifdef CR68030
+                               else if (u_k[5:3] != 3'd0) ;       // (S6: the frame's record, see "the stream record")
+`endif
                                else halted <= 1'b1;
                     default: ;
                 endcase
@@ -2680,6 +2826,13 @@ module cr68020 #(
             end
 `endif
             if (flt_r) begin df_p <= 1'b0; pbusy <= 1'b0; d_rmw <= 1'b0; rmw_fin <= 1'b0; end
+`ifdef CR68030
+            // (S6; MMU_SPEC 9.5) The frame's data input buffer is this register as it is: after a read over a page's
+            // end it holds the bytes already read in their place.
+            if (dacc & dfault) dpd <= d_part;
+            if (dacc & dfault & ~d_we & (d_part != 2'd0)) din <= {d_pdata, 8'd0};
+            if (flt_r) din_v <= 1'b1;
+`endif
             if (bus_go) begin
                 if (sub_v & (u_bus == BUS_READ)) d_hold <= 1'b1; else d_req <= 1'b1;
                 d_arm <= 1'b0; pbusy <= 1'b1;
@@ -2704,6 +2857,9 @@ module cr68020 #(
                         DSEL_RFB: dout <= rfb_q;
                         DSEL_DIN: dout <= din;
                         default:  if (!bfm) dout <= {rpc, 1'b0};   // (in bus fault processing: the data output buffer as it is)
+`ifdef CR68030
+                                  else if (fq != 3'd0) dout <= rpair;  // (S6: then the record's long words and the images)
+`endif
                     endcase
                 end
             end

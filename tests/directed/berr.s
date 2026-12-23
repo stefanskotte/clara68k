@@ -427,6 +427,11 @@ hb2:    move.w  hmode,%d7
         beq.s   hb_i
         cmpi.w  #6,%d7
         beq.s   hb_h
+        .ifdef  CPU030
+        btst    #0,0xA(%sp)
+        bne     hb_30
+hb_pc:
+        .endif
         bclr    #0,0xA(%sp)
         move.l  hcont,2(%sp)
         bra.s   hb9
@@ -446,6 +451,20 @@ hb_v:   eori.w  #0xF000,0x36(%sp)
         clr.w   hmode
 hb9:
 h_rte:  rte
+
+        .ifdef  CPU030
+| (S6) A 68030 goes on in the instruction's own words, which its long frame holds, whatever the
+| frame's PC says (docs/MMU_SPEC.md section 10.3).  To give a data access inside an instruction
+| up, the handler replaces the long frame by a format $0 frame, as a handler for the chip must.
+hb_30:  btst    #4,6(%sp)
+        beq     hb_pc
+        move.w  (%sp),%d7
+        lea     84(%sp),%sp
+        move.w  %d7,(%sp)
+        move.l  hcont,2(%sp)
+        clr.w   6(%sp)
+        rte
+        .endif
 
 h_trace:
         move.l  #0xF0000009,(%a6)+

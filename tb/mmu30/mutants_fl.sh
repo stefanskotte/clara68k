@@ -19,7 +19,7 @@ for m in $ALL; do
 import sys
 m, d = sys.argv[1], sys.argv[2]
 M = {
- 'glue_mask_stuck':   ('rtl/mmu/cr030_mmu.v', ".k_mask(mmu_mask)", ".k_mask(3'd7)"),
+ 'glue_mask_stuck':   ('rtl/mmu/cr030_mmu.v', "k_mask_r <= mmu_mask;", "k_mask_r <= 3'd7;"),
  'core_mask_bits':    ('rtl/cr68020.v', "assign      mmu_mask = pm_ek[7:5];", "assign      mmu_mask = pm_ek[6:4];"),
  'blk_ix_no_fc':      ('rtl/mmu/cr_mmu.v', "        tlb_ix = tlb_ix ^ {fc[2], fc[0], 7'd0};\n", ""),
  'blk_fle_one_place': ('rtl/mmu/cr_mmu.v', "if (kop == OP_FLE && fx != 2'd3) begin", "if (1'b0) begin"),

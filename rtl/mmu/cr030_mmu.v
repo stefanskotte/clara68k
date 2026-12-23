@@ -92,6 +92,16 @@ module cr030_mmu #(
     wire        r64   = mmu_reg[2];
     wire [2:0]  k_reg = mmu_reg == 3'd0 ? 3'd0 : mmu_reg == 3'd1 ? 3'd4 : mmu_reg == 3'd2 ? 3'd5
                       : mmu_reg == 3'd3 ? 3'd1 : mmu_reg == 3'd4 ? 3'd2 : 3'd3;
+    // (S6, O-183) The command goes to the block through a register: its fields are sums over the core's extension
+    // word, and the block's first use of them was the longest path of the build.  The core holds the fields from
+    // mmu_go to mmu_done and the request (kq2) comes two clocks after mmu_go, so the registered fields are already
+    // the command's when it comes: the register costs no clock.
+    reg  [2:0]  k_op_r = 3'd0, k_reg_r = 3'd0, k_fc_r = 3'd0, k_mask_r = 3'd0, k_level_r = 3'd0;
+    reg         k_fd_r = 1'b0, k_wr_r = 1'b0;
+    always @(posedge clk) begin
+        k_op_r <= k_op; k_reg_r <= k_reg; k_fc_r <= mmu_fc; k_mask_r <= mmu_mask; k_level_r <= mmu_mode;
+        k_fd_r <= mmu_fd; k_wr_r <= !mmu_rw;
+    end
     wire [63:0] k_rdata;
     assign mmu_rdata = r64 ? k_rdata : {32'd0, k_rdata[63:32]};
     assign mmu_done  = k_done;
@@ -100,8 +110,8 @@ module cr030_mmu #(
         .ci_req(c_i_req), .ci_addr(c_i_addr), .ci_super(c_i_super), .ci_spec(c_i_spec), .ci_ack(c_i_ack), .ci_berr(c_i_berr), .ci_ok(c_i_ok), .ci_flt(c_i_flt),
         .cd_req(c_d_req), .cd_we(c_d_we), .cd_addr(c_d_addr), .cd_size(c_d_size), .cd_wdata(c_d_wdata), .cd_fc(c_d_fc),
         .cd_rmw(c_d_rmw), .cd_ack(c_d_ack), .cd_berr(c_d_berr), .cd_part(c_d_part), .cd_rdata(c_d_rdata), .cd_pdata(c_d_pdata),
-        .k_req(kq2), .k_op(k_op), .k_reg(k_reg), .k_fd(mmu_fd), .k_wr(!mmu_rw), .k_fc(mmu_fc), .k_mask(mmu_mask),
-        .k_level(mmu_mode), .k_addr(c_d_addr), .k_wdata(kwd),
+        .k_req(kq2), .k_op(k_op_r), .k_reg(k_reg_r), .k_fd(k_fd_r), .k_wr(k_wr_r), .k_fc(k_fc_r), .k_mask(k_mask_r),
+        .k_level(k_level_r), .k_addr(c_d_addr), .k_wdata(kwd),
         .k_done(k_done), .k_inv(mmu_cfg), .k_rdata(k_rdata), .k_a(mmu_daddr), .k_aw(mmu_aw),
         .ai_req(a_i_req), .ai_addr(a_i_addr), .ai_super(a_i_super), .ai_ack(a_i_ack), .ai_berr(a_i_berr),
         .ad_req(a_d_req), .ad_we(a_d_we), .ad_addr(a_d_addr), .ad_size(a_d_size), .ad_wdata(a_d_wdata), .ad_fc(a_d_fc),

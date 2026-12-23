@@ -192,6 +192,7 @@ module b64_top #(
     wire [31:2] c_i_addr;
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata;
     wire [1:0]  c_d_size, c_d_part;
+    wire [31:8] c_d_pdata;      // (S6) with a bus error after a part of a read: the bytes already read
     wire [2:0]  c_d_fc;
     wire        d_walk, mmu_tr_on;
 `endif
@@ -250,7 +251,7 @@ module b64_top #(
         .cache_caar(cache_caar)
 `ifdef CR68030
         // the core as a 68030 (docs/MMU_SPEC.md section 16, session S3): its MMU control port
-        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .mmu_aw(mmu_aw), .i_ok(c_i_ok), .i_flt(c_i_flt),
+        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .d_pdata(c_d_pdata), .mmu_aw(mmu_aw), .i_ok(c_i_ok), .i_flt(c_i_flt),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr)
@@ -266,7 +267,7 @@ module b64_top #(
         .clk(clk), .rst(core_rst),
         .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr), .c_i_ok(c_i_ok), .c_i_flt(c_i_flt),
         .c_d_req(c_d_req), .c_d_we(c_d_we), .c_d_addr(c_d_addr), .c_d_size(c_d_size), .c_d_wdata(c_d_wdata), .c_d_fc(c_d_fc),
-        .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(),
+        .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(c_d_pdata),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw),

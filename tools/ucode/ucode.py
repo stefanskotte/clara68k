@@ -362,14 +362,31 @@ def build(fpu=False, m030=False):
     w('bf2', asel='MAR', bsel='ZERO', fn='SUM', wa='T2', we=1, sz='L', next='bf3')
     w('bf3', bsel='XBUS', src='SSW', fn='PASSB', wa='T1', we=1, sz='L', next='bf4')
     w('bf4', bsel='XBUS', src='SR', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', sp='SETS', next='bf5')
-    w('bf5', bsel='XBUS', src='FMTVEC', k=1, fn='PASSB', wa='T0', we=1, sz='L', cond='FMID', next=('bf_a', 'bf_b'))
+    w('bf5', bsel='XBUS', src='FMTVEC', k=12 if m030 else 1, fn='PASSB', wa='T0', we=1, sz='L', cond='FMID', next=('bf_a', 'bf_b'))
     # (the data output buffer is written first: it is still in the port's register)
     w('bf_b', ra='SP', bsel='IMM', src='K', k=38, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L', next='bf_b1')
     w('bf_b1', next='bf_b2', **PUSHK(30, 'L', dsel='RPC'))
-    w('bf_b2', ra='SP', bsel='IMM', src='K', k=30, fn='SUM', mar='ALU', rb='T0', dsel='RFB', bus='WRITE', sz='W', next='bf_c')
+    w('bf_b2', ra='SP', bsel='IMM', src='K', k=30, fn='SUM', mar='ALU', rb='T0', dsel='RFB', bus='WRITE', sz='W', next='bf_s0' if m030 else 'bf_c')
     w('bf_a', next='bf_c', **PUSHK(8, 'L', dsel='RPC'))
-    w('bf_c', next='bf_d', **PUSHK(8, 'L', rb='T2', dsel='RFB'))
-    w('bf_d', next='bf_e', **PUSHK(6, 'W', rb='T1', dsel='RFB'))
+    if m030:
+        # (S6, docs/MMU_SPEC.md section 9.2) the 68030's frames: the long one also gets the address of the second
+        # word behind the last one taken (+$24), the data input buffer (+$2C) and six long words of the stream
+        # record (+$3C to +$53); both get the two words the queue holds (+$0C, +$0E).  The writes with RPC as
+        # their data are counted by the hardware (`fq`): the data output buffer, the record, the two words.
+        WRK = lambda k, **f: dict(ra='SP', bsel='IMM', src='K', k=k, fn='SUM', mar='ALU', bus='WRITE', sz='L', **f)
+        w('bf_s0', asel='SPC', bsel='IMM', src='K', k=2, fn='SUM', wa='T0', we=1, sz='L', next='bf_s1')
+        w('bf_s1', next='bf_s2', **WRK(12, rb='T0', dsel='RFB'))
+        # (a fetch fault, cond RRW here: the fault address is that of the first word that is missing, as on the chip)
+        w('bf_s2', cond='RRW', next=('bfx_r0', 'bfx_f'), **WRK(20, dsel='DIN'))
+        w('bfx_f', asel='SPC', bsel='XBUS', src='FMTVEC', k=13, fn='SUM', wa='T2', we=1, sz='L', next='bfx_r0')
+        for i in range(6):
+            w('bfx_r%d' % i, next='bfx_r%d' % (i + 1) if i < 5 else 'bf_c', **WRK(36 + 4 * i, dsel='RPC'))
+        w('bf_c', next='bf_i', **PUSHK(8, 'L', rb='T2', dsel='RFB'))
+        w('bf_i', next='bf_d', **PUSHK(4, 'L', dsel='RPC'))
+        w('bf_d', next='bf_e', **PUSHK(2, 'W', rb='T1', dsel='RFB'))
+    else:
+        w('bf_c', next='bf_d', **PUSHK(8, 'L', rb='T2', dsel='RFB'))
+        w('bf_d', next='bf_e', **PUSHK(6, 'W', rb='T1', dsel='RFB'))
     w('bf_e', ra='SP', bsel='IMM', src='K', k=2, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L', next='bf_f')
     w('bf_f', next='bf_g', **T1X('FMTVEC', 10))
     w('bf_g', rb='KREG', k=KREG['T3'], bsel='RFB', fn='PASSB', wa='T0', we=1, sz='L', next='e0b')
@@ -592,14 +609,35 @@ def build(fpu=False, m030=False):
     w('rab_a', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_c')
     w('rab_b', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_b2')
     w('rab_b2', next='rab_b3', **RDK('SP', 54, 'W'))
-    w('rab_b3', bsel='DIN', fn='PASSB', sz='W', cond='RF1', next=('rte_bad', 'rab_b5'))
+    if m030:                                            # (S6: the version is 2; its low bits say what the record holds)
+        w('rab_b3', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=8, cond='RF1', next=('rte_bad', 'rab_b5'))
+    else:
+        w('rab_b3', bsel='DIN', fn='PASSB', sz='W', cond='RF1', next=('rte_bad', 'rab_b5'))
     w('rab_b5', next='rab_b6', **RDK('T2', 44, 'L'))                 # the data input buffer
     w('rab_b6', bsel='DIN', fn='PASSB', sz='L', sp='BF', k=2, next='rab_b4')
-    w('rab_b4', ra='SP', bsel='IMM', src='K', k=60, fn='SUM', wa='SP', we=1, sz='L', next='rab_c')
+    w('rab_b4', ra='SP', bsel='IMM', src='K', k=60, fn='SUM', wa='SP', we=1, sz='L', next='rab_r0' if m030 else 'rab_c')
+    if m030:
+        # (S6, docs/MMU_SPEC.md section 10.3) the record's six long words go back into the ring (BF with k = 16); the PC
+        # (k = 24) and then the two words behind the record (k = 32); after a read-modify-write cycle that the handler
+        # has marked as done (cond FMID here: `rmd`) the instruction is over: on at the frame's address of the second
+        # word less 2.  From the first of these reads a bus error halts: the ring is no longer the stream's.
+        for i in range(6):
+            w('rab_r%d' % i, next='rab_s%d' % i, **RDK('SP', 4 * i, 'L', **(dict(sp='BF') if i == 0 else {})))
+            w('rab_s%d' % i, bsel='DIN', fn='PASSB', sz='L', sp='BF', k=16, next='rab_r%d' % (i + 1) if i < 5 else 'rab_c')
+        w('rab_i0', next='rab_i1', **RDK('T2', 12, 'L'))
+        w('rab_i1', bsel='DIN', fn='PASSB', sz='L', sp='BF', k=32, cond='FMID', next=('rab_c4', 'rab_i2'))
+        w('rab_i2', next='rab_i3', **RDK('T2', 36, 'L'))
+        w('rab_i3', bsel='DIN', fn='PASSB', wa='T1', we=1, sz='L', next='rab_i4')
+        w('rab_i4', ra='T1', bsel='IMM', src='K', k=2, binv=1, cin='ONE', fn='SUM', wa='T1', we=1, sz='L', next='rab_i5')
+        w('rab_i5', rb='T1', bsel='RFB', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', next='rab_c4')
     w('rab_c', next='rab_c1', **RDK('T2', 16, 'L', sp='BF'))
     w('rab_c1', bsel='DIN', fn='PASSB', wa='T1', we=1, sz='L', sp='BF', k=4, next='rab_c2')
-    w('rab_c2', next='rab_c3', **RDK('T2', 2, 'L'))
-    w('rab_c3', bsel='DIN', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', next='rab_c4')
+    w('rab_c2', next='rab_c3a' if m030 else 'rab_c3', **RDK('T2', 2, 'L'))
+    if m030:
+        w('rab_c3a', bsel='DIN', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', next='rab_c3')
+        w('rab_c3', bsel='DIN', fn='PASSB', sz='L', sp='BF', k=24, next='rab_i0')
+    else:
+        w('rab_c3', bsel='DIN', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', next='rab_c4')
     w('rab_c4', next='rab_c5', **RDK('T2', 24, 'L'))
     w('rab_c5', ra='SP', bsel='IMM', src='K', k=32, fn='SUM', wa='SP', we=1, sz='L', next='rab_c6')
     w('rab_c6', rb='T0', bsel='RFB', fn='PASSB', sz='W', sp='SRW', next='rab_c7')
@@ -848,12 +886,24 @@ def build(fpu=False, m030=False):
     # is latched over it; EWRST brings the first back.  When both compares hold, (Rn1) := Du1 and
     # then (Rn2) := Du2.  When one fails, Dc1 := operand 1 and then Dc2 := operand 2 (so operand 2
     # when they are the same register: the first one is then not written at all).
-    chain('c2_', dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ'),
-          dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
-          dict(ra='T0', sp='EWLD', cons='C1', **CMPDC),
-          dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ', cond='Z', next=('c2_f1', 'c2_4')),
-          dict(asel='DIN', **CMPDC),
-          dict(DCDIN, cond='Z', next=('done', 'c2_6')),
+    # (S6, the 68030 only) The second extension word is taken before the first read: a fault of that read then
+    # finds the whole instruction taken from the stream, so a handler that marks the cycle as done (DF cleared;
+    # docs/MMU_SPEC.md 10.3) continues behind the instruction and not at its last word.  Rn1's address and Dc1's
+    # value wait in T1 and T2.  Two more micro-words and clocks than the 68020's flow.
+    chain('c2_', *([MOVR('T1', 'EW_R'),
+                    dict(wa='T2', we=1, rb='EW_D0', bsel='RFB', fn='PASSB', sz='L', sp='EWLD', cons='C1'),
+                    dict(ra='T1', mar='A', bus='RMWRD', sz='ISZ'),
+                    dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
+                    dict(CMPDC, ra='T0', rb='T2'),
+                    dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ', cond='Z', next=('c2_f1', 'c2_6')),
+                    dict(asel='DIN', **CMPDC),
+                    dict(DCDIN, cond='Z', next=('done', 'c2_8'))] if m030 else
+                   [dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ'),
+                    dict(wa='T0', we=1, bsel='DIN', fn='PASSB', sz='L'),
+                    dict(ra='T0', sp='EWLD', cons='C1', **CMPDC),
+                    dict(ra='EW_R', mar='A', bus='RMWRD', sz='ISZ', cond='Z', next=('c2_f1', 'c2_4')),
+                    dict(asel='DIN', **CMPDC),
+                    dict(DCDIN, cond='Z', next=('done', 'c2_6'))]),
           MOVR('T1', 'EW_R'),
           dict(wa='T2', we=1, rb='KREG', k=KREG_DU, bsel='RFB', fn='PASSB', sz='L', sp='EWRST'),
           dict(ra='EW_R', mar='A', **DU),

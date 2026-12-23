@@ -30,7 +30,8 @@ static uint32_t rd(uint32_t a, int n) { uint32_t v = 0; for (int i = 0; i < n; i
 static void wr(uint32_t a, int n, uint32_t v) { for (int i = 0; i < n; i++) wr8(a + i, v >> (8 * (n - 1 - i))); }
 
 struct Acc { bool we; uint32_t a; int n, fc; bool rmw; uint32_t wd; };
-struct Frm { uint16_t sr, fmt, ssw, ver; uint32_t pc, fa, dob; bool fetch; Acc inj; };
+struct Frm { uint16_t sr, fmt, ssw, ver; uint32_t pc, fa, dob; bool fetch; Acc inj;
+             uint16_t imc, imb, mc, mb, rec[12], mrec[12]; uint32_t sba; };     // (68030: the stream's part of the frame, and memory's words)
 enum { V_OK, V_NOFAULT, V_WRONG, V_NEVER, V_HALT, V_HANG, V_BAD, V_NA };
 static const char *vname[] = {"ok", "nofault", "WRONG", "NEVER", "HALT", "HANG", "WILD", "na"};
 
@@ -91,6 +92,13 @@ static void run(Run &r) {
                 uint32_t sp = top->d_wdata; Frm f{};
                 f.sr = rd(sp, 2); f.pc = rd(sp + 2, 4); f.fmt = rd(sp + 6, 2); f.ssw = rd(sp + 10, 2); f.fa = rd(sp + 16, 4);
                 f.dob = rd(sp + 24, 4); f.ver = (f.fmt >> 12) == 0xB ? rd(sp + 0x36, 2) : 0; f.inj = last; f.fetch = lastfetch;
+#ifdef CPU030
+                // (S6) the stage images, the address of stage B, the record; and what memory holds there
+                bool lg = (f.fmt >> 12) == 0xB;
+                f.imc = rd(sp + 0x0C, 2); f.imb = rd(sp + 0x0E, 2); f.sba = lg ? rd(sp + 0x24, 4) : f.pc + 2;
+                f.mc = rd(f.sba - 2, 2); f.mb = rd(f.sba, 2);
+                for (int j = 0; j < 12; j++) { f.rec[j] = lg ? rd(sp + 0x3C + 2 * j, 2) : 0; f.mrec[j] = rd((f.pc & ~3u) + 2 * j, 2); }
+#endif
                 r.frm.push_back(f);
             } else if (da == DEV + 16) done = true;
             else wr(da, sz, top->d_wdata);
@@ -156,12 +164,37 @@ static std::string frames(const Run &r, int &rcrb, int &dataf) {
         if (i == 0) { s += fm; s += pc; }
         auto no = [&](const char *w) { if (bad.find(w) == std::string::npos) { bad += '!'; bad += w; } };
         if ((f.fmt & 0xFFF) != 8 || fm == '?') no("fmt");
+#ifdef CPU030
+        // (S6; docs/MMU_SPEC.md section 9) the 68030's frames: version 2 with the count of the instruction's words;
+        // a fetch fault has the long frame, FC with RC, FB with RB; a data fault has RC and RB as the queue was;
+        // an image whose rerun bit is clear is memory's word (stage C: the word before stage B's address; a short
+        // frame: the words at the PC); the record is the instruction's words from its PC on
+        // (a fetch fault's status word: stages C and B; B alone; or C, with B not yet asked for)
+        if (fm == 'B' && (f.ver & 0xFF80) != 0x2000) no("ver");
+        bool rc = f.ssw & 0x2000, rb = f.ssw & 0x1000;
+        if (f.fetch) { if (f.ssw != 0xF000 && f.ssw != 0x5000 && f.ssw != 0xB000) no("ssw"); if (fm != 'B') no("fshort");
+                       if (f.fa != (rc ? f.sba - 2 : f.sba)) no("faddr"); }       // (the address of the first word that is missing)
+        if (!rc && f.imc != f.mc) no("imc");
+        if (!rb && f.imb != f.mb) no("imb");
+        if (rc && !rb) no("rcrb");
+        if (fm == 'B') {
+            int nw = f.ver & 15, off = (f.ver >> 6) & 1;
+            if (nw && off != (int)((f.pc >> 1) & 1)) no("off");
+            for (int j = 0; j < nw && off + j < 12; j++) if (f.rec[off + j] != f.mrec[off + j]) no("rec");
+            if (!rc && f.sba != f.pc + 2 * nw + 2) no("sba");
+        }
+        if (!f.fetch) {
+            dataf++; if ((f.ssw & 0x3000) == 0x3000) rcrb++;
+            uint16_t e = 0x0100 | (f.inj.rmw ? 0x80 : 0) | (f.inj.we ? 0 : 0x40) | (f.inj.n == 4 ? 0 : f.inj.n << 4) | f.inj.fc;
+            if ((f.ssw & 0xCFFF) != e) no("ssw");
+#else
         if (fm == 'B' && f.ver != 0x1008) no("ver");
         if (f.fetch) { if (f.ssw != 0xB000) no("ssw"); }
         else {
             dataf++; if ((f.ssw & 0x3000) == 0x3000) rcrb++;
             uint16_t e = 0x3100 | (f.inj.rmw ? 0x80 : 0) | (f.inj.we ? 0 : 0x40) | (f.inj.n == 4 ? 0 : f.inj.n << 4) | f.inj.fc;
             if (f.ssw != e) no("ssw");
+#endif
             if (f.fa != f.inj.a) no("addr");
             uint32_t m = f.inj.n == 4 ? 0xFFFFFFFFu : (1u << (8 * f.inj.n)) - 1;
             if (f.inj.we && ((f.dob ^ f.inj.wd) & m)) no("dob");

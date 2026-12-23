@@ -92,7 +92,10 @@ directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
 	# (its frame is not the 68020's and its RTE does not accept it): the first fault's tag, SR pair and PC
 	($(ROOT)/build/oracle/musashi_prog $(D)/berr.bin 2>/dev/null || true) | grep -E '^00[048c]:' > $(D)/berr.musashi
 	grep -E '^00[048c]:' $(D)/berr.core | diff $(D)/berr.musashi - && echo "directed berr: first data fault (vector, SR, stacked SR and PC) equal to Musashi"
-	diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core && diff $(ROOT)/tests/directed/berr.exp $(D)/berr.core3 && echo "directed berr: equal to the spec-derived log ($$(wc -l < $(D)/berr.core) lines), with and without wait states"
+	# (S6: as a 68030 the frames are those of docs/MMU_SPEC.md section 9: berr030.exp is berr.exp with 18 lines changed,
+	# the format word and the special status word of every fault: RC and RB say what the queue held, a fetch that
+	# faults gives the long frame with FC and FB)
+	diff $(ROOT)/tests/directed/$(if $(filter 030,$(CPU)),berr030.exp,berr.exp) $(D)/berr.core && diff $(ROOT)/tests/directed/$(if $(filter 030,$(CPU)),berr030.exp,berr.exp) $(D)/berr.core3 && echo "directed berr: equal to the spec-derived log ($$(wc -l < $(D)/berr.core) lines), with and without wait states"
 	$(ROOT)/build/oracle/musashi_prog $(D)/exc.bin > $(D)/exc.musashi
 	cd $(ROOT) && $(B)/tb_core $(D)/exc.bin -x 0 | grep -v '^#' > $(D)/exc.core
 	cd $(ROOT) && $(B)/tb_core $(D)/exc.bin -x 3 | grep -v '^#' > $(D)/exc.core3
@@ -417,9 +420,11 @@ kick:
 #   mmu-ref   the reference records with translation off, under an identity mapping and with the pages scattered
 #             (tb_ref.cpp with TB_MMU; tb/mmu30/ref.sh)
 #   mmu30     the two probes of the owner's chip, their sources unchanged behind an OS stand-in, and the comparison
-#             of groups X, S, A and T with the chip's files, and group Z's times (tb/mmu30; about 20 minutes each)
+#             of every group with the chip's files (since S6 also F, and the second probe's Q, R and F), and
+#             group Z's times (tb/mmu30; about 25 minutes each)
 #   mmu-top-mutants  the rules around the block in the whole design, broken on purpose (after MMU=1 IDENT=1 adapter and mmu30; two of them with tb/mmu30/gw.s)
 #             and the must-fail runs of tb/mmu30/fl.s on core and block (tb/mmu30/mutants_fl.sh; after mmu30)
+#             and those of tb/mmu30/fr.s, the frames and the stream of session S6 (tb/mmu30/mutants_s6.sh)
 .PHONY: mmu-ref mmu30 mmu-top-mutants
 MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v
 mmu-ref:
@@ -434,6 +439,7 @@ mmu30:
 mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_top.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_fl.sh
+	cd $(ROOT) && sh tb/mmu30/mutants_s6.sh
 
 # ---------------------------------------------------------------------------
 # The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec
