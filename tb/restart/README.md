@@ -242,6 +242,28 @@ Not a design; only what the numbers bound.
 - Under trace the trace handler switches trace off at the first trace exception, so "one late" is what a
   lost exception looks like here.
 
+## The sweep on the core as a 68030 (session S6 of `docs/MMU_SPEC.md`)
+
+`RT_CPU=030 sh tb/restart/run.sh` builds the same bench with the core as a 68030 (`CR68030`, the MMU stub, the
+FPU) into `build/restart030` and compares with `expect030.txt`. The forms, the points and the handlers are
+the same. What differs:
+
+- **The frame checks** read the 68030's frames (`MMU_SPEC.md` 9.2): the version word (2, the count of words,
+  where the first word lies), RC and RB, FC and FB of a fetch fault (`$F000`, `$5000` or `$B000`), a fetch
+  fault's long frame and its fault address, the stage B address, the two images against memory when their
+  rerun bits are clear, and the record's words against memory.
+- **Row e (the completing handler, a long word of the instruction stream stays faulting) ends at every
+  point**: 669 right, 285 where the faulting long word was a prefetch nobody needed, 1 wrong (LINK.L, hole R6
+  above), no halt and no run that never ends. On the 68020 the same row halts at 379 points and never ends at
+  291.
+- The points of TAS, CAS and CAS2 under the completing handler are "wrong" and no longer "never ends": the
+  handler clears DF, the 68030 takes the instruction as done (rule g) and the handler does not emulate it.
+- The other rows of the completing handler (c, d, h and the register lists) are as on the 68020: session S7.
+
+`sh tb/restart/mutants030.sh` breaks the stream record in thirteen ways, one at a time, in a copy of the core,
+and runs the sweep's first step with each: the results must differ from `expect030.txt` (about three minutes
+for each copy).
+
 ## Files
 
 | File | What |
@@ -251,4 +273,5 @@ Not a design; only what the numbers bound.
 | `tb_restart.cpp` | the bench. `-o n` one form, `-v` the frames and the differing state, `-w n` wait clocks, `-h 2`, `-h 3` the broken handlers; `RT_TRACE=1` lists the instructions |
 | `report.py` | `build/restart/results.txt` (compared with `expect.txt`) and `build/restart/tables.txt` |
 | `build.sh`, `run.sh` | build; build, run, compare, must-fail |
+| `expect030.txt`, `mutants030.sh` | the 68030's expectation and the must-fail builds of its stream record (the section above) |
 | `expect.txt` | today's results: per form, trace and handler one line with every point's verdict, the first frame's format and stacked PC (`T` the instruction, `S` in its block, `O` elsewhere) and the number of frames |

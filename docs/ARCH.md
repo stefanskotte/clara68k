@@ -2364,3 +2364,60 @@ Session S5b (23 December 2026, branch `a20-s5b`). Only `rtl/mmu/cr_mmu.v` change
   from the core's supervisor bit, and two of eight placements without the FPU had only 0.10 and 0.11 ns of
   margin (11.65 and 11.64 ns).
   With `fx` the search's registers have S5's logic.
+
+## 25. State after A20's session S6: the frames and the stream
+
+Session S6 of `docs/MMU_SPEC.md` section 16 (23 December 2026, branch `a20-s6`). Everything here is inside
+`CR68030`; the 68020's source as the preprocessor gives it and its ROM images are the bytes they were. What a
+frame holds and what RTE does with it is `MMU_SPEC.md` 9.2, 9.3, 9.5 and 10.10; this section says where it
+is in `rtl/cr68020.v` ("stream record", behind the queue's slot logic).
+
+### 25.1 The ring
+
+`rwe` and `rwo` are two memories of eight words (the even and the odd places of a ring of sixteen); `wix` is
+the next place. A write stage of one clock (`s_a`, `s_b`, `s_w`, `s_n`) takes the one or two words the queue
+gives up in a clock (`take`). At an instruction's start (`ld_disp`) `wix` is moved to a place of the kind of
+the instruction's address (bit 1), so the ring's pairs are the stream's long words. `nw` counts the
+instruction's words. When a fault is taken (`flt_r`) the word in IRD and the queue's next word are written to
+the pair behind the instruction's words, and three flip-flops keep what the queue held: `rc_q`, `rb_q`
+(an image is not held) and `fb_q`.
+
+### 25.2 The frame
+
+The frame's flow reads the ring through the data path's `RPC` leg, counted by `fq`: first the data output
+buffer, then six pairs, then the pair of images. FMTVEC with `k` = 12 gives the version word and with `k` = 13
+the offset of a fetch fault's address from the stream pointer (0 or 2, by `rc_q`). The micro-words are
+`bf_s0` to `bf_s2`, `bfx_f`, `bfx_r0` to `bfx_r5` and `bf_i` (the 68030's flow bank only).
+
+### 25.3 RTE
+
+The special function BF with a count in `k` tells the core which of the frame's fields is on the data bus:
+1 the special status word (`rrc`, `rrb`, and `rm0`: a read-modify-write read marked as done), 8 the version
+word (`nwl`, `pdl`, `roff`), 16 one of the record's six long words (into the ring; from the first of these a
+bus error halts), 24 the PC, 32 the images (`rn`, the count of words the record gives, is formed here and the
+replay is armed), 4 the fault address for the read that is given the buffer (`SUBA`: the operand's own address
+when bytes were done), 2 the data input buffer. `rmd` sends the flow to the stage B address − 2.
+
+### 25.4 The replay
+
+At RTE's jump `rp_on` is set when the record holds words and the target's kind of address fits the ring's
+place. While it is set the instruction port's data is the ring's pair (`rpair`) and its bus error is not
+seen; the requests go out as always. `rhalf` (one word left, and the fetch is for a long word's first word)
+takes the first word and makes the fetcher ask for the same long word again as if it had jumped to its second
+word. That request is made, like every request, only when both slots of the pair are free, so the first word
+has left the queue by then. The branch predictor makes no guess while `rp_on`. Any other emptying of the queue,
+and any fault taken, ends the replay.
+
+### 25.5 What else changed
+
+- `d_pdata[31:8]`, a new input: the bytes of a page-crossing read already done (`docs/INTERFACE.md`). The
+  block had the output since S5.
+- CAS2's flow as a 68030 takes its second extension word before its first read (`c2_0` to `c2_11`;
+  `MMU_SPEC.md` 10.10): two micro-words and two clocks more than the 68020's.
+- `rtl/mmu/cr030_mmu.v`: the command's fields go to the block through a register (O-183). No clock is added:
+  the request has always come two clocks after `mmu_go`.
+- The flow words of the 68030's bank: 992 used without the FPU and 996 with it (highest address 1,006 of
+  1,024); the 68020's two sets are 960 and 964 as before. A long frame's flow writes ten more fields than S5b's
+  (the stage B address, the data input buffer, a fetch fault's address, six long words of the record, the
+  version word's low bits) and RTE's reads six more long words and the images: a fault and its return take
+  that many bus cycles more. No load of the profiler takes a fault.

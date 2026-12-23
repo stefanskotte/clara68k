@@ -420,9 +420,11 @@ kick:
 #   mmu-ref   the reference records with translation off, under an identity mapping and with the pages scattered
 #             (tb_ref.cpp with TB_MMU; tb/mmu30/ref.sh)
 #   mmu30     the two probes of the owner's chip, their sources unchanged behind an OS stand-in, and the comparison
-#             of groups X, S, A and T with the chip's files, and group Z's times (tb/mmu30; about 20 minutes each)
+#             of every group with the chip's files (since S6 also F, and the second probe's Q, R and F), and
+#             group Z's times (tb/mmu30; about 25 minutes each)
 #   mmu-top-mutants  the rules around the block in the whole design, broken on purpose (after MMU=1 IDENT=1 adapter and mmu30; two of them with tb/mmu30/gw.s)
 #             and the must-fail runs of tb/mmu30/fl.s on core and block (tb/mmu30/mutants_fl.sh; after mmu30)
+#             and those of tb/mmu30/fr.s, the frames and the stream of session S6 (tb/mmu30/mutants_s6.sh)
 .PHONY: mmu-ref mmu30 mmu-top-mutants
 MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v
 mmu-ref:
@@ -437,6 +439,7 @@ mmu30:
 mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_top.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_fl.sh
+	cd $(ROOT) && sh tb/mmu30/mutants_s6.sh
 
 # ---------------------------------------------------------------------------
 # The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec

@@ -1,5 +1,155 @@
 # Log (newest first)
 
+## 23 December 2026: the continuation, part 1: frames and stream (row A20, session S6 of MMU_SPEC.md section 16; branch a20-s6)
+
+**Goal (the coordinator's task).** Session S6 of `docs/MMU_SPEC.md` section 16: the stage images, RC and RB,
+the version, fetch faults that are no double fault, row e of the restart sweep, and the S6 items of the list
+C-1 to C-6 (C-2, C-3, C-4), to S6's end test ("the restart sweep's row e without a halt; the chip's F18 to F22,
+F41 to F44"). S7 is not part of it. By O-183 the register on the core's command to the block is taken into
+this session. What must not move: the default 68020 build and the behaviour with TC's E clear.
+
+**The owner's decisions recorded here** (23 December 2026, given to this session by the coordinator):
+- **The 68030 becomes the default build in the 68020's place.** The coordinator's plan is to make the switch
+  at the end of S8, when the simulation acceptance passes; the 68020 stays a build option. **Nothing was
+  switched in this session.**
+- **O-183** (answered on 23 December 2026, in the entry below): the register on the command to the block is in
+  this session; the margin is settled when S6 and S7 are in; a placement that misses 11.75 ns stops the work
+  and is reported. **No placement misses** (below).
+- **O-181, O-182, O-184 to O-189 are not answered**: their recommendations were kept to. By O-189's, S6's end
+  test took over probe 1's group F and probe 2's groups Q and F (both probes run to END), and every must-fail
+  build, old and new, was run again at the end.
+
+**What was read.** `CLAUDE.md`; `docs/LOG.md` (the entries of S5 and S5b), `docs/PLAN.md` (row A20),
+`docs/MMU_SPEC.md` in full, `docs/ARCH.md` sections 15 and 24, `docs/INTERFACE.md`, `tb/restart/README.md`;
+this repository's own RTL, microcode source, tools and benches, and the sources of its own two probes
+(`tools/mmu/probe`, `tools/mmu/probe2`). **No manual was opened and nothing was fetched from the web**: what
+was built is the specification's sections 9 and 10 and the chip's recorded answers (`tests/mmu/chip/`, read
+through `tb/mmu30/cmp_chip.py` and by eye, **not edited**). Oracles: Musashi was run inside `make -C tb CPU=030
+directed smoke` (its source was not read), and its recorded reference records were replayed by `make -C tb
+ref` and `mmu-ref`; WinUAE was not run. The Kickstart image (`~/Devel/m68k-docs/rom/kick40063.rom`) and
+`lide.rom` were used by path by the benches and are not in the repository. No source of a target program was
+read. Nothing under `~/Devel/base64_gateware020/` was opened, and no text about that project was seen.
+
+**What was made** (all of the core's part inside `CR68030`; `docs/MMU_SPEC.md` 9.2, 9.3, 9.5, 10.10 and
+`docs/ARCH.md` section 25 describe it).
+
+- **The stream record** (`rtl/cr68020.v`): a ring of sixteen words in two small memories takes every word the
+  core takes from its queue, an instruction's first word at a place of the kind of its address. A long bus
+  fault frame now carries the address of stage B, the two words the queue still holds as the stage images
+  with RC and RB for an image that is not held, the data input buffer, the version word (2; the count of words
+  taken; where the first lies; the bytes done of a page-crossing read) and six long words of the instruction's
+  words. A fetch fault's frame has FC and FB by what faulted, and the address of the first missing word.
+- **RTE** reads the record back and the first fetches behind it are answered from it (the instruction's words,
+  then the images whose rerun bits are clear); the fetches are still made and their answers dropped. **A fetch
+  fault at RTE's target is a new bus error, not a halt.**
+- **C-2:** a page-crossing read whose handler clears DF takes its whole value from the data input buffer,
+  which holds the bytes already read in their place when the frame is written (new core input `d_pdata`, from
+  the block's `cd_pdata`).
+- **C-3:** a data fault whose following words cannot be fetched has RC and RB in its frame and the fetch fault
+  is a second exception (the chip: one exception with FC as well; D-7). The tests expect two.
+- **C-4:** TAS, CAS and CAS2 whose read faults and is marked as done are over at once, the condition codes and
+  registers as the handler leaves them, one exception. **CAS2 as a 68030 takes both extension words before its
+  first read** (found 3 below).
+- **O-183:** the command to the block goes through a register (`rtl/mmu/cr030_mmu.v`). **It costs no clock**
+  (found 2 below).
+- **The microcode** (`tools/ucode/ucode.py`, the 68030's two banks only): the frame's flow (`bf_s0` to
+  `bf_s2`, `bfx_f`, `bfx_r0` to `bfx_r5`, `bf_i`), RTE's (`rab_r*`, `rab_s*`, `rab_c3a`, `rab_i0` to `rab_i5`),
+  CAS2's. 992 flow words without the FPU and 996 with it (highest address 1,006 of 1,024). The 68020's two
+  sets are 960 and 964 words and their four ROM files are unchanged.
+- **Tests.** `tests/directed/berr.s` with a leg for the 68030 and `tests/directed/berr030.exp` (the 68030's
+  frames; `berr.exp` with 18 lines changed). The restart sweep on the core as a 68030 (`RT_CPU=030`,
+  `tb/restart/expect030.txt`, the frame checks in `tb/restart/tb_restart.cpp`). `tb/mmu30/fr.s`, a directed
+  program on core and block in four parts (the frame's fields and a return through a frame whose memory has
+  changed, at both kinds of address; TAS, CAS, CAS2 marked as done; page-crossing reads completed; code on an
+  invalid page completed in software). `tb/mmu30/cmp_chip.py`: options for the undefined bits (D-6), the
+  probe's load address and the frame dumps. `tb/mmu30/run.sh` runs both probes to END and compares every
+  group: `tb/mmu30/explained_s6.txt` (probe 1) and `explained2_s6.txt` (probe 2) name each difference with
+  the one thing that may differ; `explained_s5.txt` is removed.
+- **Must-fail builds.** `tb/restart/mutants030.sh`: 13 copies of the core with the stream record broken, each
+  must change the sweep's results. `tb/mmu30/mutants_s6.sh` (part of `make -C tb mmu-top-mutants`): 7 builds
+  that `fr.s` must fail (C-2's address and bytes, in core and block; a fetch fault's address; the bytes done
+  in the version word; C-4; CAS2's flow).
+- **Documents:** `docs/MMU_SPEC.md` 9.2, 9.3, 9.5, 10.10 (new), 12.7, 13.3, 14 (D-3; D-17 to D-19 new), 16, 17;
+  `docs/ARCH.md` section 25 (new); `docs/INTERFACE.md` (`d_pdata`); `tb/restart/README.md`; `docs/PLAN.md`.
+
+**Results, on the committed source** (the RTL and the ROM images are those of `502df14`; nothing under `rtl/`
+or `tools/ucode/` changed after the placements and the runs below).
+
+| Item | Result |
+|---|---|
+| S6's end test, the restart sweep's row e | `RT_CPU=030 sh tb/restart/run.sh`: **no halt and no run that never ends.** The completing handler with a long word of the instruction stream left faulting: 955 points, **669 right, 285 where the faulting word was a prefetch nobody needed, 1 wrong** (LINK.L: the hole R6 of `tb/restart/README.md`, a repair-and-return hole, not the stream's), with trace off and on. On the 68020 the same row halts at 379 points and never ends at 291. The results equal `expect030.txt` (1,488 lines); its two must-fail handlers are noticed (191 wrong ends against 44; 425 against 29). |
+| S6's end test, the chip's F18 to F22 and F41 to F44 | F19, F20, F21 and F44 are the chip's lines. **F18, F22, F41, F42 and F43 differ as D-3 says and in nothing else**: the frame is the long one at the instruction that could not be fetched (the chip: at the instruction before, long or short), with `$F000` where the chip has `$B000`; in F22 the MOVEQ in the valid page has run before the fault; in F41 and F42 the handler fills both images and there is one exception (the chip takes a second for the word behind them). The end state of F41, F42, F43 and of F28 (repair and return) is the chip's. Whether that is "the chip's F18 to F22, F41 to F44": O-191 |
+| The first probe on core and block | Runs to END, status 0 (1,856 million clocks). Groups X, S, A, T and F: **539 cases, 505 the same as the chip, 34 explained, 0 differ.** S: 355 of 355 (S5b: 337 and 18 explained by the status word); T 19 of 19; X 84 of 84; A 22 the same and 7 explained (D-1, D-2 as before, and A62, a late write); F 25 the same and 27 explained |
+| The second probe on core and block | Runs to END, status 0 (2,634 million clocks; it halted in Q01 until now). Groups Q, R and F: **233 cases, 182 the same, 51 explained, 0 differ.** Q 124 the same and 23 explained; R 33 and 1 (the registers as found, D-10); F as the first probe's |
+| Which of S5's differences are gone | The 18 cases "S0xx read" and A60 (the status word of a data fault is the chip's). The first probe's group F and the second probe's group Q and F were not compared before: they are now |
+| What remains, and why | **Late writes** (17 cases: A62, F03 to F06, F08, F13, F15, F26, F32, Q02.1 to Q02.5, Q06.3, Q18.1, and the second frames of F36, F39): the long frame at the next instruction where the chip has the short one at the same address (D-17, O-190). **D-3** (F18, F22, F28, F41 to F43, Q01.3 to Q01.6). **D-7, C-3** (Q01.1, Q01.2: RC and RB without the chip's FC; two exceptions). **D-19** (F23, F25, Q03.6, Q03.7: the data output buffer of a read's frame). **D-1, D-2, D-10, D-11** (A10, A11, A14, A15, A40, A41, Q10.1, Q10.2, R00, F50, F51). **Session S7's** (F33 to F35, F37, F38, F46, Q18.2, Q19.1, Q19.2, Q23.1, Q24.1, Q25.1: an instruction with several accesses completed access by access, and trace): here the handler gives up at the ninth exception, as before S6. Every case is named in `tb/mmu30/explained_s6.txt` or `explained2_s6.txt` with the one thing that may differ |
+| C-2, C-3, C-4 as the chip | Q02.6 to Q02.9 (page-crossing reads completed), Q01.7 and Q01.8 (a word put into an image is executed), Q03.1 to Q03.5 and Q03.8, Q03.9 (TAS, CAS marked as done; CAS on a write-protected page) are the chip's lines; Q03.6 and Q03.7 (CAS2) but for the data output buffer |
+| `tb/mmu30/fr.s` | status 0 with waits 0 and 0 to 3 (in `make -C tb mmu30`) |
+| The 68020 build | **Not moved.** `rtl/cr68020.v`, `rtl/adapter/b64_top.v` and `b64_ports.v` are, as the preprocessor gives them without `CR68030`, byte for byte those of `176bb22` under seven sets of defines (checked after the last change); its four ROM files are unchanged. `make -C tb ref`: 33,936 of 33,936. `opmap`: 0 differences. `directed`: berr, exc, exc2 and pred equal. `restart`: equals `expect.txt` (1,488 lines). The five profiler loads: 32,659, 86,708, 33,851, 129,940 and 60,413 clocks, as before. Its `adapter`, `ide` and `a7` benches and its placements were not run again: no input of theirs changed (below) |
+| TC's E clear | The five loads in the 68030 build with the block: **to the clock those of the 68020 build** (4.425, 5.157, 6.812, 5.639 and 11.989 clocks per instruction). `make -C tb MMU=1 adapter`: 238 of 238. `MMU=1 ide`: passes (330,648 accesses beside the model, 0 mismatches; 27 of 27 runs of the whole design). `MMU=1 a7`: 15 of 15 and 76 of 76 |
+| Translating, identity mapping | The five loads: 43,479, 115,116, 46,215, 170,984 and 66,629 clocks: **5.891, 6.846, 9.301, 7.421 and 13.223 clocks per instruction, S5b's to the clock.** `MMU=1 IDENT=1 adapter`: 238 of 238. `MMU=1 IDENT=1 ide`: 27 of 27 |
+| The MMU's instructions | Group Z's 21 times are S5b's to the tenth of a clock (S5b's source was built again in a scratch copy and timed beside this one): the register on the command costs nothing |
+| CAS2 as a 68030 | two clocks more than as a 68020 (two micro-words) |
+| `make -C tb CPU=030 ref opmap directed smoke` | passes: 33,935 of 33,936 records (the one is the 68030's own line-F record), 0 differences, the four directed programs (berr against `berr030.exp`) |
+| The block alone, the model | `make -C tb mmu`: passes (767 blocks, 38,236 steps, four traffic runs). `mmu-ref`: 9 of 9 runs. `mmu-rx`: passes (129 cases, 0 differ; the 68020 fails it, as it must) |
+| Kickstart boot in simulation | `make -C tb kick CPU=030 KMMU=1`, and with `KFPU=1`: pass (AttnFlags `$0007` and `$8037` from clock 8,781,824 on, as S5b) |
+| Timing at 12x, 8 seeds, with the IDE board | **All 16 placements meet 11.75 ns.** With the FPU: 11.14, 10.90, 11.30, 11.25, 10.72, 10.78, 10.67, 10.77 ns: **worst 11.30 ns, margin 0.45** (S5b: 0.55). Without: 11.15, 11.04, 10.65, 10.80, 11.45, 11.24, 11.13, 10.99 ns: **worst 11.45 ns, margin 0.30** (S5b: 0.27). **The rule of about 0.5 ns does not hold on one seed of each build** (with the FPU 0.45 ns, the next has 0.50; without it 0.30 ns, the next has 0.51). The worst path with the FPU is in this session's logic: the ring's place, the ring's read, the fetch data, a queue slot. The worst without is S5's path from the block's search state through the data port's answer, now ending at the data input buffer (O-192) |
+| Cells | With the FPU: **23,023 cells, 1,265 left of 24,288** (S5b: 22,498; **525 more**); 9,272 flip-flops (9,172), 50 block RAMs, 8 multipliers. Without: 17,208 cells (16,537; 671 more), 7,167 flip-flops (7,070), 39 block RAMs, 4 multipliers. About 100 flip-flops are the session's; the cells are mostly the choices of 16 and 32 bits around the ring (its write stage, its pair into the fetch data and into the data output), the address for C-2 and the frame's new fields. S5b's own counts moved by 258 and 162 on a change of 3 flip-flops, so part of the difference is the mapper's (O-193) |
+| Must-fail builds | `tb/restart/mutants030.sh`: **13 of 13 noticed** (20 to 995 lines of the sweep's results change). `tb/mmu30/mutants_s6.sh`: **7 of 7** (`fr.s` stops at check `$140` four times, `$150`, `$130` and `$31`). Run again, all noticed: `make -C tb mmu-mutants` 121 of 121; `make -C tools/mmu check mutants` 85 rules (80 by the chip's cases, 5 only by the vectors, 0 by nothing); `tb/mmu30/mutants_top.sh` 5 of 5 (`FAIL 0C41` twice, status `$EE` and no end, the test ROM does not finish, no end); `tb/mmu30/mutants_fl.sh` 5 of 5 (rows `$17`, `$14`, `$05`, `$17`, `$0F`; its text for the mask now breaks the register's input); the restart sweep's two handlers on both cores. `make -C tb mmu-top-mutants` stopped in its first run at `mutants_fl.sh`, whose text no longer matched the glue; the script was repaired and it and `mutants_s6.sh` were run by hand after it. Two builds that nothing noticed were logic without effect and were taken out of the source (found 2 and 4) |
+
+**What was found on the way.**
+
+1. **The replay goes by position, and a handler that changes the PC of a long frame gets the old words.**
+   `tests/directed/berr.s` has a handler that redirects through a long frame's PC; as a 68030 the instruction
+   at the new address got the old instruction's words. That is what the chip does with its images (Q01.7,
+   Q01.8), so the specification's 10.10 says it and the test's handler, built for the 68030, puts a frame of
+   format `$0` in the long frame's place. O-194.
+2. **The register on the command to the block costs no clock.** It was first built with one more stage on the
+   request, as O-183's recommendation expected ("one clock per MMU instruction"). A must-fail build that asked
+   a clock earlier passed every test: the request has always come two clocks after `mmu_go` and the core
+   holds the fields from `mmu_go` on, so the registered fields are valid in time without the stage. The stage
+   was taken out; group Z's times are S5b's.
+3. **CAS2 marked as done at its first read went on at its own second extension word** (the second probe's
+   Q03.7: D0 and the codes changed, where the chip leaves both). The 68020's flow takes that word after the
+   first read; the continuation address of rule g is "the first word not taken". The 68030's flow now takes
+   both words first (two micro-words, two clocks). `fr.s` has the case; a ROM with the old flow fails it.
+4. **A guard that kept a queue slot during the half-pair refetch was without effect** and is removed: its
+   must-fail build passed the sweep, `fr.s` and a count over the sweep (1,198 refetches, the kept word had
+   left the queue at every one), and the request rule says why: a pair is asked for only when both its slots
+   are free.
+5. **A fetch fault's frame had no fault address of its own** (the field held the address register's value of before); the
+   sweep's frame check and `fr.s` part 4 now read it, and a must-fail build has it wrong.
+6. **Every last write of the probes is a long frame here** (D-17): the specification's 9.3 said `$A`, which
+   this core gives only when the fault is taken between two instructions. Not changed; described; O-190.
+7. **The worst path of the build with the FPU is now in this session's logic** (the ring's read on the way to
+   the queue). It meets with 0.45 ns. O-192 proposes the register that takes it out.
+
+**What was not done, and what is open.**
+
+- **Session S7's part**: an instruction with several accesses is not continued where it stopped; the values,
+  NA, the codes at the start, the register lists and trace are not in the record. The chip's cases that need
+  them are named as such in the two explained lists.
+- **The 68020 build's `adapter`, `ide` and `a7` benches and its placements were not run again.** Since
+  `176bb22` the files they read changed only inside `CR68030` (`rtl/cr68020.v`, `rtl/adapter/b64_top.v`), and
+  the preprocessed text without it is the same bytes. The first round of the final regression also ran into
+  its time limit before reaching them. They were last run in S5.
+- **A long frame of this session cannot be carried into S7's build** (the internal words will change again);
+  the version stays 2 until then. Nothing on a board has these frames.
+- **The margin and the cells** are reported above and asked below; nothing was done about either.
+- `tb/adapter` runs many simulations at once (17 processes seen), more than the three heavy jobs this session
+  was allowed: it is the bench's own script, run as every session runs it, and was not changed.
+
+**Questions for the owner** (O-190 to O-194; O-195 to O-199 are not used). O-181, O-182, O-184 to O-189 are
+still open with their recommendations.
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-190 | **A last write's fault is a long frame at the next instruction when that instruction has started** (D-17; all 17 last-write cases of the probes), where the chip stacks the short frame with the same PC. Both return the same way and the write is run again or dropped by DF as on the chip. To stack the short frame the core would have to wait for every instruction's last write (clocks on every write to memory), or hold the fault back until the started instruction has ended (structure that the specification does not name). Leave it? | **Leave it.** A handler for the chip handles both formats in any case (the chip itself stacks the long one for MOVEM's last write, F37). Watch for it on the board with the target set. S7's end test names F35, F36 and F39, whose last frame is this one: they are then explained differences |
+| O-191 | **S6's end test says "the chip's F18 to F22, F41 to F44".** Four are the chip's lines; F18, F22, F41, F42, F43 differ as D-3 (decided before S6) says: the frame at the instruction that could not be fetched, FB with FC, one exception where the chip takes two. Is the end test met? | **Yes.** The end states are the chip's wherever the case has one; following the chip's frames here needs its pipeline's state (asked as O-171) |
+| O-192 | **The margin: 0.45 ns with the FPU, 0.30 ns without, each on one seed; no placement misses.** With the FPU the worst path is new: from the ring's place counter through the ring's read into the queue. By O-183 the margin is settled after S7. Should S7 start with a register on the ring's output (the pair read one clock ahead: about 32 flip-flops, no clock lost, the ring's read leaves the fetch path)? | **Yes, as S7's first step**, measured on 8 seeds before S7 adds its own logic. The path without the FPU is S5's (O-187) and stays for after S7 |
+| O-193 | **The part is 94.8 % full with the FPU: 23,023 cells, 1,265 left.** S6 cost about 525 cells with the FPU and 671 without (partly the mapper's). S7 adds six values of 32 bits, the access counter, the codes, the list position and their choices. Options: **(a)** go on as built, S7 gives an estimate before it builds; **(b)** S7 moves the ring and its own values into one block RAM (6 are free with the FPU), which saves the small memories and part of their choices at the price of a clock or two in the fault's and RTE's flows only; **(c)** a lean pass over S6's logic first | **(a), with (b) held ready**: S7 begins with the estimate and takes (b) if (a) would leave fewer than about 500 cells |
+| O-194 | **RTE's replay goes by position** (found 1): a handler that changes the PC of a long frame and returns gets the old instruction's words at the new address, as on the chip. S7 could store the PC in the record and drop the record when the frame's PC is another (a compare of 32 bits), which the chip does not do. Wanted? | **No, not now.** It is the chip's behaviour and programs written for the chip cannot rely on the other. If a target program on the board is seen to redirect through a long frame, it is a small addition then |
+
 ## 23 December 2026: the function code in the translation cache's index (row A20, session S5b, between S5 and S6; branch a20-s5b)
 
 **Goal (the coordinator's task).** O-180: the function code in the translation cache's index, in the
