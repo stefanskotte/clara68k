@@ -9,7 +9,8 @@ WANT_OFS=2; WANT_LAT=2
 # files that may set the constants, each for a reason:
 #   syn/a7/build.sh, syn/a7/window.sh   the board's step 3 variants, by name
 #   tb/Makefile                         the regression's variants and its must-fail build
-ALLOW="syn/a7/build.sh syn/a7/window.sh tb/Makefile syn/busdef.sh"
+#   tb/boot/Makefile                    the slot check.s must-fail build (3 and 3)
+ALLOW="syn/a7/build.sh syn/a7/window.sh tb/Makefile tb/boot/Makefile syn/busdef.sh"
 R=${ROOT:-.}
 bad=0
 ofs=$(sed -n "s/.*parameter \[3:0\] *PHASE_OFS = (MUL == 12) ? 4'd\([0-9]*\) :.*/\1/p" $R/rtl/adapter/b64_top.v)
