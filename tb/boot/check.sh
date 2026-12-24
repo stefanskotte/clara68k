@@ -8,6 +8,7 @@
 # build with 3 and 3 must fail the same run.
 B=$1
 CHK="diag=1 max=6000000 gary=56"
+for f in $B/tb_boot ${B}_o3l3/tb_boot $B/slot.bin; do [ -f $f ] || { echo "FAIL  $f is not there"; exit 1; }; done
 $B/tb_boot $B/slot.bin $CHK > $B/check.out 2>&1
 ${B}_o3l3/tb_boot $B/slot.bin $CHK > $B/check_o3l3.out 2>&1
 ok() {
@@ -23,4 +24,5 @@ if ok $B/check_o3l3.out; then
   echo "FAIL  the build with 3 and 3 did not fail"
   exit 1
 fi
+grep -q "cycles answered" $B/check_o3l3.out || { echo "FAIL  the build with 3 and 3 did not run"; exit 1; }
 echo "pass  the build with 3 and 3 fails, as it must: $(grep -E 'serial:' $B/check_o3l3.out | tr '\n' ' ')$(grep -o 'DTACK: .*had gone: [0-9]*' $B/check_o3l3.out)"
