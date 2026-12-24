@@ -9,7 +9,8 @@ there while either at 2 works; work out the window; build three files that look 
 new default for every build, the 68030 included. New questions are O-230 to O-239.
 
 **Messages recorded here** (given to this session by the coordinator; none of them was written by this
-session, and this session contacted nobody).
+session; this session contacted nobody but the coordinator, whom it answered once, in one line, when the
+window files were ready, as asked).
 
 - *The tester and the owner, known at the start (24 December 2026).* An A500 board, the 68020 build at 12x with
   fast RAM; 512 KB Chip RAM, no trapdoor memory, Kickstart 3.1 first (earlier answers). Both SDRAM test files of
