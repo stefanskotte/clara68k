@@ -23,6 +23,7 @@ XDEF  += +define+CR68030
 endif
 
 .PHONY: all run check
+.DEFAULT_GOAL := all
 # check: the design's default takes a DTACK that a 68000 takes (check.sh); the build with 3 and 3 must fail
 $(B)/slot.bin: rom/slot.s
 	mkdir -p $(B)
