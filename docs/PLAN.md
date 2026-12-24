@@ -209,6 +209,9 @@ first.
 | `a7_3_lat2_rise` | 2 | 9.81 ns | 1.94 ns | 10.14, 10.73 | 10024 | `34c95b6a84fdc10f4d7133be69d662090ac3bbd0e48558306fc279626710641c` |
 | `a7_3_lat4_fall` | 2 | 9.83 ns | 1.92 ns | 10.20, 10.61 | 9902 | `562ccab0c109fcef5084c136e7f367e9334ae0ed29bfed2ec7915c6ff207799b` |
 | `a7_3_lat4_rise` | 1 | 9.94 ns | 1.81 ns | 10.18, 10.51 | 9915 | `88c759117f9917d26ea22f6f1a284604d62f595b878a14449e2893881408e926` |
+| `a7_3_o2l2_rise` (folder `a7_window`, 24 December 2026) | 5 | 10.50 ns | 1.25 ns | 10.71, 11.35 | 10282 | `fd4ba5f1a4e3f723ea59387e23bce658b17d502e729de652e7328b9c56ba780c` |
+| `a7_3_o1l3_rise` (`a7_window`) | 7 | 9.79 ns | 1.96 ns | 10.24, 10.74 | 10039 | `c3dd5622f03a34051a86290c87301a4b458d7b959a2813f1bc1acbeadeb20d7f` |
+| `a7_3_o1l2_rise` (`a7_window`) | 4 | 10.00 ns | 1.75 ns | 10.51, 10.97 | 9926 | `e816f8d95c3b9dde6fd906ba97add21e8b350f1a96ad54c4c68bb6c87f6d9f06` |
 | `a7_2_sdram_fall` | 6 | 10.30 ns | 1.45 ns | 10.56, 11.09 | 8899 | `1709bb7be73db0e3ed4831420dd81317a36c74d168587486b14855f182ec754b` |
 | `a7_2_sdram_rise` | 4 | 10.08 ns | 1.67 ns | 10.46, 10.71 | 8848 | `34c279035c17eb2d20d6cb10e8dcac91f26409ea9b2e82b9a8fe76515f152cde` |
 | `a7_1_pins` | | | | | | `ef27f54a290ea2f09c391c561371b6ea16bd3ef4ac95872aaa2dce2607e1517c` (part 1) |
@@ -574,6 +577,30 @@ report the LEDs, the screen's colour, any Guru number, the serial text):
 What it decides: whether row A7 is met (the four Kickstarts boot, the
 benchmarks are run), the final values of `PHASE_OFS` and `DTACK_LAT`,
 and the list for A8.
+
+### Step 3 on the tester's board, and the window files (24 December 2026)
+
+The log entry of 24 December 2026 has the whole of it. In short:
+
+- **On the board** (an A500 with an ECS Agnus, Kickstart 3.2.2, no cards): `a7_3_lat2_*` and `a7_3_ofs2_*`
+  boot and run SysInfo; `a7_3_full_*`, `a7_3_lat4_*` and `a7_3_ofs4_*` do not boot. So `PHASE_OFS` +
+  `DTACK_LAT` of 5 works and 6 and 7 fail, with either SDRAM edge.
+- **In simulation** (`tb/boot`, a real Kickstart on `b64_top.v`): with 3 and 3 the adapter misses a DTACK that
+  a 68000 still takes (anything later than 37.7 ns after the rising edge that begins S4; a 68000 takes it up
+  to 60.5 ns), the cycle is one 7M clock longer than a 68000's, and if chip bus read data is there only in the
+  processor's slot Kickstart dies. `make -C tb/boot check` is the test; it fails on main's default.
+- **Three more files look for the other edge**, in `~/Devel/cleanroom-68020-bitstreams/a7_window/` (from
+  2247d61, the rising SDRAM edge; rows in the table above): `a7_3_o2l2_rise` (2 and 2, the proposed default),
+  `a7_3_o1l3_rise` (1 and 3), `a7_3_o1l2_rise` (1 and 2, laxer than a 68000 on the bench's delays). The
+  coordinator hands them on; their README has the order and what to report.
+- **The proposal** is branch `a7-kick-default` (not merged): the 12x default 2 and 2 in `b64_top.v` for every
+  build, the 68030 included, with the regression run (68020 and 68030) and 8 placements of three builds;
+  `syn/busdef.sh` checks that no build sets the constants elsewhere. **1 and 3 is the alternative** with the
+  same look at DTACK and no cells (`DTACK_LAT` 2 costs 545 cells in the 68030 build with the FPU, where one
+  placement of eight then misses by 0.10 ns). **The board decides between them** (`a7_3_o2l2_rise`,
+  `a7_3_o1l3_rise`); questions O-230 to O-239.
+- **Every bitstream built before this, except the four working files, has 3 and 3** (rows A10, A16, A19, A20):
+  none of them should go to a board (O-231).
 
 ### Step 4: today's design, with and without the FPU (`a10_1_*.bit`, `fpucheck.adf`)
 

@@ -1,5 +1,244 @@
 # Log (newest first)
 
+## 24 December 2026: why Kickstart does not boot on the tester's board: the bus timing window (row A7; branches a7-kick and a7-kick-default)
+
+**Goal (the coordinator's task).** Find out why Kickstart does not boot on the tester's board with the full
+design, by running Kickstart on the complete design (`b64_top.v`) in simulation. During the session the board
+answered, and the coordinator changed the task: explain, with a test, why `PHASE_OFS` 3 with `DTACK_LAT` 3 fails
+there while either at 2 works; work out the window; build three files that look for its other edge; propose a
+new default for every build, the 68030 included. New questions are O-230 to O-239.
+
+**Messages recorded here** (given to this session by the coordinator; none of them was written by this
+session, and this session contacted nobody).
+
+- *The tester and the owner, known at the start (24 December 2026).* An A500 board, the 68020 build at 12x with
+  fast RAM; 512 KB Chip RAM, no trapdoor memory, Kickstart 3.1 first (earlier answers). Both SDRAM test files of
+  step 2 run. Both full files of step 3 do not boot Kickstart: mostly a black screen, a reset is seen, sometimes
+  an alert "8000 0025" with task $002022C4. DiagROM V2 starts on the full design and most of its tests are good;
+  its CIA screen with our core: timers CIAA A 2074, CIAA B 2112, CIAB A 2104, CIAB B 2107, both TOD counters,
+  IRQ2, IRQ6 and both alarms good; another 68020 build on the same board passes the timer tests; DiagROM's
+  scroll and RGB tests fail with that other build too. Its memory tests were asked for; no answer.
+- *The owner (24 December 2026):* **the tester's Kickstart is 3.2.2, not 3.1.** Its image for the bench is
+  `~/Devel/m68k-docs/rom/kick47111_a500.rom` (524,288 bytes, SHA-256
+  `4d4f2aac986f0ffa8da2ba23c7da3d531a880027ecf36a63ae48352c9cdfd9b4`, checked), under the rules of the 3.1 image:
+  used by path, never committed, never in a delivery, not disassembled.
+- *The board, 00:53:* `a7_3_lat2_rise` and `a7_3_ofs2_rise` **work**: Kickstart boots and SysInfo 4.4 runs from
+  Workbench (a 68020, 88.00 MHz shown, instruction cache on, 18,162 Dhrystones, 18.95 MIPS, Chip speed 1.04 of
+  an A600, ECS Agnus 2 Meg, ECS Denise, E clock 709379, Kickstart shown as V47.115 where the tester says
+  3.2.2). The photograph does not say which of the two files it was. No cards are fitted (a RIPPLE is
+  excluded). The machine shows more Chip RAM than 512 KB. `a7_3_full_fall` and `a7_3_full_rise` do not boot.
+- *The board, 00:58:* `a7_3_lat2_fall` and `a7_3_ofs2_fall` work as well. *00:59:* the files with 4
+  (`lat4`, `ofs4`; taken as both edges) fail.
+- *The owner's requirement (24 December 2026):* **the bus timing that works on the tester's board must also be
+  in the 68030 build**; one place for the default, for the 68020 and the 68030, with and without FPU and IDE.
+
+So on the board: `PHASE_OFS`/`DTACK_LAT` 3/2 and 2/3 work with either SDRAM edge; 3/3, 3/4 and 4/3 fail with
+either edge. **Only the sum of the two decides: 5 works, 6 and 7 fail.**
+
+**What was read.** `CLAUDE.md`; `docs/ADAPTER_SPEC.md` (3.1, 4.2 to 4.4), `docs/ADAPTER_ARCH.md` section 9,
+`tb/adapter/README.md`, `docs/PLAN.md` (row A7 and "A7, step by step"), the newest entries of `docs/LOG.md`; this
+repository's own `tb/kick/tb_kick.cpp`, `tb/adapter/amiga_model.h`, `tb_adapter.cpp`, `sdram_model.h`,
+`run.sh`, `tb/Makefile`, `rtl/adapter/b64_top.v`, `b64_grid.v`, `b64_bus.v`, `b64_decode.v`, `b64_zorro.v`,
+`b64_clk.v` (its parameters), `rtl/a7/a7_pins.v` (its parameters), `syn/a7/build.sh`, `pick.py`, `pincheck.py`,
+`syn/a20/build.sh`; one hand-over README (`a7/a7_3_ofs2_rise/README.txt`) for its form; the place and route
+logs of the tester's ten step 3 files in the main tree's `build/a7` (read only). Of the owner's WinUAE port
+only the section "GDB debugging" of `README_unix.md` was read; **its source was not read**, and it was run as a
+black box (its own process, stopped by its process number). **No manual was opened and nothing was fetched
+from the web.** The two Kickstart images and DiagROM V2 (`~/Devel/m68k-docs/rom/`) were used by path as black
+boxes: nothing of them is in the repository or in a delivery, and none was disassembled; what the bench prints
+are the system's own public structures (ExecBase, the memory, library, device and task lists) and the
+addresses of instructions. That a green or a yellow background is Kickstart's sign of an early failure is
+general knowledge of the Amiga. Musashi and cputest were not run. Nothing under `~/Devel/base64_gateware020/` was
+opened, and no text about that project was seen. Nothing in the worktrees of a20-s7 and a7-cia was touched;
+a7-cia's commits were not needed. The work was done in this session's own worktrees: `~/Devel/cr-kick`
+(a7-kick), `~/Devel/cr-kick-2247` (commit 2247d61, nothing committed there) and `~/Devel/cr-kick-def`
+(a7-kick-default).
+
+**What was made.**
+
+- `tb/boot/` (branch a7-kick): **a bench that runs a real Kickstart on the complete design**: `b64_top.v` with
+  its pins, the SDRAM model and the adapter bench's Amiga model, with the devices of an A500 on top
+  (`boot_model.h`: Chip RAM and its mirror, the custom registers a boot needs, the beam and the vertical blank,
+  the CIAs' time-of-day counters, the serial port's text, boards in front of and behind the adapter in the
+  autoconfig chain). It reports exceptions a good boot does not take with the instructions and bus cycles before
+  them, resets, the system's structures, the lengths of the bus cycles. `uae_ref.py` is the reference client for
+  the owner's WinUAE port (gdb server). `rom/slot.s` is a small ROM that writes and reads Chip RAM and a custom
+  register. `MMU=1` builds the 68030. `tb/boot/README.md` says how it is run and what the model does not have.
+- **The model of the hypothesis** (`gary=`, `gjit=`, `gmiss=`, `slot=`): the Amiga's DTACK in step with 7M, G ns
+  after the rising edge that begins S4, and read data from Chip RAM and the custom chips on the bus only in the
+  processor's slot. It is a model of a hypothesis; the board's G has not been measured.
+- `syn/a7/window.sh` and **three files for the tester** in `~/Devel/cleanroom-68020-bitstreams/a7_window/`
+  (asked for by the coordinator with priority; from commit 2247d61 with nothing changed but the two constants,
+  the SDRAM's rising edge, 12x, 8 placements each, all 24 meet 11.75 ns, pins checked in the packed files),
+  with a README in the form of the others. This session handed nothing to anybody.
+
+  | File | `PHASE_OFS` / `DTACK_LAT` | id | Seed | Worst path | Margin | The eight | Cells | SHA-256 |
+  |---|---|---|---|---|---|---|---|---|
+  | `a7_3_o2l2_rise.bit` | 2 / 2 | 22E1 | 5 | 10.50 ns | 1.25 ns | 10.50 to 11.35 (seed 6: 0.40 ns of margin) | 10,282 | `fd4ba5f1a4e3f723ea59387e23bce658b17d502e729de652e7328b9c56ba780c` |
+  | `a7_3_o1l3_rise.bit` | 1 / 3 | 13E1 | 7 | 9.79 ns | 1.96 ns | 9.79 to 10.74 | 10,039 | `c3dd5622f03a34051a86290c87301a4b458d7b959a2813f1bc1acbeadeb20d7f` |
+  | `a7_3_o1l2_rise.bit` | 1 / 2 | 12E1 | 4 | 10.00 ns | 1.75 ns | 10.00 to 10.97 | 9,926 | `e816f8d95c3b9dde6fd906ba97add21e8b350f1a96ad54c4c68bb6c87f6d9f06` |
+
+  All three pass the adapter bench of 2247d61 (the test ROM, the bus checker, the build number; seven runs
+  each: plain, random waits with a second master, DTACK 100, 160, 220 and 280 ns, DTACK 60 ns with waits), and
+  bench c is unchanged (4.953 to 4.954 clocks per instruction).
+- **The proposal, on a branch of its own (a7-kick-default, on top of a7-kick; not merged, main's RTL is
+  untouched):** the 12x default becomes `PHASE_OFS` 2 with `DTACK_LAT` 2 in `rtl/adapter/b64_top.v`, the one
+  place every 12x build takes it from; the pair above 12x is as before. With it: the regression's variants are
+  now the neighbours (3/2, 2/3, 2/4, and 4/2 as the must-fail build), the build numbers it expects (22C4,
+  22E4, 22D4), `docs/ADAPTER_SPEC.md` 3.1, 4.3 and 4.4 corrected, and `syn/busdef.sh`, **a check that fails when
+  a build script or bench sets one of the two constants without being on its list, or when the defaults are
+  not the expected pair**, with its own must-fail cases (`sh syn/busdef.sh selftest`).
+
+**Results.**
+
+1. *The simulation as it stood does not show the fault.* Kickstart 3.1 on today's main (3/3) with the adapter
+   bench's Amiga (DTACK 294 ns after AS, read data that stays): no checker message, fast RAM configured as 8 MB
+   at $200000 at 2.95 s, ExecBase $00200810 at 4.57 s, the 16 MB from the boot ROM in the memory list. The
+   coordinator's observation was right: there was no earlier run of a Kickstart through `b64_top.v`. The
+   reference (WinUAE, A500, 68020, 8 MB fast RAM): the same ExecBase address, 8 libraries, 7 devices, the 3.1
+   insert-disk picture after 25 s. DiagROM V2 starts on the bench and prints its first lines on the serial
+   port (30 million clocks; its memory tests were not reached: too slow).
+2. *Where the adapter takes DTACK, against a 68000* (`rom/slot.s`, G swept in steps of 2 ns, on the bench's
+   delays: 7M's buffer 6 ns, inputs 2.5 ns, outputs 8 ns). The last G at which cycles are 4 clocks of 7M:
+
+   | `PHASE_OFS` + `DTACK_LAT` | Pairs run | Last G | Against a 68000 (60.5 ns) | On the board |
+   |---|---|---|---|---|
+   | 7 | 4/3, 3/4 | 24 ns | 36 ns stricter | fails |
+   | 6 | 3/3, 4/2, 2/4 | 36 ns (3/3 exactly: 37.7 passes, 37.8 fails) | 24 ns stricter | fails (3/3) |
+   | 5 | 3/2, 2/3, 1/4 | 48 ns | 12 ns stricter | works (3/2, 2/3) |
+   | 4 | 2/2, 1/3 | 60 ns | the same | in `a7_window` |
+   | 3 | 1/2 | 70 ns or more | laxer: the checker objects from G = 62 | in `a7_window` |
+
+   The simulation shows the same rule as the board: only the sum counts. With 3/3 and G of 38 or more every
+   cycle takes 5 clocks and every read of the chip bus is taken after the slot; `slot.s` fails. So
+   `ADAPTER_SPEC.md` 4.4's sentence that a stricter look costs a clock and "never a wrong result" is what the
+   board refutes, if read data is gone after the slot.
+3. *Kickstart 3.1 with such a DTACK.*
+
+   | Setting | DTACK | Result |
+   |---|---|---|
+   | 2/2 | G 36 to 37.6 | every cycle 4 clocks, no read lost, ExecBase $00200810 at 3.75 s |
+   | 3/3 | G 37.2 to 37.8 (at the limit) | 443,190 of 4.67 million cycles take 5 clocks; 1 of the first 6 Chip RAM reads is lost; Kickstart stops in a loop at $F80422 to $F80430 with a green background ($0F0), no ExecBase |
+   | 3/3 | G 36, one cycle in 3,000 12 ns later | 2,200 of 6.6 million cycles take 5 clocks, 5 of 12,629 chip bus reads lost; at 2.40 s a line F exception from an instruction at $00095C (not code), then the same loop with a yellow background ($FE5), no ExecBase |
+   | 2/2 | the same DTACK | no cycle of 5 clocks, no read lost; ExecBase $00200810, 8 libraries, 7 devices, console, trackdisk and input waiting as in the reference, LastAlert empty (4.9 s) |
+   | 3/3 | G 36, one cycle in 40,000 later | 1 read lost after exec was up; no visible consequence up to 4.7 s, where the run was stopped |
+   | 2/2, **the 68030** (CR68030 with its MMU block, main's S6 source) | the same DTACK | no cycle of 5 clocks, none of 51,517 chip bus reads lost; ExecBase $00200810, AttnFlags $0007, the same libraries, devices and waiting tasks (5.2 s) |
+   | 2/2, **Kickstart 3.2.2** (exec 47.10), 1 MB Chip RAM | the same DTACK | no cycle of 5 clocks in 9.34 million, none of 132,809 chip bus reads lost; fast RAM at 2.13 s, ExecBase $0020089C at 3.43 s, 7 libraries, 6 devices, trackdisk and input waiting, LastAlert empty (6.1 s) |
+
+   **What comes out and what does not.** A wrong word from Chip RAM now and then gives a failure at a different
+   place each time, which fits "mostly dead, a reset, sometimes an alert" in kind. **The tester's exact
+   symptoms do not come out of the simulation:** it gave Kickstart's early error loop with a green or yellow
+   screen, not a black screen, not a reset and not the alert of vector $25 (TRAP #5) in a task in fast RAM. An
+   alert number of the form 8000 00xx is a processor exception xx nobody handles, which is what running into
+   wrong data gives, but which one is chance. That DiagROM mostly works fits: it runs from the ROM, whose data
+   stays on the bus in a longer cycle, and the CIA cycles do not use DTACK.
+4. *The other side: where the outputs lie against 7M* (`PHASE_OFS` 0 to 4, 7M's delay to the adapter swept
+   from 0 to 30 ns; the checker's first objection at both ends is the E clock's edge, 0 to 55 ns after 7M's):
+   `PHASE_OFS` 4 needs 10 ns or more of delay, 0 at most 20 ns; 1, 2 and 3 pass over all of 0 to 30. With the
+   step of 11.75 ns, at the bench's 6 ns: 3 lies 9 ns from the early edge and 50 ns from the late one, **2 lies
+   21 and 38 ns**, 1 lies 32 and 27 ns. No read data was lost at the late end in these runs (the slot's 60 ns
+   are the model's guess).
+5. *The placements of the tester's ten files compared* (their place and route logs): 7M's pin to its
+   flip-flop takes 0.96 to 1.86 ns in the nine where the log names it, under 1 ns of spread. It cannot explain
+   a pattern in steps of 11.75 ns. The way from the DTACK pin to its first flip-flop is not in the logs: that
+   flip-flop is not in the pin's cell, so the way differs between placements by an amount nobody has
+   measured (O-232).
+6. *Where the constants are set.* Only `b64_top.v`'s defaults: `syn/a10`, `a16`, `a19` and `a20` set neither,
+   so **every bitstream built so far except the four working files of step 3 has 3/3**, the 68030 builds
+   included, as the coordinator found. `OFS12` (`b64_clk.v`) is used above 12x only; `rtl/a7/a7_pins.v` has its
+   own `PHASE_OFS` 3 for the pin test of step 1.
+7. *The regression with the proposed default* (branch a7-kick-default, 2/2):
+
+   | Target | Result |
+   |---|---|
+   | `make -C tb adapter` (68020) | 236 of 238 in the run; the two that failed expected the old build number of the `PHASE_OFS` 4 build (43C4; it is 42C4 now). The list was corrected and both were run again by hand: pass |
+   | `make -C tb MMU=1 adapter` | the same: 236 of 238 in the run, the same two, both pass by hand with the right number |
+   | `make -C tb MMU=1 IDENT=1 adapter` | 238 of 238 (with the corrected list) |
+   | `make -C tb ide`, `make -C tb MMU=1 ide` | status 0 both; 27 of 27 runs of the whole design with the IDE board, both |
+   | `make -C tb a7` | 15 of 15 and 76 of 76 |
+   | bench c from fast RAM | 32,659 clocks, 4.425 per instruction, on main and on the proposal |
+   | The five profiled loads (`make -C tb prof`) | the same on main and on the proposal, to the clock: 32,659; 86,708; 33,851; 129,940; 60,413 |
+   | `make -C tb/boot check` | **fails on main's default** (every cycle 5 clocks of 7M, all 5,746 chip bus reads lost); passes on the proposal; its must-fail build (3 and 3) fails, as it must. (Its first form reported the must-fail build as failing when the build was missing; corrected, and it now stops when a file is missing) |
+   | `sh syn/busdef.sh`, `selftest` | pass; both must-fail cases noticed. Run for the first time it objected to `tb/boot/Makefile`, which sets 3 and 3 for the must-fail build; that file is on its list now |
+
+   Not run, because the task's list does not name them: `mmu30`, the mutant targets, `kick`, `fpu`, the 14x
+   placements.
+8. *Placements with the proposed default:*
+
+   | Build (branch a7-kick-default, 12x) | Cells, left of 24,288 | The eight | Worst, margin |
+   |---|---|---|---|
+   | The 68020, step 3's design of today, rising SDRAM edge | 10,824; 13,464 left | 10.08 to 11.27 ns, mean 10.81 | 11.27 ns (seed 6), 0.48 ns |
+   | The 68030 with the IDE board, no FPU (`syn/a20/build.sh a20_s5_nofpu`) | 17,243; 7,045 left (main: 17,208) | 10.39 to 11.09 ns, mean 10.77 | 11.09 ns, 0.66 ns (main, S6: 11.45 ns) |
+   | The 68030 with the IDE board and the FPU (`a20_s5_fpu`) | **23,568; 720 left (main: 23,023; 545 more)** | seven from 10.44 to 11.20 ns; **seed 4 misses: 11.85 ns** | **one of eight misses by 0.10 ns** (main, S6: all meet, worst 11.30 ns) |
+
+   The missing placement's worst path runs from the MMU block's walk state to the core's data input register:
+   the 68030's own logic, which this change does not touch. Main's design was built again here with the same
+   seed for comparison: 23,023 cells, 11.25 ns, as S6 recorded. **Where the 545 cells come from** (synthesis
+   only, the cells of the netlist): 3/3 has 19,378 LUT4; 2/3 has 19,507; 3/2 has 19,916; 2/2 has 19,889; 1/3 has 19,117.
+   So it is `DTACK_LAT` 2 (the decision taken from the synchroniser in the same clock, `CAP_NOW`), about 540
+   LUT4 in this build and 35 cells in the build without the FPU; `PHASE_OFS` costs nothing. Why the mapper
+   answers a handful of gates with 540 cells in one build and 35 in the other was not looked into (O-235).
+
+**The explanation, and how far it is shown.**
+
+- **Shown in simulation:** with 3/3 the adapter looks at DTACK 35 ns before the edge that ends S4, a 68000 10 ns
+  before it. A DTACK that falls in between is taken by a 68000 in that clock and by the adapter one 7M clock
+  later; if chip bus read data is there only in the processor's slot, the adapter then reads wrong data, and
+  Kickstart 3.1 dies. With the sum at 5 the gap is 12 ns, at 4 it is closed.
+- **Shown on the board:** the sum decides (5 works; 6 and 7 fail), with either SDRAM edge. `lat2` alone moves
+  nothing but the look at DTACK, VPA and BERR, so the look is the cause on the board too, not the outputs'
+  place and not the SDRAM.
+- **Excluded:** the SDRAM's capture edge (both edges behave alike); a fault of the core in Kickstart's code
+  (the same design boots with a constant changed, on the board and in simulation); the fast RAM, autoconfig and
+  the boot ROM (3.1 reaches exec in fast RAM on 3/3 when the Amiga's answer is early); the placement of the 7M
+  input (item 5); a RIPPLE or another card (none fitted).
+- **Only the board can decide:** that the board's DTACK really falls in the gap (between 37.8 and 49 ns after
+  the rising edge that begins S4, in the bench's terms, at least now and then), and that data read a clock
+  later is wrong. The smallest experiments: (a) with `a7_3_full_rise` loaded, type `D` on the debug channel
+  after the fault and send the text: it shows the lengths of the last cycles, and a cycle of 5 clocks on Chip
+  RAM where the working files show 4 is the proof; (b) if there is an oscilloscope: 7M, AS and DTACK at the
+  socket, one picture; (c) the three files of `a7_window`, in their README's order.
+
+**The window and the recommendation.** On the DTACK side later is better up to a 68000's own limit, which is
+the sum 4; `DTACK_LAT` cannot go below 2 (two flip-flops). Lowering `PHASE_OFS` moves everything else later
+too, and by item 4 that takes the outputs away from the early edge, where 3 sits. Two pairs have the sum 4:
+
+| Pair | DTACK taken up to (a 68000: 60.5 ns) | Outputs from the early, late edge | On the board | Cost |
+|---|---|---|---|---|
+| **2/2** (branch a7-kick-default) | 60 ns | 21 ns, 38 ns | each half alone works (`ofs2`, `lat2`); the pair is `a7_3_o2l2_rise` | about 540 LUT4 in the 68030 build with the FPU, 720 cells left there and one placement of eight missing by 0.10 ns; 35 cells elsewhere |
+| **1/3** | 60 ns | 32 ns, 27 ns: the most even | `PHASE_OFS` 1 has not been on a board; the pair is `a7_3_o1l3_rise` | none: the decision stays registered (19,117 LUT4 in that build, fewer than main's 19,378) |
+
+**Recommended: the board decides between the two, and the files for it exist.** If `a7_3_o1l3_rise` boots on
+the tester's board, **1/3** should be the 12x default: the same look at DTACK as 2/2, the outputs in the
+middle of a 68000's window on the bench's delays, and no cells in the build that has none to spare; the
+branch then needs its two numbers changed and the regression run again (not done here: only the three bench
+runs of the window file on 2247d61 and the sweeps). If only `a7_3_o2l2_rise` boots: **2/2**, as the branch
+has it, with the regression above, and the 68030 build with the FPU needs its placement looked at (O-235).
+If neither boots: 3/2, the proven `lat2`, and the question is open again. Either way the pair is 23.5 ns
+away from the setting that fails and 11.75 ns beyond the ones that work.
+
+**Not done.** A fix on main: none was made, by the coordinator's instruction (the proposal is a branch). The
+comparison with a7-cia's stricter model (the bench takes it with `MODEL=`; not run). DiagROM's memory tests on
+the bench (too slow). The way of the DTACK pin per placement (a place and route run with a detailed report was
+considered and left). The sweep at 14x (the Kickstart bench is 12x only). Kickstart 3.2.2 with the fault (3/3 with a late DTACK) and on the reference; the 68030's Kickstart boot over the rest of the window (only 2/2 was run); the regression with 1 and 3 as the default (the alternative of O-230). **On the machine's
+load:** at times three or four of this session's jobs ran at once (two placements with a simulation; a
+Kickstart run beside the two lanes of the regression), more than the two the task allows.
+
+**Questions (O-230 to O-239), each with a recommendation.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| O-230 | Which pair becomes the 12x default on main: 2/2 (branch a7-kick-default, with the regression) or 1/3 (the same look at DTACK, no cells)? | 1/3 if `a7_3_o1l3_rise` boots on the tester's board (then the regression again with it); 2/2 if only `a7_3_o2l2_rise` boots; 3/2 if neither. Not before the tester has run the files of `a7_window`. |
+| O-231 | The bitstreams built with 3/3 (rows A10, A16, A19, A20; the hand-over folders) | None of them should go to a board. Rebuild what is needed after the merge; `syn/busdef.sh` in each build script would keep it so. |
+| O-232 | The first flip-flops of DTACK, VPA and BERR are not in the pins' cells, so the look moves with the placement by an unknown amount | Put them into the IO cells in a change of its own, with 8 placements, after the default is settled. |
+| O-233 | The pair above 12x (14x: `PHASE_OFS` 8, `DTACK_LAT` 3, `OFS12` 3; 30 ns before the edge), and `rtl/a7/a7_pins.v`'s own `PHASE_OFS` 3 | Not changed here. `a7_pins.v` can stay: step 1's file drives no cycle that depends on it. Before a 14x file goes to a board: `DTACK_LAT` 2 there too, and `OFS12` follows the 12x `PHASE_OFS` (specification O-21 says it is the same constant); the Kickstart bench needs a 14x build to show the sums. |
+| O-234 | Can the tester send the `D` text of `a7_3_full_rise` after a failed boot, and a scope picture if there is a scope? | Yes: it turns the hypothesis into a measurement, and gives G for the margin. |
+| O-235 | With `DTACK_LAT` 2 the 68030 build with the FPU grows by 545 cells (23,568; 720 left) and one of its eight placements misses by 0.10 ns, on a path of the 68030's own logic | If 1/3 becomes the default this does not arise. If 2/2: find why the mapper answers `CAP_NOW` with 540 cells there (a register on the decision's fan-out is the first thing to try) before that build is handed over; the hand-over exception of O-81 would cover one missing placement, but 720 cells are little for S7 and S8. |
+| O-236 | Shall the slot model become part of the regression (a DTACK in step with 7M up to a 68000's limit, read data only in the slot; the old 3/3 as its must-fail build)? | Yes, as `make -C tb/boot check`; it is there (`tb/boot/check.sh`, about a minute) and fails on main's default. `make -C tb adapter` could call it. |
+| O-237 | The tester's machine shows more than 512 KB Chip RAM and Kickstart 3.2.2 (V47.115 in SysInfo) | The bench ran 3.2.2 with 1 MB Chip RAM on 2/2 and it boots; nothing to change. Ask the tester how much Chip RAM the machine reports, so that the bench's later runs use the same. |
+| O-238 | The adapter bench's Amiga answers 294 ns after AS and keeps its data: every regression run so far used 5-clock cycles and could not see a late look | Keep those runs, and make the slot model's timing the default of new runs (with O-236). |
+| O-239 | `syn/a7/build.sh`'s names `ofs2`, `lat2`, `full` mean other pairs once the default moves | Keep the old names for the old commit only; build new files with `syn/a7/window.sh`'s explicit pair. |
+
 ## 23 December 2026: the continuation, part 1: frames and stream (row A20, session S6 of MMU_SPEC.md section 16; branch a20-s6)
 
 **Goal (the coordinator's task).** Session S6 of `docs/MMU_SPEC.md` section 16: the stage images, RC and RB,
