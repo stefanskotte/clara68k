@@ -1,6 +1,6 @@
 #!/bin/sh
 # tb/pp020.sh [COMMIT]: is the 68020 build's source the same text as in COMMIT (default: the merge of session S6)?
-# rtl/cr68020.v, rtl/adapter/b64_top.v and rtl/adapter/b64_ports.v are given to the preprocessor (verilator -E -P)
+# rtl/cr68020.v, rtl/adapter/b64_top.v, b64_ports.v and (S9) the two caches are given to the preprocessor (verilator -E -P)
 # without CR68030 under seven sets of defines, from the commit and from the working tree; with white space
 # removed the texts must be the same bytes.  The four ROM files of the 68020 build must be the commit's too.
 # From the repository root; a few seconds.
@@ -11,7 +11,7 @@ C=${1:-7ac5e41}
 O=build/pp020; rm -rf $O; mkdir -p $O/old/rtl/adapter $O/new
 git archive "$C" rtl | tar -x -C $O/old
 bad=0; n=0
-for f in rtl/cr68020.v rtl/adapter/b64_top.v rtl/adapter/b64_ports.v; do
+for f in rtl/cr68020.v rtl/adapter/b64_top.v rtl/adapter/b64_ports.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v; do
   for d in "" "+define+CR68020_FPU" "+define+CR_CHECK" "+define+CR_CHECK +define+CR68020_FPU" "+define+YOSYS" \
            "+define+YOSYS +define+CR68020_FPU +define+B64_IDE" "+define+B64_IDE +define+B64_FAULTS"; do
     verilator -E -P -I$O/old/rtl -I$O/old/rtl/adapter $d $O/old/$f 2>/dev/null | tr -d ' \t\n\r' > $O/a.txt

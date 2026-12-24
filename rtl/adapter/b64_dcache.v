@@ -239,18 +239,23 @@ module b64_dcache (
     reg  [15:0] rl_pk = 16'd0;
     reg         pkq = 1'b0, pk_ok, pkfq, ren = 1'b0;
     reg  [1:0]  spq;
+`define B64_RLH 21-RB+RLX
 `else
-    localparam RLX = 0;
+`define B64_RLH 21-RB
 `endif
-    reg  [21-RB+RLX:0] rl_mem [0:(1<<RB)-1];  // (the space,) valid, and the line's other bits
-    reg  [21-RB+RLX:0] rl_q;
+    reg  [`B64_RLH:0] rl_mem [0:(1<<RB)-1];  // (the space,) valid, and the line's other bits
+    reg  [`B64_RLH:0] rl_q;
     reg         rl_we;
     reg  [RB-1:0] rl_wa;
-    reg  [21-RB+RLX:0] rl_wd;
+    reg  [`B64_RLH:0] rl_wd;
     wire [20:0] hl      = (st == S_T2) ? sda0[22:2] : cur[22:2];
-    wire [21-RB+RLX:0] rl_rd = rl_mem[d_addr[3+RB:4]];
+    wire [`B64_RLH:0] rl_rd = rl_mem[d_addr[3+RB:4]];
     always @(posedge clk) if (rl_we) rl_mem[rl_wa] <= rl_wd;
+`ifdef CR68030
     wire        rhit = rl_q[21-RB:0] == {1'b1, sda0[22:2+RB]};
+`else
+    wire        rhit = rl_q == {1'b1, sda0[22:2+RB]};
+`endif
     reg         dt_mr;                    // the registered tag is the line's
     always @(posedge clk) dt_mr <= dt_qr == {1'b1, cur[22:12]};
 
