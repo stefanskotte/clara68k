@@ -2982,6 +2982,7 @@ module cr68020 #(
     wire [31:0] rdat = d_hold2 ? `SUBD : d_rdata;
 `ifdef CR68030
     wire [2:0]  dp_left = ((d_size == 2'd0) ? 3'd1 : (d_size == 2'd1) ? 3'd2 : (d_size == 2'd2) ? 3'd4 : 3'd3) - {1'b0, d_part};
+    reg         dfl_q;                          // (S9b) the bytes already read of a faulted read are loaded in this clock
 `endif
     assign d_addr = mar;
     assign d_wdata = dout;
@@ -2990,6 +2991,9 @@ module cr68020 #(
             df_p <= 1'b0; df_w <= 1'b0; pbusy <= 1'b0; f_rm <= 1'b0; d_hold <= 1'b0; d_hold2 <= 1'b0;
             d_req <= 1'b0; d_arm <= 1'b0; d_we <= 1'b0; d_size <= 2'd2; d_fc <= 3'd5; d_rmw <= 1'b0;
             din_v <= 1'b0; mar <= 32'd0; dout <= 32'd0; din <= 32'd0; rmw_fin <= 1'b0;
+`ifdef CR68030
+            dfl_q <= 1'b0;
+`endif
         end else begin
             // d_rmw stays up to the end of the instruction's last write (CAS2 has two), or to the
             // end of the instruction when it writes nothing (CAS, CAS2 with a compare that fails)
@@ -3035,7 +3039,13 @@ module cr68020 #(
             // (S6; MMU_SPEC 9.5) The frame's data input buffer is this register as it is: after a read over a page's
             // end it holds the bytes already read in their place.
             if (dacc & dfault) dpd <= d_part;
-            if (dacc & dfault & ~d_we & (d_part != 2'd0)) din <= {d_pdata, 8'd0};
+            // (S9b, O-242; MMU_SPEC 12.7) The bytes already read are loaded a clock after the bus error, from a flip-flop
+            // of this load's own: the bus error is then no part of the choice of the register's value.  The port holds
+            // d_pdata from the first part's end to the next access over a page's end, and nothing looks at the register
+            // in that one clock: the read's data is not valid (din_v), the port is closed, and the fault is taken two
+            // clocks after the bus error at the earliest (the check in simulation is below the port).
+            dfl_q <= dacc & dfault & ~d_we & (d_part != 2'd0);
+            if (dfl_q) din <= {d_pdata, 8'd0};
             if (flt_r) din_v <= 1'b1;
 `endif
             if (bus_go) begin
@@ -3070,6 +3080,32 @@ module cr68020 #(
             end
         end
     end
+
+`ifdef CR68030
+`ifndef SYNTHESIS
+    // (S9b) The check of the late load: `din_o` is the register as it was loaded before (the bytes already read in the
+    // clock of the bus error).  The two are the same in every clock but the one of the late load, and in that clock
+    // no microcode word acts, no access starts or ends, the fault is not taken and nothing is put into the record.
+    reg [31:0] din_o;
+    always @(posedge clk) begin
+        if (hrst) din_o <= 32'd0;
+        else begin
+            if ((dacc & ~d_we & ~dfault) | sub_hit)
+                din_o <= d_size[1] ? rdat : (d_size == 2'd1) ? {{16{rdat[15]}}, rdat[15:0]} : {{24{rdat[7]}}, rdat[7:0]};
+            if (dacc & dfault & ~d_we & (d_part != 2'd0)) din_o <= {d_pdata, 8'd0};
+            if (!dfl_q && din !== din_o) begin
+                $display("cr68020: the data input register (%h) is not what the load in the bus error's clock gives (%h)", din, din_o);
+                $stop;
+            end
+            if (dfl_q && (run | flt_r | din_v | bus_go | rv_we | sub_hit | dacc)) begin
+                $display("cr68020: the data input register is used in the clock of its late load (run %b, fault %b, valid %b, start %b, record %b, substitute %b, answer %b)",
+                         run, flt_r, din_v, bus_go, rv_we, sub_hit, dacc);
+                $stop;
+            end
+        end
+    end
+`endif
+`endif
 
     // ------------------------------------------------------------------
     // multiplier / shifter, divider, BCD adjust
