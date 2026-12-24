@@ -202,7 +202,7 @@ for `CPU=030` share `build/ref`; run at the same time, the 68020's run saw 2,619
 run again one after the other (the numbers above). The make file does not guard against it.
 
 **Disk.** Trial trees and placements were deleted when their reports were kept (`build/logs/`, gitignored);
-`build/` was at most about 6 GB.
+`build/` was at most about 9 GB (under the 15 GB allowed).
 
 **Questions for the owner** (O-181, O-182, O-184 to O-194, O-201, O-202, O-205 to O-207 and O-210 to O-215 stay
 open with their recommendations; O-216 was looked at in item 4 and can be closed).
