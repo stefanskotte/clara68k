@@ -41,11 +41,10 @@ L = [
  ('lst_count',  "if (mmn & lmode) begin na <= {4'd0, lb}; nv <= {1'b0, lb}; lin <= 1'b1; end", "if (mmn & lmode) lin <= 1'b1;", "a register list's accesses are all counted: the record overflows"),
  ('tp_lost',    "tpf <= evx & evt_tr; end", "tpf <= 1'b0; end", "a fault of a traced instruction's last write loses the trace exception"),
  # (S8, O-204) the fetch request's prepared values: the check in simulation stops the bench, so the results end early
+ # (two more, fq_hold and fq_pend, are states the sweep does not reach: tb/mmu30/mutants_s8.sh has them)
  ('fq_next',    "(* keep *) wire fq_n = fq_c & fq_f0;", "(* keep *) wire fq_n = fq_c & fq_f1;", "without an answer the fetch request looks at the other pair's slots"),
  ('fq_half',    "wire       fq_kk = fq_c & (rhalf ? fq_f0 : fq_f1) & ~(hpre & jv);", "wire       fq_kk = fq_c & fq_f1 & ~(hpre & jv);", "a record that ends with a long word's first word does not ask for the same long word again"),
- ('fq_hold',    "wire       fq_kk = fq_c & (rhalf ? fq_f0 : fq_f1) & ~(hpre & jv);", "wire       fq_kk = fq_c & (rhalf ? fq_f0 : fq_f1);", "a hit of the jump memory behind a recorded jump does not hold the fetch"),
  ('fq_err',     "(rp_on ? fq_kk : (fq_c & fq_f0 & spx))", "(rp_on ? fq_kk : (fq_c & fq_f0))", "the fetch request stays up behind an answer with a bus error"),
- ('fq_pend',    "wire       fq_p  = freq & farm & ~fdrop;", "wire       fq_p  = freq & farm;", "an answer that is to be dropped counts as taken"),
  ('fq_rep',     "(rp_on ? fq_kk : (fq_c & fq_f0 & spx))", "(fq_c & fq_f0 & spx)", "an answer the record replaces counts as a bus error when the port says so"),
 ]
 for name, a, b, why in L:

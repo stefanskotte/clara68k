@@ -275,7 +275,8 @@ the same. What differs:
 - A fault of a traced instruction's last write keeps the trace exception: 462 points of the trace exception's
   own cycles are right that were wrong.
 
-`sh tb/restart/mutants030.sh` breaks the record in 23 ways (13 of the stream's half, 10 of session S7's half), one at a time, in a copy of the core,
+`sh tb/restart/mutants030.sh` breaks the record in 27 ways (13 of the stream's half, 10 of session S7's half, and 4 terms of
+session S8's fetch request, which the 68030 build's check in simulation notices by stopping the sweep), one at a time, in a copy of the core,
 and runs the sweep's first step with each: the results must differ from `expect030.txt` (about three minutes
 for each copy).
 
