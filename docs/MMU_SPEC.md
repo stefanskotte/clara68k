@@ -1212,10 +1212,64 @@ buffer and the Chip RAM queue (11.8). It is not locked against the Amiga's DMA: 
 page tables. A search for the instruction port waits for the data port. Estimated 20 to 45 clocks for three
 levels with the tables in the data cache (the chip: about 45 of its clocks).
 
-### 12.5 The faster form (step 6) [trial]
+### 12.5 The faster form (step 6)
 
-Translations beside the caches' recent lines (the study's 4.2). Not specified here; it changes no behaviour
-of this document, only clocks. It is specified after step 5 has been measured.
+Translations beside the caches' recent lines (the study's 4.2). It changes no behaviour of this document, only
+clocks. Session S9 (24 December 2026) estimated it before building anything that lasts; the estimate is 12.5.1,
+and what was then built is 12.5.2.
+
+#### 12.5.1 The estimate (session S9, before any lasting RTL)
+
+Where the simple form's clocks go (the five loads under the identity mapping, `make -C tb MMU=1 IDENT=1 prof`;
+per instruction of bench c: 0.223 data reads, 0.153 writes, 0.134 changes of flow): every fetch, read and write
+that is translated waits 3 clocks for the translation cache. The prefetch hides most of the fetches' 3 clocks
+in straight code, so the cost is, in this order: data reads, the fetches behind a change of flow, writes.
+
+Three forms were looked at. Cells are those of the whole design with the FPU and the IDE board (24,288 in the
+chip; 23,642 before S9, 646 left); none needs a block RAM (6 are left) or a multiplier.
+
+| Form | What it is | Cells | Paths that become critical | Clocks expected with translation on |
+|---|---|---|---|---|
+| **F: the study's 4.2 in full** | The recent lines of both caches get the core's (logical) address as their key, with "the index bits are the same before and after translation" as the condition of a fast hit | 250 to 350 (estimate, not placed) | Both fast-hit compares: the data cache's grows from the SDRAM's 21 line bits to 28 address bits and must start for an address whose place (SDRAM or bus) is not known before translation; the instruction cache's look-ahead needs the translated line of a fetch that the cache answered by itself (60 flip-flops and a choice in front of its tag compare) | As M below for pages mapped onto themselves; pages mapped elsewhere with the same index bits get the fast hits too |
+| **M: marks (the part of F that can stand alone)** | The keys stay as they are, physical. A recent line gets a **mark** when the block itself has brought an access to it and its page is mapped onto itself; a read or a fetch that is not translated yet is answered from a marked line of its own address space as in the 68020 build, and the block's look-up, which starts beside it, is dropped. Step A: data reads. Step B: fetches | A: about 120 (placed: 23,763). A and B: about 150 to 200 (placed: 23,177 and 23,299; the mapper's own spread is larger than the difference) | The fetch's acknowledge (the core's address, the five compares, the acknowledge): the marks must stand beside the compares, and nothing of the mark's own bookkeeping may hang on the compare | Reads and fetches of marked lines: the 68020's clocks. Everything else (writes, lines that are not recent, pages mapped elsewhere): the simple form's 3 clocks more |
+| **L: last pages (beside M)** | The block keeps the last pages it has translated in flip-flops (two for data, mapped onto themselves, with "may be written"): an access to one of them goes to the adapter after 1 clock, not 3 | 80 to 120 (estimate) | The block's data side (O-187): a compare of the core's address into the block's own registers, nothing in front of the adapter | Writes and the reads that M does not answer: 1 clock more than the 68020, not 3 |
+
+**Measured for the estimate** (throw-away builds of the whole design; the loads' clocks in simulation, and
+placements at 12x with the FPU and the IDE board, seeds 1 to 8, limit 11.75 ns):
+
+| | bench c | cc | copy | os | fp | Cells | Seeds 1 to 8, ns | Worst |
+|---|---|---|---|---|---|---|---|---|
+| The 68020, and the 68030 with E clear | 32,659 | 86,708 | 33,851 | 129,940 | 60,413 | | | |
+| The simple form (S8) | 43,479 | 115,116 | 46,215 | 170,984 | 66,629 | 23,642 | 10.99 10.42 10.89 10.81 10.53 10.58 10.56 11.12 | 11.12 |
+| M, step A alone | 39,771 | 106,404 | 41,843 | 147,994 | | 23,763 | 11.03 11.19 11.13 10.50 10.70 11.01 10.33 11.27 | 11.27 |
+| M, step B alone | 41,620 | 105,652 | 44,324 | 161,953 | | | | |
+| M, steps A and B, first try | 37,913 | 96,743 | 39,952 | 138,850 | 61,214 | 23,177 | 11.40 **11.89** 11.71 11.40 11.30 11.73 11.09 11.09 | **11.89: misses** |
+| M, steps A and B, the fetch side restructured | the same | | | | | 23,299 | 10.61 11.06 10.98 10.59 10.85 10.72 11.41 10.69 | 11.41 |
+
+Over the 68020's clocks that is 33, 33, 37 and 32 % in the simple form and **16, 12, 18 and 7 %** with both
+steps (fp: 10 % and 1.3 %).
+
+**What the first try showed.** With the marks written the plain way, one placement of eight missed and three
+more had less than 0.1 ns. Three paths, all from the core's fetch address: (1) into the marks themselves (a
+mark was set in the clock of the hit, behind the compare); (2) into the acknowledge, through the choice
+between "a request of the block's own" and "a request that is not translated, and a marked line"; (3) into the
+block's own state. The cure is structure, not seeds: a mark is set a clock later from registers (the compare
+ends in four flip-flops); which lines count in a clock is decided from registers alone (a request of the
+block's own and an untranslated one never stand in the same clock, and the block says which clock it is
+before the address is there), so the marks are beside the compares and the two requests join last, as the
+core's request does in the 68020 build; the mark of the line that is looked up ahead is taken from the clock
+before the acknowledge, as that line's address is.
+
+With the fetch side restructured no placement's worst path is in the new logic: seed 7's 11.41 ns runs from
+the core's access size through the write data's alignment to the Zorro board's configuration bits (the path
+that S7's log names at 11.07 ns; 9.8 ns of it is wire), seeds 2 and 3 end in the block's table search.
+
+**The judgement.** M fits and holds the timing rule on the trial placements; it is built first, step A before
+step B (A has the larger gain on three of the four integer loads and touches no path that was tight). L is the
+next step by gain per cell and is built only if A and B hold. F is not built: it costs most, its gain over M
+is only for pages that are mapped elsewhere and keep their index bits, and it rebuilds the two tightest
+paths of the adapter with 646 cells left. A page that is not mapped onto itself keeps the simple form's
+clocks in every form built here; that is question O-240.
 
 ### 12.6 Size
 
