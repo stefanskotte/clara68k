@@ -1487,6 +1487,15 @@ it the default build):
 3. The clocks per instruction with translation off equal the 68020 build's on every load.
 4. The second probe's program runs to its end on the core in simulation, and its answers equal the model's.
 
+**Where the first list stands after S8's first part** (24 December 2026; the log entry has every number):
+
+| Point | State |
+|---|---|
+| 1 | 13.1 to 13.4 pass with their must-fail checks on the final source, with the bus timing constants as they are in `rtl/adapter/b64_top.v` (3 and 3). **Open:** whatever the 68020's board test changes in those two constants must be run again for the 68030 build, and `make -C tb/boot check` fails on 3 and 3 for the 68030 as for the 68020 (it passes for the 68030 with 2 and 2 and with 1 and 3: `tb/boot/README.md`) |
+| 2 | All 16 placements meet 11.75 ns (12.7). With the FPU: 23,642 cells, 646 left, 10.42 to 11.12 ns, margin 0.63 ns. Without: 17,653 cells, 10.51 to 11.47 ns; **two of its eight placements have less than 0.5 ns of margin** (0.44 and 0.28 ns), and their worst paths are not the fetch request's any more (the flash loader's own state; the block's data side, O-187). Question O-211 |
+| 3 | Met: the five loads take 32,659, 86,708, 33,851, 129,940 and 60,413 clocks in both builds |
+| 4 | Met: both probes run to END with status 0. Against the chip's files: the first probe's 539 cases, 505 the same and 34 explained; the second probe's 233 cases of Q, R and F, 182 the same and 51 explained (`tb/mmu30/explained_s8.txt`, `explained2_s8.txt`); none differs. Against the model (`tb/mmu30/cmp_model.py`, the model's own comparison with the core's text in the chip's place and the policy of 512 entries): of 1,326 lines of both probes 1,227 are the same in every field, 28 differ only in what D-4 and D-17 say (the long frame of a late write, and the address in a traced last write's frame), one is the second probe's own harness (R50), 36 the model does not answer and 34 are timings; with a rule of the model broken the comparison fails (81 of its 85 rules are noticed by these texts) |
+
 **On the board, by the owner** (the target set of `docs/STUDY_68030.md` 2.7; each is a black box):
 
 | # | Program | Passed when |
@@ -1607,7 +1616,8 @@ default build), a log entry and a commit. Sizes are estimates.
 | S5b | **(done, 23 December 2026)** The function code in the translation cache's index (O-180) | the index rule in the model, the vectors and the block; PFLUSH with an address at the page's four places, by its mask | the chip's cases as in S5 or better; every PFLUSH form, PLOAD and PTEST against entries at places that depend on the function code; clocks per instruction; 8 seeds with and without the FPU |
 | S6 | **(done, 23 December 2026; see its log entry for what is open)** The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e; C-2, C-3, C-4; the register on the command to the block (O-183) | the restart sweep's row e without a halt (669 points right, 285 prefetches that were not needed, 1 wrong: LINK.L, hole R6); the chip's F18 to F22 and F41 to F44 with D-3's differences and no others (9.2, 10.10, section 14) |
 | S7 | **(done, 24 December 2026; see its log entry for what is open)** The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace; the register on the ring's output (O-192) | the restart sweep by 10.9: the completing handler's rows have no run that never ends and no halt, and their wrong ends are TAS, CAS, CAS2 (taken as done, which the sweep's handler does not emulate) and RTD (10.8); the chip's F29 to F47 end as on the chip, with the differences of `tb/mmu30/explained_s7.txt` (D-4, D-17, D-19) and no others; the FPU's fault tests: the sweep's FPU forms (10.11) and `make -C tb fpu30`, which passes with the one kind of operand of D-22 left out. **Open at its end: one placement of the build without the FPU misses 11.75 ns (12.7, O-204)** |
-| S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
+| S8, first part | **(done, 24 December 2026; see its log entry)** What of the acceptance does not depend on the 68000 bus timing | the fetch request with the port's answer last (O-204); NOP's wait (O-200); the count of every flow's reads (O-203); the traffic test's model of the entries (O-188); the probes against the model; the slot check for the 68030 build with two timing pairs | 13.5's first list as its table says: points 3 and 4 met, point 2 met but for the margin of two placements without the FPU, point 1 on today's bus timing constants |
+| S8, the rest | Acceptance in simulation, once the bus timing is decided on the board (O-230 to O-239) | nothing new: the 68030 build with the constants that proved right for the 68020, from the one shared place | 13.5's first list in full, with `make -C tb/boot check` for `MMU=1`. Then the question to the owner: make the 68030 the default |
 | S9 | The faster form (step 6) | translations beside the caches' lines | the same tests; the clocks per instruction |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
 
@@ -1616,6 +1626,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.
