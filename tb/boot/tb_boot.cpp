@@ -28,6 +28,8 @@
 //     prog=N        a progress line every 2^N clocks (default 25)
 //     dump=FILE     at the end: Chip RAM and the fast RAM regions as files FILE.chip, FILE.z2, FILE.hi (in build/)
 //     quiet=1       no list of the structures at the end
+//     gary=G gjit=J slot=H   the Amiga answers in step with 7M, and chip bus read data is there only in the
+//                   processor's slot (boot_model.h): DTACK G (to G+J) ns after the rising edge that begins S4
 //     diag=1        the ROM is not a Kickstart (DiagROM): the serial port's text is the result
 #include "Vb64_top.h"
 #include "Vb64_top___024root.h"
@@ -139,6 +141,13 @@ int main(int argc, char **argv) {
     m.br_rand = (int)num("brrand", 0);
     m.chip_size = (uint32_t)num("chip", 512) * 1024;
     m.mirror = num("mirror", 1) != 0; m.xboard = num("xboard", 0) != 0; m.front = num("front", 0) != 0; m.unmapped_rnd = num("unmapped", 0) != 0;
+    m.gary = num("gary", -1); m.gjit = num("gjit", 0); m.slot = num("slot", 60);
+    static long n_len[8] = {0}, n_lost = 0;                    // cycles answered with DTACK by their length in clocks of 7M (4, 5, 6, more)
+    m.on_cycle = [&](const AmigaModel::Cyc &q) {
+        if (q.how != 'D') return;
+        n_len[q.n <= 4 ? 0 : q.n == 5 ? 1 : q.n == 6 ? 2 : 3]++;
+        if (!q.we && m.slot_missed(m.now_t() - TCO + INS)) n_lost++;
+    };
     m.init((uint32_t)num("seed", 1));
     if (num("chipzero", 0)) std::fill(m.chip.begin(), m.chip.end(), 0);
     sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
@@ -257,12 +266,13 @@ int main(int argc, char **argv) {
             if (fast_k < 0 && R(z2_map)) { fast_k = k; printf("[clock %ld, %.4f s] the fast RAM board is configured: base $%X00000, map $%04X\n", k, k / 85.13e6, (int)R(z2_base), (int)R(z2_map)); }
         }
         if ((k & ((1L << prog) - 1)) == 0 && k)
-            fprintf(stderr, "clock %ldM (%.2f s): instruction at $%08X, %ld instructions, ExecBase $%08X, exceptions %ld, checker errors %d/%d, INTENA $%04X INTREQ $%04X DMACON $%04X\n",
-                    k >> 20, k / 85.13e6, last_pc, n_insn, diag ? 0 : execbase(), n_ex_other, m.errors, sd.errors, m.ena(), m.req(), m.dmacon);
+            fprintf(stderr, "clock %ldM (%.2f s): instruction at $%08X, %ld instructions, ExecBase $%08X, exceptions %ld, checker errors %d/%d, INTENA $%04X INTREQ $%04X DMACON $%04X, slot lost %ld\n",
+                    k >> 20, k / 85.13e6, last_pc, n_insn, diag ? 0 : execbase(), n_ex_other, m.errors, sd.errors, m.ena(), m.req(), m.dmacon, n_lost);
         top->sdram_dq = sd_dq(te + P / 2);
         top->clk_7m = m.pin_7m(te + P / 2 + INS);
         top->clk_12x = 0; top->eval();
         if (top->sdram_clk != 1) sdclk_bad++;
+        if (m.done && stop_at < 0) stop_at = k + 200;
         if (stop_at >= 0 && k >= stop_at) break;
         fflush(stdout);
     }
@@ -270,11 +280,14 @@ int main(int argc, char **argv) {
     printf("\nclocks %ld (%.3f s of the machine's time at 85.13 MHz), instructions %ld, RESET instructions %ld, RESET line released %d times\n", k, k / 85.13e6, n_insn, n_resetinsn, m.boots);
     printf("the last instruction began at $%08X; INTENA $%04X, INTREQ $%04X, DMACON $%04X, COLOR00 $%03X, BPLCON0 $%04X, COP1LC $%04X%04X; vertical blanks %ld\n",
            last_pc, m.ena(), m.req(), m.dmacon, m.color0, m.bplcon0, m.cop1h, m.cop1l, m.n_vbl);
+    if (m.done) printf("the ROM ended the run with code %d (0: pass)\n", m.done_code);
     printf("exceptions by vector:");
     for (int v = 0; v < 256; v++) if (n_exc[v]) printf(" %d:%ld", v, n_exc[v]);
     printf("; interrupt acknowledges %ld\n", n_iack);
     printf("boards: fast RAM map $%04X base $%X, control board %s at $%02X0000; cfgout_n %d; the model's board behind: $%06X\n", (int)R(z2_map), (int)R(z2_base), R(io_on) ? "on" : "off", (int)R(io_base), (int)top->cfgout_n, m.xbase());
     printf("red LED %d (halted or grid slipped); SDRAM clock wrong %ld times\n", (int)top->led_r, sdclk_bad);
+    printf("cycles answered with DTACK: %ld of 4 clocks of 7M, %ld of 5, %ld of 6, %ld longer; chip bus reads %ld, of them taken after the slot's data had gone: %ld\n",
+           n_len[0], n_len[1], n_len[2], n_len[3], m.n_slot_reads, n_lost);
     m.summary(stdout); sd.summary(stdout);
     if (!diag && !num("quiet", 0)) structures();
     if (kv.count("dump")) {

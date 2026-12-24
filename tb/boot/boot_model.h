@@ -21,15 +21,52 @@
 //   a board of the model's own behind the adapter in the autoconfig chain (xboard=1; the base class's) and
 //   one in front of it (front=1: the adapter's cfgin_n stays high until that board is configured);
 //   everything else: DTACK and ones (unmapped=1: random data), no bus error.
+//
+// The Amiga's answer in step with its own clock (gary=G, a hypothesis that the board's results of 24 December
+// 2026 point at; docs/LOG.md).  The adapter bench's model answers a fixed time after AS and keeps read data on
+// the bus as long as the strobes are low, so a cycle that the adapter makes a clock longer than a 68000 would
+// costs time and nothing else.  With gary=G:
+//   DTACK falls G ns (plus 0 to gjit ns at random per cycle) after the rising edge of 7M that begins S4: the
+//   first rising edge at least 75 ns after AS fell, and `waits`/`wbase` whole pairs of clocks later (a slot of
+//   the chip bus is two clocks of 7M).  A 68000 takes it at the falling edge 70.5 ns after that rising edge
+//   if it is there 10 ns before.
+//   slot=H (default 60): read data from Chip RAM and the custom chips is on the bus only in the processor's
+//   slot: from 40 ns after that DTACK until H ns after the falling edge at which a 68000 that took the DTACK
+//   in time would have taken the data (the end of its S6).  After that the bus carries something else (random
+//   data here).  slot=0: the data stays, as in the adapter bench's model.
+//   The ROM's data stays as long as the strobes are low in both models.
 #pragma once
 #include "amiga_model_boot.h"
 
 class BootAmiga : public AmigaModel {
 public:
     bool mirror = true, xboard = false, front = false, unmapped_rnd = false;
+    double gary = -1, gjit = 0, slot = 60;                       // the answer in step with 7M (above); gary < 0: off
+    long n_slot_lost = 0, n_slot_reads = 0;                      // chip bus reads whose data was taken after the slot; all of them
+    double t_gone = 1e300, t_s6 = 0; bool slot_cyc = false, slot_bad = false;
+    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) override {
+        AmigaModel::as_fall(t, p, a_vis, rw);
+        slot_cyc = false; t_gone = 1e300;
+        if (gary < 0 || cyc_vpa || cyc_kind == K_NOANS) return;
+        double r = rise_before(t + 75.0) ; if (r < t + 75.0 - 1e-6) r += period7;      // the rising edge that begins S4
+        r += 2 * cyc_waits * period7;
+        double j = gjit > 0 ? (rnd() % 1000) * gjit / 1000.0 : 0;
+        t_dtack_at = r + gary + j;
+        t_s6 = r + 1.5 * period7;                                // where a 68000 takes the data
+        t_valid = t_dtack_at + 40.0;
+        if (rw && slot > 0 && (cyc_kind == K_RAM || cyc_kind == K_CUSTOM)) { slot_cyc = true; t_gone = t_s6 + slot; n_slot_reads++; slot_bad = false; }
+    }
+    uint16_t amiga_data(double t) override {
+        if (slot_cyc && rd_active && t > t_gone) { if (!slot_bad) { slot_bad = true; } return (uint16_t)rnd(); }
+        return AmigaModel::amiga_data(t);
+    }
+    // (the bench asks after each cycle whether its data was taken behind the slot)
+    bool slot_missed(double t_taken) const { return slot_cyc && t_taken > t_gone; }
+    double now_t() const { return now; }
     // results
     uint16_t dmacon = 0, adkcon = 0, color0 = 0, cop1h = 0, cop1l = 0, bplcon0 = 0;
     long n_vbl = 0, n_custom_w = 0, n_cia_tod = 0;
+    bool done = false; int done_code = 0;
     int beam_v = 0, beam_h = 0; bool lof = false;
     std::string serial;
     uint32_t tod[2] = {0, 0};
@@ -123,6 +160,7 @@ public:
             case 0x09E: setclr(adkcon, w); break;
             case 0x100: bplcon0 = w; break;
             case 0x180: color0 = w; break;
+            case 0x1FE: if ((w & 0xFFF0) == 0xB640) { done = true; done_code = w & 15; } break;   // (tb/boot/rom/slot.s: the end)
             }
             break; }
         case K_XCFG: case K_XBOARD: AmigaModel::write16(a, v, uds, lds); break;

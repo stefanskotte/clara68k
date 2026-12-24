@@ -25,14 +25,17 @@ all: $(B)/tb_boot
 $(B)/inc/amiga_model_boot.h: $(MODEL) Makefile
 	mkdir -p $(B)/inc
 	for p in '^private:' '    int kind_of(uint32_t a) const {' '    uint16_t read16(uint32_t a) {' '    void write16(uint32_t a, uint16_t v, bool uds, bool lds) {' \
-	         '    uint8_t cia_rd(int n, int reg) {' '    void cia_wr(int n, int reg, uint8_t v) {' '    void reset_chips() {'; do \
+	         '    uint8_t cia_rd(int n, int reg) {' '    void cia_wr(int n, int reg, uint8_t v) {' '    void reset_chips() {' \
+	         '    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) {' '    uint16_t amiga_data(double t) {'; do \
 	  test "$$(grep -c -- "$$p" $(MODEL))" = 1 || { echo "amiga_model.h: '$$p' is not there exactly once"; exit 1; }; done
 	sed -e 's/^private:/protected:/' -e 's/^    int kind_of(uint32_t a) const {/    virtual int kind_of(uint32_t a) const {/' \
 	    -e 's/^    uint16_t read16(uint32_t a) {/    virtual uint16_t read16(uint32_t a) {/' \
 	    -e 's/^    void write16(uint32_t a, uint16_t v, bool uds, bool lds) {/    virtual void write16(uint32_t a, uint16_t v, bool uds, bool lds) {/' \
 	    -e 's/^    uint8_t cia_rd(int n, int reg) {/    virtual uint8_t cia_rd(int n, int reg) {/' \
 	    -e 's/^    void cia_wr(int n, int reg, uint8_t v) {/    virtual void cia_wr(int n, int reg, uint8_t v) {/' \
-	    -e 's/^    void reset_chips() {/    virtual void reset_chips() {/' $(MODEL) > $@
+	    -e 's/^    void reset_chips() {/    virtual void reset_chips() {/' \
+	    -e 's/^    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) {/    virtual void as_fall(double t, const AdapterPins \&p, bool a_vis, bool rw) {/' \
+	    -e 's/^    uint16_t amiga_data(double t) {/    virtual uint16_t amiga_data(double t) {/' $(MODEL) > $@
 
 $(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(addprefix $(SRC)/,$(ARTL))
 	mkdir -p $(B)/obj
