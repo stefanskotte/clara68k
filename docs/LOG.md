@@ -1,5 +1,248 @@
 # Log (newest first)
 
+## 24 December 2026: the end of a cycle answered with VPA, after the first fault on hardware (row A7, step 3; branch a7-cia)
+
+**Goal (the coordinator's task).** A tester's A500 did not start Kickstart with step 3's two full files and
+failed DiagROM's CIA timer tests, where a real 68000 in the same socket passed. The coordinator's suspicion:
+the bus master takes AS and the data strobes away at the very edge at which E falls, and the Amiga model
+cannot see a write a real CIA would lose. The owner's decision: "start the fix": hold them longer. In this
+order: the bench strict first, so that the RTL as it was fails; the fix in specification and RTL; a build
+that must fail; other possible causes; test files for the tester in a new folder. What must not move:
+everything but the end of cycles answered with VPA.
+
+**What the tester reported** (messages passed on by the coordinator on 24 December 2026; **no logs, no serial
+text**; recorded here as messages):
+- Step 2 passes with both SDRAM files. The two full files (taken to be `a7_3_full_fall` and `_rise`) do not
+  start Kickstart: mostly a black screen, a reset is seen, sometimes a Guru "8000 0025", task `$002022C4`.
+  DiagROM v2 starts and most of its tests are good; its CIA timer tests fail; with a real 68000 they pass. E
+  reads 704 kHz on the tester's scope with the real processor and with the FPGA alike.
+- **Later the same day** (a message from the coordinator's session to this one while it ran; not from the
+  owner directly, recorded as such): `a7_3_lat2_rise` and `a7_3_ofs2_rise` **work** on that board (Kickstart
+  starts, SysInfo runs from Workbench); the two full files do not. So the Kickstart failure goes with the bus
+  timing setting, and another session (`a7-kick`) is explaining it: **the Kickstart part of point 4 was
+  dropped from this session.** DiagROM's CIA screen, taken with one of the full files: timers CIAA A 2074,
+  CIAA B 2112, CIAB A 2104, CIAB B 2107, mostly "too fast" (the count includes the program's own time
+  between timer runs); both TOD counters, IRQ2, IRQ6 and both alarms good. Another 68020 build on the same
+  board passes the timer tests. No cards were fitted, so no RIPPLE. The scope cannot reach the socket's pins
+  under the module. The test files were to be built with `DTACK_LAT` 2 and with `PHASE_OFS` 2, rising edge,
+  and not with the default setting.
+
+**What this session found about the suspicion: it is not proven, and the tester's CIA screen does not
+support it.**
+- The RTL as it was ended a cycle answered with VPA the way the 68000 manual's text describes a 68000: AS and
+  the strobes negated in S7, the state in which E goes low; VMA, R/W, the address and the data half a clock
+  later. Its table allows AS and the strobes from 70 ns before E's fall to 70 ns after. So the old end was
+  inside the manual. What was unlike a real chip: the two events left the FPGA within a fraction of a
+  nanosecond of each other.
+- Commodore's documentation makes the CIAs' selects from an address line and VMA only. The strobes do not go
+  to a CIA. VMA, R/W, the address and the data already stood 70 ns past E's fall, which is the part of the
+  reference gateware's finding that concerns a CIA's pins.
+- The reference gateware holds AS and the strobes too (with VMA, R/W and the data, half a clock of 7M past
+  E's fall) and says why: a CIA timer test on remade A500 boards that counted ticks correctly and saw no
+  interrupts. The tester's screen is not that picture: the interrupts and alarms are good and the timer
+  counts are "too fast". Nothing on it says that a CIA lost a write.
+- **So the change is kept as a matter of margin, in these words: the strict model and the reference gateware
+  support it; it is not the fault the tester saw.** What it does for certain: in a cycle answered with VPA no
+  output of the adapter changes within 35 ns of E's falling edge.
+
+**What was read.** `CLAUDE.md`; `docs/LOG.md` (head), `docs/PLAN.md` (row A7 and "A7, step by step"),
+`docs/ADAPTER_SPEC.md` sections 2 to 7 and 15.1, `docs/THIRD_PARTY.md`; this repository's own
+`rtl/adapter/b64_bus.v`, `b64_top.v`, `b64_grid.v`, `b64_dbg.v`, `syn/adapter/base64_revc.lpf`, the bench
+(`tb/adapter/`), the build scripts, and the READMEs of the hand-over folders.
+- **MC68000 User's Manual** (`~/Devel/m68k-docs/adapter/`): PDF page 156 (the 6800-style cycle's text in the
+  appendix on peripherals) and PDF pages 186 to 189 (the AC timing table and the diagrams of the E cycle): the
+  numbers used are clock low to AS negated (at most 62 ns), clock low to E (at most 55), VMA low to E high (at
+  least 200), E low to address and control invalid (at least 30), AS and DS negated to E low (-70 to +70),
+  E low to data-out invalid (at least 30). Nothing of its text is in the repository.
+- **Commodore's A500/A2000 Technical Reference** (the same folder; an OCR text): the passages on VPA, VMA and
+  the 8520's selects. No timing numbers of the 8520 are legible in it.
+- **The reference gateware** (`~/Devel/m68k-ref/base64_gateware-adapter`): `rtl/base64_fx68k/base64_top.sv`,
+  only its bus pass-through part (the comment at `VMA_HOLD` and the states that end an E cycle), and
+  `SOURCE.txt`. One fact was taken from it and is recorded in `docs/THIRD_PARTY.md`; no source text was
+  copied. Its glue for its own processor was not followed.
+- **No forbidden source.** Nothing under `~/Devel/base64_gateware020/` was opened and no text about that
+  project was seen. No 68k core was read or searched for. Nothing was fetched from the web. DiagROM's source
+  and documentation were **not** read: they are on no list in `CLAUDE.md` (question O-224).
+- Oracles: none run. The Kickstart image was not used.
+
+**What was made.**
+
+1. **The bench first** (commit 7c03580). `tb/adapter/amiga_model.h`: when E falls in a cycle answered with
+   VPA, AS, the strobes, R/W, VMA, the address and a write's data must stand, and stay as they are for 30 ns
+   more (VMA 60 ns), or the model's CIA does not take the write; a CIA that is read stops driving 10 ns after
+   E's fall. The model's head says where each number comes from: 30 ns for address, R/W and data are the
+   manual's; **the 30 ns for the strobes and the 10 ns are assumptions and are named as such.** With it the
+   RTL as it was fails: "AS changed 0.0 ns after E fell ... the CIA does not take the write" at `$BFE200` and
+   `$BFE000`, the overlay stays on, the test ROM stops with `FAIL 0103`.
+2. **The fix** (`rtl/adapter/b64_bus.v`, parameter `VPA_HOLD` of `b64_top`; `docs/ADAPTER_SPEC.md` 4.5, 6 and
+   15.1). Counted from the falling edge of 7M at which E falls, where the read data is taken as before:
+   3 system clocks later (35 ns) AS, UDS and LDS go high; at the next falling edge of 7M (141 ns) R/W goes
+   high, the data pins stop driving and VMA goes high; the next rising edge is the next cycle's S0. For
+   writes, reads and the interrupt acknowledge answered with VPA alike.
+   - **It costs one clock of 7M (141 ns) on every cycle answered with VPA** and nothing else: a CIA access now
+     takes 11 to 20 clocks of 7M (10 to 19 before).
+   - **The manual's limits.** AS and the strobes go high 35 ns after E's fall (the limit: 70 either way) and
+     43 ns after 7M's falling edge (the limit: 62).
+   - **Why 3 system clocks and not 4 or half a clock of 7M.** The first version held 4 (47 ns). The
+     regression's run with the 7M pin seen a system clock later then failed: the strobes went high 66.7 ns
+     after 7M's falling edge, past the 62. With 3 that run gives 55 ns. Half a clock of 7M (70.5 ns, the
+     reference's choice) breaks both limits. The regression keeps the reason: the build `vh4` passes with the
+     grid where it should be and must fail in that run.
+   - IPL settling, the hiding of the level, arbitration, the abort by a reset and the next cycle's start
+     are as they were: the two new states sit between the transfer and S7, and S7 does what it did. A cycle
+     cut short by a reset after VPA was taken runs the same longer end.
+3. **Builds that must fail** (`tb/Makefile`, `tb/adapter/run.sh`): `vh0` (the end as it was: fails in the
+   model and with `FAIL 0103`), `vh2` (23 ns: fails), `vh4` with the 7M pin a clock later (fails on the 62 ns).
+   `vh4` alone passes.
+4. **The debug channel tells the builds apart.** Item `b`'s revision is 6 in every build (`b=60` without the
+   FPU, `b=61` with it; the split between builds with and without the IDE board is gone). The files built
+   from 2247d61 print version 1 lines, which have no `b`: their `id` ends in 9 instead of 1 (question O-223).
+5. **`tb/adapter/vpa_account.py`**: compares two runs cycle by cycle (the bench's new option `cyc=1`) and says
+   for each stage of the test ROM whether its length changed, and flags a stretch that changed without a
+   cycle answered with VPA, a second master or a reset in it.
+
+**Results.**
+
+- **The test ROM** (phase 0, strict model): passes, the text equals `rom.exp`, no checker error;
+  **9,795,307 clocks (9,796,255 before: 948 fewer).** The run did not get longer; `vpa_account.py` accounts for it
+  stage by stage against the old end (the build `vh0` with the old model reproduces the old run to the clock).
+  The 64 cycles answered with VPA (50 CIA accesses, 14 autovector acknowledges) took 1,034 clocks of 7M and
+  now take 1,110 (each one clock longer; the other 12 belong to cycles that start at another point of E's
+  period than before, because the run before them had moved). The stages
+  that changed: cold start +1 clock of 7M (2 CIA cycles), interrupts +10 (43 cycles answered with VPA, and
+  fewer rounds of a loop that waits for an interrupt), autoconfig +2, the RESET instruction -2, warm start +10
+  (the model's reset falls differently), bus arbitration -92 (the model's second master asks at its own
+  random moments, so the cycles around it fall differently once the run is a clock off), and the caches' stage
+  -8 with no VPA cycle in it: the SDRAM's free-running refresh timer (period 640 clocks) meets the program
+  differently. That last one was checked: with the bench's `refph=308` the stage has the old length and no
+  stretch is unexplained.
+- **bench c inside the test ROM: 32,659 clocks, cpi 4.425, as before. The four profiled loads without the
+  FPU are the same to the clock and have the same profiles:** bench_c 32,659, cc 86,708, copy 33,851, os
+  129,940 clocks. The fifth, the FP load on the build with the FPU: 60,413, as before.
+- **Regressions on the committed source** (one or two runs at a time, the machine heavily loaded):
+  
+  | Run | Result |
+  |---|---|
+  | `make -C tb adapter` (68020), in full | 242 of 243 with the model as first committed; the one failure was the bench's own (below). With the model corrected: the reduced list, 33 of 33, that run among them |
+  | `make -C tb MMU=1 adapter` | **not run in full**: the first 11 runs (phases 0 to 5) and the reduced list, 30 of 30 |
+  | `make -C tb MMU=1 IDENT=1 adapter` | **not run in full**: the reduced list, 33 of 33 |
+  | `make -C tb ide` (68020) | 27 of 27 with the constant moved (23 of 27 before: the four checks below); its unit parts pass |
+  | `make -C tb MMU=1 ide` | 27 of 27 with the constant moved (23 of 27 before); its unit parts pass |
+  | `make -C tb a7` | 15 of 15 and 76 of 76 |
+  | `make -C tb prof` | the five loads, above |
+
+  **The reduced list** (`build/runred.sh`, not committed; the lines of `tb/adapter/run.sh` it takes): phases
+  0, 5 and 11, three phases with random waits, two wait clocks always, the 7M pin seen a clock later, outputs
+  70 ns late (must fail), the four runs of the strobes' hold, the IPL lines 60 ns apart and one after the
+  other with the three builds that must fail, the second master every 20 and every 6 clocks with its build
+  that must fail, the six debug-channel runs, and the six runs of `link.s`. **Why reduced:** the machine's load
+  average was 60 to 110 through the night (other sessions); the full 68020 list took 3 hours 13 minutes at
+  one run at a time, and the two MMU lists would have taken about as long each.
+- **The `ide` regression needed its constant moved, and that is accounted for.** Its check "the loads with the
+  board there and idle end exactly 1,056,288 clocks later than without the board" failed for three loads with
+  1,056,300, and the FP load's timed pass was 60,411 against 60,413. Compared cycle by cycle (`cyc=1`):
+  without the board the program's first write to fast RAM waits for the SDRAM to come ready, a fixed moment
+  after power-up; with the board the SDRAM has long been ready and the write comes when the program gets
+  there, behind its two CIA writes, which end in step with E. Their end lies one clock of 7M later in both
+  runs; in the run with the board that moves everything behind it by 12 system clocks, in the run without it
+  the wait for the SDRAM swallows it. With the reference's refresh timer started at 300 (1,056,300 mod 640)
+  instead of 288, all five loads are again the same to the clock in their timed passes and exactly 1,056,300
+  clocks later in whole. `tb/ide/top.sh`, `tb/ide/README.md` and `docs/IDE_SPEC.md` (one line) say so.
+- **The bench's own fault found on the way:** `debug_address_error` failed because the model did not expect
+  the longer end in a CIA cycle that a reset cut short (the trace's gap differed by one clock of 7M). The
+  bus master does run it; the model now says so. No RTL changed for it.
+
+**Other possible causes in the same area** (point 4; by reading and by the simulations above; none is shown
+to be a fault). For each: what speaks for or against it, and how the board could tell.
+
+| What | For and against | How to tell on the board |
+|---|---|---|
+| **The timer test measures the program's time too** | The tester's counts are "too fast" with interrupts, alarms and TOD good. A count that includes the program's own time depends on how long this adapter's CIA accesses and the code between them take: every CIA access here waits 3 clocks of 7M more than a 68000's (the IPL settling, section 6) and now one more, while the code between runs faster than a 68000's. Another 68020 build passes on the same board, so the test is not simply too strict for a 68020. | The numbers with a file that boots (`lat2`, `ofs2`), old against new. If they move with the new files, the access time is in the count. A build with `IPL_SETTLE` 0 would separate the two (not built). |
+| **The figures were taken with a full file** | The full files' bus timing setting does not work on this board; a CIA test under it says little. | The same screen with `a7_3_lat2_rise` and `a7_3_ofs2_rise` (the README's first point). |
+| **E's pin: drive and edges** | E and VMA pass a switch that is always on; the pins are LVTTL33, slow slew, no drive strength given (the reference's pin file gives none either, and works). A slow or ringing edge could clock a CIA's timer twice: "too fast". Against: the TOD counters and alarms do not use E, the timers do, which fits; but the reference drives E the same way. | A scope on E at a CIA's pin 25 (not under the module): edges, overshoot. Timer counts about double would be the sign. |
+| **E's phase against 7M** | This adapter's E changes at the falling edge of 7M, as the manual's table has it; the reference's at the edge it calls rising. A CIA sees only E, its select, R/W and the data, so the phase against 7M should not matter to it. | Nothing to do unless the scope shows E against 7M unlike a real 68000's. |
+| **`PHASE_OFS`: the grid a step off** | Known now to matter on this board for ordinary cycles (the other session's subject). The strobes' new edge is the only one between the grid's two edges of 7M: with the grid a step late it lies 55 ns after 7M's fall, a step early 31 ns; E and the strobes move together, so the 35 ns between them do not change. | The `ofs2` file against the `lat2` file in the README's first point. |
+| **The read data of a CIA read** | Taken at the system clock edge that makes E fall, so a few nanoseconds before E falls at the CIA; E is high for 564 ns before. Unchanged by the fix. Reads of timer registers that came back wrong would give wild counts, not counts 5 % apart. | The trace (`D` on the serial port) shows the data of every CIA read. |
+| **Time between two CIA accesses, a write followed at once by a read** | VMA goes high at the start of E clock 1 and can go low again at the start of the next E period's clock 1 at the earliest: it is high for a whole E period. Unchanged in kind; in simulation `link.s` runs 680 CIA cycles with a timer interrupt. | Not separable on the board without the trace; no sign of it. |
+| **VMA asserted only at E clock 1** | As the reference does it; 705 ns before E rises (at least 200). | No sign. |
+| **Interrupt acknowledge answered with DTACK** | The bus master prefers DTACK to VPA when it sees both. In an A500 nothing answers an acknowledge with DTACK; if a board or card ever did, the vector would be the byte on a floating bus. A Guru with a trap number that no instruction explains would fit; the Guru here goes with the bus timing setting, so this is only noted. **Not changed** (not plain). | The trace: an `iack` cycle that ends "D" instead of "V"; the counter `iack` against the autovectors. |
+| **The interrupt path: filter, settling, hiding** | IRQ2 and IRQ6 are good on the tester's screen. Unchanged. | The screen's IRQ lines. |
+| **Reset** | E runs through resets and is never restarted; a cycle cut by a reset ends with the strobes high at a falling edge of 7M, or, after VPA, with the longer end. Unchanged in kind. | No sign. |
+
+**The Kickstart failure** is not treated here (above). One remark from reading only: the Guru's task address
+`$002022C4` lies in the Zorro II fast RAM, so exec had started and found the board's memory before it failed.
+
+**The test files** (point 5), in the new folder `~/Devel/cleanroom-68020-bitstreams/a7_cia/` (nothing in an
+existing folder was changed; nothing was sent to anyone). 68020, no FPU, no IDE disk, rising edge, 8 seeds
+each, one placement at a time:
+
+| File | Source | Setting | `id` | Seed | Worst path | The slowest of 8 | Cells (of 24,288) | SHA-256 |
+|---|---|---|---|---|---|---|---|---|
+| `a7_cia_lat2_rise.bit` | 2247d61 + the fix (branch `a7-cia-2247`, `syn/a7/build.sh a7_3_lat2_rise`) | `DTACK_LAT` 2 | `32E9` | 2 | 9.55 ns | 10.43 ns | 9,949 (14,339 left) | `6c5ab736ec4e74a723008ea83b3a76df36e482628ab299913c07b8f1c6b00e4f` |
+| `a7_cia_ofs2_rise.bit` | the same, `a7_3_ofs2_rise` | `PHASE_OFS` 2 | `23E9` | 4 | 10.02 ns | 10.61 ns | 10,117 (14,171 left) | `e3a61928e685ac27891674c15cad8cf046cacd134d7ca8383cfc1af66a1fe26b` |
+| `a7_cia_main_lat2_rise.bit` | branch `a7-cia` (main + the fix), `syn/a16/build.sh a16_1_nofpu_rise` with `PAR` | `DTACK_LAT` 2 | `32E4`, `b=60` | 3 | 9.43 ns | 9.94 ns | 10,896 (13,392 left) | `54d0a4f8d8de293b01757701300d9e890b8830ad58ad5d991bb56af42404860e` |
+| `a7_cia_main_ofs2_rise.bit` | the same | `PHASE_OFS` 2 | `23E4`, `b=60` | 6 | 9.46 ns | 9.92 ns | 11,123 (13,165 left) | `47501ae678c0dbc6bf68126989414baf141bac6613b58629e9275c26ec93df72` |
+
+The two files of this branch are of the RTL of commit bf0e519, which no later commit changed. **All 32 placements meet 11.75 ns; the least margin is 1.14 ns.** The pins were checked in every packed file
+(`syn/a7/pincheck.py`: "pins ok"). The cells of step 3's files were 9,903 (`full`); the fix itself is a
+3-bit counter and two states. The folder has a `README.txt` for someone who is not the owner (what the files
+are, what is and is not claimed, loading and the serial port on Mac and Windows, the test order: DiagROM's
+CIA screen with a photo for old and new files, Kickstart without a card, then with the RIPPLE, then the two
+"main" files) and `SHA256SUMS.txt`. Nothing of anyone else's that needs a notice is in the files.
+**The four files as shipped were simulated** (bench builds with the two parameters of each file, not in the
+committed run list): `DTACK_LAT` 2 with the rising edge and `PHASE_OFS` 2 with the rising edge, on 2247d61 +
+the fix (7 runs, ids `32E9` and `23E9`) and on this branch (6 runs, ids `32E4` and `23E4`, `b=60`): the test
+ROM, the test ROM with random waits and a second master, and `link.s`; all pass.
+
+**The 2247 worktree** (`~/Devel/cr-cia-2247`, branch `a7-cia-2247`, commits 16f9353, 3dd42dc and ef7604b; the two files are of 16f9353's RTL): 2247d61
+with the fix, the strict model, `vh0` and the id digit, and nothing else of the design. Its regression was
+not run in full: its 24 phase runs and 4 of its DTACK runs passed before it was stopped for the machine's load; then the 24
+runs of its variants, the rising edge and `vh0` (the 7 above among them), and 11 more after the model's
+correction (the debug channel's six among them): all pass. About 100 of its 160 runs were not run. The worktree is left in place: it holds the branch.
+
+**Not done.**
+- **The two MMU adapter regressions in full** (above): a reduced list each. To run them: `TBJ=2 make -C tb
+  MMU=1 adapter` and `TBJ=2 make -C tb MMU=1 IDENT=1 adapter`, about an hour each on a free machine.
+- **The 68020 adapter regression was not repeated in full after the model's correction** (a bench change to
+  one line of the trace accounting; the reduced list and the failing run were).
+- The 2247 worktree's regression in full (above).
+- `make -C tb mmu-top-mutants` and the other must-fail sets outside `tb/adapter/run.sh` were not run.
+- No Kickstart start in simulation (dropped with the Kickstart part).
+- Changes outside the adapter and its bench, all small: the two build scripts place a given number of seeds at
+  a time (`PNRJ`; `syn/a16/build.sh` here, `syn/a7/build.sh` on the 2247 branch), and the `ide` regression's
+  constant with its two lines of documentation (above).
+
+**Open questions.**
+- **O-220.** The strobes' 30 ns after E's fall in the model are an assumption, not a number from a manual.
+  Keep it as the bench's rule? **Recommended: yes**, named as an assumption as it is; it is what makes the
+  old end fail in simulation.
+- **O-221.** The hold is 3 system clocks (35 ns), not the reference's half clock of 7M (70 ns), to stay inside
+  the manual's 62 ns in every run of the regression. If the tester's board shows a difference between old and
+  new files that goes the right way, should a file with the reference's 70 ns be built as a second point?
+  **Recommended: only then**; it would need the limit of 62 ns given up for cycles answered with VPA, which
+  the reference does on working boards.
+- **O-222.** Every build's revision in the debug channel is now 6, so a build with the IDE board and one
+  without no longer differ in `b` (they differ in what they answer on the bus). **Recommended: accept.**
+- **O-223.** The files from 2247d61 print version 1 lines; their `id` ends in 9, a digit section 15.1 had kept
+  for "the version after 2" at 16x. **Recommended: accept for these two test files only** (15.1 says so) and
+  never ship a 16x build of a later version with 9.
+- **O-224.** May DiagROM's documentation and source be read (a test ROM, not gateware, not a 68k core), to
+  know what its CIA timer count measures? **Recommended: yes for the documentation; ask the owner for the
+  source.** Until then the count is read only as "includes the program's own time", as the coordinator
+  passed it on.
+- **O-225.** The bus master takes DTACK before VPA when both are seen at an interrupt acknowledge. A 68000's
+  manual leaves that case open. Prefer VPA at an acknowledge? **Recommended: leave it until a trace shows an
+  acknowledge ended by DTACK.**
+- **O-226.** A build with `IPL_SETTLE` 0 as a test file, to see whether the settling wait is in DiagROM's
+  timer count? **Recommended: only if the new files' numbers still read "too fast" with a setting that
+  boots.**
+- **O-227.** Should the coordinator run the two MMU adapter regressions and the 2247 worktree's in full
+  before the branch is merged? **Recommended: yes**, when the machine is free; nothing in the reduced lists
+  failed.
+- **O-228.** `tb/ide/top.sh`'s constant moved from 1,056,288 to 1,056,300 (above). It is a number the script
+  observes, not one the design promises. **Recommended: accept; when the VPA end changes again it moves
+  again.**
+
 ## 23 December 2026: the continuation, part 1: frames and stream (row A20, session S6 of MMU_SPEC.md section 16; branch a20-s6)
 
 **Goal (the coordinator's task).** Session S6 of `docs/MMU_SPEC.md` section 16: the stage images, RC and RB,
