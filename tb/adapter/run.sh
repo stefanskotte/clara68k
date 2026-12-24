@@ -111,8 +111,8 @@ done
 # the build tb_adapter_x.  PHASE_OFS 4 is right only where 7M is seen a system clock later
 echo "variant_phase_ofs_3 phase=2 bin=ofs3 id=32C4" >> $L
 echo "variant_phase_ofs_3_random_waits phase=9 waits=3 seed=31 brrand=20 bin=ofs3 id=32C4" >> $L
-echo "variant_phase_ofs_4_7M_seen_a_clock_later phase=8 buf7=16 bin=ofs id=43C4" >> $L
-echo "variant_phase_ofs_4_later_random_waits phase=3 buf7=16 waits=3 seed=32 brrand=20 bin=ofs id=43C4" >> $L
+echo "variant_phase_ofs_4_7M_seen_a_clock_later phase=8 buf7=16 bin=ofs id=42C4" >> $L
+echo "variant_phase_ofs_4_later_random_waits phase=3 buf7=16 waits=3 seed=32 brrand=20 bin=ofs id=42C4" >> $L
 for v in 3 4; do
   echo "variant_dtack_lat_$v phase=4 bin=lat$v id=2${v}C4" >> $L
   echo "variant_dtack_lat_${v}_random_waits phase=11 waits=3 seed=33 brrand=20 bin=lat$v id=2${v}C4" >> $L
