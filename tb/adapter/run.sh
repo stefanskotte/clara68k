@@ -28,6 +28,15 @@ echo "7M_skew_plus_2ns phase=9 skew=2 waits=2" >> $L
 echo "7M_skew_minus_2ns phase=10 skew=-2 waits=2" >> $L
 echo "!data_valid_too_late_for_a_68000 phase=1 dtack=100 data=420 expect=fail max=3000000" >> $L
 echo "!outputs_70ns_late phase=2 tco=70 expect=fail max=3000000" >> $L
+# The end of a cycle answered with VPA (24 December 2026): the build whose strobes go high at the very edge at
+# which E falls, as every build did until then.  The model's CIA does not take such a write (amiga_model.h says
+# where its 30 ns come from), so the overlay stays on and the test ROM stops at its first check
+echo "!strobes_go_high_as_E_falls_at_a_CIA_write phase=0 bin=vh0 expect=fail max=3000000" >> $L
+echo "!strobes_stand_only_2_clocks_after_E_falls phase=5 bin=vh2 expect=fail max=3000000" >> $L
+# 4 clocks (47 ns) pass as long as the grid lies where it should; with the 7M pin seen a system clock later the
+# strobes go high 67 ns after 7M's falling edge, more than the 62 ns of the manual's table: why the hold is 3
+echo "strobes_stand_4_clocks_after_E_falls phase=5 waits=2 seed=51 bin=vh4" >> $L
+echo "!strobes_stand_4_clocks_and_the_7M_pin_is_seen_a_clock_later phase=4 buf7=10 bin=vh4 expect=fail max=3000000" >> $L
 echo "@grid_one_clock_early phase=0 expect=fail max=3000000" >> $L
 # interrupts: the three IPL lines change up to 120 ns apart; slow lines
 echo "ipl_lines_60ns_apart phase=5 iplskew=60 waits=1 seed=5" >> $L
@@ -127,8 +136,9 @@ echo "debug_commands phase=5 waits=3 cmds=1" >> $L
 # the build's number: `id` with the version of the lines (2: last digit 4 at 12x, 5 at 14x) and the item `b`
 # (revision, and 1 with the FPU): the bench must object to version 1's number and to the other build's `b`
 echo "!debug_id_of_version_1 phase=0 id=33C1 expect=dbg" >> $L
-echo "!debug_item_b_of_the_build_with_the_fpu phase=0 b=11 expect=dbg" >> $L
-echo "!debug_item_b_of_the_build_without_the_fpu phase=3 b=10 bin=fpu expect=dbg" >> $L
+echo "!debug_item_b_of_the_build_with_the_fpu phase=0 b=61 expect=dbg" >> $L
+echo "!debug_item_b_of_the_build_without_the_fpu phase=3 b=60 bin=fpu expect=dbg" >> $L
+echo "!debug_item_b_of_the_revision_before phase=7 b=10 expect=dbg" >> $L
 echo "debug_double_bus_fault phase=0 bin=wd rom=dbg sel=1 trig=H" >> $L
 echo "debug_cycle_without_answer phase=3 bin=wd rom=dbg sel=2 trig=S" >> $L
 echo "debug_no_cycles phase=6 bin=wd rom=dbg sel=3 trig=W" >> $L

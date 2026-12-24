@@ -21,11 +21,11 @@ case $N in *_rise) E=1 ;; *_fall) E=0 ;; *) echo "unknown bitstream $N"; exit 1 
 synth "$O/net" b64_top "chparam -set SD_RD_EDGE $E b64_top; $PAR" $DEF $SRC
 mv "$O/net.log" "$O/yosys.log"
 for s in $SEEDS; do rm -f "$O/report_$s.json"; done
-for s in $SEEDS; do
-  (yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json "$O/net.json" --lpf syn/adapter/base64_revc.lpf --freq 85.13 --seed "$s" \
-    $PNR_OPT --report "$O/report_$s.json" --textcfg "$O/s$s.config" > "$O/nextpnr_$s.log" 2>&1 || echo "seed $s failed: $(grep -m1 ERROR "$O/nextpnr_$s.log")") &
-done
-wait
+# PNRJ placements run at a time (all of them when it is not set)
+export O PNR_OPT
+printf '%s\n' $SEEDS | xargs -P "${PNRJ:-64}" -n 1 sh -c 's=$0
+  nice yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json "$O/net.json" --lpf syn/adapter/base64_revc.lpf --freq 85.13 --seed $s \
+    $PNR_OPT --report "$O/report_$s.json" --textcfg "$O/s$s.config" > "$O/nextpnr_$s.log" 2>&1 || echo "seed $s failed: $(grep -m1 ERROR "$O/nextpnr_$s.log")"'
 python3 syn/a7/pick.py "$O" $SEEDS | tee "$O/seeds.txt"
 S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
 python3 syn/report.py "$O/report_$S.json" "$S" paths > "$O/worst.txt"

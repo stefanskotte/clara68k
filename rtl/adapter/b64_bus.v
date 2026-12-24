@@ -3,8 +3,9 @@
 // Written from scratch for this project (clean-room rule in CLAUDE.md), from
 // docs/ADAPTER_SPEC.md section 4 (which is written from the MC68000 User's
 // Manual).  jbilander's measured facts used here (docs/THIRD_PARTY.md): VMA is
-// asserted at E clock 1 and held half a clock of 7M past E's fall; where
-// DTACK is looked at is a parameter.
+// asserted at E clock 1 and held past E's fall, and so are AS, the data
+// strobes, R/W and the write data (below); where DTACK is looked at is a
+// parameter.
 //
 // One request is one access of the core: 1 to 4 bytes at any address.  It
 // becomes one to three 68000 cycles (section 4.6):
@@ -13,7 +14,8 @@
 // The cycles of one access follow each other without a gap.
 //
 // The machine moves only at the two edges of 7M: tick_r (grid step 0, 7M
-// rises) and tick_f (grid step 6, 7M falls).  Its states are the 68000's:
+// rises) and tick_f (grid step 6, 7M falls), with one exception: the strobes
+// at the end of an E-clock cycle (below).  Its states are the 68000's:
 //
 //   step 0  S0  function code; R/W high; the data pins stop driving
 //   step 6  S1  address
@@ -27,8 +29,25 @@
 //   step 0      R/W high, the data pins stop driving; the next cycle's S0
 //
 // E-clock cycle (VPA): VMA goes low at the falling edge of 7M that starts E
-// clock 1.  At the falling edge where E falls the cycle ends as in S7; VMA
-// goes high half a clock later, with R/W.
+// clock 1.  The falling edge of 7M at which E falls is the transfer: the pins'
+// flip-flops take the read data there, and nothing of the cycle moves.  (Until
+// 24 December 2026 AS, UDS and LDS went high at that very edge, as the
+// manual's text has it for a 68000, and only VMA, R/W, the address and the
+// data stood half a clock longer.  A tester's board then failed its CIA timer
+// tests; the reference gateware holds all of them past E's fall.)  The end:
+//   E falls                    (grid step 6)
+//   VPA_HOLD system clocks later: AS, UDS, LDS high.  With 3 that is 35 ns
+//                              after E's fall (the manual's table lets a 68000
+//                              do it from 70 ns before to 70 ns after) and
+//                              43 ns after 7M's falling edge, 55 ns if the grid
+//                              lies a system clock late (its limit: 62; with 4
+//                              that would be 67)
+//   the next falling edge of 7M: R/W high, the data pins stop driving, VMA
+//                              high: 141 ns after E's fall, 106 ns after the
+//                              strobes (a write's data must stand 40)
+//   the next rising edge:      the next cycle's S0, or the access is done
+// So a cycle answered with VPA is one clock of 7M longer than it was.
+// VPA_HOLD 0 is the end as it was (the regression's must-fail build).
 //
 // DTACK, VPA and BERR pass two flip-flops and are captured DTACK_LAT - 2
 // clocks before step 6: the pin is looked at DTACK_LAT system clocks before
@@ -75,7 +94,8 @@
 
 module b64_bus #(
     parameter [1:0] IPL_SETTLE = 2'd3,   // clocks of 7M (0 to 3; see above)
-    parameter       CAP_NOW = 0          // 1 for DTACK_LAT 2: the capture is at step 6 itself (see `c_dtack`)
+    parameter       CAP_NOW = 0,         // 1 for DTACK_LAT 2: the capture is at step 6 itself (see `c_dtack`)
+    parameter [2:0] VPA_HOLD = 3'd3      // system clocks for which AS, UDS and LDS stand after E's fall (0 to 4; see above)
 ) (
     input  wire        clk,
     input  wire        tick_r, tick_f, tick_s,
@@ -128,7 +148,8 @@ module b64_bus #(
     input  wire [8:0]  fault             // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
 );
     localparam [3:0] B_IDLE = 4'd0, B_S0 = 4'd1, B_S1 = 4'd2, B_S2 = 4'd3, B_S3 = 4'd4, B_S4 = 4'd5,
-                     B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10, B_ST = 4'd11;
+                     B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10, B_ST = 4'd11,
+                     B_VH = 4'd12, B_VX = 4'd13;
     reg [3:0] st = B_IDLE;
     reg [1:0] pos = 2'd0;                // bytes of the access already done
     reg       kill = 1'b0;               // the access was aborted
@@ -136,6 +157,7 @@ module b64_bus #(
     reg       cap = 1'b0;                // the data pins' flip-flops hold this cycle's read data
     reg       viae = 1'b0;               // this cycle was answered with VPA
     reg [1:0] stc = 2'd0;                // clocks of 7M left to let the IPL lines settle
+    reg [2:0] vh = 3'd0;                 // system clocks left for the strobes after E's fall
     reg       rep = 1'b0;                // (test bench, fault[8]: the one repeated cycle has been run)
     initial begin
         as_n_o = 1'b1; uds_n_o = 1'b1; lds_n_o = 1'b1; rw_o = 1'b1; vma_n_o = 1'b1; d_oe = 1'b0; dsw_on = 1'b0;
@@ -285,8 +307,17 @@ module b64_bus #(
             st <= B_S7;
         end
         B_VW: if (tick_f && e_vma) begin vma_n_o <= 1'b0; st <= B_VE; end
-        B_VE: if (tick_f && e_end) begin
-            as_n_o <= 1'b1; uds_n_o <= 1'b1; lds_n_o <= 1'b1; cap <= 1'b1;
+        B_VE: if (tick_f && e_end) begin                 // E falls at this edge: the transfer
+            cap <= 1'b1;
+            if (VPA_HOLD == 3'd0) begin as_n_o <= 1'b1; uds_n_o <= 1'b1; lds_n_o <= 1'b1; st <= B_S7; end
+            else begin vh <= VPA_HOLD; st <= B_VH; end
+        end
+        B_VH: begin                                      // the strobes stand VPA_HOLD system clocks more
+            vh <= vh - 3'd1;
+            if (vh == 3'd1) begin as_n_o <= 1'b1; uds_n_o <= 1'b1; lds_n_o <= 1'b1; st <= B_VX; end
+        end
+        B_VX: if (tick_f) begin                          // R/W, the data and VMA a whole clock of 7M after E's fall
+            rw_o <= 1'b1; d_oe <= 1'b0; vma_n_o <= 1'b1;
             st <= B_S7;
         end
         B_S7: if (tick_r) begin

@@ -91,7 +91,9 @@ public:
     uint32_t chip_size = 0x80000;
     bool   verbose = false;
     int    max_errors = 20;
-    double e_hold = 30.0;        // E_HOLD: what must stand after E falls in a cycle answered with VPA (see the head of this file)
+    double e_hold = 30.0;        // E_HOLD: what must stand after E falls in a cycle answered with VPA (see the head of this file;
+                                 // 0: the model as it was before, which takes the write whatever moves)
+    bool   cyc_dump = false;     // print every bus cycle when it ends (tb/adapter/vpa_account.py reads the lines)
     double dump_from = -1, dump_to = -1;   // print the adapter's pin changes in this span of time
 
     // ---- results
@@ -263,7 +265,7 @@ public:
                 if (vma_l && s_as && cyc_vpa && e_high_with_vma) {
                     e_xfer_t = t;
                     // the transfer is made when everything has stood for E_HOLD (run_to); a reset cuts it
-                    if (!(p.reset_low || pull_reset || t_reset_fall > t_as_fall)) { xfer_pend = true; xfer_lost = false; xfer_until = t + e_hold; xfer_p = o; xfer_p.e = p.e; }
+                    if (e_hold > 0 && !(p.reset_low || pull_reset || t_reset_fall > t_as_fall)) { xfer_pend = true; xfer_lost = false; xfer_until = t + e_hold; xfer_p = o; xfer_p.e = p.e; }
                     else if (cyc_kind == K_CIA) cia_transfer(t, p);
                     // a CIA that is read stops driving soon after E has fallen, whatever the strobes do
                     if (cyc_kind == K_CIA && !s_write && rd_active) { rd_active = false; t_drive_to = t + CIA_TDR; }
@@ -715,6 +717,7 @@ private:
         q.g = t_as_rise > 0 ? (int)std::lround((t_as_fall - t_as_rise) / period7 - 1.5 - (held_prev ? 1.0 : 0.0)) : -1;
         held_prev = held;
         if (cyc_vpa && !cyc_aborted) n_vpa7 += (long)std::ceil((t - t_as_fall) / period7 - 0.01);
+        if (cyc_dump) fprintf(stderr, "CYC %.1f %06X %c %c %d %d %04X\n", t_as_fall, q.a, q.we ? 'W' : 'R', q.how, q.fc, q.n, q.d);
         if (log.size() >= 2048) { log.erase(log.begin(), log.begin() + 1024); log_base += 1024; }
         log.push_back(q); log_n++;
         if (on_cycle) on_cycle(q);

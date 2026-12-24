@@ -26,6 +26,7 @@ step 3 and a bitstream loaded in the middle of a run.
 | `pll_sim.v` | Stand-ins for the PLL and the clock gate (builds above 12x) |
 | `ecp5_sim.v` | A simulation stand-in for the one FPGA cell the top level instantiates |
 | `run.sh` | The list of runs |
+| `vpa_account.py` | Lays two runs of the test ROM side by side (bench option `cyc=1`), stage by stage, and says which stages changed their length and whether a cycle answered with VPA, the second master or a reset is in them. Written for the change of 24 December 2026 |
 
 ## How time is modelled
 
@@ -148,6 +149,27 @@ E and VPA cycles:
   high time. The strobes go high within 70 ns of that edge. Address and
   write data stay 30 ns after it, VMA 60 ns (the adapter's own rule:
   half a clock).
+- **Since 24 December 2026 (the first fault on hardware): nothing of the
+  cycle may move for 30 ns after E has fallen** (setting `ehold`): AS,
+  the data strobes, R/W, VMA, the address, and in a write the data and
+  the data switches. If one of them moves, that is an error, and **the
+  model's CIA does not take the write** (a read's side effect, clearing
+  the interrupt data, still happens). The transfer is made 30 ns after
+  E's fall, when everything has stood. Until then the model took a write
+  at E's fall whatever moved in that moment, so a write that a real
+  board loses could not be seen here. Where the numbers come from is in
+  the head of `amiga_model.h`: the 30 ns for the address, R/W and the
+  data are the 68000 manual's, VMA's 60 ns are the reference gateware's
+  half clock, **the 30 ns for AS and the strobes are an assumption** (the
+  manual lets a 68000 take them away up to 70 ns before E's fall).
+  `ehold=0` is the model as it was.
+- A CIA that is read drives its data from E's rise until 10 ns after
+  E's fall (an assumption, named in the model), whatever the strobes do:
+  a capture later than E's fall would read nothing.
+- The debug channel's length of a cycle answered with VPA is one clock
+  of 7M more than AS's own length says, when the strobes stand past E's
+  fall (R/W, the data and VMA go after them): the model's record counts
+  it so.
 
 Reset:
 - From the first moment RESET and HALT are driven low, and nothing else
@@ -194,6 +216,14 @@ clock; the red LED (core halted, grid slipped) is off at the end.
 - Three runs that must fail, to show that the checker bites: read data
   that comes too late for a 68000; outputs 70 ns late; and a build whose
   grid is one system clock early.
+- The end of a cycle answered with VPA (24 December 2026): the build
+  `vh0`, whose strobes go high at the edge at which E falls, as every
+  build did until then, must fail (the CIA does not take the write that
+  switches the overlay off: `FAIL 0103`); `vh2`, whose strobes stand 2
+  system clocks (23 ns), must fail too. The default is 3 (35 ns). `vh4`
+  (47 ns) passes with the grid where it should be and must fail with
+  the 7M pin seen a system clock later (the strobes then go high 67 ns
+  after 7M's falling edge; the manual's limit is 62): why it is not 4.
 - Interrupts: the IPL lines 60 and 120 ns apart at random, one after the
   other in 60 ns steps, and slow lines (280 ns).
 - A second master that asks for the bus at random moments through the

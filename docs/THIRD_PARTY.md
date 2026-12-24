@@ -38,6 +38,26 @@ instruction, VMA asserted at E clock 1 and held half a clock of 7M past
 E's fall, and DTACK 294 ns / read data 400 ns after AS as the Amiga
 model's first timing.
 
+Fact used on 24 December 2026 (branch `a7-cia`, after the first fault on
+hardware), from `rtl/base64_fx68k/base64_top.sv` of the copy (its head,
+note 8; the comments at its parameters `E_VMA_AT` and `VMA_HOLD`; its E
+counter; the end of the VPA cycle in its bus bridge and in its
+pass-through path; no source text was copied): **past E's fall it holds
+not only VMA but AS, both data strobes, R/W and the write data, for half
+a clock of 7M, and lets them go together.** Its author's reasons, as
+that file gives them: a CIA takes a write at E's falling edge with its
+select still there; the select is gated with VMA; with VMA going at the
+edge at which E falls, whether the write lands is a race decided by the
+board; the symptom was a CIA timer test on remade A500 boards that
+counted ticks correctly and saw no interrupts, with original boards
+passing. Session A2 had taken over only the VMA part. What this
+repository does with it is its own (`docs/ADAPTER_SPEC.md` 4.5): the
+strobes stand 3 system clocks, not half a clock of 7M, so that the
+68000 manual's limits hold; R/W, the data and VMA a whole clock of 7M.
+Also noted and **not** taken over: that file's E changes at the edge it
+calls the rising edge of 7M; this adapter's E changes at the falling
+edge, as the 68000 manual's table gives it (clock low to E).
+
 No source text was copied. These facts were:
 
 | Used in | Fact | From (file in the copy) |

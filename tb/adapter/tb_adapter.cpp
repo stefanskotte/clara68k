@@ -22,6 +22,9 @@
 //     iplfix=1      the skew is fixed: line 0 first, line 1 iplskew/2 later, line 2 iplskew later
 //     brrand=N      a second bus master asks for the bus at random, about every 2N clocks of 7M (default 0: only when the ROM says)
 //     brearly=1     that master is faulty: it takes the bus without waiting for BG
+//     ehold=ns      what must stand after E falls in a cycle answered with VPA, or the CIA does not take the
+//                   write (amiga_model.h; default 30; 0: the model of before 24 December 2026, which takes it anyway)
+//     cyc=1         print every bus cycle (its AS, address, direction, how it ended, function code, length, data)
 //     fault=N       (only in the build with B64_FAULTS) break a rule of the adapter:
 //                   the bits are listed in tb/adapter/README.md
 //     sdd=ns        the SDRAM's clock arrives this much later than the bench assumes: the delay
@@ -32,7 +35,7 @@
 //     dbgtext=1     print what the debug channel sent
 //     cmds=1        send commands to the debug channel while the test ROM runs
 //     id=hhhh       the build's number the debug channel must show       (default 33C4; 83E5 at 14x)
-//     b=hh          ... and its item `b`                                 (default 10; 11 in a build with the FPU)
+//     b=hh          ... and its item `b`                                 (default 60; 61 in a build with the FPU)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
@@ -147,6 +150,7 @@ int main(int argc, char **argv) {
     TCO = num("tco", 8.0);
     m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
+    m.e_hold = num("ehold", 30.0); m.cyc_dump = num("cyc", 0) != 0;
     m.init((uint32_t)num("seed", 1));
     SdramModel sd; sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
     const double sdd = num("sdd", MUL == 12 ? 0 : 4);
@@ -575,11 +579,7 @@ int main(int argc, char **argv) {
         auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
         want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C4" : "83E5");
-#ifdef TB_IDE
-#define B_REV "5"
-#else
-#define B_REV "1"
-#endif
+#define B_REV "6"
 #ifdef TB_FPU
         want("b", kv.count("b") ? kv["b"] : B_REV "1");
 #else

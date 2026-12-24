@@ -29,6 +29,7 @@ module b64_top #(
     parameter integer LOCK_BIT = 16,     // b64_clk.v
     parameter [3:0]   DTACK_LAT = 4'd3,
     parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
+    parameter [2:0]   VPA_HOLD = 3'd3,   // b64_bus.v: system clocks for which the strobes stand after E's fall in a VPA cycle
     parameter integer SD_INIT = 1425 * MUL,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
     parameter integer SD_REF = (160 * MUL) / 3,   // ... between two refreshes (7.52 us)
     parameter integer SD_CL = (MUL == 12) ? 2 : 3,   // ... CAS latency (2 needs a period of 10 ns)
@@ -439,7 +440,7 @@ module b64_top #(
     wire [1:0]  dbg_how;
     wire [23:1] dbg_a;
     wire [15:0] dbg_d;
-    b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2)) u_bus (
+    b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2), .VPA_HOLD(VPA_HOLD)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
         .done(ab_done), .ok_nx(ab_ok_nx), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
@@ -489,11 +490,9 @@ module b64_top #(
     // 3: the IDE board with the card's start-up limit at 1.5 s (b64_sdspi.v), the same day.
     // 4: the IDE board reads the card's status after every write (b64_sdspi.v, b64_ide.v), the same day.
     // 5: the IDE board's inputs behind registers, one clock more per access to it (b64_ide.v; O-100), 22 December 2026.
-`ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd5;
-`else
-    localparam [3:0] DBG_REV = 4'd1;
-`endif
+    // 6: the end of a cycle answered with VPA: the strobes stand past E's fall (b64_bus.v), 24 December 2026.  Every
+    //    build, with the IDE board and without.
+    localparam [3:0] DBG_REV = 4'd6;
 `ifdef CR68020_FPU
     localparam       DBG_FPU = 1'b1;
 `else

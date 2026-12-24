@@ -207,7 +207,8 @@ $(A)/tb_adapter_re: $(A)/tb_adapter
 
 # the variants of step 3 on the board (docs/PLAN.md, A7), the build without boards, and one whose
 # debug channel has a short watchdog, for the small ROM (rom/dbg.s)
-VARS  := ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
+# (vh0, vh2, vh4: the strobes of a cycle answered with VPA stand 0, 2 and 4 system clocks after E's fall; b64_bus.v)
+VARS  := ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13 vh0:-GVPA_HOLD=0 vh2:-GVPA_HOLD=2 vh4:-GVPA_HOLD=4
 VBIN  := $(foreach v,$(VARS),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	mkdir -p $(A)/obj_$*

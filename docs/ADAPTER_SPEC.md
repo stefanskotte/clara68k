@@ -415,15 +415,72 @@ the E clock and the cycle goes like this:
   it rises) and asserts **VMA**. If VPA came too late for that, it waits
   for clock 1 of the next E period.
 - The cycle's data is transferred when E falls (the end of clock 9). The
-  adapter takes read data there, then ends the cycle like S7: AS and the
-  strobes go high.
-- **VMA stays low for half a 7M clock after E has fallen**, then goes
-  high. The reference gateware found on real boards that a CIA can lose
-  a write to its interrupt control register if VMA goes away with E;
-  this is one of its measured facts and is taken over as a requirement.
+  adapter takes read data there (the pins' flip-flops, at the very edge
+  at which E's own flip-flop changes, so before E has fallen at the pin).
+  **Nothing of the cycle moves at that edge** (since 24 December 2026;
+  the end as it was until then is described below).
+- **The end of the cycle**, counted from the falling edge of 7M at which
+  E falls:
 
-A cycle to a CIA takes between 10 and 19 clocks of 7M depending on where
-in the E period it starts.
+  | When | What | After E's fall | The 68000 manual's limit (8 MHz part) |
+  |---|---|---|---|
+  | 3 system clocks later (`VPA_HOLD`) | AS, UDS and LDS go high | 35 ns | a 68000 takes them away from 70 ns before E's fall to 70 ns after it; and within 62 ns of 7M's falling edge (here 43 ns) |
+  | the next falling edge of 7M | R/W goes high, the data pins stop driving, **VMA goes high** | 141 ns | address and R/W at least 30 ns after E's fall, write data 30 ns; write data and R/W 40 ns after the strobes (here 106 ns) |
+  | the next rising edge of 7M | the next cycle's S0, or the access is done | 211 ns | |
+  | the falling edge after that | the address may change (the next cycle's S1) | 282 ns | 30 ns after AS |
+
+  AS is high for 317 ns before the next cycle's AS (minimum 150).
+- **Why.** The reference gateware found on real boards (remade A500
+  boards; original ones passed) that a CIA can lose a write to its
+  interrupt control register if VMA goes away with E: a CIA takes a
+  write at E's falling edge with its select still there, and the select
+  is made from the address and VMA. It therefore holds VMA half a clock
+  of 7M past E's fall, and with it AS, the strobes, R/W and the data.
+  That is one of its measured facts and is taken over as a requirement.
+  **Until 24 December 2026 this adapter took over only part of it**: VMA,
+  R/W, the address and the data stood half a clock past E's fall, but
+  AS, UDS and LDS went high at the very edge at which E fell. That is
+  how the 68000 manual describes a 68000 (the strobes are negated in
+  S7, the state in which E goes low), and its table allows it, but on a real
+  68000 the two events are some nanoseconds apart in an order the chip
+  decides, and here they left the FPGA within a fraction of a nanosecond
+  of each other. On 24 December 2026 a tester's board (step 3) failed
+  DiagROM's CIA timer tests and did not start Kickstart, where a real
+  68000 in the same socket passed. The owner decided to hold them
+  longer. **It is not proven that this was the cause**: Commodore's
+  documentation names only the address and VMA for the CIAs' selects,
+  and nothing in the documents says that the strobes matter to a CIA.
+  What the change does for certain: no output of the adapter changes
+  within 35 ns of E's falling edge in a cycle answered with VPA.
+- **What it costs.** One clock of 7M (141 ns) on every cycle answered
+  with VPA: an access to a CIA, and an interrupt acknowledge answered
+  with VPA (section 6). Nothing else moves. A cycle to a CIA now takes
+  between 11 and 20 clocks of 7M depending on where in the E period it
+  starts (it was 10 to 19).
+- **What it does to the manual's limits.** AS and the strobes go high
+  35 ns after E's fall, inside the 70 ns the manual gives either way,
+  with 35 ns to spare. They go high 43 ns after 7M's falling edge (the
+  output delay of about 8 ns and the 35), inside the 62 ns the manual
+  gives for AS after the clock; where the grid lies one system clock
+  later than it should (the regression's run with the 7M pin seen a
+  clock later) that is 55 ns, still inside. **Why 3 system clocks and
+  not more:** with 4 (47 ns after E's fall) the same run gives 67 ns,
+  past the 62; the regression has that as a run that must fail. A hold
+  of half a clock of 7M (70.5 ns, what the reference gateware does)
+  would break both limits. It is the one place where the bus master's
+  outputs change between the two edges of 7M. Above 12x a system clock
+  is shorter: 3 clocks are 30.2 ns at 14x and 26.4 ns at 16x, so the
+  hold must be counted again there (4 clocks at 14x, 5 at 16x).
+- `VPA_HOLD` (parameter of `b64_top`, 0 to 4; 3 as built) is the number
+  of system clocks. 0 is the end as it was until 24 December 2026 (the
+  strobes go with E, R/W and VMA half a clock later, the cycle a clock
+  of 7M shorter): the regression has that build as a run that must fail.
+- **The bench's rule** (`tb/adapter/amiga_model.h`, which says where each
+  number comes from): when E falls in a cycle answered with VPA, AS, the
+  strobes, R/W, VMA, the address and a write's data must stand, and stay
+  as they are for 30 ns more (VMA 60 ns), or the model's CIA does not
+  take the write. The 30 ns for the strobes are an assumption, not a
+  number from a manual.
 
 ### 4.6 How the core's accesses become cycles
 
@@ -541,7 +598,9 @@ buffers, or a `MEMF_24BITDMA`-style mask in its driver. This is risk R-6.
   finished first.
 - The A500 answers with VPA. The adapter then completes the cycle in
   step with E, with VMA, as in section 4.5, and answers the core with
-  `d_ack` and `d_avec` (autovector).
+  `d_ack` and `d_avec` (autovector). (Since 24 December 2026 the end of
+  section 4.5 holds here too: the strobes stand 35 ns past E's fall and
+  the acknowledge takes one clock of 7M more.)
 - If a device answers with DTACK instead, the vector number is the byte
   on D7 to D0, passed to the core in `d_rdata`.
 - BERR ends it as a spurious interrupt: `d_berr`.
@@ -1423,10 +1482,12 @@ bitstreams with the same settings can be told apart on the serial line.
 | Revision | The design |
 |---|---|
 | (no `b`, version 1) | everything up to step 4's files: `a7_*` (from commit 2247d61) and `a10_1_*` (from 1d7cdaa). Those two sets cannot be told apart by what they print; the file's name must be noted |
+| (no `b`, version 1's lines, **`id` ends in 9**) | `a7_cia_2247_*` (24 December 2026, branch `a7-cia-2247`): the design of 2247d61 with the end of a cycle answered with VPA of revision 6 and nothing else. Its lines are version 1's in every item; only the last digit of `id` is 9 where 2247d61's files show 1 (`33C9` falling edge, `33E9` rising), so that the serial line tells the two apart. 9 is not a version of the lines and no other build uses it |
 | 1 | the timing round of 20 December 2026 (`a16_*`): `b=10` without the FPU, `b=11` with it |
 | 2 | the IDE board, 21 December 2026 (`a19_*`, a build with `B64_IDE`): `b=20` without the FPU, `b=21` with it. The builds without `B64_IDE` are unchanged and stay revision 1. These files were replaced the same day by revision 3 and were not handed over |
 | 3 | the IDE board with one change in `b64_sdspi.v`: a card is given 1.5 s for its start-up, not 1 s (the SD specification asks for more than a second; `docs/IDE_SPEC.md` section 7), 21 December 2026 (`a19_*`): `b=30` without the FPU, `b=31` with it |
 | 4 | the IDE board reads the card's status after every write (command 13) and reports a write that the card says failed as a failed write (`b64_sdspi.v`, `b64_ide.v`; the owner's answer to O-79; `docs/IDE_SPEC.md` sections 4 and 7), 21 December 2026 (`a19_*`): `b=40` without the FPU, `b=41` with it |
+| 6 | **every build, with the IDE board and without**: the end of a cycle answered with VPA (section 4.5): AS and the data strobes stand 3 system clocks past E's fall, R/W, the data and VMA a whole clock of 7M, and the cycle is a clock of 7M longer (`b64_bus.v`, `VPA_HOLD`), 24 December 2026, after the first fault on hardware (`a7_cia_*`): `b=60` without the FPU, `b=61` with it. A build with the IDE board of this revision has revision 5's change as well |
 | 5 | the IDE board takes the data port's inputs through registers: one clock more for every access to the board, nothing else changed (`b64_ide.v`; the owner's answer to O-100; `docs/IDE_SPEC.md` section 2), 22 December 2026: `b=50` without the FPU, `b=51` with it. Placed and measured; **no file of this revision has been handed over** (the tester's files are revision 4) |
 
 **The `S` line of revision 2** (a build with `B64_IDE`; the text table is `fw/dbgtext_ide.hex`, made by
