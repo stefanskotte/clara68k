@@ -23,6 +23,9 @@
 |        for every function code but 3, for which it is Y; MOVES with function code 3 must read Y.  Then X
 |        transparent for function code 1 only and Y in the tables.
 |   6xx  translation off again: X is X.
+|   7xx  (S9b) the data port's answers that the MMU block makes or holds back (its own bus error, a search's
+|        answers, the first part of an access over a page's end): each fault once, and the bytes already read.
+|        Its must-fail copies are tb/mmu30/mutants_s9b.sh.
 | The failure code (register $F00004) is the number of the check that failed, counted in D7 from the group's base.
         .equ    BENCH,  0xF00000
         .equ    CIAA,   0xBFE001
@@ -41,6 +44,7 @@
         .equ    EM,     TB+0x1008
         .equ    EX,     TB+0x1040
         .equ    EY,     TB+0x1044
+        .equ    EZ,     TB+0x1048
         .equ    EXU,    TBU+0x1040
         .equ    PQ,     0x08420000      | code runs from the end of Q into R
         .equ    PR,     0x08421000
@@ -439,6 +443,90 @@ start:  move.w  #0x2700,%sr
         move.l  #PX+PD,EX
         pflusha
 
+        | ---- 7 (S9b): the answers of the data port that the block makes or holds back.  The core gets its
+        | acknowledge and its bus error from two registers of the adapter (b64_ports.v, O-242), which take the
+        | block's gate in: the block's own bus error, at the end of a search (701, 707, 711, 714) and from an entry
+        | (702, 708); a search's own answers, which are not the core's (714: a table that answers with a bus error);
+        | the first part of an access over a page's end, which is not acknowledged (711, 712: the bytes already read
+        | are in the frame's data input buffer).  Every fault is taken once (D5 counts them).
+        move.w  #0x700,%d7
+        lea     berr7(%pc),%a0
+        move.l  %a0,8.w
+        moveq   #0,%d5
+        move.w  #0x5A5B,PY+0xFFE        | (the last word of Y, for 711)
+        move.l  #0,EZ                   | Z is invalid
+        pflusha
+        addq.w  #1,%d7                  | 701: a read of Z: a bus error at the search's end
+        lea     1f(%pc),%a6
+        move.l  PZ+4,%d0
+        bra     bad
+1:      cmp.w   #1,%d5
+        bne     bad
+        addq.w  #1,%d7                  | 702: again without a flush: the failed search's entry refuses it
+        lea     1f(%pc),%a6
+        move.l  PZ+4,%d0
+        bra     bad
+1:      cmp.w   #2,%d5
+        bne     bad
+        move.l  #PZ+PD,EZ               | 703 to 706: Z is valid again
+        pflusha
+        RD4     PZ+4,0x66666666
+        move.l  #PZ+PD+4,EZ             | Z may not be written
+        pflusha
+        addq.w  #1,%d7                  | 707: a write: a bus error at the search's end
+        lea     1f(%pc),%a6
+        move.l  %d7,PZ+8
+        nop
+        bra     bad
+1:      cmp.w   #3,%d5
+        bne     bad
+        addq.w  #1,%d7                  | 708: again: the entry refuses it
+        lea     1f(%pc),%a6
+        move.l  %d7,PZ+8
+        nop
+        bra     bad
+1:      cmp.w   #4,%d5
+        bne     bad
+        move.l  #PZ+PD,EZ
+        pflusha
+        addq.w  #1,%d7                  | 709: nothing was written
+        cmp.l   #0x66666666,PZ+8
+        bne     bad
+        addq.w  #1,%d7                  | 710: and no bus error since
+        cmp.w   #4,%d5
+        bne     bad
+        move.l  #0,EZ                   | Z is invalid, Y in front of it is not
+        pflusha
+        addq.w  #1,%d7                  | 711: a long word over the end of Y: its first two bytes are read and
+        lea     1f(%pc),%a6             | not acknowledged, the second part gets the bus error
+        moveq   #-1,%d4
+        move.l  PY+0xFFE,%d0
+        bra     bad
+1:      cmp.w   #5,%d5
+        bne     bad
+        addq.w  #1,%d7                  | 712: the frame's data input buffer has the two bytes in their place
+        swap    %d4
+        cmp.w   #0x5A5B,%d4
+        bne     bad
+        move.l  #PZ+PD,EZ
+        pflusha
+        addq.w  #1,%d7                  | 713: the same read with both pages valid
+        move.l  PY+0xFFE,%d0
+        cmp.l   #0x5A5BC1C2,%d0             | (group 3 left $C1C2C3C4 at the start of Z)
+        bne     bad
+        move.l  #0x00F10002,TA+0x0A*4   | $0Axxxxxx through a table at $F10000, where the bus answers with BERR
+        pflusha
+        addq.w  #1,%d7                  | 714: one bus error, the block's at the search's end
+        lea     1f(%pc),%a6
+        move.l  0x0A000010,%d0
+        bra     bad
+1:      cmp.w   #6,%d5
+        bne     bad
+        move.l  #0x0A000000+PD,TA+0x0A*4
+        pflusha
+        lea     exc(%pc),%a0
+        move.l  %a0,8.w
+
         | ---- 6: translation off
         move.w  #0x600,%d7
         BOTH    PX,4
@@ -455,6 +543,11 @@ start:  move.w  #0x2700,%sr
 1:      bra.s   1b
 
 trap0:  addq.l  #8,%sp
+        jmp     (%a6)
+| group 7's bus error: counted, the frame's data input buffer kept, the frame dropped, on at A6
+berr7:  addq.w  #1,%d5
+        move.l  0x2C(%sp),%d4
+        lea     0x40000,%sp
         jmp     (%a6)
 exc:    ori.w   #0x8000,%d7             | an exception nobody asked for
 bad:    move.w  %d7,BENCH+4

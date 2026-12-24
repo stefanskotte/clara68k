@@ -196,6 +196,10 @@ module b64_top #(
     wire [2:0]  c_d_fc;
     wire        d_walk, mmu_tr_on;
     wire        mmu_chg, pd_req, pd_fl, pi_req, pi_fl, pi_en;      // (S9) the faster form: the block's words for the caches
+    // (S9b, O-242) The data port's acknowledge and bus error reach the core from two registers of b64_ports.v
+    // (c_d_ack, c_d_berr), not through the block's gate behind the adapter's own (g_d_ack, g_d_berr: still made by the
+    // block, and compared with the registers in every clock of a simulation, below).
+    wire        g_d_ack, g_d_berr, c_d_nak, c_d_fnx;
 `endif
     wire [31:0] cache_caar, d_addr, d_wdata, dbg_pc, i_rdata, d_rdata;
     wire [31:2] i_addr;
@@ -268,7 +272,7 @@ module b64_top #(
         .clk(clk), .rst(core_rst),
         .c_i_req(c_i_req), .c_i_addr(c_i_addr), .c_i_super(c_i_super), .c_i_spec(c_i_spec), .c_i_ack(c_i_ack), .c_i_berr(c_i_berr), .c_i_ok(c_i_ok), .c_i_flt(c_i_flt),
         .c_d_req(c_d_req), .c_d_we(c_d_we), .c_d_addr(c_d_addr), .c_d_size(c_d_size), .c_d_wdata(c_d_wdata), .c_d_fc(c_d_fc),
-        .c_d_rmw(c_d_rmw), .c_d_ack(c_d_ack), .c_d_berr(c_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(c_d_pdata),
+        .c_d_rmw(c_d_rmw), .c_d_ack(g_d_ack), .c_d_berr(g_d_berr), .c_d_part(c_d_part), .c_d_rdata(c_d_rdata), .c_d_pdata(c_d_pdata),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw),
@@ -276,8 +280,19 @@ module b64_top #(
         .a_d_req(d_req), .a_d_we(d_we), .a_d_addr(d_addr), .a_d_size(d_size), .a_d_wdata(d_wdata), .a_d_fc(d_fc),
         .a_d_rmw(d_rmw), .a_d_walk(d_walk), .a_d_ack(d_ack), .a_d_berr(d_berr), .a_d_rdata(d_rdata),
         .x_own(), .x_low(), .x_adr(), .x_chg(mmu_chg), .tr_on(mmu_tr_on),
-        .pd_req(pd_req), .pd_fl(pd_fl), .pi_req(pi_req), .pi_fl(pi_fl), .pi_en(pi_en));
-    wire _unused3 = &{1'b0, cache_dclr, cache_dclre, d_walk, mmu_tr_on, 1'b0};
+        .pd_req(pd_req), .pd_fl(pd_fl), .pi_req(pi_req), .pi_fl(pi_fl), .pi_en(pi_en),
+        .c_d_nak(c_d_nak), .c_d_fnx(c_d_fnx));
+    wire _unused3 = &{1'b0, cache_dclr, cache_dclre, d_walk, mmu_tr_on, g_d_ack, g_d_berr, 1'b0};
+`ifndef SYNTHESIS
+    // (S9b; in simulation only) every bench stops in the clock in which the core's acknowledge or bus error, from the
+    // registers of b64_ports.v, is not what the block's gate behind the adapter's answers gives
+    always @(posedge clk)
+        if (!core_rst && (c_d_ack !== g_d_ack || c_d_berr !== g_d_berr)) begin
+            $display("b64_top: the data port's answer from the registers (ack %b, berr %b) is not the block's gate's (%b, %b)",
+                     c_d_ack, c_d_berr, g_d_ack, g_d_berr);
+            $stop;
+        end
+`endif
 `endif
 
     // ------------------------------------------------- the adapter's boards
@@ -418,6 +433,7 @@ module b64_top #(
 `ifdef CR68030
         // (the marks go when the translation changes and when the map of addresses to the SDRAM does)
         .d_pk(pd_req), .d_pkf(pd_fl), .i_pk(pi_req), .i_pkf(pi_fl), .i_pke(pi_en), .pk_clr(mmu_chg | map_chg),
+        .g_nak(c_d_nak), .g_walk(d_walk), .g_fnx(c_d_fnx), .c_ack(c_d_ack), .c_berr(c_d_berr),
 `endif
 `ifdef B64_IDE
         .cache_caar(cache_caar), .map_chg(map_chg), .wb_push(p_wb_push), .wb_din(p_wb_din), .wb_room(wb_room),

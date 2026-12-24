@@ -82,7 +82,9 @@ module cr030_mmu #(
     output wire        pd_fl,
     output wire        pi_req,
     output wire        pi_fl,
-    output wire        pi_en
+    output wire        pi_en,
+    output wire        c_d_nak,     // (S9b) the parts of the gate on the data port's answers: see cr_mmu.v
+    output wire        c_d_fnx
 );
     reg         kq = 1'b0;
     wire        k_done;
@@ -123,6 +125,7 @@ module cr030_mmu #(
         .ad_req(a_d_req), .ad_we(a_d_we), .ad_addr(a_d_addr), .ad_size(a_d_size), .ad_wdata(a_d_wdata), .ad_fc(a_d_fc),
         .ad_rmw(a_d_rmw), .ad_walk(a_d_walk), .ad_ack(a_d_ack), .ad_berr(a_d_berr), .ad_rdata(a_d_rdata),
         .x_own(x_own), .x_low(x_low), .x_adr(x_adr), .x_chg(x_chg), .tr_on(tr_on),
-        .pd_req(pd_req), .pd_fl(pd_fl), .pi_req(pi_req), .pi_fl(pi_fl), .pi_en(pi_en));
+        .pd_req(pd_req), .pd_fl(pd_fl), .pi_req(pi_req), .pi_fl(pi_fl), .pi_en(pi_en),
+        .cd_nak(c_d_nak), .cd_fnx(c_d_fnx));
 endmodule
 `default_nettype wire
