@@ -1,0 +1,61 @@
+# tb/boot: a real Kickstart on the complete design (b64_top.v), row A7, branch a7-kick.  See README.md.
+#   make -C tb/boot                 build build/boot/tb_boot (the 68020, the build of step 3: no FPU, no IDE board)
+#   make -C tb/boot run             Kickstart 3.1 by its path, ARGS="key=value ..."
+#   MMU=1                           the 68030 with its MMU block (CR68030), in build/boot030
+#   MODEL=path/amiga_model.h        another model of the Amiga side (branch a7-cia's)
+#   SRC=path                        the design of another tree (the worktree of 2247d61); OUT=name: its build directory
+ROOT  := $(abspath ../..)
+SRC   ?= $(ROOT)
+OUT   ?= boot$(if $(MMU),030)
+B     := $(ROOT)/build/$(OUT)
+MODEL ?= $(SRC)/tb/adapter/amiga_model.h
+KICK  ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
+KSHA  ?= 8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee
+export PATH := $(HOME)/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$(PATH)
+ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
+         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
+AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables --public-flat-rw
+VPAR  ?=
+XDEF  ?=
+ifdef MMU
+ARTL  := rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v $(ARTL)
+XDEF  += +define+CR68030
+endif
+
+.PHONY: all run check
+.DEFAULT_GOAL := all
+# check: the design's default takes a DTACK that a 68000 takes (check.sh); the build with 3 and 3 must fail
+$(B)/slot.bin: rom/slot.s
+	mkdir -p $(B)
+	m68k-elf-as -m68020 rom/slot.s -o $(B)/slot.o
+	m68k-elf-ld -Ttext 0xF80000 --oformat binary $(B)/slot.o -o $@
+check: $(B)/tb_boot $(B)/slot.bin
+	$(MAKE) OUT=$(OUT)_o3l3 VPAR="-GPHASE_OFS=3 -GDTACK_LAT=3"
+	cd $(ROOT) && sh tb/boot/check.sh build/$(OUT)
+all: $(B)/tb_boot
+
+# The base class: the adapter bench's model with its device functions made virtual and its private part
+# protected.  Every substitution must hit exactly once, or the build stops.
+$(B)/inc/amiga_model_boot.h: $(MODEL) Makefile
+	mkdir -p $(B)/inc
+	for p in '^private:' '    int kind_of(uint32_t a) const {' '    uint16_t read16(uint32_t a) {' '    void write16(uint32_t a, uint16_t v, bool uds, bool lds) {' \
+	         '    uint8_t cia_rd(int n, int reg) {' '    void cia_wr(int n, int reg, uint8_t v) {' '    void reset_chips() {' \
+	         '    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) {' '    uint16_t amiga_data(double t) {'; do \
+	  test "$$(grep -c -- "$$p" $(MODEL))" = 1 || { echo "amiga_model.h: '$$p' is not there exactly once"; exit 1; }; done
+	sed -e 's/^private:/protected:/' -e 's/^    int kind_of(uint32_t a) const {/    virtual int kind_of(uint32_t a) const {/' \
+	    -e 's/^    uint16_t read16(uint32_t a) {/    virtual uint16_t read16(uint32_t a) {/' \
+	    -e 's/^    void write16(uint32_t a, uint16_t v, bool uds, bool lds) {/    virtual void write16(uint32_t a, uint16_t v, bool uds, bool lds) {/' \
+	    -e 's/^    uint8_t cia_rd(int n, int reg) {/    virtual uint8_t cia_rd(int n, int reg) {/' \
+	    -e 's/^    void cia_wr(int n, int reg, uint8_t v) {/    virtual void cia_wr(int n, int reg, uint8_t v) {/' \
+	    -e 's/^    void reset_chips() {/    virtual void reset_chips() {/' \
+	    -e 's/^    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) {/    virtual void as_fall(double t, const AdapterPins \&p, bool a_vis, bool rw) {/' \
+	    -e 's/^    uint16_t amiga_data(double t) {/    virtual uint16_t amiga_data(double t) {/' $(MODEL) > $@
+
+$(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(addprefix $(SRC)/,$(ARTL))
+	mkdir -p $(B)/obj
+	cd $(SRC) && verilator --cc --exe --build -j 4 $(AVF) -CFLAGS "-O2 -std=c++17 -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
+	  -GPWRUP_BIT=10 $(VPAR) --top-module b64_top $(ARTL) $(ROOT)/tb/boot/tb_boot.cpp --Mdir $(B)/obj -o ../tb_boot >/dev/null
+
+run: $(B)/tb_boot
+	test "$$(shasum -a 256 < $(KICK) | cut -d' ' -f1)" = "$(KSHA)"
+	cd $(ROOT) && nice $(B)/tb_boot $(KICK) $(ARGS)

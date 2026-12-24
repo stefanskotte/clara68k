@@ -1,0 +1,110 @@
+# tb/boot: a real Kickstart on the complete design
+
+Row A7, branch `a7-kick`, 24 December 2026. Until this bench no ROM of the
+Amiga had run through `rtl/adapter/b64_top.v` in simulation: `tb/kick` runs
+the core alone with both ports answered in one clock, and `tb/adapter` runs
+this project's own test ROM.
+
+| File | What it is |
+|---|---|
+| `tb_boot.cpp` | The bench: `b64_top.v` with its pins, the SDRAM model (`tb/adapter/sdram_model.h`) and the Amiga side. Its header lists the settings |
+| `boot_model.h` | The Amiga side: the adapter bench's model (`tb/adapter/amiga_model.h`: 7M, switches, the 68000 bus and its checker, E, the CIAs' timers, the interrupt lines, RESET) with the devices of an A500 in place of the test ROM's: Chip RAM and its mirror, the ROM and the overlay, the CIAs' event counters and port inputs, the custom chip registers a boot needs, the beam and its interrupt, boards in the autoconfig chain |
+| `Makefile` | The build. The base class is made from `amiga_model.h` at build time (its device functions virtual, its private part protected); `MODEL=` takes another one, `SRC=` another tree's design, `VPAR=` parameters of `b64_top`, `OUT=` the build directory |
+| `rom/slot.s` | A small ROM of this project's own: Chip RAM and a custom chip register written and read back, the result on the serial port. Seconds, where a Kickstart needs ten minutes |
+| `uae_ref.py` | The reference: the same ROM in the owner's WinUAE port, as a black box, through its gdb server; prints the same structures, saves Chip RAM, fast RAM and a picture |
+
+Nothing of a Kickstart or of DiagROM is in the repository: the ROMs are
+taken by path, run as black boxes and not disassembled. What is reported is
+what exec wrote into its public structures and what the processor and the
+bus did.
+
+## How it is run
+
+```
+make -C tb/boot                                       # build/boot/tb_boot
+build/boot/tb_boot ~/Devel/m68k-docs/rom/kick40063.rom max=400000000
+make -C tb/boot OUT=boot_o2l2 VPAR="-GPHASE_OFS=2 -GDTACK_LAT=2"
+build/boot/tb_boot build/boot/slot.bin diag=1 max=6000000 gary=44
+python3 tb/boot/uae_ref.py ~/Devel/m68k-docs/rom/kick40063.rom $PWD/build/boot/uae31 seconds=25
+```
+
+A Kickstart needs about 390 million clocks (4.6 s of the machine's time,
+ten to twenty minutes here) to build exec in fast RAM: the ROM runs from the
+Amiga's bus, and Kickstart's own delay loops take most of that.
+
+## What the model has and has not
+
+It has what `tb/kick` has (see that file's head) and the adapter bench's
+bus. It has no copper, no bitplanes, no blitter that blits, no audio, no
+disk, no keyboard. Display DMA takes no slots unless `waits=` is set (then
+at random). So a boot shows that the design carries the system through
+exec's start, autoconfiguration, the boot ROM and the first libraries; it
+shows no picture.
+
+## The Amiga's answer in step with 7M (`gary=`, `slot=`)
+
+The adapter bench's model answers a fixed time after AS and keeps read data
+on the bus while the strobes are low. With that model a cycle that the
+adapter makes one clock of 7M longer than a 68000 would costs time and
+nothing else, whatever `DTACK_LAT` and `PHASE_OFS` are. The board's results
+of 24 December 2026 say otherwise (`docs/LOG.md`), and `gary=G` models what
+they point at:
+
+- DTACK falls G ns after the rising edge of 7M that begins S4. A 68000
+  takes it at the falling edge 70.5 ns later if it is there 10 ns before,
+  so up to G = 60.5.
+- Read data from Chip RAM and the custom chips is on the bus only in the
+  processor's slot: until `slot` ns (default 60) after the falling edge at
+  which a 68000 would have taken it. Later the bus carries random data.
+
+- `gmiss=N`: one cycle in N, at random, has its DTACK 12 ns later still: an
+  answer that is late only now and then.
+
+This is a model of a hypothesis, not of a measurement: G on a real A500 is
+not known here, and that the data is gone a clock later has not been
+measured. What the model shows is which settings behave like a 68000 for
+which G.
+
+## Results (24 December 2026)
+
+Where the adapter still takes DTACK in the clock a 68000 takes it, on the
+bench's delays (the 7M buffer 6 ns, inputs 2.5 ns, outputs 8 ns), for
+`PHASE_OFS` + `DTACK_LAT`:
+
+| Sum | Pairs run | Last G with 4-clock cycles | Against a 68000 (60.5) |
+|---|---|---|---|
+| 7 | 4/3, 3/4 | 24 ns | 36 ns stricter |
+| 6 | 3/3 (the default), 4/2, 2/4 | 36 ns (37.7) | 24 ns stricter |
+| 5 | 3/2, 2/3, 1/4 | 48 ns | 12 ns stricter |
+| 4 | 2/2, 1/3 | 60 ns | the same |
+| 3 | 1/2 | 70 ns or more | at least 10 ns laxer: the checker objects from G = 62 |
+
+`PHASE_OFS` 4 breaks the bus rules on the bench's delays with any
+`DTACK_LAT` (the outputs are a system clock early), as the adapter bench's
+must-fail run shows.
+
+Where the adapter's outputs lie against 7M (`PHASE_OFS`, with the delay of
+7M to the adapter, `buf7`, swept from 0 to 30 ns; the bus checker's first
+objection at both ends is the E clock's edge, which must come 0 to 55 ns
+after 7M's edge, and the strobes follow the same grid):
+
+| `PHASE_OFS` | 7M delays without a checker message | With the bench's 6 ns: from the early edge, from the late edge |
+|---|---|---|
+| 4 | 10 ns and more | outside (4 ns short) |
+| 3 | all of 0 to 30; by the step of 11.75 ns: about -3 to 56 | 9 ns, 50 ns |
+| 2 | all of 0 to 30; about -15 to 44 | 21 ns, 38 ns |
+| 1 | all of 0 to 30; about -26 to 33 | 32 ns, 27 ns |
+| 0 | up to 20 ns | 44 ns, 15 ns |
+
+In none of these runs was read data lost at the late end (the slot's 60 ns
+are this model's guess, so that says little about a real machine).
+
+Kickstart 3.1 (40.63), 512 KB Chip RAM, the 68020:
+
+| Setting | The Amiga's DTACK | Result |
+|---|---|---|
+| 3/3, today's main | the adapter bench's (294 ns after AS, data stays) | exec in fast RAM at 4.57 s, no checker message, every cycle 5 clocks of 7M |
+| 2/2 | `gary=36 gjit=1.6` | exec in fast RAM at 3.75 s, every cycle 4 clocks, no read lost |
+| 3/3 | `gary=37.2 gjit=0.6` (at the limit) | 443,190 of 4.67 million cycles take 5 clocks; 1 of the first 6 Chip RAM reads is taken after the slot; Kickstart stops in its error loop at $F80422, the background colour $0F0, no ExecBase |
+| 3/3 | `gary=36 gmiss=3000` | 2,200 of 6.6 million cycles take 5 clocks; 5 of 12,629 chip bus reads lost; at 2.40 s a line F exception from an instruction at $00095C (not code), then the same loop with the colour $FE5, no ExecBase |
+| 2/2 | `gary=36 gmiss=3000` | no cycle of 5 clocks, no read lost; exec at $00200810, 8 libraries, 7 devices, the tasks waiting as in the reference (WinUAE), LastAlert empty, at 4.9 s |
