@@ -677,6 +677,11 @@ module cr_mmu #(
                    else if (ad_ack) begin x_req <= 1'b0; d1 <= ad_rdata; n <= n + 3'd1; last <= ea_r; m_st <= W_DESC; end
             W_DESC: begin
                 fm <= d0[4];
+                // (S9) The address and the value of a descriptor's write-back, and the next level's registers, are
+                // loaded whatever the verdict is: they are used only where the verdict lets the search go on (a
+                // write-back asks with x_req; W_ADDR and W_FIN load the address again), and so the limit's compare
+                // (lim_ref) is no part of their paths.
+                x_addr <= last; x_wdata <= dt == 2'd1 ? nd_pg : (d0 | 32'h8);
                 if (dt == 2'd0 || (ind && dt != 2'd1)) begin                            // invalid; or an indirection that leads to no page
                     bI <= 1'b1; m_st <= W_FIN;
                 end else if (dt[1] && islast && !ind) begin                             // an indirect descriptor: never written
@@ -689,18 +694,18 @@ module cr_mmu #(
                         else begin
                             pg <= 1'b1; ci <= d0[6];
                             if (!sv_n && upd && nd_pg != d0) begin
-                                x_addr <= last; x_wdata <= nd_pg; x_we <= 1'b1; x_req <= 1'b1;
+                                x_we <= 1'b1; x_req <= 1'b1;
                                 aftpg <= 1'b1; mnew <= nd_pg[4];
                                 m_st <= W_WB;
                             end else begin m <= d0[4]; m_st <= W_FIN; end
                         end
                     end else begin                                                      // a table descriptor
+                        idx <= idxr; sh <= shn; tlong <= dt == 2'd3; stopl <= lstop;    // (used only if not refused)
                         if (plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end   // refused: not marked used
                         else begin
-                            idx <= idxr; sh <= shn; pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1; atfc <= 1'b0;
-                            tlong <= dt == 2'd3; stopl <= lstop;
+                            pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1; atfc <= 1'b0;
                             if (!sv_n && upd && !d0[3]) begin
-                                x_addr <= last; x_wdata <= d0 | 32'h8; x_we <= 1'b1; x_req <= 1'b1;
+                                x_we <= 1'b1; x_req <= 1'b1;
                                 aftpg <= 1'b0;
                                 m_st <= W_WB;
                             end else m_st <= lstop ? W_FIN : W_ADDR;
