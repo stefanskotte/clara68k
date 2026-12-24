@@ -136,3 +136,11 @@ Kickstart 3.1 (40.63) on the 68030 build with each pair and `gary=56`, 400 milli
 40.10 in fast RAM (ExecBase $00200810), AttnFlags $0007, 8 libraries, 7 devices, the same three tasks waiting,
 LastAlert empty; 6,954,952 cycles of 4 clocks and none longer, none of 35,550 chip bus reads taken after the
 slot, no checker message.
+
+**After session S9** (24 December 2026, the faster form of translation in the 68030 build; the constants'
+defaults untouched, the pairs again given as build settings): the slot check and Kickstart 3.1 were run again
+with 2/2 and 1/3, and with 3/3 for the slot check. Every number above is the same: 73,236 cycles of 4 clocks
+and 5,766 chip bus reads with none taken late for both pairs, 64,758 cycles of 5 clocks with 3/3; Kickstart
+with both pairs to exec 40.10 at $00200810, AttnFlags $0007, 8 libraries, 7 devices, the same three tasks
+waiting, 6,954,952 cycles of 4 clocks, none of 35,550 chip bus reads taken after the slot, no checker message.
+(Kickstart runs with translation off, where the 68030 build's clocks are the 68020's.)
