@@ -711,7 +711,8 @@ private:
         q.how = cyc_aborted ? 'X' : cyc_vpa ? 'V' : cyc_berr ? 'B' : 'D';
         // S0, S1 and S7's half are outside AS.  A cycle answered with VPA whose strobes stand past E's fall has
         // R/W, the data and VMA standing after them: it ends at the next rising edge of 7M but one, a clock later
-        held = cyc_vpa && !cyc_aborted && e_xfer_t > 0 && t - e_xfer_t > 20.0;
+        // (also when a reset cut the cycle short after VPA was taken: the bus master runs the same end)
+        held = cyc_vpa && e_xfer_t > 0 && t - e_xfer_t > 20.0;
         q.n = (int)std::lround((t - t_as_fall) / period7 + 1.5 + (held ? 1.0 : 0.0));
         if (q.n > 255) q.n = 255;
         q.g = t_as_rise > 0 ? (int)std::lround((t_as_fall - t_as_rise) / period7 - 1.5 - (held_prev ? 1.0 : 0.0)) : -1;
