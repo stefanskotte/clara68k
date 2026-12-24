@@ -900,6 +900,16 @@ by running it again from its start with its finished accesses answered from the 
   it; S7's loop over the frame did not end, which is how it was found (`make -C tb CPU=030 opmap`, 2,018 words
   from `$4EFB` on). In the 68030 build the fault clears the flag in the flush's clock too. **The 68020 build has
   the same fault and is not changed here** (its source must not move in this session): question O-205.
+- **A read through −(A7) in supervisor state that faults** (found with the FPU's fault programs run as a 68030).
+  The frame is stacked from the address register as it was before the instruction, so its last three long words
+  lie where the operand is. The 68020 build's frame flow does not write those long words, and such a read of up
+  to twelve bytes is right there; this frame has two of the record's values in them (+`$54`, +`$58`), so the
+  operand is overwritten and the instruction run again reads the frame's words. The chip stacks below the
+  decremented register. It is the rule of 10.8 at one more place (D-22, question O-206).
+- **The address a completed read is found by.** Since S7 a read the handler completed is found by its place
+  in the record, not by its address (S6's way, which is still the 68020 build's): the address RTE keeps for
+  it, and the form of it for a read over a page's end, change nothing in the 68030 build. S6's must-fail build
+  for that address (`sub_plain`) is retired for it; `lst_part` breaks the same sum where the lists use it.
 - **The cost in the 68020 build: nothing**, as in S6 (`tb/pp020.sh` compares its source as preprocessed and its
   four ROM files with the commit before the session).
 
@@ -1239,11 +1249,14 @@ line in the data cache's recent lines. That is for 12.5 (S9).
   fetch path. Placed on 8 seeds before S7's own logic: with the FPU 23,049 cells, 10.16 to 11.65 ns; without,
   17,194 cells, 10.52 to 11.02 ns. The path of O-187 (the block's search state to the data input buffer) was
   then the worst of the build with the FPU.
-- **With S7's record in** (24 December 2026): with the FPU 23,474 cells (814 left), 10.25 to 11.52 ns on the 8
-  seeds; without, 17,549 cells, 10.66 to 11.34 ns. All 16 placements meet 11.75 ns; the margins are 0.23 ns and
-  0.41 ns, under the 0.5 ns asked for. The worst paths are old ones of the core, nine tenths wire (the
-  micro-word's function field through the jump compare to the dispatch's go; the queue's control to the ring's
-  write; the block's fetch fault to the fetch request). The log entry has every seed and the remedies (O-204).
+- **With S7's record in** (24 December 2026, the committed source): with the FPU 23,563 cells (725 left),
+  10.39 to 11.12 ns on the 8 seeds: all meet 11.75 ns, the margin is 0.63 ns. **Without the FPU, 17,523 cells:
+  seven seeds at 10.41 to 11.37 ns and one, seed 8, at 11.94 ns: it misses by 0.19 ns.** The path is S5's and
+  S6's, not the record's: the block's fetch answer (its registered "ok") through the core's fetch-accept logic
+  into the fetch request, six levels and 9.8 ns of wire. (A source two lines earlier, without the flag's clearing
+  of 10.11 and the trace flag's reset, placed at 10.66 to 11.34 ns without the FPU and 10.25 to 11.52 ns with it:
+  the same paths, moved by the placement.) By the session's rule a placement that misses stops the work: the log
+  entry has every seed, the worst paths and the remedies with their costs (O-204).
 
 ## 13. Verification and the acceptance list
 
@@ -1331,7 +1344,11 @@ in the RTL, as in the other benches.
   block (part of `make -C tb mmu30`): the record's fields in the frame; a read in the record is not made again;
   reads and writes completed by the handler with the pages left invalid; the codes of the record; MOVEM from
   memory as a list, repaired and completed; a traced last write, with the trace kept and switched off.
-  `tb/mmu30/mutants_s7.sh` (part of `make -C tb mmu-top-mutants`) breaks fifteen things; each must fail it.
+  A jump that the jump memory knows goes to an odd address (the address error in a flush's clock); a list
+  whose register lies across a page's end. `tb/mmu30/mutants_s7.sh` (part of `make -C tb mmu-top-mutants`)
+  breaks seventeen things; each must fail it. `make -C tb fpu30` runs the FPU's programs on the core as a
+  68030 (plain, with bus errors on the first to the fourth access of an operand, with interrupts, in user
+  state, traced), without operands under the supervisor stack pointer with predecrement (D-22).
 - The chip's cases as programs on the whole core with the block: groups S, A, T and F, compared with the
   chip's lines field by field (the probe's own source built for the bench).
 - Random programs under an identity mapping and under a scattered mapping, compared with the same programs
@@ -1445,6 +1462,7 @@ matter to the target set; each is checked against it on the board.
 | D-18 | The two images of a short frame (S6) | the words at PC + 2 and PC + 4 | the words at PC and PC + 2 | this core has not taken the word at PC when it stacks a short frame. No data fault needs a handler to write these images |
 | D-19 | The data output buffer in a read's frame (S6) | 1 in every case of the probes | the value last written | not defined for a read |
 | D-20 | NOP behind a write whose bus cycle is still pending (S7; the chip's F08) | the fault is taken before the first NOP runs (the frame's PC is the NOP's), as the manual says of NOP | the NOPs run; the fault is taken where the core stands (two NOPs later in F08) | NOP does not wait for the data port here. Keeping it: question O-200 |
+| D-22 | A bus error on a read through −(A7) in supervisor state (S7) | not asked of the chip; by the manual the frame lies below the decremented register | the frame's last three long words lie over the operand (10.11); the instruction run again reads them | 10.8: the supervisor stack must be valid. O-206 |
 | D-21 | A bus error on a write of MOVEM or FSAVE to −(A7) in supervisor state (S7) | not asked of the chip | the frame lies over the writes already made, and they are not made again (10.11) | 10.8: the supervisor stack must be valid. O-201 |
 | D-16 | The stacked SR's condition codes in a `$B` frame | the chip's internal state | the codes at the fault | not defined; after TAS, CAS and CAS2 taken as done both leave the codes as the handler leaves them (Q03.1 to Q03.7), and a last write's `$A` frame has the instruction's result on both (Q18.1, Q18.2) |
 
@@ -1519,7 +1537,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S5 | **(done, 22 December 2026; see its log entry for what is open)** The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
 | S5b | **(done, 23 December 2026)** The function code in the translation cache's index (O-180) | the index rule in the model, the vectors and the block; PFLUSH with an address at the page's four places, by its mask | the chip's cases as in S5 or better; every PFLUSH form, PLOAD and PTEST against entries at places that depend on the function code; clocks per instruction; 8 seeds with and without the FPU |
 | S6 | **(done, 23 December 2026; see its log entry for what is open)** The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e; C-2, C-3, C-4; the register on the command to the block (O-183) | the restart sweep's row e without a halt (669 points right, 285 prefetches that were not needed, 1 wrong: LINK.L, hole R6); the chip's F18 to F22 and F41 to F44 with D-3's differences and no others (9.2, 10.10, section 14) |
-| S7 | **(done, 24 December 2026; see its log entry for what is open)** The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace; the register on the ring's output (O-192) | the restart sweep by 10.9: the completing handler's rows have no run that never ends and no halt, and their wrong ends are TAS, CAS, CAS2 (taken as done, which the sweep's handler does not emulate) and RTD (10.8); the chip's F29 to F47 end as on the chip, with the differences of `tb/mmu30/explained_s7.txt` (D-4, D-17, D-19) and no others; the sweep's FPU forms (10.11) |
+| S7 | **(done, 24 December 2026; see its log entry for what is open)** The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace; the register on the ring's output (O-192) | the restart sweep by 10.9: the completing handler's rows have no run that never ends and no halt, and their wrong ends are TAS, CAS, CAS2 (taken as done, which the sweep's handler does not emulate) and RTD (10.8); the chip's F29 to F47 end as on the chip, with the differences of `tb/mmu30/explained_s7.txt` (D-4, D-17, D-19) and no others; the FPU's fault tests: the sweep's FPU forms (10.11) and `make -C tb fpu30`, which passes with the one kind of operand of D-22 left out. **Open at its end: one placement of the build without the FPU misses 11.75 ns (12.7, O-204)** |
 | S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
 | S9 | The faster form (step 6) | translations beside the caches' lines | the same tests; the clocks per instruction |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
@@ -1529,6 +1547,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-205, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

@@ -3,9 +3,14 @@
 # (PYM: a Python with mpmath, see tb/fpu/trans.sh.  KINDS: which kinds of program, see tb/fpu/gen_core.py)
 # usage: tb/fpu/core.sh [programs] [instructions each] [core source] [unit source]
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
-P=${1:-20}; N=${2:-300}; C=${3:-rtl/cr68020.v}; U=${4:-rtl/cr_fpu.v}; B=build/fpucore; mkdir -p $B/obj
-verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS -O2 +define+CR_CHECK +define+CR68020_FPU -Irtl \
-  --top-module cr68020 $C $U tb/tb_core.cpp --Mdir $B/obj -o ../tb_core >$B/build.log 2>&1 || { tail -30 $B/build.log; exit 2; }
+# FP_CPU=030: the core as a 68030 (CR68030 with the registers-only stub at the block's place), in build/fpucore30.
+# Its fault programs leave out operands under the supervisor stack pointer with predecrement (FP_NOSDEC, see
+# tb/fpu/gen_core.py and docs/MMU_SPEC.md D-21 and D-22); everything else is the 68020's run.
+P=${1:-20}; N=${2:-300}; C=${3:-rtl/cr68020.v}; U=${4:-rtl/cr_fpu.v}; B=build/fpucore; X=""
+if [ "$FP_CPU" = 030 ]; then B=build/fpucore30; X="+define+CR68030 +define+CR68030_STUB rtl/cr_mmu_stub.v"; export FP_NOSDEC=1; fi
+mkdir -p $B/obj
+verilator --cc --exe --build -j ${FP_J:-8} -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS -O2 +define+CR_CHECK +define+CR68020_FPU -Irtl \
+  --top-module cr68020 $C $U $X tb/tb_core.cpp --Mdir $B/obj -o ../tb_core >$B/build.log 2>&1 || { tail -30 $B/build.log; exit 2; }
 echo 'ENTRY(run) SECTIONS { . = 0x08010000; .text : { *(.text) } .data : { *(.data) } . = 0x08038000; .fault : { *(.fault) } }' > $B/f.ld
 bad=0; checks=0; ab=0
 for s in $(seq 1 $P); do for kind in ${KINDS:-plain faults irq user trace}; do

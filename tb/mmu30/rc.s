@@ -23,6 +23,8 @@
 | Part 9  A JMP (A0) that has gone to an even address three times goes to an odd one: the address error's flow
 |         starts in the clock in which the wrong guess empties the queue.  Its frame must be written and its
 |         vector read (once the flag that stops the jump's bus cycles stayed up through that flow).
+| Part 10 MOVEM.L (A0),D1-D4 whose second long word lies across the end of a valid page into an invalid one: the
+|         list goes on at that register's own address, not at the frame's fault address (the second page's start).
 | It ends with status 0, or with the number of the check that failed (+$100: a check in the handler).
         .equ    DEV,0x7F000000
         .equ    TBL,0x20000
@@ -230,6 +232,28 @@ t9e:    subq.l  #1,%d5
         lea     t9e+1(%pc),%a0
         bra.s   t9j
 t9x:    CHKL    1,nae
+        | ---- part 10: a list whose second register lies across the page's end ----
+        move.l  #0xA0,%d6
+        move.w  #10,hmode
+        clr.l   nexc
+        move.l  #t10,texp
+        VALID   DP3
+        move.l  #0xC1C1C1C1,DP3-6
+        move.l  #0xC2C2D2D2,DP3-2
+        move.l  #0xC3C3C3C3,DP3+2
+        move.l  #0xC4C4C4C4,DP3+6
+        INVAL   DP3
+        lea     DP3-6,%a0
+        moveq   #0,%d1
+        moveq   #0,%d2
+        moveq   #0,%d3
+        moveq   #0,%d4
+t10:    movem.l (%a0),%d1-%d4
+        CHKL    0xC1C1C1C1,%d1
+        CHKL    0xC2C2D2D2,%d2
+        CHKL    0xC3C3C3C3,%d3
+        CHKL    0xC4C4C4C4,%d4
+        CHKL    1,nexc
         move.l  #0,DEV+4
 2:      bra.s   2b
 
@@ -289,7 +313,16 @@ h_bus:  addq.l  #1,nexc
         beq     h5
         cmpi.w  #6,%d0
         beq     h6
+        cmpi.w  #10,%d0
+        beq     h10
         bra     h7
+| part 10: a list, the fault in the second half of a long word over the page's end
+h10:    btst    #6,%d1
+        beq     hfail
+        cmpi.l  #DP3,0x10(%a0)
+        bne     hfail
+        VALID   DP3
+        bra     hout
 | part 1: one access and one value in the record, the codes of the start
 h1:     move.w  0xA(%a0),%d0
         andi.w  #0x01C0,%d0

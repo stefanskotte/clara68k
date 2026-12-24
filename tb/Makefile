@@ -364,6 +364,9 @@ ide-mutants: $(IDEBIN)
 fpu:
 	cd $(ROOT) && tb/fpu/run.sh 200000 1
 	cd $(ROOT) && tb/fpu/core.sh 40 400
+# (S7) the same programs on the core as a 68030: the FPU's fault tests of docs/MMU_SPEC.md section 16
+fpu30:
+	cd $(ROOT) && FP_CPU=030 tb/fpu/core.sh 40 400
 fpu-broken:
 	cd $(ROOT) && tb/fpu/broken.sh
 	cd $(ROOT) && P=3 tb/fpu/broken_core.sh

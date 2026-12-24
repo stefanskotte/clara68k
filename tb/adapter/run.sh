@@ -63,7 +63,11 @@ echo "+!rising_edge_capture_loop_delay_2ns phase=2 sdd=2 expect=any max=9000000"
 # rules of the SDRAM broken (the model objects), and of the write buffer (the test ROM notices)
 echo "%sdram_precharge_time_one_clock phase=0 fault=256 expect=fail" >> $L
 echo "%sdram_refresh_at_half_the_rate phase=0 fault=512 expect=fail" >> $L
-echo "%sdram_reads_overtake_buffered_writes phase=0 fault=1024 expect=romfail" >> $L
+# (S7) Whether the test ROM meets this fault depends on where its cases fall against the SDRAM's refresh and the
+# write buffer: under translation (make MMU=1 IDENT=1) S6's build met it at 5 of 8 phases tried and S7's, whose
+# bus fault frames are 56 word writes longer in this ROM, at 4 of 8, phase 0 no longer among them.
+case $A in *id) ph=1 ;; *) ph=0 ;; esac
+echo "%sdram_reads_overtake_buffered_writes phase=$ph fault=1024 expect=romfail" >> $L
 # A3's two: Chip RAM writes not queued (the bench's stopwatch objects), fast RAM stops while
 # another master has the bus (the test ROM notices)
 echo "%chip_ram_writes_not_queued phase=0 fault=2048 expect=fail" >> $L

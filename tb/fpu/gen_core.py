@@ -110,6 +110,7 @@ def where(n, b, out=False, dn=True):
     if FAULTS and enabled(): modes = [m for m in modes if m not in ('sinc', 'sdec')]        # (a handler's stack must not have bus errors)
     elif enabled(): modes = [m for m in modes if m not in ('sinc', 'sdec')]         # (the frame of a trap would go onto the operand)
     if FAULTS and out and 'sinc' in modes: modes.remove('sinc')     # (the frame of a fault on the last write goes onto the operand: A7 is past it by then)
+    if FAULTS and os.environ.get('FP_NOSDEC') and 'sdec' in modes: modes.remove('sdec')    # (the 68030 build, MMU_SPEC.md D-21 and D-22: its frame lies over an operand under the supervisor stack pointer)
     m = R.choice(modes); a = R.randrange(4); L = label(); x = R.randrange(1, 4); step = n
     if m == 'dn':
         if not out:
