@@ -34,7 +34,7 @@
 
 module cr_mmu #(
     parameter SPEC_NOSEARCH = 1,    // a guessed fetch (ci_spec) that misses is answered as a bus error, not searched for (11.3)
-    parameter FAST = 1              // the faster form (12.5, S9): [0] the data cache answers a read of a page mapped onto itself
+    parameter FAST = 3              // the faster form (12.5, S9): [0] the data cache answers a read of a page mapped onto itself
                                     //   from its recent lines, [1] the instruction cache a fetch; 0: the simple form of S5
 ) (
     input  wire        clk,

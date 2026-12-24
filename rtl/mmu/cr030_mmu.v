@@ -14,7 +14,7 @@
 
 module cr030_mmu #(
     parameter SPEC_NOSEARCH = 1,
-    parameter FAST = 1              // cr_mmu.v: the faster form
+    parameter FAST = 3              // cr_mmu.v: the faster form
 ) (
     input  wire        clk,
     input  wire        rst,
