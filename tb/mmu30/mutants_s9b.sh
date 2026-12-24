@@ -26,13 +26,19 @@
 #   core_dfl_never       cr68020.v: the bytes already read are never loaded
 #   core_dfl_any_part    cr68020.v: the load is made for a fault with no part done
 #   core_dfl_write       cr68020.v: the load is made for a write's fault as well
+# the flash loader's compares made a clock ahead (the whole design with the IDE board and lide.rom in the flash model;
+# left out, and said so, when lide.rom is not on this machine)
+#   flash_cmp_stale      b64_flash.v: the compare with "LIV2" is taken from before the last bit but one came in
+#   flash_last_bit       b64_flash.v: the last bit of "LIDE" is compared with a 0
+# (The search's two registered verdicts of the same session have their copies in tb/mmu/mutants.py: x_islast_prev_level
+# and x_lim_before_word.)
 set -e
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 A=build/adapter030id
 [ -f $A/xlat.bin ] && [ -f $A/rom.bin ] || { echo "no $A/xlat.bin or rom.bin: make -C tb MMU=1 IDENT=1 adapter first"; exit 2; }
 [ -f build/p30/fr/fr.bin ] || { echo "no build/p30/fr/fr.bin: sh tb/mmu30/build.sh first"; exit 2; }
 ALL="port_ack_no_gate port_berr_no_walk port_berr_no_blk port_berr_any_owner blk_fnx_no_search blk_fnx_no_entry blk_nak_walk_only
-     core_dfl_never core_dfl_any_part core_dfl_write"
+     core_dfl_never core_dfl_any_part core_dfl_write flash_cmp_stale flash_last_bit"
 [ $# -gt 0 ] && ALL="$*"
 mkdir -p build/mut_s9b
 one() {
@@ -41,7 +47,7 @@ one() {
   python3 - $m $D <<'EOF' || { echo "ERROR $m: text not found"; return 1; }
 import sys
 m, d = sys.argv[1], sys.argv[2]
-B, P, C = 'rtl/mmu/cr_mmu.v', 'rtl/adapter/b64_ports.v', 'rtl/cr68020.v'
+B, P, C, F = 'rtl/mmu/cr_mmu.v', 'rtl/adapter/b64_ports.v', 'rtl/cr68020.v', 'rtl/adapter/b64_flash.v'
 M = {
  'port_ack_no_gate':    (P, "c_ack  <= d_ack_nx && !g_nak;", "c_ack  <= d_ack_nx;"),
  'port_berr_no_walk':   (P, "c_berr <= (d_berr_nx && !g_walk) || g_fnx;", "c_berr <= d_berr_nx || g_fnx;"),
@@ -53,6 +59,8 @@ M = {
  'core_dfl_never':      (C, "if (dfl_q) din <= {d_pdata, 8'd0};", ";"),
  'core_dfl_any_part':   (C, "dfl_q <= dacc & dfault & ~d_we & (d_part != 2'd0);", "dfl_q <= dacc & dfault & ~d_we;"),
  'core_dfl_write':      (C, "dfl_q <= dacc & dfault & ~d_we & (d_part != 2'd0);", "dfl_q <= dacc & dfault & (d_part != 2'd0);"),
+ 'flash_cmp_stale':     (F, "begin e_liv2 <= si[30:0] == 31'h2624AB19;", "begin if (p == 2'd3) e_liv2 <= si[30:0] == 31'h2624AB19;"),
+ 'flash_last_bit':      (F, "wire        is_lide = e_lide && miso_q;", "wire        is_lide = e_lide && !miso_q;"),
 }
 f, a, b = M[m]
 p = d + '/' + f; s = open(p).read()
@@ -60,6 +68,23 @@ if s.count(a) != 1: sys.exit(1)
 open(p, 'w').write(s.replace(a, b))
 EOF
   seen=""
+  case $m in
+    flash_*)
+      # the whole design with the IDE board: the acceptance program's case 1 with lide.rom in the flash model
+      LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
+      [ -f "$LIDE" ] && [ -f $A/ide_1.bin ] || { echo "SKIPPED  $m: no lide.rom, or no $A/ide_1.bin (make -C tb MMU=1 IDENT=1 ide)"; return 0; }
+      ( cd $D && nice verilator --cc --exe --build -j 3 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl \
+          --pins-inout-enables --public-flat-rw -CFLAGS "-O2 -std=c++17" +define+CR68030 -CFLAGS "-DTB_MMU" -CFLAGS "-DTB_IDE" +define+B64_IDE \
+          -GPWRUP_BIT=10 -GDBG_BAUD=8 -GDBG_SEC=400000 -GSDC_MS=1000 --top-module b64_top rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v rtl/cr68020.v \
+          rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v \
+          rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v \
+          rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v \
+          rtl/adapter/b64_flash.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v tb/adapter/tb_adapter.cpp --Mdir obj -o ../tb_adapter_ide > build.log 2>&1 ) \
+        || { echo "ERROR $m: does not build"; return 1; }
+      if $D/tb_adapter_ide $A/ide_1.bin lide=$LIDE > $D/run.out 2> $D/run.err; then echo "SURVIVES $m"; return 1; fi
+      echo "noticed  $m: [the acceptance program's case 1 with lide.rom: $( (grep -h -m1 'b64_flash:' $D/run.out $D/run.err || grep -m1 'FAIL\|CHECK' $D/run.err || echo 'status not 0') | cut -c1-80)]"
+      return 0 ;;
+  esac
   case $m in
     core_*)
       # core and block alone, with tb/mmu30's programs (fr.s: a read over a page's end, completed by the handler)
@@ -90,6 +115,6 @@ if [ -n "$S9_ONE" ]; then one $S9_ONE; exit $?; fi
 : > build/mut_s9b/results.txt
 for m in $ALL; do echo $m; done | S9_ONE= xargs -P ${S9J:-2} -I{} sh -c 'S9_ONE={} sh tb/mmu30/mutants_s9b.sh || true' >> build/mut_s9b/results.txt
 cat build/mut_s9b/results.txt
-n=$(grep -c '^noticed' build/mut_s9b/results.txt || true); t=$(echo $ALL | wc -w | tr -d ' ')
+n=$(grep -c '^noticed\|^SKIPPED' build/mut_s9b/results.txt || true); t=$(echo $ALL | wc -w | tr -d ' ')
 echo "S9b: $n of $t mutants noticed"
 [ "$n" = "$t" ]

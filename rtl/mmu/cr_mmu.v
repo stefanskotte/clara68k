@@ -360,6 +360,14 @@ module cr_mmu #(
     wire        islast = atfc ? nlev == 3'd0 : ({1'b0, lvl} + 3'd1) >= nlev;
     wire [1:0]  dt     = d0[1:0];
     wire        lim_ref = d0[31] ? idxr < d0[30:16] : idxr > d0[30:16];     // rule L (Q8)
+    // (S9b) The two verdicts that W_DESC's choice of the next state and of a write-back's request waited for longest
+    // are taken from registers there: "this is the last level" (from TC's fields, the level's number and FCL) and the
+    // limit's compare of a long descriptor.  Their operands stand a clock or more before W_DESC: the level's number
+    // and FCL change in W_ROOT and W_DESC, and W_ADDR and a read come before the next W_DESC; a long descriptor's
+    // first word and the index are there before its second word is asked for.  (A short descriptor has no limit, and
+    // W_ROOT, a clock after the index is loaded, keeps the compare itself.)  A check in simulation is below.
+    reg         islast_q = 1'b0, lim_q = 1'b0;
+    always @(posedge clk) begin islast_q <= islast; lim_q <= lim_ref; end
     wire        wp_n   = wp || d0[2];
     wire        sv_n   = sv || (plong && d0[8] && !wfc[2]);
     wire [31:0] nd_pg  = d0 | 32'h8 | ((wr_w && !wp_n) ? 32'h10 : 32'h0);
@@ -421,6 +429,12 @@ module cr_mmu #(
     // (the two places of the sequencer below that raise x_dberr, as one equation)
     assign cd_fnx   = !rst && ((m_st == S_DCHK && !v_go && v_flt) || (m_st == W_FIN && src == SRC_D && (e_b || (wr_w && wp))));
 `ifndef SYNTHESIS
+    // (S9b; in simulation only) the search's registered verdicts are the ones of W_DESC's own clock
+    always @(posedge clk) if (!rst && m_st == W_DESC && (islast_q !== islast || (plong && lim_q !== lim_ref))) begin
+        $display("cr_mmu: the search's registered verdicts (last level %b, limit %b) are not the ones of this clock (%b, %b)",
+                 islast_q, lim_q, islast, lim_ref);
+        $stop;
+    end
     // (in simulation only: every bench stops in the clock in which the block's own bus error is not what cd_fnx said
     // in the clock before)
     reg         fnx_q = 1'b0;
@@ -707,13 +721,13 @@ module cr_mmu #(
                 x_addr <= last; x_wdata <= dt == 2'd1 ? nd_pg : (d0 | 32'h8);
                 if (dt == 2'd0 || (ind && dt != 2'd1)) begin                            // invalid; or an indirection that leads to no page
                     bI <= 1'b1; m_st <= W_FIN;
-                end else if (dt[1] && islast && !ind) begin                             // an indirect descriptor: never written
+                end else if (dt[1] && islast_q && !ind) begin                             // an indirect descriptor: never written
                     if (lstop) m_st <= W_FIN;
                     else begin ind <= 1'b1; tlong <= dt == 2'd3; m_st <= W_ADDR; end
                 end else begin
                     wp <= wp_n; sv <= sv_n;
                     if (dt == 2'd1) begin                                               // a page descriptor ends the search
-                        if (!islast && plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                        if (!islast_q && plong && lim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
                         else begin
                             pg <= 1'b1; ci <= d0[6];
                             if (!sv_n && upd && nd_pg != d0) begin
@@ -724,7 +738,7 @@ module cr_mmu #(
                         end
                     end else begin                                                      // a table descriptor
                         idx <= idxr; sh <= shn; tlong <= dt == 2'd3; stopl <= lstop;    // (used only if not refused)
-                        if (plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end   // refused: not marked used
+                        if (plong && lim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end   // refused: not marked used
                         else begin
                             pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1; atfc <= 1'b0;
                             if (!sv_n && upd && !d0[3]) begin
