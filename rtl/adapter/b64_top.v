@@ -19,6 +19,7 @@ module b64_top #(
     parameter [3:0]   PHASE_OFS = 4'd3,
     parameter [3:0]   DTACK_LAT = 4'd3,
     parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
+    parameter [2:0]   VPA_HOLD = 3'd3,   // b64_bus.v: system clocks for which the strobes stand after E's fall in a VPA cycle
     parameter integer SD_INIT = 17100,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
     parameter         SD_RD_EDGE = 0,    // b64_sdram.v: read data taken at the falling (0) or rising (1) edge
     parameter         PLAIN = 0,         // 1: a 68000 replacement and nothing else: no boards, no fast RAM
@@ -217,7 +218,7 @@ module b64_top #(
     wire [1:0]  dbg_how;
     wire [23:1] dbg_a;
     wire [15:0] dbg_d;
-    b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2)) u_bus (
+    b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2), .VPA_HOLD(VPA_HOLD)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
         .done(ab_done), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
@@ -262,7 +263,10 @@ module b64_top #(
     // It only looks: its one output is the serial pin (specification section 15.1).
     generate if (DEBUG) begin : g_dbg
         (* keep_hierarchy *) b64_dbg #(
-            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, 4'd1}),
+            // (branch a7-cia-2247, 24 December 2026: the last digit is 9 where the strobes of a VPA cycle stand past E's
+            // fall, so that the serial line tells these files from the ones of 2247d61, which show 1.  The lines
+            // themselves are version 1's, unchanged.)
+            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, (VPA_HOLD != 3'd0) ? 4'd9 : 4'd1}),
             .BAUD(DBG_BAUD), .SEC(DBG_SEC), .WD(DBG_WD)) u_dbg (
             .clk(clk), .tick_r(tick_r), .beg(dbg_beg), .cap(dbg_cap), .fin(dbg_fin), .how(dbg_how),
             .a(dbg_a), .we(ab_we), .uds_n(dbg_uds_n), .lds_n(dbg_lds_n), .fc(ab_fc), .d(dbg_d), .ipl(ipl), .own(own),

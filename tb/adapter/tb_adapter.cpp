@@ -30,7 +30,7 @@
 //     dbg=0         do not look at the debug channel at the end of the run (default 1)
 //     dbgtext=1     print what the debug channel sent
 //     cmds=1        send commands to the debug channel while the test ROM runs
-//     id=hhhh       the build's number the debug channel must show       (default 33C1)
+//     id=hhhh       the build's number the debug channel must show       (default 33C9)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
@@ -109,6 +109,7 @@ int main(int argc, char **argv) {
     TCO = num("tco", 8.0);
     m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
+    m.e_hold = num("ehold", 30.0); m.cyc_dump = num("cyc", 0) != 0;
     m.init((uint32_t)num("seed", 1));
     SdramModel sd; sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
     const double sdd = num("sdd", 0);
@@ -333,7 +334,7 @@ int main(int argc, char **argv) {
         wait([&] { return false; }, 25000);
         auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
-        want("id", kv.count("id") ? kv["id"] : "33C1");
+        want("id", kv.count("id") ? kv["id"] : "33C9");
         want("lock", "1"); want("slip", "0"); want("run", "1"); want("halt", "0"); want("rst", "1"); want("hlt", "1"); want("cfg", "0");
         want("sd", "1"); want("late", "0"); want("tr", "R");
         if (!kv.count("trig") || kv["trig"] != "H") want("flt", hx(m.last_berr, 6));

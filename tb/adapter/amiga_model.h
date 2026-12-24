@@ -8,6 +8,25 @@
 // first values are jbilander's, from his test bench (docs/THIRD_PARTY.md):
 // DTACK 294 ns and read data 400 ns after AS.
 //
+// The end of a cycle answered with VPA (24 December 2026, after the first fault on hardware: CIA timer
+// tests failed on a tester's board).  Until then the model took a CIA write at E's falling edge
+// whatever the adapter did with its lines in that very moment.  Now it is strict, as a board that loses
+// such a write would be: when E falls in a cycle answered with VPA, AS, the data strobes, R/W, VMA, the
+// address and (in a write) the data must all still stand, and stay as they are for E_HOLD ns.  A write
+// whose lines do not stand so is LOST: the CIA does not take it.  Where the numbers come from:
+//   - address and R/W 30 ns, write data 30 ns: the MC68000 User's Manual's table for the 8 MHz part
+//     ("E low to control, address bus invalid", "E low to data-out invalid");
+//   - VMA 60 ns: jbilander's Base64 gateware, which holds VMA half a clock of 7M past E's fall and says
+//     why (CIA writes lost on some remade A500 boards; docs/THIRD_PARTY.md);
+//   - AS and the data strobes 30 ns (E_HOLD): AN ASSUMPTION.  The manual does not ask for it: its table
+//     lets a 68000 take AS and the strobes away from 70 ns before E's fall to 70 ns after it, and
+//     Commodore's documentation names only the address and VMA for the CIAs' selects.  The same gateware
+//     holds AS, the strobes, R/W and the data together with VMA; the model takes the manual's 30 ns for
+//     "control" to cover the strobes too.  The upper limit stays the manual's: 70 ns after E's fall;
+//   - a CIA that is read drives its data until CIA_TDR (10 ns) after E falls, whatever the strobes do:
+//     an assumption too (the 8520's timing diagram in the A500/A2000 Technical Reference has the time,
+//     its number is not legible there); 10 ns is what 6800-family parts of that time give.
+//
 // Time is in nanoseconds.  The bench calls
 //   pins(t, p)     when the adapter's pins have changed (t = the clock edge + the output delay)
 //   inputs(t)      to learn what the adapter's input pins show at time t
@@ -72,6 +91,9 @@ public:
     uint32_t chip_size = 0x80000;
     bool   verbose = false;
     int    max_errors = 20;
+    double e_hold = 30.0;        // E_HOLD: what must stand after E falls in a cycle answered with VPA (see the head of this file;
+                                 // 0: the model as it was before, which takes the write whatever moves)
+    bool   cyc_dump = false;     // print every bus cycle when it ends (tb/adapter/vpa_account.py reads the lines)
     double dump_from = -1, dump_to = -1;   // print the adapter's pin changes in this span of time
 
     // ---- results
@@ -79,6 +101,8 @@ public:
     long n_read = 0, n_write = 0, n_byte = 0, n_word = 0, n_cia = 0, n_wait = 0, n_late = 0, n_unmapped = 0,
          n_berr = 0, n_abort = 0, n_e = 0, n_iack = 0, n_avec = 0, n_spur = 0,
          n_grant = 0, n_noack = 0, n_mcyc = 0, n_rmw = 0;
+    long   n_lost = 0;           // CIA writes the model did not take, because a line did not stand after E fell
+    long   n_vpa7 = 0;           // clocks of 7M that the cycles answered with VPA took, AS low to AS high, rounded up (for the accounts)
     long   n_qpush = 0, n_qwait = 0; int n_qmax = 0;                 // the adapter's write queue, counted by the bench
     long   cev[10] = {0};        // the caches' events (b64_ports.v `ev`), counted by the bench
     long   n_away = 0;           // marks of the test ROM seen while another master had the bus (counted by the bench)
@@ -238,9 +262,33 @@ public:
                 if (e_high_with_vma) cia_read_setup(t);
             } else {                                       // E falls: the transfer of a VPA cycle
                 cia_tick();                                  // the timers count E
-                if (vma_l && s_as && cyc_vpa && e_high_with_vma) { e_xfer_t = t; if (cyc_kind == K_CIA) cia_transfer(t); }
+                if (vma_l && s_as && cyc_vpa && e_high_with_vma) {
+                    e_xfer_t = t;
+                    // the transfer is made when everything has stood for E_HOLD (run_to); a reset cuts it
+                    if (e_hold > 0 && !(p.reset_low || pull_reset || t_reset_fall > t_as_fall)) { xfer_pend = true; xfer_lost = false; xfer_until = t + e_hold; xfer_p = o; xfer_p.e = p.e; }
+                    else if (cyc_kind == K_CIA) cia_transfer(t, p);
+                    // a CIA that is read stops driving soon after E has fallen, whatever the strobes do
+                    if (cyc_kind == K_CIA && !s_write && rd_active) { rd_active = false; t_drive_to = t + CIA_TDR; }
+                }
                 e_high_with_vma = false;
                 irq_update(t);
+            }
+        }
+        // ---- after E has fallen in a cycle answered with VPA: nothing of the cycle may move for E_HOLD
+        if (xfer_pend) {
+            const char *what = nullptr;
+            if (as_l != s_as) what = "AS";
+            else if (uds_l != s_uds || lds_l != s_lds) what = "a data strobe";
+            else if (rw != s_rw) what = "R/W";
+            else if (vma_l != s_vma) what = "VMA";
+            else if (a_vis != s_a_vis || (a_vis && p.a != s_a)) what = "the address";
+            else if (s_write && (p.d_en != xfer_p.d_en || p.d != xfer_p.d || p.sw_d_hi != xfer_p.sw_d_hi || p.sw_d_lo != xfer_p.sw_d_lo)) what = "the write data";
+            if (what && !xfer_lost) {
+                xfer_lost = true;
+                bool w = s_write && cyc_kind == K_CIA;
+                if (w) n_lost++;
+                err(t, "%s changed %.1f ns after E fell in a cycle answered with VPA (everything must stand for %.0f ns)%s",
+                    what, t - e_xfer_t, e_hold, w ? ": the CIA does not take the write" : "");
             }
         }
         // ---- VMA
@@ -323,7 +371,7 @@ public:
         cur = z; run_to(t);
         s_as = s_uds = s_lds = false; s_rw = true; s_a_vis = false; s_vma = false; seen_cycle = false; s_write_hold = false;
         rd_active = false; dtack_low = vpa_low = berr_low = false; t_release = -1; cyc_vpa = cyc_berr = false;
-        e_high_with_vma = false; e_xfer_t = -1; t_e = -1; t_addr = t_fc = t_dout = t_rw = t_as_fall = t_as_rise = t_ds_fall = t_ds_rise = -1e9;
+        e_high_with_vma = false; e_xfer_t = -1; xfer_pend = false; held = held_prev = false; t_e = -1; t_addr = t_fc = t_dout = t_rw = t_as_fall = t_as_rise = t_ds_fall = t_ds_rise = -1e9;
         log.clear(); log_base = log_n; for (long &q : kn) q = 0; kn_pf = 0; console.clear();
     }
     // the moment the new bitstream starts: the Amiga must be in reset from then on
@@ -365,6 +413,9 @@ private:
     double t_addr = -1e9, t_fc = -1e9, t_dout = -1e9, t_rw = -1e9, t_as_fall = -1e9, t_as_rise = -1e9,
            t_ds_fall = -1e9, t_ds_rise = -1e9, t_e = -1, t_vma_fall = -1e9, e_xfer_t = -1, t_reset_fall = 0;
     bool in_reset_hold = true, reset_by_adapter = false, e_high_with_vma = false;
+    static constexpr double CIA_TDR = 10.0;              // a CIA's read data after E falls (see the head of this file)
+    bool xfer_pend = false, xfer_lost = false; double xfer_until = 0; AdapterPins xfer_p;   // the transfer at E's fall, not made yet
+    bool held = false, held_prev = false;                // this cycle's (the one before's) strobes stood past E's fall: it ends a clock of 7M later
     // the cycle in progress
     enum { K_NONE, K_RAM, K_ROM, K_CIA, K_CUSTOM, K_BENCH, K_BERR, K_UNMAPPED, K_IACK, K_XCFG, K_XBOARD, K_NOANS };
     // An expansion board of the model's own, behind the adapter in the autoconfig chain (64 KB, Zorro II,
@@ -526,6 +577,11 @@ private:
 
     void run_to(double t) {
         if (t_release >= 0 && t >= t_release) { dtack_low = vpa_low = berr_low = false; t_release = -1; }
+        if (xfer_pend && t >= xfer_until - EPS) {            // everything stood (or the write is lost): the transfer
+            xfer_pend = false;
+            if (cyc_kind == K_CIA && !(xfer_lost && s_write)) cia_transfer(e_xfer_t, xfer_p);
+            irq_update(e_xfer_t);
+        }
     }
     bool am_drive(double t) const { return rd_active ? t >= t_drive_from : t < t_drive_to; }
     uint16_t amiga_data(double t) { return (rd_active ? t >= t_valid : t < t_drive_to) ? rd_value : (uint16_t)rnd(); }
@@ -653,9 +709,15 @@ private:
         Cyc q; q.a = cyc_a; q.we = s_write; q.uds = cyc_uds; q.lds = cyc_lds; q.fc = cyc_fc;
         q.d = s_write ? cyc_do : rd_value;
         q.how = cyc_aborted ? 'X' : cyc_vpa ? 'V' : cyc_berr ? 'B' : 'D';
-        q.n = (int)std::lround((t - t_as_fall) / period7 + 1.5);       // S0, S1 and S7's half are outside AS
+        // S0, S1 and S7's half are outside AS.  A cycle answered with VPA whose strobes stand past E's fall has
+        // R/W, the data and VMA standing after them: it ends at the next rising edge of 7M but one, a clock later
+        held = cyc_vpa && !cyc_aborted && e_xfer_t > 0 && t - e_xfer_t > 20.0;
+        q.n = (int)std::lround((t - t_as_fall) / period7 + 1.5 + (held ? 1.0 : 0.0));
         if (q.n > 255) q.n = 255;
-        q.g = t_as_rise > 0 ? (int)std::lround((t_as_fall - t_as_rise) / period7 - 1.5) : -1;
+        q.g = t_as_rise > 0 ? (int)std::lround((t_as_fall - t_as_rise) / period7 - 1.5 - (held_prev ? 1.0 : 0.0)) : -1;
+        held_prev = held;
+        if (cyc_vpa && !cyc_aborted) n_vpa7 += (long)std::ceil((t - t_as_fall) / period7 - 0.01);
+        if (cyc_dump) fprintf(stderr, "CYC %.1f %06X %c %c %d %d %04X\n", t_as_fall, q.a, q.we ? 'W' : 'R', q.how, q.fc, q.n, q.d);
         if (log.size() >= 2048) { log.erase(log.begin(), log.begin() + 1024); log_base += 1024; }
         log.push_back(q); log_n++;
         if (on_cycle) on_cycle(q);
@@ -673,7 +735,7 @@ private:
     }
 
     // ------------------------------------------------------- VPA cycles
-    void cia_transfer(double t) {
+    void cia_transfer(double t, const AdapterPins &cur) {      // (cur: the pins as they stood when E fell)
         bool sel_a = !(cyc_a & 0x1000), sel_b = !(cyc_a & 0x2000);   // CIA-A answers when A12 is low, CIA-B when A13 is low
         int reg = (cyc_a >> 8) & 15;
         if (s_write) {

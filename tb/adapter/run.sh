@@ -28,6 +28,9 @@ echo "7M_skew_plus_2ns phase=9 skew=2 waits=2" >> $L
 echo "7M_skew_minus_2ns phase=10 skew=-2 waits=2" >> $L
 echo "!data_valid_too_late_for_a_68000 phase=1 dtack=100 data=420 expect=fail max=3000000" >> $L
 echo "!outputs_70ns_late phase=2 tco=70 expect=fail max=3000000" >> $L
+# The end of a cycle answered with VPA (24 December 2026, branch a7-cia-2247): the build whose strobes go high at
+# the very edge at which E falls, as 2247d61's did.  The model's CIA does not take such a write (amiga_model.h)
+echo "!strobes_go_high_as_E_falls_at_a_CIA_write phase=0 bin=vh0 id=33C1 expect=fail max=3000000" >> $L
 echo "@grid_one_clock_early phase=0 expect=fail max=3000000" >> $L
 # interrupts: the three IPL lines change up to 120 ns apart; slow lines
 echo "ipl_lines_60ns_apart phase=5 iplskew=60 waits=1 seed=5" >> $L
@@ -56,9 +59,9 @@ echo "sdram_loop_delay_4ns phase=5 sdd=4 waits=2 seed=22" >> $L
 echo "sdram_loop_delay_6ns phase=8 sdd=6 brrand=20 seed=23" >> $L
 echo "sdram_slow_access_time_6ns_delay_0 phase=1 tac=6.0 seed=24" >> $L
 echo "!sdram_loop_delay_7ns phase=3 sdd=7 expect=any max=9000000" >> $L
-echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25 id=33E1" >> $L
-echo "+rising_edge_capture_loop_delay_6ns phase=6 sdd=6 waits=2 seed=26 id=33E1" >> $L
-echo "+rising_edge_capture_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=27 id=33E1" >> $L
+echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25 id=33E9" >> $L
+echo "+rising_edge_capture_loop_delay_6ns phase=6 sdd=6 waits=2 seed=26 id=33E9" >> $L
+echo "+rising_edge_capture_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=27 id=33E9" >> $L
 echo "+!rising_edge_capture_loop_delay_2ns phase=2 sdd=2 expect=any max=9000000" >> $L
 # rules of the SDRAM broken (the model objects), and of the write buffer (the test ROM notices)
 echo "%sdram_precharge_time_one_clock phase=0 fault=256 expect=fail" >> $L
@@ -101,18 +104,18 @@ for r in map_change_not_signalled_to_the_instruction_cache load_bit_not_cleared_
 done
 # The variants of the board's step 3 (docs/PLAN.md, A7): the same ROM, text and checks.  "bin=x" is
 # the build tb_adapter_x.  PHASE_OFS 4 is right only where 7M is seen a system clock later
-echo "variant_phase_ofs_2 phase=2 bin=ofs2 id=23C1" >> $L
-echo "variant_phase_ofs_2_random_waits phase=9 waits=3 seed=31 brrand=20 bin=ofs2 id=23C1" >> $L
-echo "variant_phase_ofs_4_7M_seen_a_clock_later phase=8 buf7=16 bin=ofs id=43C1" >> $L
-echo "variant_phase_ofs_4_later_random_waits phase=3 buf7=16 waits=3 seed=32 brrand=20 bin=ofs id=43C1" >> $L
+echo "variant_phase_ofs_2 phase=2 bin=ofs2 id=23C9" >> $L
+echo "variant_phase_ofs_2_random_waits phase=9 waits=3 seed=31 brrand=20 bin=ofs2 id=23C9" >> $L
+echo "variant_phase_ofs_4_7M_seen_a_clock_later phase=8 buf7=16 bin=ofs id=43C9" >> $L
+echo "variant_phase_ofs_4_later_random_waits phase=3 buf7=16 waits=3 seed=32 brrand=20 bin=ofs id=43C9" >> $L
 for v in 2 4; do
-  echo "variant_dtack_lat_$v phase=4 bin=lat$v id=3${v}C1" >> $L
-  echo "variant_dtack_lat_${v}_random_waits phase=11 waits=3 seed=33 brrand=20 bin=lat$v id=3${v}C1" >> $L
-  for d in 100 130 160 190 220 250 280; do echo "variant_dtack_lat_${v}_dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d bin=lat$v id=3${v}C1" >> $L; done
+  echo "variant_dtack_lat_$v phase=4 bin=lat$v id=3${v}C9" >> $L
+  echo "variant_dtack_lat_${v}_random_waits phase=11 waits=3 seed=33 brrand=20 bin=lat$v id=3${v}C9" >> $L
+  for d in 100 130 160 190 220 250 280; do echo "variant_dtack_lat_${v}_dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d bin=lat$v id=3${v}C9" >> $L; done
 done
 # the build without boards: the ROM's text is right up to autoconfig, which then finds nothing
 echo "plain_up_to_autoconfig phase=1 plain=1 bin=plain text=plain expect=romfail" >> $L
-echo "plain_no_boards phase=6 plain=1 bin=plain rom=dbg sel=7 id=33D1" >> $L
+echo "plain_no_boards phase=6 plain=1 bin=plain rom=dbg sel=7 id=33D9" >> $L
 # the debug channel (dbg_check.h): every run that must pass compares its counts and its traces with the
 # model's record.  Here: commands while the ROM runs, and the small ROM (rom/dbg.s), a run for each reason
 echo "debug_commands phase=5 waits=3 cmds=1" >> $L
@@ -129,14 +132,14 @@ echo "rom_link phase=0 rom=link link=1" >> $L
 echo "rom_link_random_waits phase=5 waits=3 seed=41 rom=link link=1" >> $L
 echo "rom_link_second_master phase=9 waits=1 brrand=20 seed=42 rom=link link=1" >> $L
 echo "rom_link_dtack_60ns phase=7 dtack=60 data=160 rom=link link=1" >> $L
-echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=32C1" >> $L
-echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=34C1" >> $L
+echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=32C9" >> $L
+echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=34C9" >> $L
 echo "%rom_link_one_read_of_the_rom_run_twice phase=0 fault=67108864 rom=link link=1 expect=fail" >> $L
 echo "%rom_link_a_data_cache_over_the_rom phase=0 fault=134217728 rom=link link=1 expect=fail" >> $L
 # the PLAIN build finds no board: the failure number of the first autoconfig test
 (head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
 # eight runs at a time
-xargs < $L -P 8 -L 1 sh -c '
+xargs < $L -P ${TBJ:-8} -L 1 sh -c '
   A=build/adapter
   name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp
   case $name in
