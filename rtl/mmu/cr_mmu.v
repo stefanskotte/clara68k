@@ -33,7 +33,9 @@
 `default_nettype none
 
 module cr_mmu #(
-    parameter SPEC_NOSEARCH = 1     // a guessed fetch (ci_spec) that misses is answered as a bus error, not searched for (11.3)
+    parameter SPEC_NOSEARCH = 1,    // a guessed fetch (ci_spec) that misses is answered as a bus error, not searched for (11.3)
+    parameter FAST = 3              // the faster form (12.5, S9): [0] the data cache answers a read of a page mapped onto itself
+                                    //   from its recent lines, [1] the instruction cache a fetch; 0: the simple form of S5
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -99,7 +101,15 @@ module cr_mmu #(
     output wire        x_low,       // ad_addr[7:0] is the block's register, not the core's
     output wire [31:0] x_adr,       // the block's address register
     output reg         x_chg,       // one clock: the translation has changed (a register written, a flush, a load, a reset)
-    output wire        tr_on        // TC's E
+    output wire        tr_on,       // TC's E
+    // the faster form (12.5): what the adapter's caches are told
+    output wire        pd_req,      // the first clock of a read of the core that waits for its translation: the data cache
+                                    //   may answer it from a recent line that is marked (ad_addr is the core's address then)
+    output reg         pd_fl,       // the access at the adapter's data port is to a page mapped onto itself that this
+                                    //   function code may read: its line may be marked (from the access's second clock on)
+    output wire        pi_req,      // the same for a fetch (ai_addr is the core's address then)
+    output wire        pi_fl,       // the fetch at the adapter's port is of such a page (always, while pi_req can be high)
+    output wire        pi_en        // pi_req without the core's request: from registers only, so early in the clock
 );
     localparam [2:0] OP_REG = 3'd0, OP_FLA = 3'd1, OP_FLF = 3'd2, OP_FLE = 3'd3, OP_PLOAD = 3'd4, OP_PTEST = 3'd5;
     localparam [2:0] R_TC = 3'd0, R_MMUSR = 3'd1, R_SRP = 3'd2, R_CRP = 3'd3, R_TT0 = 3'd4, R_TT1 = 3'd5;
@@ -195,13 +205,16 @@ module cr_mmu #(
     wire [23:0] q_pp  = tlb_q[23:0];
 
     // ---- state ------------------------------------------------------------------------------------------------
-    localparam [4:0] S_IDLE = 5'd0, S_DLOOK = 5'd1, S_DOWN = 5'd2, S_D2 = 5'd3, S_DFLT = 5'd4, S_K1 = 5'd5, S_K2 = 5'd6,
-                     S_KDONE = 5'd7, S_CLR = 5'd8, W_INIT = 5'd9, W_IS = 5'd10, W_PRE = 5'd11, W_ROOT = 5'd12,
-                     W_ADDR = 5'd13, W_RD0 = 5'd14, W_A1 = 5'd15, W_RD1 = 5'd16, W_DESC = 5'd17, W_WB = 5'd18, W_FIN = 5'd19, S_DCHK = 5'd20, S_K3 = 5'd21, S_DRD = 5'd22, S_K1B = 5'd23;
+    // (S9) Every state but S_IDLE has bit 5 set, and every state of the instruction port in which the adapter's address
+    // is the block's has bit 3 set: "idle" and "the address is the block's" are one flip-flop each.
+    localparam [5:0] S_IDLE = 6'd0, S_DLOOK = 6'd33, S_DOWN = 6'd34, S_D2 = 6'd35, S_DFLT = 6'd36, S_K1 = 6'd37, S_K2 = 6'd38,
+                     S_KDONE = 6'd39, S_CLR = 6'd40, W_INIT = 6'd41, W_IS = 6'd42, W_PRE = 6'd43, W_ROOT = 6'd44,
+                     W_ADDR = 6'd45, W_RD0 = 6'd46, W_A1 = 6'd47, W_RD1 = 6'd48, W_DESC = 6'd49, W_WB = 6'd50, W_FIN = 6'd51, S_DCHK = 6'd52, S_K3 = 6'd53, S_DRD = 6'd54, S_K1B = 6'd55;
     localparam [1:0] SRC_D = 2'd0, SRC_I = 2'd1, SRC_PLOAD = 2'd2, SRC_PTEST = 2'd3;
-    localparam [3:0] I_IDLE = 4'd0, I_LOOK = 4'd1, I_OWN = 4'd2, I_WANT = 4'd3, I_WALKING = 4'd4, I_FLTP = 4'd5, I_FLT = 4'd6, I_CHK = 4'd7, I_RD = 4'd8;
+    localparam [3:0] I_IDLE = 4'd0, I_LOOK = 4'd1, I_OWN = 4'd9, I_WANT = 4'd3, I_WALKING = 4'd4, I_FLTP = 4'd5, I_FLT = 4'd6, I_CHK = 4'd8, I_RD = 4'd7;
 
-    reg [4:0]  m_st = S_CLR;
+    (* fsm_encoding = "none" *) reg [5:0]  m_st = S_CLR;
+    wire       m_idle = !m_st[5];
     reg [8:0]  clr_cnt = 9'd0;
     reg        clr_k = 1'b0;                // the clearing loop was asked for by a command: answer it at the end
     reg        chg = 1'b0;                  // the command in hand changes the translation
@@ -249,10 +262,15 @@ module cr_mmu #(
     reg        r0 = 1'b0;       // the root pointer has type 0
 
     // the instruction port
-    reg [3:0]  i_st = I_IDLE;
+    (* fsm_encoding = "none" *) reg [3:0]  i_st = I_IDLE;
     reg [29:0] il_addr = 30'd0, x_iaddr = 30'd0;
     reg        il_super = 1'b0, il_spec = 1'b0, x_ireq = 1'b0, x_iflt = 1'b0, iok = 1'b1;
     reg        i_fsp = 1'b0;                // the refusal on its way is of a guessed fetch without an entry, not of an entry with B
+    // the faster form (12.5, S9)
+    localparam F_D = (FAST & 1) != 0, F_I = (FAST & 2) != 0;
+    reg        x_iid = 1'b0;                // the fetch at the adapter's port is of a page mapped onto itself
+    reg        cw_q = 1'b0;                 // a write of the core was at the data port in the clock before
+    reg        nopk = 1'b0;                 // a command is being carried out: the marks of the caches are not to be used
 
     // ---- the data port, combinational -----------------------------------------------------------------------
     wire        d_fc7   = cd_fc == 3'd7;
@@ -270,7 +288,7 @@ module cr_mmu #(
         szc = nb == 3'd1 ? 2'd0 : nb == 3'd2 ? 2'd1 : 2'd3;
     endfunction
     wire [31:0] d_wsh   = d_n2 == 3'd1 ? {8'd0, cd_wdata[31:8]} : d_n2 == 3'd2 ? {16'd0, cd_wdata[31:16]} : {24'd0, cd_wdata[31:24]};
-    wire        d_new   = m_st == S_IDLE && !d_gate && cd_req && tc_e;      // the first clock of a request to be translated
+    wire        d_new   = m_idle && !d_gate && cd_req && tc_e;              // the first clock of a request to be translated
 
     // the compare with the address in hand, in registered parts: valid in the clock after the memory's answer
     wire        eq_p    = q_tag[2:0] == wla[19:17];
@@ -367,7 +385,10 @@ module cr_mmu #(
 
     // ---- the ports ------------------------------------------------------------------------------------------------
     assign ai_req   = tc_e ? (x_ireq || (i_try && iv_go)) : ci_req;
-    assign ai_addr  = tc_e ? x_iaddr : ci_addr;
+    // (S9) With the faster form the core's own address is at the adapter whenever the block has no request of its
+    // own there, so that the instruction cache can answer it.  (With E just cleared the state may still be one of
+    // the block's own for a clock: the address is then the core's, as the request is.)
+    assign ai_addr  = (F_I ? (i_st[3] && tc_e) : tc_e) ? x_iaddr : ci_addr;
     assign ai_super = ci_super;
     assign ci_ack   = (ai_ack && iok) || x_iflt;
     assign ci_berr  = (ai_berr && iok) || x_iflt;
@@ -391,28 +412,50 @@ module cr_mmu #(
     assign x_own    = x_ownr;
     assign x_low    = x_lowr;
     assign x_adr    = x_addr;
+    // (S9) What the caches may answer by themselves.  A read or a fetch of the core, in the first clock in which the
+    // block sees it, is shown to the cache with the core's own address; the cache answers it if the line is one of its
+    // recent lines and is marked for this address space, and the block then sees the acknowledge and drops its own
+    // look-up, which has started beside it.  A line is marked when the block itself has brought an access to it and
+    // the page is mapped onto itself (pd_fl, pi_fl); every mark goes with x_chg.
+    //   - data: reads only, of function codes 1, 2, 5 and 6, and not in the clock of x_chg;
+    //   - fetches: not from the second clock of a write of the core to its acknowledge (the write may still be inside
+    //     the block, where the instruction cache does not see it: 12.3, the order of a write and a later fetch), and
+    //     not from the clock after a command is taken to the clock of x_chg.
+    assign pd_req   = F_D && d_new && !cd_we && !cd_rmw && (cd_fc[1] ^ cd_fc[0]) && !x_chg;
+    assign pi_en    = F_I && tc_e && i_st == I_IDLE && !cw_q && !nopk && !x_chg;
+    assign pi_req   = pi_en && ci_req;
+    assign pi_fl    = F_I && tc_e && (!i_st[3] || x_iid);
 
     // ---- the sequencer ----------------------------------------------------------------------------------------------
     always @(posedge clk) begin
         k_done  <= 1'b0;
         x_chg   <= 1'b0;
+        cw_q    <= cd_req && cd_we;
+        pd_fl   <= F_D && x_ownr && !x_walk && src == SRC_D && !split && x_addr[31:8] == wla[31:8] && (wfc[1] ^ wfc[0]);
 
         // -- the instruction port (only with TC's E set; otherwise it is a wire) --
         if (!tc_e) begin
             i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1; i_try <= 1'b0;
         end else case (i_st)
             I_IDLE: begin
-                x_iflt <= 1'b0; iok <= 1'b0;
-                if (ci_req) begin
+                // (S9) an acknowledge in the next clock can only be the instruction cache's own answer to the address
+                // the core shows now (pi_req): it counts.  (In the first clock here after a request of the block's
+                // own, `iok` is still low, and an answer to that request is dropped as before.)
+                x_iflt <= 1'b0; iok <= F_I;
+                if (ci_req && !(F_I && ai_ack)) begin           // (with ai_ack: the request the cache has just answered)
                     il_addr <= ci_addr; il_super <= ci_super; il_spec <= ci_spec;
                     if (d_wpend) ;                              // (a write of the core goes first)
-                    else if (tt_i) begin x_iaddr <= ci_addr; x_ireq <= 1'b1; i_st <= I_OWN; end
+                    else if (tt_i) begin x_iaddr <= ci_addr; x_iid <= 1'b1; x_ireq <= 1'b1; i_st <= I_OWN; end
                     else if (i_grant) i_st <= I_RD;
                 end
             end
-            I_RD: i_st <= i_same ? I_LOOK : I_IDLE;     // the memory's own output register
+            I_RD: begin                                 // the memory's own output register
+                iok <= 1'b0;
+                i_st <= (i_same && !(F_I && ai_ack)) ? I_LOOK : I_IDLE;     // (ai_ack: the cache has answered the fetch)
+            end
             I_LOOK: begin                               // the memory's answer: only into registers
                 x_iaddr <= {i_pa, il_addr[5:0]};
+                x_iid <= i_pa == il_addr[29:6];
                 if (!i_same) i_st <= I_IDLE;
                 else begin i_try <= 1'b1; i_st <= I_CHK; end
             end
@@ -466,6 +509,7 @@ module cr_mmu #(
                     if (k_req && !k_rdy) begin
                         // (the operands' first two clocks)
                     end else if (k_req) begin
+                        nopk <= 1'b1;
                         wla <= k_addr; wfc <= k_fc; wwr <= k_wr; wrmw <= 1'b0; kop <= k_op;
                         k_inv <= 1'b0;
                         chg <= !(k_op == OP_PTEST || (k_op == OP_REG && k_reg == R_MMUSR));
@@ -516,7 +560,8 @@ module cr_mmu #(
             // the translation cache's answer for the part in hand (wla, wfc)
             // (the memory's answer goes only into registers: the compare's parts, and the address as for a hit)
             S_DRD: m_st <= S_DLOOK;                                  // the memory's own output register
-            S_DLOOK: begin
+            S_DLOOK: if (F_D && ad_ack) m_st <= S_IDLE;                  // (S9) the data cache has answered the read by itself
+            else begin
                 x_addr <= {w_pa, wla[7:0]};
                 x_ownr <= 1'b1; x_lowr <= p2; x_try <= 1'b1;
                 x_size <= !split ? cd_size : p2 ? szc(d_n2) : szc(d_n1);
@@ -573,7 +618,7 @@ module cr_mmu #(
                 end else begin fx <= 2'd0; k_done <= 1'b1; m_st <= S_KDONE; end
             end
             S_KDONE: begin
-                x_chg <= chg;
+                x_chg <= chg; nopk <= 1'b0;
                 if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; i_try <= 1'b0; end  // no fetch goes on with what was
                 m_st <= S_IDLE;
             end
@@ -632,6 +677,11 @@ module cr_mmu #(
                    else if (ad_ack) begin x_req <= 1'b0; d1 <= ad_rdata; n <= n + 3'd1; last <= ea_r; m_st <= W_DESC; end
             W_DESC: begin
                 fm <= d0[4];
+                // (S9) The address and the value of a descriptor's write-back, and the next level's registers, are
+                // loaded whatever the verdict is: they are used only where the verdict lets the search go on (a
+                // write-back asks with x_req; W_ADDR and W_FIN load the address again), and so the limit's compare
+                // (lim_ref) is no part of their paths.
+                x_addr <= last; x_wdata <= dt == 2'd1 ? nd_pg : (d0 | 32'h8);
                 if (dt == 2'd0 || (ind && dt != 2'd1)) begin                            // invalid; or an indirection that leads to no page
                     bI <= 1'b1; m_st <= W_FIN;
                 end else if (dt[1] && islast && !ind) begin                             // an indirect descriptor: never written
@@ -644,18 +694,18 @@ module cr_mmu #(
                         else begin
                             pg <= 1'b1; ci <= d0[6];
                             if (!sv_n && upd && nd_pg != d0) begin
-                                x_addr <= last; x_wdata <= nd_pg; x_we <= 1'b1; x_req <= 1'b1;
+                                x_we <= 1'b1; x_req <= 1'b1;
                                 aftpg <= 1'b1; mnew <= nd_pg[4];
                                 m_st <= W_WB;
                             end else begin m <= d0[4]; m_st <= W_FIN; end
                         end
                     end else begin                                                      // a table descriptor
+                        idx <= idxr; sh <= shn; tlong <= dt == 2'd3; stopl <= lstop;    // (used only if not refused)
                         if (plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end   // refused: not marked used
                         else begin
-                            idx <= idxr; sh <= shn; pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1; atfc <= 1'b0;
-                            tlong <= dt == 2'd3; stopl <= lstop;
+                            pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1; atfc <= 1'b0;
                             if (!sv_n && upd && !d0[3]) begin
-                                x_addr <= last; x_wdata <= d0 | 32'h8; x_we <= 1'b1; x_req <= 1'b1;
+                                x_we <= 1'b1; x_req <= 1'b1;
                                 aftpg <= 1'b0;
                                 m_st <= W_WB;
                             end else m_st <= lstop ? W_FIN : W_ADDR;
@@ -686,7 +736,7 @@ module cr_mmu #(
                     SRC_I: begin
                         if (i_st == I_WALKING) begin
                             if (e_b) begin i_fsp <= 1'b0; i_st <= I_FLTP; end
-                            else begin x_iaddr <= phys[31:2]; x_ireq <= 1'b1; iok <= 1'b0; i_st <= I_OWN; end
+                            else begin x_iaddr <= phys[31:2]; x_iid <= 1'b0; x_ireq <= 1'b1; iok <= 1'b0; i_st <= I_OWN; end
                         end
                         m_st <= S_IDLE;
                     end
@@ -710,7 +760,7 @@ module cr_mmu #(
             x_req <= 1'b0; x_ownr <= 1'b0; x_lowr <= 1'b0; x_walk <= 1'b0; x_we <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
             x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0; x_try <= 1'b0; fx <= 2'd0;
             i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1; i_try <= 1'b0;
-            k_done <= 1'b0; x_chg <= 1'b1;
+            k_done <= 1'b0; x_chg <= 1'b1; nopk <= 1'b0;
         end
     end
 

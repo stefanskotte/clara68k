@@ -66,6 +66,17 @@ static u32 own_addr[2]; static int own_n = 0;     // the physical addresses of t
 static bool i_seen = false; static u32 i_cur = 0; static int i_wait = 0;
 static u32 i_ack_addr = 0;              // the address the adapter's acknowledge of this clock answers
 static bool i_acked = false;
+// (S9) The faster form (docs/MMU_SPEC.md 12.5): with -p the adapter of this bench answers as the two caches do.  It
+// keeps the marks the block allows (pd_fl, pi_fl: a line of 16 bytes and its address space, with the function code
+// that made it), drops them all at x_chg, and answers some of the reads and fetches the block shows it before
+// their translation (pd_req, pi_req) from a mark: a read two clocks after its first clock, a fetch one clock
+// after, both with what is at the core's own address.  The traffic test then holds these answers to its model
+// as any other.  The block's own rules are checked here as they stand in 12.5.
+static bool pk_mode = false;
+static std::map<u64, u32> pk_dm, pk_im;
+static int dpk = 0; static u32 dpk_addr = 0, dpk_nb = 0;
+static bool pk_cwq = false, pk_pend = false; static u32 pk_pa = 0, pk_pf = 0;
+static long n_dpk = 0, n_ipk = 0, n_dmk = 0, n_imk = 0, n_pkclr = 0;
 
 static void sample() {
     o.ci_ack = top->ci_ack; o.ci_berr = top->ci_berr; o.cd_ack = top->cd_ack; o.cd_berr = top->cd_berr;
@@ -114,8 +125,49 @@ static void cycle() {
     if (o.ai_req && !top->ai_ack) {
         if (!i_seen || i_cur != o.ai_addr) { i_seen = true; i_cur = o.ai_addr; i_wait = maxwait ? rnd() % (maxwait + 1) : 0; }
         if (i_wait) i_wait--;
-        else { niack = true; niberr = is_berr(i_cur << 2) && !xl_mode; i_ack_addr = i_cur; i_seen = false; }
+        else {
+            niack = true; niberr = is_berr(i_cur << 2) && !xl_mode; i_ack_addr = i_cur; i_seen = false;
+            if (pk_mode && top->pi_fl && !niberr) {         // the fetch that is answered is of a page mapped onto itself
+                u32 il = top->rootp->cr_mmu__DOT__il_addr, isp = top->rootp->cr_mmu__DOT__il_super;
+                if ((i_cur >> 6) != (il >> 6)) proto("pi_fl with a fetch whose page is not mapped onto itself");
+                pk_im[((u64)(i_cur >> 2) << 1) | isp] = 1; n_imk++;
+            }
+        }
     } else i_seen = false;
+    if (pk_mode) {
+        // the rules of 12.5 as the block must keep them
+        if (top->pd_req && (top->cd_we || top->cd_rmw || !top->cd_req)) proto("pd_req with something that is not a read of the core");
+        if (top->pd_req && top->x_chg) proto("pd_req in the clock of x_chg");
+        if (top->pi_req && top->x_chg) proto("pi_req in the clock of x_chg");
+        if (top->pi_req && o.k_done) proto("pi_req while a command is being carried out (the clock of k_done)");
+        if (top->pi_req && pk_cwq) proto("pi_req while a write of the core is inside the block");
+        if (top->pi_req && o.ai_req) proto("pi_req beside a request of the block's own");
+        if (top->pd_fl && o.ad_req && !o.ad_walk && (o.ad_addr >> 8) != (top->cd_addr >> 8)) proto("pd_fl with an access whose page is not mapped onto itself");
+        pk_cwq = top->cd_req && top->cd_we;
+        // a mark from a read of the block's own that is answered in this clock (the clock in which the data cache looks)
+        if (pk_pend && top->ad_ack && top->pd_fl) { pk_dm[((u64)(pk_pa >> 4) << 2) | ((pk_pf >> 1) & 2) | (pk_pf & 1)] = pk_pf; n_dmk++; }
+        pk_pend = nack && o.ad_req && !o.ad_we && !o.ad_walk;
+        if (pk_pend) { pk_pa = o.ad_addr; pk_pf = o.ad_fc; }
+        // the answer to a read shown a clock ago
+        if (dpk) {
+            if (o.ad_req) proto("a request of the block's own beside a read that the cache answers");
+            nack = true; u32 v = 0; for (u32 i = 0; i < dpk_nb; i++) v = (v << 8) | rd8(dpk_addr + i);
+            nrdata = v | (dpk_nb < 4 ? (rnd() << (8 * dpk_nb)) : 0); dpk = 0;
+        } else if (top->pd_req && !top->x_chg) {
+            u32 a = top->cd_addr, fc = top->cd_fc; dpk_nb = top->cd_size == 0 ? 1 : top->cd_size == 1 ? 2 : top->cd_size == 2 ? 4 : 3;
+            auto it = pk_dm.find(((u64)(a >> 4) << 2) | ((fc >> 1) & 2) | (fc & 1));
+            if (it != pk_dm.end() && (a & 15) + dpk_nb <= 16 && rnd() % 8) {
+                if (it->second != fc) proto("a read that is not translated is shown to the cache under a function code whose mark is another's");
+                dpk = 1; dpk_addr = a; n_dpk++; if (own_n < 2) own_addr[own_n++] = a;
+            }
+        }
+        // the answer to a fetch shown in this clock
+        if (top->pi_req && !top->x_chg && !niack) {
+            u32 a = top->ci_addr;
+            if (pk_im.count(((u64)(a >> 2) << 1) | (top->ci_super ? 1 : 0)) && rnd() % 8) { niack = true; niberr = false; i_ack_addr = a; i_seen = false; n_ipk++; }
+        }
+        if (top->x_chg) { pk_dm.clear(); pk_im.clear(); n_pkclr++; }
+    }
     i_acked = false;
     top->clk = 1; top->eval();
     top->ad_ack = nack; top->ad_berr = nberr; top->ad_rdata = nrdata;
@@ -302,7 +354,8 @@ static std::map<u32, unsigned char> shadow;
 static bool x_tt(u32 la) { return (la >> 24) == 0x40; }
 static std::vector<bool> x_alt(4096, false);       // the page has been mapped to its second place
 static bool x_old_on; static u32 x_old_p = ~0u;      // the mapping before the command that is on its way
-static u32 x_ppage(u32 p, bool alt) { return alt ? 0x02000000u + (p << 12) : 0x01000000u + ((p ^ 0x5A5) << 12); }
+// (S9) every third page is mapped onto itself in its first place: the faster form's marks are for such pages only
+static u32 x_ppage(u32 p, bool alt) { return alt ? 0x02000000u + (p << 12) : p % 3 == 0 ? p << 12 : 0x01000000u + ((p ^ 0x5A5) << 12); }
 static bool x_xlate(u32 la, bool write, u32 &phys, bool old = false) {       // false: a bus error
     phys = la;
     if (x_tt(la) || !(old ? x_old_on : x_on)) return true;
@@ -377,11 +430,12 @@ static int stress() {
     fresh();
     x_ent.clear(); std::fill(x_place.begin(), x_place.end(), XPlace{~0u, -1000000, -1000000});
     for (int i = 0; i < 24; i++) x_ws[i] = rnd() % 4096;
+    if (pk_mode) for (int i = 0; i < 24; i += 2) x_ws[i] -= x_ws[i] % 3;     // (S9) half of them pages mapped onto themselves
     for (u32 k = 0; k < 4; k++) {
         wr32(0x00200000 + 4 * k, (0x00201000 + k * 0x1000) | 2);
         for (u32 j = 0; j < 1024; j++) {
             u32 p = k * 1024 + j;
-            wr32(0x00201000 + k * 0x1000 + 4 * j, p % 13 == 5 ? 0 : (0x01000000u + ((p ^ 0x5A5) << 12)) | (p % 11 == 3 ? 4 : 0) | 1);
+            wr32(0x00201000 + k * 0x1000 + 4 * j, p % 13 == 5 ? 0 : x_ppage(p, false) | (p % 11 == 3 ? 4 : 0) | 1);
         }
     }
     command(0, 3, false, false, 0, 0, 0, 0, 0x7FFF000200200000ULL);
@@ -514,8 +568,9 @@ static int stress() {
     int kcmd = 0; u32 kfc = 1, kmask = 7; bool kfd = false;     // the command on the port, as it was given
     u32 hot[8]; int nhot = 0;           // addresses of the last pages changed or loaded: commands come back to them
     u32 dfc = 1;
-    long n_stale = 0, n_absent = 0, n_present = 0;
+    long n_stale = 0, n_absent = 0, n_present = 0; int xchg_wait = 0;
     static const int fcs4[4] = {1, 5, 2, 6};
+    static const int fcs3[3] = {0, 3, 4};
     for (long c = 0; c < xclocks || dstate || kstate; c++) {     // (what is on its way at the end is finished)
         settle();
         bool n_ireq = ireq; u32 n_ia = ia; bool n_isup = isup;
@@ -548,7 +603,8 @@ static int stress() {
         // ---- commands
         
         if (kstate == 0) {
-            if (c < xclocks && rnd() % 40 == 0 && (dstate == 0 || dwe)) {       // with no access, or behind a write still on its way
+            // (S9: with the caches' answers a third of the time is quiet, so that marks live long enough to be used)
+            if (c < xclocks && rnd() % ((pk_mode && (c / 3000) % 3 == 0) ? 600 : 40) == 0 && (dstate == 0 || dwe)) {       // with no access, or behind a write still on its way
                 // A descriptor is changed only when no search is on its way: a search reads a descriptor and writes
                 // it back with U set, and a program's write to the table would wait at the data port for it.  The
                 // bench writes the memory directly, so it looks at the block's state (the one place it does).
@@ -577,6 +633,7 @@ static int stress() {
             if (++kwait > LIMIT) { fail("a command got no answer"); kwait = 0; }
             if (o.k_done) {
                 ncmd++;
+                if (kcmd != 5) xchg_wait = 4;           // (S9) every command but PTEST is followed by x_chg
                 if (kop == 5) {
                     u32 sr = (u32)(getreg(1) >> 32) & ~0x0200u, p = kla >> 12;
                     u32 e = p >= 4096 ? 0x0401 : p % 13 == 5 ? 0x0402 : (p % 11 == 3 ? 0x0802 : 0x0002);
@@ -611,7 +668,9 @@ static int stress() {
         if (dstate == 0) {
             if (dgap) dgap--;
             else if (c < xclocks && kstate != 1 && rnd() % 3 == 0) {   // (while a command waits the core starts no access)
-                dla = x_addr(); dsize = 1 + rnd() % 4; dwe = rnd() & 1; drmw = !dwe && rnd() % 16 == 0; dval = rnd();
+                dla = x_addr(); dsize = 1 + rnd() % 4; dwe = rnd() & 1;
+                // (S9) with -p two accesses in three go to one line of three pages that are mapped onto themselves at first
+                if (pk_mode && rnd() % 3) { u32 p = x_ws[2 * (rnd() % 3)]; if (p >= 0x1FF && p < 0x210) p += 0x101; dla = (p << 12) | 0xFE0 | (rnd() & 15); if (rnd() & 1) dwe = false; } drmw = !dwe && rnd() % 16 == 0; dval = rnd();
                 d_set = true; dstate = 1; dage = 0; own_n = 0; dwaitc = 0;
             }
         } else {
@@ -680,6 +739,8 @@ static int stress() {
             }
         }
         if (kstate == 1 && kcmd == 4) x_mark(kla, kfc);
+        if (top->x_chg) xchg_wait = 0;
+        else if (xchg_wait && --xchg_wait == 0) fail("a command that changes the translation was not followed by x_chg");
         cycle();
         ireq = n_ireq; isup = n_isup;
         if (n_ia != ia || !n_ireq) iage = 0; else iage++;
@@ -687,7 +748,7 @@ static int stress() {
         ia = n_ia;
         top->ci_req = ireq; top->ci_addr = ia >> 2; top->ci_super = isup; top->ci_spec = 0;
         if (d_set) { top->cd_req = 1; top->cd_we = dwe; top->cd_addr = dla; top->cd_size = dsize == 1 ? 0 : dsize == 2 ? 1 : dsize == 4 ? 2 : 3;
-                     top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); dfc = fcs4[rnd() & 3]; top->cd_fc = dfc; top->cd_rmw = drmw; }
+                     top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); if (!pk_mode || rnd() % 4 == 0) dfc = (pk_mode && rnd() % 6 == 0) ? fcs3[rnd() % 3] : fcs4[rnd() & 3];  /* (S9: with -p the function code stays for a while, and 0, 3 and 4 come too) */ top->cd_fc = dfc; top->cd_rmw = drmw; }
         if (d_clr) { top->cd_req = 0; top->cd_rmw = 0; }
         if (k_set) {
             // PFLUSHA x2, PFLUSH ea, PLOAD, PTEST 0, PTEST 7, PMOVE TC x2; after a change of the tables: PFLUSHA, PFLUSH ea,
@@ -719,6 +780,8 @@ static int stress() {
            "of an entry that is not there and %ld times of one that is: %s\n", xclocks, nfetch, nacc, nflt, nsplit, ncmd, searches_acc,
            n_stale, n_absent, n_present,
            bad ? ("FAIL (" + std::to_string(bad) + "; first: " + first + ")").c_str() : "PASS");
+    if (pk_mode) printf("  the faster form: %ld reads and %ld fetches answered from a mark before their translation; %ld and %ld marks made, "
+                        "all dropped %ld times\n", n_dpk, n_ipk, n_dmk, n_imk, n_pkclr);
     return bad ? 1 : 0;
 }
 
@@ -733,6 +796,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-x")) xclocks = atol(argv[++i]);
         else if (!strcmp(argv[i], "-r")) x_ronly = true;
         else if (!strcmp(argv[i], "-m")) x_nomodel = true;
+        else if (!strcmp(argv[i], "-p")) pk_mode = true;
         else files.push_back(argv[i]);
     }
     if (xclocks) { int r = stress(); if (top) { top->final(); delete top; } return r; }

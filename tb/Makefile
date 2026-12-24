@@ -283,8 +283,16 @@ $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin: $(A)/%.bin: adapter/ro
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/$*.o -o $(A)/$*.elf
 	m68k-elf-objcopy -O binary $(A)/$*.elf $@
 
+# (S9) the 68030's faster form of translation: a program with translation tables of its own (pages that are not
+# mapped onto themselves), only in the 68030 build
+$(A)/xlat.bin: adapter/rom/xlat.s adapter/rom/rom.ld
+	mkdir -p $(A)
+	m68k-elf-as -m68030 adapter/rom/xlat.s -o $(A)/xlat.o
+	m68k-elf-ld -T adapter/rom/rom.ld $(A)/xlat.o -o $(A)/xlat.elf
+	m68k-elf-objcopy -O binary $(A)/xlat.elf $@
+
 .PHONY: adapter
-adapter: $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adapter_fpu $(A)/tb_adapter_14fpu $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin
+adapter: $(if $(MMU),$(A)/xlat.bin) $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adapter_fpu $(A)/tb_adapter_14fpu $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
 
@@ -453,6 +461,7 @@ mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_s6.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s7.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s8.sh
+	cd $(ROOT) && sh tb/mmu30/mutants_s9.sh
 
 # ---------------------------------------------------------------------------
 # The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec

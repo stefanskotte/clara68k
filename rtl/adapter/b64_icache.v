@@ -84,6 +84,14 @@ module b64_icache (
     input  wire        cache_en, cache_frz, cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
     input  wire        map_chg,          // the map of addresses to the SDRAM changes
+`ifdef CR68030
+    // (the 68030's faster form of translation, docs/MMU_SPEC.md 12.5; the MMU block gives all three)
+    input  wire        i_pk,             // a fetch that the block has not translated yet (i_addr is the core's address):
+                                         // answer it only from a recent line or a next line that is marked, else leave it
+    input  wire        i_pkf,            // the fetch at the port is of a page mapped onto itself: its line may be marked
+    input  wire        i_pke,            // i_pk can be high in this clock (from registers: early), and i_req can not
+    input  wire        pk_clr,           // every mark goes
+`endif
     // a fetch from the Amiga bus (b64_ports.v gives it to the bus master)
     output wire        bus_want,
     output wire [31:2] bus_addr,
@@ -219,7 +227,24 @@ module b64_icache (
     reg  [20:0] ftq_la;
     wire        sn_wr    = s3_v && (is_m || ftf3) && !fault[0];
 
+`ifdef CR68030
+    // The 68030's faster form.  Each of the five lines has a mark ("the block has brought a fetch to this line, its page
+    // is mapped onto itself, and this address space may fetch from it") and the space it holds for.  A fetch the block has
+    // not translated (i_pk) is answered from a marked line of its own space as a 2-clock hit, and by nothing else: the
+    // state machine below starts only for a request of the block's own.  The marks stand beside the compares of the
+    // address, not behind them: which lines count in this clock (im_q, in_q) comes from registers, since a request
+    // of the block's own and one it has not translated never stand in the same clock (i_pke); the two requests
+    // themselves join last, as the core's request does in the 68020.
+    reg  [3:0]  im_pk = 4'd0, im_sp, im_hq = 4'd0, im_wq = 4'd0;
+    reg         in_pk = 1'b0, in_sp, nx_pkp = 1'b0, nx_spp, nx_pkr = 1'b0, nx_spr, add_pk = 1'b0, add_sp, i_idq = 1'b0;
+    reg         rn_f = 1'b0, rn_s;
+    wire [3:0]  im_q    = {4{!i_pke}} | (im_pk & ~(im_sp ^ {4{i_super}}));
+    wire        in_q    = !i_pke || (in_pk && in_sp == i_super);
+    wire        line_ok = (i_req || i_pk) && (|(im_hit & im_q) || (in_hit && in_q));
+    wire        i_fast   = !i_ack && !i_hold && hits_on && !wr_act_i && !map_chg && line_ok;
+`else
     wire        i_fast   = i_req && !i_ack && !i_hold && hits_on && !wr_act_i && !map_chg && (|im_hit || in_hit);
+`endif
     wire        aq_line  = i_la == i_aq[31:4] && !norec;
     wire        i_live   = i_req && !i_ack && aq_line && i_addr[3:2] == i_aq[3:2] && !map_chg;
     wire        ft_ok    = (!poi && !poi_now && !poi_live) || fault[3];
@@ -286,7 +311,11 @@ module b64_icache (
     wire        ak_beat  = ist == I_FILL && rd_beat && r1_ok;                              // the long word of the burst
     wire        ak_aq    = (ak_line && i_addr[3:2] == i_aq[3:2]) || (ak_beat && i_addr[3:2] == rd_idx);
     wire        ak_fast  = !i_hold && hits_on && !wr_act_i;
+`ifdef CR68030
+    wire        ack_nx   = !i_ack && !map_chg && ((ak_fast && line_ok) || (i_req && aq_line && ak_aq));
+`else
     wire        ack_nx   = i_req && !i_ack && !map_chg && ((ak_fast && (|im_hit || in_hit)) || (aq_line && ak_aq));
+`endif
 
     integer k;
     always @(posedge clk) begin
@@ -298,11 +327,22 @@ module b64_icache (
         nxv3 <= nxv2 && !nx_kill && !nx_chg;
         nxv4 <= nxv3 && !nx_kill;
         nx_pre <= i_la + 28'd1; nx_psl <= i_sda[22:2];
+`ifdef CR68030
+        nx_pkp <= i_pkf; nx_spp <= i_super;      // (as nx_pre: of the clock before, in which the acknowledged fetch stood)
+`endif
         if (nxv1) begin
             nx_la <= nx_pre; nx_tag <= {1'b1, nx_psl[20:10] + {10'd0, &nx_psl[9:0]}}; nx_okr <= nx_pre[14:0] != 15'd0;
+`ifdef CR68030
+            // The next line has the mark of the line it follows if it is in the same 256 bytes, which is inside one
+            // page whatever the page size is.
+            nx_pkr <= nx_pkp && nx_pre[3:0] != 4'd0; nx_spr <= nx_spp;
+`endif
         end
         if (nxv4) in_v <= in_m && in_ok;
         if (nxv3 && !nx_kill) begin in_la <= nx_la; in_ok <= nx_okr; in_v <= 1'b0; end
+`ifdef CR68030
+        if (nxv3 && !nx_kill) begin in_pk <= nx_pkr; in_sp <= nx_spr; end
+`endif
 
         // ---- fast hits
         if (i_fast) begin
@@ -322,6 +362,9 @@ module b64_icache (
             // enables.  nxv1: the tag memory is busy.)
             else if (i_req && !i_ack && !wr_act_i && !clr_p && !clre_p && !nxv1) begin
                 i_aq <= i_addr; i_sq <= i_super; i_sdq <= i_sda; norec <= 1'b0; poi <= 1'b0;
+`ifdef CR68030
+                i_idq <= i_pkf;
+`endif
                 if (i_sd)       ist <= hits_on ? I_TAG : I_RW;
                 else            ist <= i_bus ? I_BUS : I_ZERO;
             end
@@ -386,6 +429,16 @@ module b64_icache (
         add_no <= rst || (s1_v && !fault[0] && im_la[im_next][9:0] == s1_la[9:0]);
         if (add_f) begin im_la[im_nxq] <= i_aq[31:4]; im_v[im_nxq] <= 1'b1; end
         im_next <= im_nxq + {1'b0, add_f};
+`ifdef CR68030
+        // A fetch that the block has brought to a recent line: the line gets the mark, or the mark of another space.
+        // A clock late and from registers (the compare of the address ends in im_hq); not for a line that was
+        // replaced at the edge between (im_wq), and the additions below win.
+        if (rn_f) for (k = 0; k < 4; k = k + 1) if (im_hq[k] && !im_wq[k]) begin im_pk[k] <= 1'b1; im_sp[k] <= rn_s; end
+        im_hq <= im_hit & {4{i_req}}; rn_f <= i_pkf; rn_s <= i_super;
+        im_wq <= 4'd0;
+        add_pk <= i_pkf; add_sp <= i_super;
+        if (add_f) begin im_pk[im_nxq] <= i_idq; im_sp[im_nxq] <= i_sq; im_wq[im_nxq] <= 1'b1; end
+`endif
 
         // ---- registers that must go (after the additions above, so that going wins)
         // a write's index (stage 1), the line a fill replaces, a cleared entry
@@ -403,7 +456,15 @@ module b64_icache (
         if (add_q) begin
             im_la[im_next] <= add_la;
             im_v[im_next]  <= !add_no && !(s1_v && !fault[0] && s1_la[9:0] == add_la[9:0]) && !(drop_now && drop_idx == add_la[9:0]);
+`ifdef CR68030
+            im_pk[im_next] <= add_pk; im_sp[im_next] <= add_sp; im_wq[im_next] <= 1'b1;
+`endif
         end
+`ifdef CR68030
+        if (pk_clr || rst) begin
+            im_pk <= 4'd0; in_pk <= 1'b0; nx_pkp <= 1'b0; nx_pkr <= 1'b0; add_pk <= 1'b0; i_idq <= 1'b0; rn_f <= 1'b0;
+        end
+`endif
         // (a fill that was in progress when the clear came may have added its line since: the
         // registers are emptied through the whole clearing loop as well)
         if (clr_p || ist == I_CLR) begin im_v <= 4'd0; in_v <= 1'b0; end

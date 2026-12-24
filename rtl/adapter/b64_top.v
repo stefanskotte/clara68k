@@ -195,6 +195,7 @@ module b64_top #(
     wire [31:8] c_d_pdata;      // (S6) with a bus error after a part of a read: the bytes already read
     wire [2:0]  c_d_fc;
     wire        d_walk, mmu_tr_on;
+    wire        mmu_chg, pd_req, pd_fl, pi_req, pi_fl, pi_en;      // (S9) the faster form: the block's words for the caches
 `endif
     wire [31:0] cache_caar, d_addr, d_wdata, dbg_pc, i_rdata, d_rdata;
     wire [31:2] i_addr;
@@ -274,7 +275,8 @@ module b64_top #(
         .a_i_req(i_req), .a_i_addr(i_addr), .a_i_super(i_super), .a_i_ack(i_ack), .a_i_berr(i_berr),
         .a_d_req(d_req), .a_d_we(d_we), .a_d_addr(d_addr), .a_d_size(d_size), .a_d_wdata(d_wdata), .a_d_fc(d_fc),
         .a_d_rmw(d_rmw), .a_d_walk(d_walk), .a_d_ack(d_ack), .a_d_berr(d_berr), .a_d_rdata(d_rdata),
-        .x_own(), .x_low(), .x_adr(), .x_chg(), .tr_on(mmu_tr_on));
+        .x_own(), .x_low(), .x_adr(), .x_chg(mmu_chg), .tr_on(mmu_tr_on),
+        .pd_req(pd_req), .pd_fl(pd_fl), .pi_req(pi_req), .pi_fl(pi_fl), .pi_en(pi_en));
     wire _unused3 = &{1'b0, cache_dclr, cache_dclre, d_walk, mmu_tr_on, 1'b0};
 `endif
 
@@ -413,6 +415,10 @@ module b64_top #(
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
+`ifdef CR68030
+        // (the marks go when the translation changes and when the map of addresses to the SDRAM does)
+        .d_pk(pd_req), .d_pkf(pd_fl), .i_pk(pi_req), .i_pkf(pi_fl), .i_pke(pi_en), .pk_clr(mmu_chg | map_chg),
+`endif
 `ifdef B64_IDE
         .cache_caar(cache_caar), .map_chg(map_chg), .wb_push(p_wb_push), .wb_din(p_wb_din), .wb_room(wb_room),
         .ac_rd_w(ac_rd_w), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),

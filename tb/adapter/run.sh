@@ -190,6 +190,15 @@ echo "x14_fpu_rom phase=2 rom=fpu bin=14fpu" >> $L
 echo "x14_fpu_rom_random_waits phase=7 waits=3 seed=93 brrand=20 rom=fpu bin=14fpu" >> $L
 echo "x14_fpu_test_rom_random_waits phase=8 waits=3 seed=94 bin=14fpu" >> $L
 echo "!fpu_rom_on_the_build_without_it phase=0 rom=fpu expect=romfail" >> $L
+# (S9) the 68030 build: the faster form of translation, with the program's own tables (rom/xlat.s)
+case $A in *030*)
+  echo "xlat phase=0 rom=xlat" >> $L
+  echo "xlat_random_waits phase=5 waits=3 seed=95 rom=xlat" >> $L
+  echo "xlat_second_master phase=9 waits=1 brrand=20 seed=96 rom=xlat" >> $L
+  echo "xlat_sdram_loop_delay_6ns phase=8 sdd=6 brrand=6 seed=97 rom=xlat" >> $L
+  echo "xlat_fpu_build phase=3 waits=2 seed=98 rom=xlat bin=fpu" >> $L
+  echo "x14_xlat phase=7 waits=2 seed=99 rom=xlat bin=14" >> $L ;;
+esac
 # the PLAIN build finds no board: the failure number of the first autoconfig test
 (head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
 # ONLY=text: just the runs with that text in their line

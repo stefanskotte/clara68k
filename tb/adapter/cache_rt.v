@@ -114,6 +114,10 @@ module cache_rt #(
         .hold_new(1'b0), .quiet(quiet),
         .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar), .map_chg(map_chg), .fault({fault[31:28], 1'b0, fault[23:0]}), .ev(ev), .own(1'b1),
+`ifdef CR68030
+        // (the 68030's faster form of translation needs the MMU block: its inputs are quiet here)
+        .d_pk(1'b0), .d_pkf(1'b0), .i_pk(1'b0), .i_pkf(1'b0), .i_pke(1'b0), .pk_clr(1'b0),
+`endif
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),

@@ -90,6 +90,10 @@ module b64_ports (
     input  wire        cache_en, cache_frz, cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
     input  wire        map_chg,
+`ifdef CR68030
+    // the 68030's faster form of translation (docs/MMU_SPEC.md 12.5): from the MMU block to the two caches
+    input  wire        d_pk, d_pkf, i_pk, i_pkf, i_pke, pk_clr,
+`endif
     input  wire [28:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
     output wire        dbg_qf,           // debug channel: the Chip RAM queue is full,
     output wire [31:2] dbg_fa,           // ... and the address of the fetch taken last
@@ -223,7 +227,12 @@ module b64_ports (
     b64_dcache u_dc (
         .clk(clk), .rst(rst),
         .d_addr(d_addr), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata), .d_sda(d_sda),
-        .start(dc_start), .any(d_new && !away), .ack_nx(dc_ack_nx), .wr_ok(dc_wr_ok), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),
+`ifdef CR68030
+        .start(dc_start || (d_pk && d_sd && !away)), .any((d_new || d_pk) && !away),
+        .pk(d_pk), .pk_sp({d_fc[2], d_fc[0]}), .pk_fl(d_pkf), .pk_clr(pk_clr), .ack_nx(dc_ack_nx),
+`else
+        .start(dc_start), .any(d_new && !away), .ack_nx(dc_ack_nx),
+`endif .wr_ok(dc_wr_ok), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
         .rd_want(dc_rd_want), .rd_addr(dc_rd_addr), .rd_go(d_go), .rd_beat(d_beat), .rd_done(d_beat && sd_rd_done),
         .rd_idx(sd_rd_idx), .rd_data(sd_rd_data),
@@ -252,6 +261,9 @@ module b64_ports (
         .i_bus(i_bus), .i_sd(i_sd), .i_sda(i_sda),
         .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar), .map_chg(map_chg),
+`ifdef CR68030
+        .i_pk(i_pk && !away), .i_pkf(i_pkf), .i_pke(i_pke), .pk_clr(pk_clr),
+`endif
         .bus_want(ib_want), .bus_addr(ib_addr), .bus_super(ib_super),
         .bus_done(ab_done && ab_for == F_I), .bus_berr(ab_berr), .bus_rdata(ab_rdata),
         .rd_want(ic_rd_want), .rd_addr(ic_rd_addr), .rd_n(ic_rd_n), .rd_go(i_go), .rd_beat(i_beat),
