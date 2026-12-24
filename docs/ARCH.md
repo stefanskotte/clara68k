@@ -2483,7 +2483,26 @@ flow then takes the instruction address from T4 (`trc0` by the condition RFAB, `
 
 ### 26.7 Size
 
-Measured on the build with the IDE board and the FPU: 425 cells more than the same source without the record's
-other half (23,474 against 23,049), of which eight are the cells of the value memory. The estimate made before
+Measured on the build with the IDE board and the FPU: 514 cells more than the same source without the record's
+other half (23,563 against 23,049; 425 on the source two lines before the end, so about 90 of it are the
+mapper's), of which eight are the cells of the value memory. The estimate made before
 building (O-193) was 170 to 230 cells; it left out the multiplexers that the frame's new fields and the
 replay's value put into the data paths (`dout`, the value given to `din`, XSTAT, the mask's load).
+
+### 26.8 Two flags that had to be put right
+
+- `evt_tr` (a trace exception was due at the last event) is cleared at every instruction's start. It kept its
+  value otherwise, and a later fault at a boundary could be marked "trace pending".
+- `aej` (a jump to an odd address: the instruction starts no more bus cycles) is cleared by the fault that
+  follows it. That clearing sits in the branch of the queue's block that a flush does not take, and a jump that
+  went past a remembered entry of its own (`rkeep`) with a wrong guess has the flush (`pflush`) and the fault
+  (`flt_r`) in one clock: the flag stayed up through the fault's flow, whose writes and vector read were then
+  not made, and S7's loop over the frame never counted to its end. In the 68030 build the flush's branch
+  clears it too. The 68020 build is as it was (question O-205).
+
+### 26.9 What the record made dead
+
+The address a completed read was found by (`sub_a`, `sub_eq`, and the 68030's form of `SUBA` for a read over a
+page's end) is not used in the 68030 build since the replay answers by the place in the record (`SUBHIT` is
+`d_hold2` alone). The text is still there; synthesis removes it. `pdl`, the bytes done, is still used: a list
+goes on at the register's own address (`lcon`).

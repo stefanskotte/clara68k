@@ -1,5 +1,198 @@
 # Log (newest first)
 
+## 24 December 2026: the continuation, part 2: the record (row A20, session S7 of MMU_SPEC.md section 16; branch a20-s7)
+
+**Goal (the coordinator's task).** Session S7 of `docs/MMU_SPEC.md` section 16: the record as the specification
+says it (the count of accesses, the values, the replay, rows c, d, g and h, the register lists, trace), with the
+S7 items of the list C-1 to C-6 and what S6 left to S7, to S7's end test ("the restart sweep by 10.9; the chip's
+F29 to F47; the FPU's fault tests"). First O-192 by its recommendation, measured on 8 seeds with and without the
+FPU before S7's own logic; then O-193, an estimate of S7's cells before building. S8 is not part of it. What
+must not move: the default 68020 build and the behaviour with TC's E clear. **The 68030 was not made the default
+build** (that is for the end of S8).
+
+**The owner's position, as given to this session:** the full 68030 with its MMU on the 25F part, with the FPU and
+the IDE board in one build, fast RAM at 24 MB; the timing rule unchanged; by O-183 the margin is settled when S6
+and S7 are in. **O-181, O-182, O-184 to O-194 are not answered**: their recommendations were kept to (O-192 and
+O-193 by the coordinator's order).
+
+**What was read.** `CLAUDE.md`; `docs/LOG.md` (S6's entry), `docs/PLAN.md`, `docs/MMU_SPEC.md` in full,
+`docs/ARCH.md` sections 15, 24 and 25, `tb/restart/README.md`; this repository's own RTL, microcode source,
+tools and benches. **One manual was opened**, for the coordinator's point on NOP: the MC68030 User's Manual,
+third edition (`~/Devel/m68k-docs/MC68030UM_3ed_NXP.pdf`), section 3.5.4 (pipeline synchronisation with NOP, PDF
+page 117) and section 7.6 (bus synchronisation, the text before figure 7-58). Its text was extracted into the
+ignored `build/man/` for searching, together with the Programmer's Reference Manual's (searched for the same
+subject, sections 3.3.5 and the NOP page's operation line); **the extracts were deleted at the session's end and
+nothing of either is copied here**. The chip's recorded answers (`tests/mmu/chip/`) were read through
+`tb/mmu30/cmp_chip.py` and by eye, **not edited**. Oracles: Musashi was run inside `make -C tb directed smoke`
+(68020 and `CPU=030`; its source was not read) and its recorded reference records were replayed by `make -C tb
+ref` and `mmu-ref`; WinUAE was not run. mpmath made the FPU benches' cases (`PYM`, the main checkout's
+`build/mpv`, used as a tool). The Kickstart image (`~/Devel/m68k-docs/rom/kick40063.rom`) and `lide.rom` were
+used by path by the benches and are not in the repository. To compare one run of the adapter's bench and the FPU's programs with S6, S6's commit (7ac5e41) was unpacked with `git archive` into the ignored `build/s6wt` and built there; nothing was changed in it. No source of a target program was read. Nothing
+under `~/Devel/base64_gateware020/` was opened, and no text about that project was seen.
+
+**What was made** (all of the core's part inside `CR68030`; `docs/MMU_SPEC.md` 9.2, 10.11 and section 14, and
+`docs/ARCH.md` section 26 describe it).
+
+- **O-192: the ring's pair is a register** (32 flip-flops, loaded a clock ahead; no clock lost). Measured before
+  anything else of S7 (commit 4696b59), below.
+- **The record's other half** (`rtl/cr68020.v`): the count of an instruction's data accesses; a memory of eight
+  long words for the values read; the frame's new fields (the flags word at +`$34` with NA, NV, the list bit,
+  trace pending and the codes of the start; six values; the other address; the list's mask; two bits of the
+  version word); RTE's loading of them; the replay at the data port (a read answered from the record two clocks
+  after it is asked for, a write not made, neither seen outside the core); the codes put back by RTE.
+- **The register lists**: MOVEM from memory and FMOVEM from memory go on at the frame's address with the frame's
+  mask, and keep no more than the register in progress in the record. In the 68030 build MOVEM from memory
+  keeps its address in the data port's address register; the count of its micro-words is the 68020's.
+  **FRESTORE is not a list**: it makes six reads at most here, which the record holds.
+- **Trace pending**: a fault of a traced instruction's last write keeps the trace exception, with the traced
+  instruction's address in the frame; a handler that clears T1 and T0 in the stacked SR switches it off.
+- **The microcode** (`tools/ucode/ucode.py`, the 68030's two banks only): the frame's flow (a loop for the long
+  words behind +`$38`), RTE's reads of the values, the mask and the other address, the list's address, the
+  trace flow's second entry, MOVEM's and FMOVEM's list words. 998 flow words without the FPU and 1,002 with it
+  (highest address 1,012 of 1,024; S6: 992 and 996). The 68020's sets and their four ROM files are unchanged.
+- **Tests.** The restart sweep's expectation for the 68030 (`tb/restart/expect030.txt`) with the record;
+  `tb/mmu30/rc.s`, a directed program on core and block in ten parts; the lists of explained differences for
+  both probes rewritten for S7 (`tb/mmu30/explained_s7.txt`, `explained2_s7.txt`; S6's two files are gone);
+  must-fail builds: 10 more in `tb/restart/mutants030.sh` (23 in all), `tb/mmu30/mutants_s7.sh` with 17
+  (part of `make -C tb mmu-top-mutants`). `tb/pp020.sh` compares the 68020's source as preprocessed, and its
+  ROM files, with a commit. `syn/a20/build.sh` takes any step's name. A check in simulation only stops a bench
+  when an instruction that is no list begins an access behind seven recorded reads.
+- **Two faults found and put right** (both in the 68030's text only). (1) The flag that says a trace exception
+  was due kept its value from the last event, so a later fault at an instruction boundary could be marked "trace
+  pending": it now starts clear at every instruction. (2) **An address error in the clock of a flush**: a jump
+  to an odd address stops the instruction's bus cycles with a flag that the fault then clears; when the jump
+  went past a remembered entry of its own in the jump memory and the guess was wrong, the flush and the fault
+  fall in one clock and the flag stayed up to the vector's jump. The frame's writes and the vector's read were
+  not made. S6's flow of a fixed length hid it; S7's loop over the frame did not end (`make -C tb CPU=030
+  opmap`: 2,018 words from `$4EFB` on timed out). In the 68030 build the fault clears the flag in the flush's
+  clock too; `rc.s` part 9 and the must-fail build `ae_flush` hold it. **The 68020 build has the same fault and
+  was not changed** (seen in a traced run of two reference records: seven writes and the vector's read not
+  made): question O-205.
+- **Tests that followed the source.** `tb/mmu30/mutants_s6.sh`: one text moved (`ver_bytes`), and `sub_plain`
+  retired, because since S7 a read the handler completed is found by its place in the record and not by its
+  address (its successors are `val_first`, `na_all`, `dib_lost` and the new `lst_part`, with `rc.s` part 10: a
+  list whose register lies across a page's end). `tb/adapter/run.sh`: the must-fail run of the SDRAM's write
+  buffer is at phase 1 under the identity mapping (below). `tb/fpu/core.sh` takes `FP_CPU=030` and `make -C tb
+  fpu30` runs it; `tb/fpu/gen_core.py` takes `FP_NOSDEC`. `tb/fpu/broken.sh`: one text that an earlier change
+  of `rtl/cr_fpu.v` had moved ("a NaN gets quiet") is put right and is noticed again.
+
+
+**Results** (all on the committed source; the RTL's last change is commit 22d69eb, and everything below was
+run after it).
+
+| | |
+|---|---|
+| The 68020 build | **Not moved.** `sh tb/pp020.sh`: its source as the preprocessor gives it is the text of 7ac5e41 (21 comparisons) and its four ROM files are the same bytes. `make -C tb ref`: 33,936 of 33,936. `opmap`: 0 differences. `directed`: equal to Musashi. `smoke`: as before. `fpu-int`: 0 differences. `fpu` (`PYM` given): the unit's vectors and 984,550 values of the core's programs, all as the model says. `restart`: equals `expect.txt` (1,488 lines). `adapter`: 238 of 238. `ide`: 27 of 27. `ide-mutants`: 20 of 20 and 10 of 10. `a7`: 15 of 15 and 76 of 76. The five loads: 32,659, 86,708, 33,851, 129,940 and 60,413 clocks, as before. `fpu-broken`: see O-207 |
+| TC's E clear (the 68030 build, MMU off) | The five loads: **to the clock those of the 68020 build.** `CPU=030 ref`: passes (33,935 of 33,936 equal the 68020's reference; the one other is the word that is line F for a 68030). `CPU=030 opmap`: 0 differences. `CPU=030 directed`, `smoke`: equal. `MMU=1 adapter`: 238 of 238. `MMU=1 ide`: 27 of 27. `MMU=1 a7`: 15 of 15 and 76 of 76 |
+| Translating | `make -C tb mmu`: PASS. `mmu-ref`: passes (the reference records under two mappings). `mmu-rx`: passes. `mmu30`: c1, fl, gw, fr and rc pass with no waits and with 0 to 3; both probes below. The five loads under the identity mapping: 43,479, 115,116, 46,215, 170,984 and 66,629 clocks, **S6's to the clock**. `MMU=1 IDENT=1 adapter`: 238 of 238 (with the changed phase of one must-fail run, below). `MMU=1 IDENT=1 ide`: 27 of 27 |
+| The restart sweep as a 68030 | `RT_CPU=030 sh tb/restart/run.sh`: equals `expect030.txt` (1,488 lines). Under the repairing handler, data faults: 755 points, 625 right, 58 wrong ends, 72 halts (with trace on 621, 62, 72); fetch faults: 955 points, 668 right and 287 without a fault. Under the completing handler: bytes 691 points, 517 right, 15 wrong, 159 not applicable; a page 374 points, 336 right, 15 wrong, 23 not applicable; fetches 955 points, 670 right, 285 without a fault. **No run that never ends, none that runs wild, no halt in the completing rows.** The completing rows' wrong ends are TAS, CAS and CAS2 (taken as done, which the sweep's handler does not emulate) and RTD (10.8). **LINK.L (hole R6) and MOVEM's base register (R1) are right now.** New wrong ends under the repairing handler: 18 points of MOVEM and FSAVE to −(A7) in supervisor state (D-21, O-201). The address error forms have 21 more points than in S6, because the long frame is now written whole (24 cycles, not 17). With waits of 0 to 3 the table is the same |
+| The chip's answers | Probe 1: 539 cases, **505 the same as the chip, 34 explained, 0 differ**. Probe 2: 233 cases, **182 the same, 51 explained, 0 differ**. Gone since S6: F33 to F35, F37, F38, F46 (its end), Q18.2, Q19.1, Q19.2, Q23.1, Q24.1, Q25.1: they end as on the chip. Remaining, each explained in `tb/mmu30/explained_s7.txt` and `explained2_s7.txt`: the data output buffer of a read's frame (D-19); a last write's frame is long and at the next instruction (D-17, D-5); F46's bus frame PC (D-4); and S6's D-1, D-2, D-3, D-7, D-11 and F08 (D-20) |
+| The FPU's fault tests | The sweep's 31 FPU forms (above). `make -C tb fpu30` (new): the FPU's programs on the core as a 68030, plain, with a bus error on the first to the fourth access of an operand, with interrupts, in user state and traced: **981,058 values, all as the model says**, with operands under the supervisor stack pointer with predecrement left out of the fault programs (D-22, O-206). With them in, 32 of 40 fault programs have wrong values, all from that one case; S6's source fails every one of the eight of them that were tried on it |
+| Must-fail builds | `tb/restart/mutants030.sh`: all 23 noticed. `make -C tb mmu-top-mutants`: all 33 noticed (the top level's, `mutants_fl.sh`, `mutants_s6.sh` with 6, `mutants_s7.sh` with 17). `mmu-mutants`: 121 runs, none unnoticed. `make -C tools/mmu check mutants`: pass |
+| Kickstart 3.1 in simulation | `make -C tb kick CPU=030 KMMU=1`: as S6 (exec.library 40.10 up, AttnFlags `$0007` from clock 8,781,824 on, the same libraries, devices and waiting tasks after 400 million clocks). With `KFPU=1`: as S6 (AttnFlags `$8037` from the same clock on) |
+| Lint | Verilator `--lint-only -Wall` on the core in four configurations: the seven warnings of S6's source and no other |
+
+(Two streams of runs were stopped by the two-hour limit of the tool that ran them, each in its last target,
+`a7` of the 68020 and of the 68030; both targets were run again alone and are the results above. The first run of
+`make -C tb mmu-top-mutants` and of `MMU=1 IDENT=1 adapter` failed for the reasons given under "what the
+investigation showed"; the results above are of the runs after the tests were put right, on the same RTL.)
+
+**Cells and timing** (`syn/a20/build.sh a20_s7e_fpu` and `a20_s7e_nofpu`: the whole design at 12x with the IDE
+board, yosys `synth_ecp5 -abc9`, nextpnr seeds 1 to 8, limit 11.75 ns).
+
+| Build | Cells (of 24,288) | Flip-flops | Block RAMs | DSPs | Seeds 1 to 8, ns | Worst | Margin |
+|---|---|---|---|---|---|---|---|
+| O-192 alone (4696b59), with the FPU | 23,049 | | 50 | 8 | 10.89 10.16 10.58 11.23 10.84 10.48 11.65 10.49 | 11.65 | 0.10 |
+| O-192 alone, without | 17,194 | | 39 | 4 | 10.64 11.02 11.01 10.63 10.70 10.52 10.86 10.53 | 11.02 | 0.73 |
+| S7, two lines before the end (2abec37), with the FPU | 23,474 | 9,308 | 50 | 8 | 10.31 11.52 10.90 10.26 10.94 10.35 10.45 10.25 | 11.52 | 0.23 |
+| The same, without | 17,549 | 7,202 | 39 | 4 | 10.86 10.66 10.74 11.25 11.11 11.11 11.34 11.23 | 11.34 | 0.41 |
+| **S7 as committed, with the FPU** | **23,563 (725 left)** | 9,308 | 50 | 8 | 10.39 10.57 10.71 11.08 10.52 10.59 11.12 11.07 | **11.12** | **0.63** |
+| **S7 as committed, without** | **17,523 (6,765 left)** | 7,202 | 39 | 4 | 11.13 10.51 11.37 11.30 10.97 10.41 11.00 **11.94** | **11.94** | **−0.19: seed 8 misses** |
+
+- **One placement misses 11.75 ns: the build without the FPU, seed 8, 11.94 ns.** The other fifteen meet it; the
+  build with the FPU, which is the owner's target, meets it on all eight seeds with 0.63 ns. By the task's rule
+  ("a placement that misses 11.75 ns ... stops the work and is reported") nothing more was built after it: what
+  followed was the verification of the committed source and tests.
+- **The missing path** is not the record's. It starts at the block's registered fetch answer (`iok` in
+  `rtl/mmu/cr_mmu.v`), crosses to the core (2.6 ns of wire), and goes through the core's fetch-accept logic
+  (the fetch's bus error, the hold of a hit, the stream's place) into the fetch request register `freq`: six
+  levels of logic, 9.79 ns of wire of 11.94. The same path is the worst of seed 3 (11.37 ns) and, from the
+  block's fetch fault register, of seed 7 (11.00 ns). It is S5's and S6's logic; the two lines that separate
+  this source from the one measured before (the trace flag's reset and the flag's clearing at a fault) are not
+  in it. The same design placed at 10.66 to 11.34 ns two lines earlier: the margin of the build without the
+  FPU is the placement's, about 0.4 ns either way.
+- **The worst paths with the FPU**: seed 7 (11.12 ns) the micro-word's special field through the record's
+  control (the list's fix, the rerun bits) to the stream's state; seed 4 (11.08 ns) the "inside an instruction"
+  flag through the queue's control into the ring's write and the pair register of O-192; seed 8 (11.07 ns) the
+  core's access size through the block and the write queue to the Zorro board's "gone" bit; seed 3 (10.71 ns)
+  the FPU's carry chain (16 levels). All but the last are six or seven levels and four fifths wire.
+- **What would bring the margin back, and what each costs** (estimates; none was built):
+  1. *A register on the fetch answer's way into the fetch request*: the request for the next long word is
+     decided from registered state only, and the three late terms (a bus error on this fetch, a hit that is
+     held, the answer itself) cancel a request one clock later, as the dropped fetch of the jump memory already
+     does. About 10 to 30 cells, no clock in the stream's normal run, one wasted request after a fetch fault or
+     a held hit. It changes the fetch control of the 68030 build only if written so, and needs the whole
+     regression again. This is the remedy for the path that misses.
+  2. *The block's answer registered in the core* (one more clock on every fetch that is not a fast hit): no
+     cells to speak of, but clocks on every load; not recommended.
+  3. *The exception of O-81* applied to the build without the FPU: it is the fallback build, the placement that
+     would be shipped can be one that meets the limit with margin (seed 6: 10.41 ns), and its README would say
+     that one placement of eight missed. It costs nothing and changes nothing, and it is the owner's to allow.
+  4. With the FPU, should its margin be wanted larger than 0.63 ns: the record's control out of the path of
+     seed 7 by registering the list's fix (about 5 cells, no clock), and the ring's write enable from
+     registered state (about 10 cells).
+- **O-193.** The estimate before building was 170 to 230 cells. As built the record cost 514 cells with the FPU
+  (23,049 to 23,563) and 329 without (17,194 to 17,523), part of it the mapper's. Way (a), distributed RAM,
+  was kept: 725 cells are left with the FPU, above the 500 at which (b) was to be taken.
+- **Clocks per instruction**: unchanged in all three builds (the tables above).
+
+**The coordinator's two points.**
+
+- **LINK.L (hole R6): closed by the record.** The push is in the record and is not made again with the new A5;
+  the sweep's points of `link_l` are right under both handlers.
+- **F08 and NOP.** The MC68030 User's Manual (third edition, section 3.5.4 and section 7.6) says that NOP waits
+  for the bus cycles that are pending before it ends. The chip's answer to F08 agrees: the frame's PC is the
+  first NOP's (slot+`$02`). This core runs both NOPs behind the write before it takes the fault (slot+`$06`).
+  **The specification does not ask for the promise**, so it was not built: D-20 and question O-200, with the
+  cost.
+
+**What the investigation of two failed runs showed** (both are in the tests now).
+
+- **A must-fail run of the adapter under the identity mapping** (`%sdram_reads_overtake_buffered_writes`) no
+  longer failed: 237 of 238. Whether the test ROM meets that fault depends on where its cases fall against the
+  SDRAM's refresh and the write buffer. S6's bench, built again from its commit, meets it at 5 of 8 phases of
+  the Amiga's clock tried (not at 2, 7, 11); this source at 4 of 8 (1, 3, 7, 11; not at 0, 2, 5, 9), because
+  its bus fault frames are written whole: 56 more word writes in this ROM, 8,016 clocks. Without the fault the
+  two runs differ in nothing else. The list's run is at phase 1 under the identity mapping; the adapter's fault
+  is found as before.
+- **The FPU's fault programs on the core as a 68030** (not run before this session): D-22, above and O-206.
+
+**What was not done.**
+
+- **The margin is not settled**: one placement of the build without the FPU misses (O-204).
+- The list of every flow's reads from the micro-code source (10.4): a check in simulation stands in its place
+  (O-203).
+- NOP's wait for pending bus cycles (O-200).
+- The 68020 build's address error in a flush's clock (O-205).
+- `tb/fpu/broken_core.sh`, the second half of `make -C tb fpu-broken` (O-207).
+- The 68030 was not made the default build, and no bitstream was packed.
+- The dead text the record left in the 68030's source (the address of a completed read and its form for a read
+  over a page's end) was left in place: removing it after the last synthesis would have meant measuring again.
+  It costs no cells (the compare is not used and is removed by synthesis).
+
+**Questions for the owner** (O-181, O-182, O-184 to O-194 stay open with their recommendations).
+
+| | Question | Recommendation |
+|---|---|---|
+| O-200 | **NOP does not wait for a pending write** (D-20; the chip's F08 and the manual's sections 3.5.4 and 7.6): a bus error of a write is taken two NOPs later than on the chip. Should the 68030 build keep the manual's promise? | **Yes, in S8**: NOP's first micro-word waits for a free data port in the 68030's micro-code. No or few cells; clocks only for a NOP behind a write still in progress. Programs use NOP for exactly this (to let a write's fault arrive before going on) |
+| O-201 | **MOVEM or FSAVE to −(A7) in supervisor state whose write faults** (D-21): the frame lies over the writes already made, and the record does not make them again: 18 points of the sweep are wrong ends under a repairing handler | **Accept it** (10.8: the supervisor stack must be valid; the chip, which stacks below the moved register, was not asked). The alternative is O-206's (b) |
+| O-202 | **725 cells are left with the FPU** (23,563 of 24,288). S8 (the rest of the list, the switch of the default) needs few; S9's faster translation needs its own estimate | **Go on**, and have S9 begin with an estimate, as S7 did; way (b) of O-193 (the ring and the values in block RAM, 6 block RAMs left) frees about 300 cells if they are needed |
+| O-203 | **The record holds six values and nothing proves from the micro-code that no flow reads more** before its last access: a check in simulation stops any bench that does, and the sweep, the reference records, both probes, the FPU's programs and Kickstart run with it | **Accept the check for now**, and make the list from the micro-code source in S8 as a script beside `tools/ucode` (no RTL) |
+| O-204 | **The margin, which O-183 settles after S7:** with the FPU 0.63 ns on the worst of 8 seeds; **without the FPU one placement of 8 misses by 0.19 ns** (the block's fetch answer into the core's fetch request). What is wanted? | **Remedy 1 above as the first step of S8** (a structural cure of the one path that misses, about 10 to 30 cells, measured on 8 seeds with and without the FPU before anything else), and until then the build without the FPU is not handed to anyone. If the owner prefers, remedy 3 |
+| O-205 | **The 68020 build loses the frame of an address error** when a jump goes to an odd address past a remembered entry of its own in the jump memory and the guess was wrong: the seven writes and the vector's read are not made, and the processor goes on at whatever the register holds. Found in this session; the reference records do not look at the frame. It is in the files the tester has | **Correct it with the 68030's one line** when the 68020's text is next opened (S8's switch of the default is the natural place): it adds no cells to speak of, and it needs the 68020's regression and placements again. A program that jumps to an odd address is ending anyway; what is lost is the Guru's number |
+| O-206 | **A read through −(A7) in supervisor state that faults reads the frame's words afterwards** (D-22): the frame is stacked from the register as it was before the instruction, and S7's frame uses its last three long words. The 68020 build is right here only because its frame flow leaves them unwritten | **(a) Accept it** under 10.8, as O-201. (b) Move the record's last two values out of the frame's last three long words and end the frame's writes before them: the 68020 build's behaviour again for reads of up to twelve bytes; micro-code and the record's addressing, a few cells, the regression again. (c) Stack below the moved register, as the chip does: it changes how the core undoes an instruction, which the specification does not name. Recommended: (a) now, (b) if a program of the target set is found to do it |
+| O-207 | **`tb/fpu/broken_core.sh` (the second half of `make -C tb fpu-broken`) is stale**: three texts were moved by earlier changes of the FPU ("divider's result unharmed", "a state frame's NaN untouched", "a state frame's infinity") and five must-fail builds are not noticed with its three programs. **It is older than this session**: the same five are not noticed on S6's source (run there), and neither `rtl/cr_fpu.v` nor the 68020's text has changed since. The first half (`tb/fpu/broken.sh`) is right again after one text was put right: all its builds are noticed | **A session of its own for the FPU's must-fail list** (the texts, and more programs or directed ones for the five); it is the 68020's FPU and outside S7 |
+
 ## 23 December 2026: the continuation, part 1: frames and stream (row A20, session S6 of MMU_SPEC.md section 16; branch a20-s6)
 
 **Goal (the coordinator's task).** Session S6 of `docs/MMU_SPEC.md` section 16: the stage images, RC and RB,
