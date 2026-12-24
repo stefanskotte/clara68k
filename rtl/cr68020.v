@@ -2488,6 +2488,40 @@ module cr68020 #(
     // the words behind the recorded jump: relative to their first slot
     wire [1:0] brel  = fslot - bs;
     wire [1:0] nrelb = {wsl ^ `FOKA, 1'b0} - bs;
+`ifdef CR68030
+    // (S8, O-204) The fetch request of the next clock, from flip-flops alone, for each answer of this clock.  Until
+    // S8 the answer went through six levels of logic into `freq` (the accept, the bus error, which pair is next,
+    // that pair's valid bits), and with the block's registered words about the answer (`i_ok`, `i_flt`) that was the
+    // path that missed 11.75 ns in one placement of eight.  The values are those of the 68020's one equation:
+    //   fq_n  no answer is taken in this clock: the pair asked for must (still) be free;
+    //   fq_k  a good answer is taken: the next pair must be free (the same pair again when the record ends with the
+    //         long word's first word, `rhalf`), and a hit of the jump memory that waits holds the fetch;
+    //   fq_e  an answer with a bus error is taken: no request, but for a guess that has come true (`spx`).
+    // An answer the record replaces (`rp_on`) is never a bus error, and an answer is taken only by a request in
+    // its second clock that is not to be dropped (`fq_p`): both are folded into the three, so that nothing but the
+    // port's own signals stands between them and the flip-flop.
+    wire [1:0] nrl0  = {wsl, 1'b0} - sl,  nrl1  = {~wsl, 1'b0} - sl;
+    wire [1:0] nrb0  = {wsl, 1'b0} - bs,  nrb1  = {~wsl, 1'b0} - bs;
+    wire       fq_c  = fen & ~fbad & ~bbad & ~dh;
+    wire       fq_f0 = ~rv[nrl0] & ~rv[nrl0 + 2'd1] & ~bv[nrb0] & ~bv[nrb0 + 2'd1];
+    wire       fq_f1 = ~rv[nrl1] & ~rv[nrl1 + 2'd1] & ~bv[nrb1] & ~bv[nrb1 + 2'd1];
+    wire       fq_p  = freq & farm & ~fdrop;
+    wire       fq_kk = fq_c & (rhalf ? fq_f0 : fq_f1) & ~(hpre & jv);
+    (* keep *) wire fq_n = fq_c & fq_f0;
+    (* keep *) wire fq_k = fq_p ? fq_kk : fq_n;
+    (* keep *) wire fq_e = fq_p ? (rp_on ? fq_kk : (fq_c & fq_f0 & spx)) : fq_n;
+    wire       fq_nx = ((i_ack & i_ok) | i_flt) ? (((i_berr & i_ok) | i_flt) ? fq_e : fq_k) : fq_n;
+`ifndef SYNTHESIS
+    // (in simulation only: every bench stops in the clock in which the value is not that of the 68020's equation)
+    wire       fq_20 = fen & ~fbad & ~(facc & `I_BERR & ~spx) & ~rv[nrel] & ~rv[nrel + 2'd1]
+                       & ~bbad & ~bv[nrelb] & ~bv[nrelb + 2'd1] & ~dh & ~(hpre & jv & fok);
+    always @(posedge clk)
+        if (!hrst && (fq_nx !== fq_20)) begin
+            $display("cr68020: the fetch request as prepared (%b) is not the equation's (%b) (pc %h)", fq_nx, fq_20, ipc);
+            $stop;
+        end
+`endif
+`endif
     reg  [3:0] bv_n;
     always @* begin
         bv_n = bv;
@@ -2595,8 +2629,15 @@ module cr68020 #(
             if (dprom) begin fpc <= ptg[31:2]; fskip <= ptg[1]; wsl_r <= ~wsl_r; end
             // (the valid bits of that pair can only be cleared in this clock, so the
             // registered bits are a safe, slightly late, view)
+`ifdef CR68030
+            // (S8, O-204) the same value as the 68020's text below, with the answer last: what the request will be
+            // is prepared from flip-flops for each of the three things the port can say in this clock (`fq_n`,
+            // `fq_k`, `fq_e`), and the port's four signals only choose among them.
+            freq <= fq_nx;
+`else
             freq <= fen & ~fbad & ~(facc & `I_BERR`SM( & ~spx)) & ~rv[nrel] & ~rv[nrel + 2'd1]
                     & ~bbad & ~bv[nrelb] & ~bv[nrelb + 2'd1] & ~dh & ~(hpre & jv & fok);
+`endif
             farm <= freq & ~fraw;
             if (fraw) fdrop <= 1'b0;
             rv <= (take == 2'd2) ? rv_s2 : (take == 2'd1) ? rv_s1 : rv_t0;
