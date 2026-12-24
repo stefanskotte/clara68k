@@ -20,6 +20,9 @@
 | Part 7  A traced MOVE.L whose write faults: one bus error with the next instruction's PC, trace pending and the
 |         traced instruction's address in the record, then one trace exception with that PC and that address.
 | Part 8  The same, and the handler clears T1 in the stacked SR: no trace exception.
+| Part 9  A JMP (A0) that has gone to an even address three times goes to an odd one: the address error's flow
+|         starts in the clock in which the wrong guess empties the queue.  Its frame must be written and its
+|         vector read (once the flag that stops the jump's bus cycles stayed up through that flow).
 | It ends with status 0, or with the number of the check that failed (+$100: a check in the handler).
         .equ    DEV,0x7F000000
         .equ    TBL,0x20000
@@ -44,8 +47,8 @@
         bne     fail
         .endm
         .text
-vec:    .long   0xF8000, start, h_bus
-        .rept   6
+vec:    .long   0xF8000, start, h_bus, h_ae
+        .rept   5
         .long   bad
         .endr
         .long   h_trc
@@ -212,8 +215,38 @@ t6:     movem.l (%a0),%a0-%a3
         CHKL    t7,tria
         moveq   #0x78,%d6
         PART7   8, t8, tn8, 0
+        | ---- part 9: a jump that the jump memory knows goes to an odd address ----
+        move.l  #0x90,%d6
+        move.l  %sp,%a3
+        lea     -0x80(%sp),%a1
+        moveq   #31,%d0
+1:      move.l  #0x5A5A5A5A,(%a1)+     | what the frame is written over
+        dbra    %d0,1b
+        moveq   #3,%d5
+        lea     t9e(%pc),%a0
+t9j:    jmp     (%a0)
+t9e:    subq.l  #1,%d5
+        bne.s   t9j
+        lea     t9e+1(%pc),%a0
+        bra.s   t9j
+t9x:    CHKL    1,nae
         move.l  #0,DEV+4
 2:      bra.s   2b
+
+| ---- the address error of part 9: the frame must be there (SR, the vector offset) and the stack must be its ----
+h_ae:   addq.l  #1,nae
+        addq.l  #1,%d6
+        move.w  (%sp),%d0
+        andi.w  #0xFF00,%d0
+        cmpi.w  #0x2700,%d0
+        bne     fail
+        addq.l  #1,%d6
+        move.w  6(%sp),%d0
+        andi.w  #0x0FFF,%d0
+        cmpi.w  #0x00C,%d0
+        bne     fail
+        move.l  %a3,%sp
+        jmp     t9x
 
 | ---- the trace handler: the first one counts and switches trace off ----
 h_trc:  addq.l  #1,ntr
@@ -361,6 +394,7 @@ crp1:   .long   0x80000002,TBL          | a table of short descriptors
 tc1:    .long   0x80C08C00              | E set; pages of 4 KB, 8 and 12 index bits
 nexc:   .long   0
 ntr:    .long   0
+nae:    .long   0
 trpc:   .long   0
 tria:   .long   0
 texp:   .long   0

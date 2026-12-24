@@ -893,6 +893,13 @@ by running it again from its start with its finished accesses answered from the 
   more place; question O-201.
 - **LINK.L** whose second displacement word faults (hole R6 of `tb/restart/README.md`) is closed: the push is in
   the record and is not made again with the new A5.
+- **An address error in the clock of a flush.** A jump to an odd address stops the instruction's bus cycles
+  with a flag; the fault that follows clears it. When the jump went past a remembered entry of its own in the
+  jump memory and the guess was wrong, the queue's flush and the fault fall in one clock, and the flag stayed up
+  to the vector's jump: the frame's writes and the vector's read were not made. S6's flow of a fixed length hid
+  it; S7's loop over the frame did not end, which is how it was found (`make -C tb CPU=030 opmap`, 2,018 words
+  from `$4EFB` on). In the 68030 build the fault clears the flag in the flush's clock too. **The 68020 build has
+  the same fault and is not changed here** (its source must not move in this session): question O-205.
 - **The cost in the 68020 build: nothing**, as in S6 (`tb/pp020.sh` compares its source as preprocessed and its
   four ROM files with the commit before the session).
 
@@ -1522,6 +1529,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-204, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-205, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

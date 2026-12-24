@@ -23,9 +23,10 @@
 #   tp_lost     a fault of a traced instruction's last write loses the trace exception
 #   tp_stays    a handler that clears T1 and T0 in the stacked SR does not switch the pending trace off
 #   t4_lost     the trace exception after such a fault has the wrong instruction address
+#   ae_flush    an address error in the clock of a wrong guess's flush leaves the flag that stops the jump's bus cycles up
 set -e
 [ -f build/p30/rc/rc.bin ] || { echo "no build/p30/rc/rc.bin: sh tb/mmu30/build.sh first"; exit 2; }
-ALL="rep_never wr_again val_first dib_lost dib_over na_all na_frame val_frame cc_now lst_base lst_mask lst_bit tp_lost tp_stays t4_lost"
+ALL="rep_never wr_again val_first dib_lost dib_over na_all na_frame val_frame cc_now lst_base lst_mask lst_bit tp_lost tp_stays t4_lost ae_flush"
 [ $# -gt 0 ] && ALL="$*"
 bad=0
 for m in $ALL; do
@@ -49,6 +50,7 @@ M = {
  'lst_bit':   ("wire        lst_f  = lmode & rec_f & f_data & ~d_we;", "wire        lst_f  = 1'b0;"),
  'tp_lost':   ("tpf <= evx & evt_tr; end", "tpf <= 1'b0; end"),
  'tp_stays':  ("if (srw_q & rte_v & tpf & (r0[15] | r0[14])) tp <= 1'b1;", "if (srw_q & rte_v & tpf) tp <= 1'b1;"),
+ 'ae_flush':  ("(question O-205).\n            if (flt_r) aej <= 1'b0;", "(question O-205).\n            if (1'b0) aej <= 1'b0;"),
  't4_lost':   ("`define RFABC ((evx | bfm) ? t4v : (din[15:13] == 3'b101))", "`define RFABC ((evx | bfm) ? (t4v & bfm) : (din[15:13] == 3'b101))"),
 }
 a, b = M[m]
