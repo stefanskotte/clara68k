@@ -181,7 +181,8 @@ not change: it has no PLL.
 | Parameter `MUL` of `b64_top.v` | 12 | 14 | 16 |
 | Clock source | ball L1 | PLL, oscillator at 595.9 MHz | PLL, oscillator at 681.0 MHz |
 | Grid steps per 7M clock, per half | 12, 6 | 14, 7 | 16, 8 |
-| `DTACK_LAT` | 3 (35 ns before the end of S4) | 3 (30 ns) | 3 (26 ns), not simulated |
+| `DTACK_LAT` | 2 (23.5 ns before the end of S4; 3 until 24 December 2026, section 4.4) | 3 (30 ns) | 3 (26 ns), not simulated |
+| `PHASE_OFS` | 2 (3 until 24 December 2026, section 4.4) | 8, with `REF_STEP` 4 and `OFS12` 3 | open |
 | SDRAM CAS latency | 2 | 3 (below) | 3 |
 | SDRAM refresh every | 640 clocks, 7.52 µs | 746 clocks, 7.51 µs | 853 clocks, 7.52 µs |
 | SDRAM capture edge, first choice | falling | rising | open |
@@ -363,7 +364,8 @@ If none of DTACK, BERR and VPA is seen at the end of S4, the adapter
 waits one whole 7M clock and looks again, without limit. The Amiga uses
 this to hold the processor while the display hardware uses the chip bus:
 its DTACK simply comes later, and the cycle ends in step with the chip
-bus. The adapter needs no knowledge of the chip bus slots.
+bus. The adapter needs no knowledge of the chip bus slots, but it must
+end a cycle in the 7M clock in which a 68000 would end it (section 4.4).
 
 There is no time-out in the first plan: a 68000 has none, and the A500
 answers every address. (A time-out that ends the cycle with a bus error
@@ -390,6 +392,25 @@ is 25 ns stricter than the 68000's 10 ns set-up time. In the regression,
 a DTACK that a 68000 would have seen in time is never recognised a clock
 late over the timings tried (60 to 340 ns after AS). At 14x (section 3.1) 3
 system clocks are 30 ns, 20 ns stricter than the 68000.
+
+**Corrected on 24 December 2026, after step 3 on a real A500**
+(`docs/LOG.md` of that day, `tb/boot/README.md`). The sentence above that a
+stricter look costs a clock and "never a wrong result" does not hold on the
+board: the files with `PHASE_OFS` 3 and `DTACK_LAT` 3 do not boot
+Kickstart there, and the four with one of the two at 2 do. The cause the
+simulation shows, and the board has not yet confirmed by a measurement:
+the Amiga's DTACK is in step with 7M and falls later than the old look
+but in time for a 68000; a cycle that misses it is one 7M clock longer than
+a 68000's, and read data from the chip bus is on the bus only in the
+processor's slot. So the rule is: **the adapter must take DTACK in the
+same 7M clock as a 68000, for any DTACK a 68000 takes.** The 12x default
+is now `PHASE_OFS` 2 with `DTACK_LAT` 2, set in one place (`b64_top.v`)
+for every 12x build; on the bench's delays it takes a DTACK up to 60 ns
+after the rising edge that begins S4, a 68000 up to 60.5 ns, the old pair
+up to 37.7 ns. The regression's runs with DTACK "60 to 340 ns after AS"
+did not see this, because their DTACK is counted from AS and their data
+stays on the bus. The pair above 12x is unchanged and has not been on a
+board.
 
 The reference gateware's test bench models the Amiga with DTACK 294 ns
 after AS and read data valid 400 ns after AS, numbers its author marks

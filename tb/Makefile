@@ -207,7 +207,7 @@ $(A)/tb_adapter_re: $(A)/tb_adapter
 
 # the variants of step 3 on the board (docs/PLAN.md, A7), the build without boards, and one whose
 # debug channel has a short watchdog, for the small ROM (rom/dbg.s)
-VARS  := ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
+VARS  := ofs3:-GPHASE_OFS=3 lat3:-GDTACK_LAT=3 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
 VBIN  := $(foreach v,$(VARS),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	mkdir -p $(A)/obj_$*

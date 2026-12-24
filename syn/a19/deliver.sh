@@ -36,7 +36,7 @@ for N in a19_1_fpu_fall a19_1_fpu_rise a19_1_nofpu_fall a19_1_nofpu_rise; do
   cp "$GPL2" "$P/COPYING"
   cp "$SRC" "$P/lide.device-Release-40.12.tar.gz"
   case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=51; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=50; OTHER=${N/_nofpu_/_fpu_} ;; esac
-  case $N in *_fall) E="falling"; ID=33C4 ;; *) E="rising"; ID=33E4 ;; esac
+  case $N in *_fall) E="falling"; ID=22C4 ;; *) E="rising"; ID=22E4 ;; esac
   S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
   BEST=$(grep "^seed $S:" "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/')
   WORST=$(grep '^seed' "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/' | sort -n | tail -1)

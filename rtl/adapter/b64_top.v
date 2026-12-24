@@ -23,11 +23,15 @@ module b64_top #(
     parameter integer MUL = 12,
     parameter integer PWRUP_BIT = (MUL == 12) ? 25 : 26,    // power-up hold, 394 ms: 2^25 clocks at 12x;
     parameter integer PWRUP_FROM = (PWRUP_BIT == 26) ? 67108864 - 2796202 * MUL : 0,   // above it from here to 2^26
-    parameter [3:0]   PHASE_OFS = (MUL == 12) ? 4'd3 : 4'd8,   // b64_grid.v; above 12x it belongs to REF_STEP
+    // PHASE_OFS and DTACK_LAT at 12x: 2 and 2 since the board's step 3 (docs/PLAN.md, A7; docs/LOG.md, 24 December
+    // 2026): with 3 and 3 a DTACK that a 68000 still takes was missed on a real A500.  This is the one place for
+    // every 12x build (68020, 68030, with and without FPU and IDE); syn/busdef.sh checks that no build differs.
+    // Above 12x the pair is as before (not tried on a board).
+    parameter [3:0]   PHASE_OFS = (MUL == 12) ? 4'd2 : 4'd8,   // b64_grid.v; above 12x it belongs to REF_STEP
     parameter [3:0]   OFS12 = 4'd3,      // ... of the 12x grid in front of the PLL (b64_clk.v)
     parameter integer REF_STEP = 4,      // b64_clk.v: where the new clock stands against 7M
     parameter integer LOCK_BIT = 16,     // b64_clk.v
-    parameter [3:0]   DTACK_LAT = 4'd3,
+    parameter [3:0]   DTACK_LAT = (MUL == 12) ? 4'd2 : 4'd3,   // b64_bus.v, b64_grid.v
     parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
     parameter integer SD_INIT = 1425 * MUL,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
     parameter integer SD_REF = (160 * MUL) / 3,   // ... between two refreshes (7.52 us)

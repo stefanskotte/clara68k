@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build one bitstream of the timing round of 20 December 2026 (docs/ADAPTER_ARCH.md section 9.19): today's b64_top at
 # 12x with the debug channel, with or without the FPU, as syn/a10/build.sh built step 4's files, but with the placer's
-# options of syn/synth.sh (PNR_OPT).  The debug channel says which file it is: id 33C4 or 33E4, b=10 or b=11.
+# options of syn/synth.sh (PNR_OPT).  The debug channel says which file it is: id 22C4 or 22E4, b=10 or b=11.
 #   syn/a16/build.sh NAME [seeds...]     NAME: a16_1_fpu_fall, a16_1_fpu_rise, a16_1_nofpu_fall, a16_1_nofpu_rise
 #   PAR="chparam -set DTACK_LAT 4'd2 b64_top;" syn/a16/build.sh ...    a step-3 variant's constant, if step 3 asks for one
 # Every seed is placed; the one with the shortest worst path is packed into build/a16/NAME/NAME.bit and
