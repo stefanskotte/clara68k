@@ -36,8 +36,9 @@ esac
 yowasp-yosys -q -l "$O/yosys.log" -p "read_verilog -Irtl $SRC; $PAR synth_ecp5 -abc9 -top $TOP -json $O/net.json"
 # PNRJ placements run at a time (all of them when it is not set)
 export O LPF FREQ
-printf '%s\n' $SEEDS | xargs -P "${PNRJ:-64}" -I{} sh -c 'nice yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json "$O/net.json" --lpf "syn/a7/$LPF.lpf" --freq $FREQ --seed {} \
-    --report "$O/report_{}.json" --textcfg "$O/s{}.config" > "$O/nextpnr_{}.log" 2>&1 || echo "seed {} failed: $(grep -m1 ERROR "$O/nextpnr_{}.log")"'
+printf '%s\n' $SEEDS | xargs -P "${PNRJ:-64}" -n 1 sh -c 's=$0
+  nice yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json "$O/net.json" --lpf "syn/a7/$LPF.lpf" --freq $FREQ --seed $s \
+    --report "$O/report_$s.json" --textcfg "$O/s$s.config" > "$O/nextpnr_$s.log" 2>&1 || echo "seed $s failed: $(grep -m1 ERROR "$O/nextpnr_$s.log")"'
 python3 syn/a7/pick.py "$O" $SEEDS | tee "$O/seeds.txt"
 S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
 ecppack --compress --input "$O/s$S.config" --bit "$O/$N.bit"
