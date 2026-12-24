@@ -2506,3 +2506,63 @@ The address a completed read was found by (`sub_a`, `sub_eq`, and the 68030's fo
 page's end) is not used in the 68030 build since the replay answers by the place in the record (`SUBHIT` is
 `d_hold2` alone). The text is still there; synthesis removes it. `pdl`, the bytes done, is still used: a list
 goes on at the register's own address (`lcon`).
+
+## 27. State after A20's session S8, first part: the fetch request, NOP, the checks
+
+Session S8 of `docs/MMU_SPEC.md` section 16, its first part (24 December 2026, branch `a20-s8`): what does not
+depend on the 68000 bus timing. Everything is inside `CR68030`; the 68020's source as the preprocessor gives it
+and its four ROM images are the bytes they were (`tb/pp020.sh`).
+
+### 27.1 The fetch request with the port's answer last (O-204)
+
+The request register `freq` is loaded in the 68020 build from one equation that has the port's answer
+(`I_ACK`, `I_BERR`) at its start: the answer decides whether a long word goes into the queue, that decides the
+queue's free places, and they decide whether the next long word is asked for. In the 68030 build the answer is
+the block's (its registered "ok" and its fault with the adapter's acknowledge), and that path was the one that
+missed in S7.
+
+In the 68030 build `freq` is loaded from `fq_nx`, which is built the other way round. Three values are worked
+out from flip-flops only:
+
+| Value | When it is the next request | From |
+|---|---|---|
+| `fq_n` | no answer in this clock, or an answer nobody waits for | the queue's places as they are (`fq_f0`) |
+| `fq_k` | an answer that is taken | the places as they will be with the long word in (`fq_f1`; `fq_f0` when the replay's record ends with a long word's first word and the same long word is asked for again, `rhalf`), and not when the word is a jump the stream follows (`hpre & jv`) |
+| `fq_e` | an answer that is a bus error | as `fq_k` while a replay runs (the word comes from the record); otherwise the places as they are, and only for the sequential stream (`spx`) |
+
+`fq_p` says whether an answer in this clock is one the core waits for (`freq & farm & ~fdrop`); `fq_c` is what
+all three need (fetching is on, no fault is being taken, the stream is not held). The port's four signals then
+choose: `(i_ack & i_ok) | i_flt` between `fq_n` and the other two, `(i_berr & i_ok) | i_flt` between `fq_k` and
+`fq_e`. The answer enters two levels of logic in front of the register, where it entered six.
+
+**The value is the old equation's in every clock.** Under `` `ifndef SYNTHESIS `` the 68020's equation is
+written out again as `fq_20`, and the bench stops with a message in the clock where `fq_nx` differs. Every
+simulation of the 68030 build runs with that check. So no request is ever shown that the 68020's equation would
+not show, and no clock count changes. The other form (ask whenever the registered state allows and take the
+request back a clock later) was not built because of what it does outside the core: `b64_icache.v` takes a
+request as new in the first clock in which it sees one without an answer, so a withdrawn request starts a
+look-up or a bus cycle of the Amiga's that nobody waits for, in the commonest case (the queue is full when the
+long word arrives) and with translation off too.
+
+Cost: 79 cells in the build with the FPU, 130 without (23,642 and 17,653). Timing: `MMU_SPEC.md` 12.7.
+Must-fail copies, each with one term wrong: `fq_next`, `fq_hold`, `fq_err`, `fq_spx`, `fq_pend`, `fq_rep`
+(`tb/mmu30/mutants_s8.sh`: the directed programs `rc.s`, `fr.s` and `gw.s`) and `fq_half`
+(`tb/restart/mutants030.sh`: the sweep). What notices them is the check above, which stops the run: the copies
+show that the tests reach the states in which each term counts. `tb/mmu30/rc.s` part 12 was written for
+`fq_pend` (an answer that is dropped and is a bus error: the request must stay up), which nothing reached.
+
+### 27.2 NOP (O-200)
+
+In the 68030's two ROM sets NOP's word has `mar='A'`. A micro-word that uses the data port's address register
+waits while the port is busy (`fneed[3]`), so NOP waits for a write whose bus cycle is not over, and that
+write's bus error is taken with NOP not yet run. Nothing is loaded: the register's enable is the bus field's,
+which is NONE. One bit of one word changes in `from_030.hex` and `from_030_fpu.hex`; the 68020's sets are
+untouched.
+
+### 27.3 The reads of a flow, counted (O-203)
+
+`tools/ucode/reads.py` (`make -C tb ucode-reads`): `MMU_SPEC.md` 10.12. It reads `ucode.py`'s ROM images and
+needs nothing of the RTL at run time; its model of the sequencer names the lines of `rtl/cr68020.v` it was
+taken from, and must be looked at again when the dispatch (`dispt`), the built-in first steps (`w1a`, `w1k`),
+the address routines' entries (`eaddr`), the second bank (`fp_bank`) or the record's count (`cnt_on`, `lmode`)
+change.

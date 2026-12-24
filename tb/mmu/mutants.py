@@ -7,6 +7,8 @@ test must notice.  The names are the rules of tools/mmu/mmu_model.py where the b
 the ports and of the sequencing, which the model does not have, are named x_*.
 
 From the repository root:  python3 tb/mmu/mutants.py [-j N] [name-pattern]      (exit status 1 if one is not noticed)
+                           python3 tb/mmu/mutants.py --random [--dir build/DIR] [-j N] [name-pattern]
+                               the same copies under the traffic test's random part alone (tb_mmu -r), four runs each
 """
 import concurrent.futures
 import os
@@ -22,6 +24,10 @@ IND = "else begin ind <= 1'b1; tlong <= dt == 2'd3; m_st <= W_ADDR; end"
 FLUSH = "if (k_reg != R_MMUSR && !k_fd) begin"
 TTRW = "(t[8] || (!rmw && t[9] != we))"
 MBIT = "((wr_w && !wp_n) ? 32'h10 : 32'h0)"
+FLA = ("OP_FLA, OP_FLF: begin                   // by function code: all entries (section 7, D-2)\n"
+       "                                if (gen == 4'd15) begin clr_cnt <= 9'd0; clr_k <= 1'b1; m_st <= S_CLR; end\n"
+       "                                else begin gen <= gen + 4'd1; k_done <= 1'b1; m_st <= S_KDONE; end")
+FLA = FLA[FLA.index('if (gen'):]
 LIM = "d0[31] ? idxr < d0[30:16] : idxr > d0[30:16]"
 
 M = [   # name, the text, its replacement
@@ -154,6 +160,11 @@ M = [   # name, the text, its replacement
     ('x_cross16', "if (d_ident && !(d_cross16 && !d_fc7)) begin", "if (d_ident) begin"),
     ('x_spec', "else if (il_spec && ci_spec && SPEC_NOSEARCH != 0) begin i_fsp <= 1'b1; i_st <= I_FLTP; end", ""),
     ('x_spec_came_true', "else if (i_fsp && !ci_spec) i_st <= I_WANT;", ""),
+    # (S8, O-188) a removal that does not remove: for the traffic test's random part, which has a model of the entries
+    ('x_fla_nothing', FLA, "begin k_done <= 1'b1; m_st <= S_KDONE; end"),
+    ('x_wrap_no_clear', FLA, "begin gen <= gen == 4'd15 ? 4'd1 : gen + 4'd1; k_done <= 1'b1; m_st <= S_KDONE; end"),
+    ('x_fle_nothing', "tlb_we = w_fsel;", "tlb_we = 1'b0;"),
+    ('x_pload_keeps', "tlb_we = src != SRC_PTEST;", "tlb_we = src != SRC_PTEST && !(src == SRC_PLOAD && tlb_q[49:46] == gen);"),
     ('x_i_fault', "if (e_b) begin i_fsp <= 1'b0; i_st <= I_FLTP; end", "if (1'b0) begin i_fsp <= 1'b0; i_st <= I_FLTP; end"),
 ]
 
@@ -193,8 +204,40 @@ def one(m):
     return name, ('noticed by ' + ' and '.join(why)) if why else 'NOT NOTICED', bool(why)
 
 
+def rnd_one(m):
+    """(S8, O-188) the traffic test's random part alone (-r) on one copy: is it noticed, and by what"""
+    name, old, new = m
+    if SRC.count(old) != 1:
+        return name, 'TEXT NOT FOUND ONCE (%d)' % SRC.count(old), False
+    d = os.path.join(ROOT, RDIR, name)
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, 'cr_mmu.v'), 'w').write(SRC.replace(old, new))
+    env = dict(os.environ, VOPT='-O1', COPT='-O1')
+    if subprocess.run(['tb/mmu/build.sh', d, d], cwd=ROOT, env=env, capture_output=True).returncode:
+        return name, 'NOT BUILT', False
+    for w, sd in (('2', '7'), ('9', '7'), ('2', '1'), ('5', '3')):
+        try:
+            r = subprocess.run([os.path.join(d, 'tb_mmu'), '-w', w, '-s', sd, '-r', '-x', '300000'], cwd=ROOT, capture_output=True, text=True, timeout=600)
+            if r.returncode:
+                x = re.search(r'FAIL \((\d+); first: (.*?)( at clock|\))', r.stdout)
+                return name, 'the random part alone: noticed (%s)' % (x.group(2) if x else 'fails'), True
+        except subprocess.TimeoutExpired:
+            return name, 'the random part alone: noticed (no end)', True
+    return name, 'the random part alone: NOT NOTICED', False
+
+
+RDIR = 'build/mmu/mutr'
+
+
 def main():
+    global RDIR
     a = sys.argv[1:]
+    if '--random' in a:         # --random [DIR]: the random part alone; TB_CPP in the environment names another bench source
+        i = a.index('--random'); del a[i]
+        if '--dir' in a:
+            i = a.index('--dir'); RDIR = a[i + 1]; del a[i:i + 2]
+        global one
+        one = rnd_one
     j = 3
     if '-j' in a:
         i = a.index('-j'); j = int(a[i + 1]); del a[i:i + 2]

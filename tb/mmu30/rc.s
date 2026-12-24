@@ -25,6 +25,12 @@
 |         vector read (once the flag that stops the jump's bus cycles stayed up through that flow).
 | Part 10 MOVEM.L (A0),D1-D4 whose second long word lies across the end of a valid page into an invalid one: the
 |         list goes on at that register's own address, not at the frame's fault address (the second page's start).
+| Part 11 (S8, O-200) A MOVE.L to an invalid page with two NOPs behind it: the bus error is taken at the first NOP
+|         (NOP waits for a write that is still on its way), not behind the second.
+| Part 12 (S8, O-204) A JMP (A0) that the jump memory knows, with a store in front of it (which ends the guess, so
+|         that the fetch on its way at the jump is answered and dropped), goes to an address where the port answers
+|         with a bus error, twelve times with eight different lengths of code in front: the dropped answer is a bus
+|         error too, and the request must stay up for the answer that counts.  One fetch fault each, at the target.
 | It ends with status 0, or with the number of the check that failed (+$100: a check in the handler).
         .equ    DEV,0x7F000000
         .equ    TBL,0x20000
@@ -34,6 +40,7 @@
         .equ    DP3,0x105000            | invalid; the page before it is valid
         .equ    AL2,0x10B000            | the same memory as DP2, valid
         .equ    VP,0x10F000             | valid
+        .equ    NOMEM,0x500000          | mapped to itself, and the bench has no memory there: a bus error of the port
         .equ    PFLUSHA,0xF0002400
         .macro  INVAL p
         clr.l   TB+(\p>>12)*4
@@ -254,6 +261,46 @@ t10:    movem.l (%a0),%d1-%d4
         CHKL    0xC3C3C3C3,%d3
         CHKL    0xC4C4C4C4,%d4
         CHKL    1,nexc
+
+        | ---- part 11 ----
+        move.l  #0xB0,%d6
+        move.w  #11,hmode
+        clr.l   nexc
+        move.l  #t11n,texp
+        INVAL   DP
+        lea     DP+0x40,%a0
+        move.l  #0x5A5A0011,%d1
+        move.l  %d1,(%a0)
+t11n:   nop
+        nop
+        CHKL    1,nexc
+        CHKL    0x5A5A0011,DP+0x40
+
+        | ---- part 12 ----
+        move.l  #0xC0,%d6
+        move.w  #12,hmode
+        clr.l   nexc
+        lea     VP+0x80,%a2
+        moveq   #11,%d3                 | twelve rounds: the handler allows twelve faults in a part
+p12l:   lea     t12ok(%pc),%a0
+        moveq   #3,%d2                  | three jumps that arrive; the fourth goes outside memory
+p12j:   tst.w   %d2
+        bne.s   1f
+        lea     NOMEM,%a0
+        move.l  %sp,%a3
+        move.l  #NOMEM,texp
+1:      move.w  %d3,%d0
+        andi.w  #7,%d0
+        jmp     2f(%pc,%d0.w*2)
+2:      .rept   8
+        addq.l  #1,%d1
+        .endr
+        move.l  %d3,(%a2)               | a store in front of the jump: the guess ends, the fetch on its way is dropped
+        jmp     (%a0)
+t12ok:  subq.w  #1,%d2
+        bra.s   p12j
+t12x:   dbra    %d3,p12l
+        CHKL    12,nexc
         move.l  #0,DEV+4
 2:      bra.s   2b
 
@@ -315,6 +362,10 @@ h_bus:  addq.l  #1,nexc
         beq     h6
         cmpi.w  #10,%d0
         beq     h10
+        cmpi.w  #11,%d0
+        beq     h11
+        cmpi.w  #12,%d0
+        beq     h12
         bra     h7
 | part 10: a list, the fault in the second half of a long word over the page's end
 h10:    btst    #6,%d1
@@ -419,6 +470,22 @@ h7:     btst    #5,%d1                  | trace pending
 1:      VALID   DP
 hout:   movem.l (%sp)+,%d0-%d2/%a0-%a3
         rte
+| part 11: a write's fault in front of a NOP (the PC was checked above: it is the NOP's)
+h11:    move.w  0xA(%a0),%d0
+        andi.w  #0x01C0,%d0
+        cmpi.w  #0x0100,%d0             | DF, a write
+        bne     hfail
+        cmpi.l  #DP+0x40,0x10(%a0)
+        bne     hfail
+        VALID   DP
+        bra     hout
+| part 12: the fetch fault at the jump's target (the PC was checked above); on behind the jump
+h12:    move.w  0xA(%a0),%d0
+        andi.w  #0xF100,%d0
+        cmpi.w  #0xF000,%d0             | both words missing, no data cycle
+        bne     hfail
+        move.l  %a3,%sp
+        jmp     t12x
 hfail:  ori.l   #0x100,%d6
         bra     fail
 

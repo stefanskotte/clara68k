@@ -583,8 +583,12 @@ def build(fpu=False, m030=False):
                                                                 # with A7 = the long read (SPEC D-16, as the oracle)
             w(lab, at=at, ra='RY_A', mar='A', bsel='IMM', src='K', k=4, fn='SUM', wa='SP', we=1, sz='L',
               bus='READ', next='unlk1')
-        elif i == 0x31:
-            w(lab, at=at, last=1)                               # NOP
+        elif i == 0x31:                                         # NOP
+            # (S8, O-200) As a 68030 it waits for the data port: a write that is still on its way ends, and its bus
+            # error is taken, before NOP does (the MC68030's NOP waits for pending bus cycles; the chip's F08).  The
+            # word asks for the port by loading its address register, which nothing reads behind an instruction.
+            if m030: w(lab, at=at, mar='A', last=1)
+            else:    w(lab, at=at, last=1)
         elif i == 0x34:                                         # RTD
             w(lab, at=at, ra='SP', mar='A', bsel='IMM', src='K', k=4, fn='SUM', wa='SP', we=1, sz='L',
               bus='READ', next='rtd1')

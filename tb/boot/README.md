@@ -108,3 +108,31 @@ Kickstart 3.1 (40.63), 512 KB Chip RAM, the 68020:
 | 3/3 | `gary=37.2 gjit=0.6` (at the limit) | 443,190 of 4.67 million cycles take 5 clocks; 1 of the first 6 Chip RAM reads is taken after the slot; Kickstart stops in its error loop at $F80422, the background colour $0F0, no ExecBase |
 | 3/3 | `gary=36 gmiss=3000` | 2,200 of 6.6 million cycles take 5 clocks; 5 of 12,629 chip bus reads lost; at 2.40 s a line F exception from an instruction at $00095C (not code), then the same loop with the colour $FE5, no ExecBase |
 | 2/2 | `gary=36 gmiss=3000` | no cycle of 5 clocks, no read lost; exec at $00200810, 8 libraries, 7 devices, the tasks waiting as in the reference (WinUAE), LastAlert empty, at 4.9 s |
+
+## The 68030 build (`MMU=1`), 24 December 2026 (row A20, session S8)
+
+The slot check with the two timing pairs that take DTACK where a 68000 takes it, given as build settings
+(`VPAR`), not as defaults: the two constants' defaults are in `rtl/adapter/b64_top.v` only and were not touched.
+
+```
+make -C tb/boot MMU=1 OUT=boot030_o2l2 VPAR="-GPHASE_OFS=2 -GDTACK_LAT=2"
+make -C tb/boot MMU=1 OUT=boot030_o1l3 VPAR="-GPHASE_OFS=1 -GDTACK_LAT=3"
+make -C tb/boot MMU=1 OUT=boot030_o3l3 VPAR="-GPHASE_OFS=3 -GDTACK_LAT=3"
+build/boot030_o2l2/tb_boot build/boot030_o2l2/slot.bin diag=1 max=6000000 gary=56
+```
+
+| Pair | `gary=56` (the check's setting) | Last G with every cycle in 4 clocks | 7M delays (`buf7`) without a checker message, at `gary=56` |
+|---|---|---|---|
+| 2/2 | PASS: 73,236 cycles of 4 clocks, none longer; 5,766 chip bus reads, none taken after the slot | 61 ns (62 fails); the bench's checker says from 60.5 on that a 68000 would not have taken it | all of 0 to 42 ns tried |
+| 1/3 | the same numbers | the same | 0 to 30 ns; at 36 ns the E clock's edge lies 66.7 ns after 7M's (0 to 55 allowed) |
+| 3/3 (today's default) | fails, as it must and as the 68020 build does: all 64,758 cycles take 5 clocks, all 5,746 chip bus reads are taken after the slot | | |
+
+So against the check's 56 ns both pairs have 5 ns on the late side, which is a 68000's own limit, and the 68030
+build behaves here exactly as the 68020 build does (the table above: sum 4, "the same"). The two pairs differ
+only in where the adapter's outputs lie against 7M, as for the 68020. Nothing in the 68030 build argues for
+one pair over the other.
+
+Kickstart 3.1 (40.63) on the 68030 build with each pair and `gary=56`, 400 million clocks: with both, exec
+40.10 in fast RAM (ExecBase $00200810), AttnFlags $0007, 8 libraries, 7 devices, the same three tasks waiting,
+LastAlert empty; 6,954,952 cycles of 4 clocks and none longer, none of 35,550 chip bus reads taken after the
+slot, no checker message.

@@ -735,7 +735,8 @@ is eleven words (a MOVE with two memory indirect operands), and the most reads b
 four (MOVEP.L from memory; three for a MOVE between two memory indirect operands, for FMOVE of an extended
 value, two for CAS2, CMP2, CMPM, ADDX and a five-byte bit field). **To be counted, not trusted:** the session
 that builds it lists the reads of every flow from the microcode source and fails its build if one exceeds the
-record.
+record. **Counted in S8** (10.12): with a memory indirect address in front the numbers are one higher, FRESTORE
+with such an address stands exactly at six, and nothing exceeds it.
 
 ### 10.5 The register lists
 
@@ -884,7 +885,7 @@ by running it again from its start with its finished accesses answered from the 
 - **The record's size is checked where it is used**: in simulation every bench stops if an instruction that is
   no list begins an access behind seven recorded reads (the frame holds six, and the last access needs none).
   The restart sweep, the reference records and both probes run with that check. The list of the reads of every
-  flow from the micro-code source, which 10.4 asks for, was not made (question O-203).
+  flow from the micro-code source, which 10.4 asks for, was not made in S7 (question O-203); S8 made it (10.12).
 - **What a completed write on a supervisor stack costs.** MOVEM to −(A7) and FSAVE to −(A7) in supervisor state
   write below the stack pointer and move it at their end. A bus error on one of those writes puts its frame
   over the writes already made, and the instruction run again does not make them again (they are in the
@@ -912,6 +913,40 @@ by running it again from its start with its finished accesses answered from the 
   for that address (`sub_plain`) is retired for it; `lst_part` breaks the same sum where the lists use it.
 - **The cost in the 68020 build: nothing**, as in S6 (`tb/pp020.sh` compares its source as preprocessed and its
   four ROM files with the commit before the session).
+
+### 10.12 What session S8 added (24 December 2026)
+
+- **NOP waits for the writes still on their way** (O-200; D-20 is closed). In the 68030's micro-code NOP's one
+  word asks for the data port's address register without using it, which is the sequencer's existing way of
+  holding a word until the port is free: the word waits while a write's bus cycle is not over, and a bus error
+  of that write is taken with NOP not yet run. The chip's F08 (a write to an invalid page with two NOPs behind
+  it) now stacks the first NOP's address, as the chip does; what is left of that case is the frame's format
+  (the long one, D-17). It costs no logic: one bit of one word in the two 68030 ROM images. It holds with
+  translation off too (it is the 68030 set's micro-code), where it costs clocks only if a NOP comes directly
+  behind a store: the five loads' clocks are unchanged. Test: `tb/mmu30/rc.s` part 11; its must-fail copy is
+  `nop_runs` (`tb/mmu30/mutants_s8.sh`).
+- **The fetch request** (O-204): 12.7.
+- **The reads of every flow, counted from the micro-code source** (O-203): `tools/ucode/reads.py` takes the
+  ROM images as `tools/ucode/ucode.py` makes them and walks every flow from each of the 1,024 entry rows as a
+  graph of micro-words, with the sequencer's dispatches, the built-in first steps, the address routines and
+  the second bank as `rtl/cr68020.v` has them (the script states its model, with the places it was taken
+  from). For each row it gives the most reads on any path and the most reads done when a later access of the
+  same path begins, which is what the record must hold. It fails when that is more than six in a 68030 set,
+  when a loop with a read is neither behind a register list's mark nor declared with a bound, and when a
+  list's mark can come behind more accesses than its base holds. Results: without the FPU the largest is 5
+  (RTE, below), with the FPU 6 (FRESTORE with a memory indirect address: the pointer, then the frame's first
+  six long words; its seventh read is its last access); MOVEP.L from memory 3, a MOVE between two memory
+  indirect operands 3, a bit field or CMP2 with a memory indirect address 3 and 2. `make -C tb ucode-reads`
+  runs it with five cases, three of which must fail (four more reads in a flow; a read that repeats without a
+  bound; one more read in FRESTORE's flow) and one that must still pass (three more reads: the limit is where
+  it is said to be). What it cannot show is that the core's sequencer does what the script's model says: the
+  check in simulation (10.11) stays the proof of that side.
+- **One bound is an assumption, not a count: RTE through throwaway frames.** RTE reads two words of a
+  throwaway frame, loads SR from it and starts again on the other stack, and the counts go on. With the one
+  throwaway frame the processor itself makes, an access begins behind at most five reads. A stack that software
+  has built with two throwaway frames in a row, in front of a frame with one more read, would begin an access
+  behind seven: the check in simulation stops on it, and on the part a fault in that last access would not
+  be continued rightly. The script prints the assumption on every run (question O-212).
 
 ## 11. How the rest of the design meets the MMU
 
@@ -1257,6 +1292,28 @@ line in the data cache's recent lines. That is for 12.5 (S9).
   of 10.11 and the trace flag's reset, placed at 10.66 to 11.34 ns without the FPU and 10.25 to 11.52 ns with it:
   the same paths, moved by the placement.) By the session's rule a placement that misses stops the work: the log
   entry has every seed, the worst paths and the remedies with their costs (O-204).
+- **The fetch request with the port's answer last** (O-204's first remedy as built, session S8, 24 December
+  2026). The request's next value depends on the port's answer in three ways only: no answer in this clock,
+  an answer that is taken, an answer that is a bus error. In the 68030 build the core works out the request's
+  next value for each of the three from its own flip-flops (the queue's places as they will be with and
+  without the long word on its way, the stream's state, the replay's), and the port's four signals (the
+  adapter's acknowledge and bus error, the block's "ok" and its fault) only choose between the three in the
+  last two levels of logic. **The value is the 68020's equation's in every clock**: the build has a check in
+  simulation that stops the run in the clock where the two differ. Seven must-fail copies, each with one
+  term of the three values wrong (`tb/mmu30/mutants_s8.sh`, and `fq_half` in `tb/restart/mutants030.sh`), show
+  that the tests bring the core into every state where a term counts: with each copy the check stops a
+  directed program or the restart sweep. (One of them, an answer that is dropped and is a bus error, was
+  reached by no test that existed: `tb/mmu30/rc.s` part 12 was written for it.) No clock count changes, with
+  translation off or on. The form the S7 log entry sketched
+  (ask always, take the request back a clock later) was **not** built: the instruction cache takes a request as
+  new in the first clock it sees one, so a request shown for one clock and withdrawn would start a look-up, or
+  a cycle of the Amiga's bus, that nobody waits for. That happens in the commonest case of all (the long word
+  arrives and the queue has no room for the next), also with translation off, where the 68030 build must
+  equal the 68020's to the clock (13.5, point 3). Placed on 8 seeds with this alone (commit `dd46b11`): with
+  the FPU 23,642 cells (646 left), 10.42 to 11.12 ns, margin 0.63 ns; **without the FPU 17,653 cells, 10.51 to
+  11.47 ns: all eight meet 11.75 ns** (seed 8, which missed at 11.94 ns, is at 11.47 ns; two of the eight,
+  seeds 2 and 8 at 11.31 and 11.47 ns, have less than 0.5 ns of margin). Cost: 79 cells with the FPU, 130
+  without. The final source's placements are in 13.5's results below.
 
 ## 13. Verification and the acceptance list
 
@@ -1319,9 +1376,21 @@ in the RTL, as in the other benches.
   its own function code. Its random part flushes a changed page under every function code (mask 0). The
   must-fail copies are 121: `pflush_mask_ones` now has one, and there are copies for each bit of the index
   rule, for the index of each port and of the write, and for each way the four places can be walked wrongly.
-  **A weakness that was there before:** the random traffic does not notice an entry that should have been
-  removed and was not (a flush that removes nothing passes it); the vectors and the directed part hold those
-  rules. One more directed case came from the must-fail runs: indirect descriptors whose targets are 4, 8 and
+  **A weakness that was there before, closed in S8 (O-188):** the random traffic did not notice an entry that
+  should have been removed and was not (a flush that removes nothing passed it). The bench now keeps a model
+  of the entries: for every page and function code, which translations an entry could still hold (set while
+  a request that can make the entry is on a port or a PLOAD is on its way, cleared by every removal that
+  covers it: PFLUSHA, PFLUSH by function code, PFLUSH with an address under its mask, a PMOVE without FD,
+  PLOAD for all but the new translation) and whether an entry is certainly there. An answer by a page's
+  older place is accepted only if the model allows it, and PTEST of level 0 must find no entry where the
+  model has none and the entry where it is certain. The random part alone (`tb_mmu -r`) now notices 26 of
+  the 34 must-fail copies that concern entries and their removal, against 3 before (`python3
+  tb/mmu/mutants.py --random`; four of the copies are new: a flush of everything that removes nothing, a
+  generation that wraps without the clear, a flush with an address that removes nothing, a PLOAD that
+  keeps the old entry). The eight it does not notice are not removals in random traffic (the entry kept
+  over a reset, MMUSR's write) or are faults of the key and of the index's bit 1 that the mapping of the
+  traffic does not reach; the vectors and the directed part hold them, and the whole must-fail run has
+  none unnoticed (125 copies). One more directed case came from the must-fail runs: indirect descriptors whose targets are 4, 8 and
   12 bytes above a multiple of 16 (the copy `indirect_low_bits` was noticed in S5 only by a chance of the
   random part, which the new random part no longer had).
 
@@ -1418,6 +1487,15 @@ it the default build):
 3. The clocks per instruction with translation off equal the 68020 build's on every load.
 4. The second probe's program runs to its end on the core in simulation, and its answers equal the model's.
 
+**Where the first list stands after S8's first part** (24 December 2026; the log entry has every number):
+
+| Point | State |
+|---|---|
+| 1 | 13.1 to 13.4 pass with their must-fail checks on the final source, with the bus timing constants as they are in `rtl/adapter/b64_top.v` (3 and 3). **Open:** whatever the 68020's board test changes in those two constants must be run again for the 68030 build, and `make -C tb/boot check` fails on 3 and 3 for the 68030 as for the 68020 (it passes for the 68030 with 2 and 2 and with 1 and 3: `tb/boot/README.md`) |
+| 2 | All 16 placements meet 11.75 ns (12.7). With the FPU: 23,642 cells, 646 left, 10.42 to 11.12 ns, margin 0.63 ns. Without: 17,653 cells, 10.51 to 11.47 ns; **two of its eight placements have less than 0.5 ns of margin** (0.44 and 0.28 ns), and their worst paths are not the fetch request's any more (the flash loader's own state; the block's data side, O-187). Question O-211 |
+| 3 | Met: the five loads take 32,659, 86,708, 33,851, 129,940 and 60,413 clocks in both builds |
+| 4 | Met: both probes run to END with status 0. Against the chip's files: the first probe's 539 cases, 505 the same and 34 explained; the second probe's 233 cases of Q, R and F, 182 the same and 51 explained (`tb/mmu30/explained_s8.txt`, `explained2_s8.txt`); none differs. Against the model (`tb/mmu30/cmp_model.py`, the model's own comparison with the core's text in the chip's place and the policy of 512 entries): of 1,326 lines of both probes 1,227 are the same in every field, 28 differ only in what D-4 and D-17 say (the long frame of a late write, and the address in a traced last write's frame), one is the second probe's own harness (R50), 36 the model does not answer and 34 are timings; with a rule of the model broken the comparison fails (81 of its 85 rules are noticed by these texts) |
+
 **On the board, by the owner** (the target set of `docs/STUDY_68030.md` 2.7; each is a black box):
 
 | # | Program | Passed when |
@@ -1461,7 +1539,7 @@ matter to the target set; each is checked against it on the board.
 | D-17 | A last write's fault when the next instruction has started (S6) | `$A` at the next instruction | `$B` at the next instruction, with that instruction's record (9.3). `$A` only between two instructions | the core does not wait for a last write; both frames have the same PC and both return the same way. O-190 |
 | D-18 | The two images of a short frame (S6) | the words at PC + 2 and PC + 4 | the words at PC and PC + 2 | this core has not taken the word at PC when it stacks a short frame. No data fault needs a handler to write these images |
 | D-19 | The data output buffer in a read's frame (S6) | 1 in every case of the probes | the value last written | not defined for a read |
-| D-20 | NOP behind a write whose bus cycle is still pending (S7; the chip's F08) | the fault is taken before the first NOP runs (the frame's PC is the NOP's), as the manual says of NOP | the NOPs run; the fault is taken where the core stands (two NOPs later in F08) | NOP does not wait for the data port here. Keeping it: question O-200 |
+| D-20 | NOP behind a write whose bus cycle is still pending (S7; the chip's F08) | the fault is taken before the first NOP runs (the frame's PC is the NOP's), as the manual says of NOP | **closed in S8 (O-200, 10.12): the same.** The 68030's NOP waits for the write. (In S7 the NOPs ran and the fault was taken two NOPs later) | no difference left but the frame's format (D-17) |
 | D-22 | A bus error on a read through −(A7) in supervisor state (S7) | not asked of the chip; by the manual the frame lies below the decremented register | the frame's last three long words lie over the operand (10.11); the instruction run again reads them | 10.8: the supervisor stack must be valid. O-206 |
 | D-21 | A bus error on a write of MOVEM or FSAVE to −(A7) in supervisor state (S7) | not asked of the chip | the frame lies over the writes already made, and they are not made again (10.11) | 10.8: the supervisor stack must be valid. O-201 |
 | D-16 | The stacked SR's condition codes in a `$B` frame | the chip's internal state | the codes at the fault | not defined; after TAS, CAS and CAS2 taken as done both leave the codes as the handler leaves them (Q03.1 to Q03.7), and a last write's `$A` frame has the instruction's result on both (Q18.1, Q18.2) |
@@ -1538,7 +1616,8 @@ default build), a log entry and a commit. Sizes are estimates.
 | S5b | **(done, 23 December 2026)** The function code in the translation cache's index (O-180) | the index rule in the model, the vectors and the block; PFLUSH with an address at the page's four places, by its mask | the chip's cases as in S5 or better; every PFLUSH form, PLOAD and PTEST against entries at places that depend on the function code; clocks per instruction; 8 seeds with and without the FPU |
 | S6 | **(done, 23 December 2026; see its log entry for what is open)** The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e; C-2, C-3, C-4; the register on the command to the block (O-183) | the restart sweep's row e without a halt (669 points right, 285 prefetches that were not needed, 1 wrong: LINK.L, hole R6); the chip's F18 to F22 and F41 to F44 with D-3's differences and no others (9.2, 10.10, section 14) |
 | S7 | **(done, 24 December 2026; see its log entry for what is open)** The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace; the register on the ring's output (O-192) | the restart sweep by 10.9: the completing handler's rows have no run that never ends and no halt, and their wrong ends are TAS, CAS, CAS2 (taken as done, which the sweep's handler does not emulate) and RTD (10.8); the chip's F29 to F47 end as on the chip, with the differences of `tb/mmu30/explained_s7.txt` (D-4, D-17, D-19) and no others; the FPU's fault tests: the sweep's FPU forms (10.11) and `make -C tb fpu30`, which passes with the one kind of operand of D-22 left out. **Open at its end: one placement of the build without the FPU misses 11.75 ns (12.7, O-204)** |
-| S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
+| S8, first part | **(done, 24 December 2026; see its log entry)** What of the acceptance does not depend on the 68000 bus timing | the fetch request with the port's answer last (O-204); NOP's wait (O-200); the count of every flow's reads (O-203); the traffic test's model of the entries (O-188); the probes against the model; the slot check for the 68030 build with two timing pairs | 13.5's first list as its table says: points 3 and 4 met, point 2 met but for the margin of two placements without the FPU, point 1 on today's bus timing constants |
+| S8, the rest | Acceptance in simulation, once the bus timing is decided on the board (O-230 to O-239) | nothing new: the 68030 build with the constants that proved right for the 68020, from the one shared place | 13.5's first list in full, with `make -C tb/boot check` for `MMU=1`. Then the question to the owner: make the 68030 the default |
 | S9 | The faster form (step 6) | translations beside the caches' lines | the same tests; the clocks per instruction |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
 
@@ -1547,6 +1626,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

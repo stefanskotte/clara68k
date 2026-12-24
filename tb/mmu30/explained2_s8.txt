@@ -1,5 +1,5 @@
-# tb/mmu30/explained2_s7.txt: where the second probe's text from core and block differs from the chip's file after
-# session S7 (groups Q, R and F), and why.  The fields are those of explained_s7.txt.  The comparison is made with
+# tb/mmu30/explained2_s8.txt: where the second probe's text from core and block differs from the chip's file after
+# session S8 (groups Q, R and F), and why.  The fields are those of explained_s8.txt.  The comparison is made with
 # -m 0E08 (D-6), -r 78017630 (the chip's machine had this probe's image that much higher) and -d.
 # D-10: after configuration the registers are 0; the chip's were what its machine had left in them
 R00	D-10: the MMU's registers as found	TC=.*MMUSR=[0-9A-F]{4}
@@ -12,7 +12,7 @@ Q01\.2	D-7, C-3: the same, and the fetch fault is a second exception	exc=[12] \[
 # D-3: a fetch fault's frame is the long one, at the instruction that could not be fetched
 Q01\.[34]	D-3: a fetch fault's frame is always the long one	\[[AB]008
 Q01\.[56]	D-3: the frame names the instruction that could not be fetched; the one before it has run	D0=[0-9A-F]{8}|\[[AB]008 pc=\S+ ssw=[5F]000
-# late write, as in explained_s7.txt
+# late write, as in explained_s8.txt
 Q02\.[1-5]	late write: the long frame ($B008) where the chip has the short one ($A008), the same address	\[[AB]008
 Q06\.3	late write: the long frame; the probe's own verdict follows the format	\[[AB]008|\| (OK|INFO)$
 Q18\.1	late write: the second frame is the long one	\[[AB]008 pc=slot\+\$02
@@ -26,9 +26,9 @@ Q19\.2|Q23\.1|Q24\.1	D-17: the frame of MOVEM's last write is the next instructi
 # The fault of an instruction's last write is taken here inside the instruction that follows (its bus cycle ends
 # after the instruction has ended), so the frame is the long one, with the next instruction's address; the chip
 # takes it at the instruction's end with the short frame and the same address.  Either frame restarts the same.
-# In F08 two NOPs follow the write and this core has run both before the fault is taken.
-F0[3-6]|F13|F15|F26|F32	late write: the long frame ($B008) where the chip has the short one ($A008), the same address	\[[AB]008|\| (OK|INFO|exp .*)$
-F08	late write: the long frame, and the two NOPs behind the write have run	\[[AB]008 pc=slot\+\$0[26]|\| (OK|INFO|exp .*)$
+# In F08 two NOPs follow the write: since session S8 the 68030's NOP waits for the write's bus cycle (O-200), so
+# the fault is taken before the first NOP runs and the stacked address is the chip's.  (Until S7 both had run.)
+F0[3-68]|F13|F15|F26|F32	late write: the long frame ($B008) where the chip has the short one ($A008), the same address	\[[AB]008|\| (OK|INFO|exp .*)$
 # D-3: a fetch fault's frame is always the long one and its address is that of the instruction that could not be
 # fetched; the chip's names the instruction before it when that one has not ended.  FB is set with RB here.
 F18|F28	D-3: a fetch fault's frame names the instruction that could not be fetched	pc=\S+ ssw=[BF]000|\| (OK|INFO|exp .*)$
@@ -36,7 +36,7 @@ F22|F43	D-3: the same; the MOVEQ in the valid page has run before the fault is t
 F4[12]	D-3: one exception where the chip takes two (its second is for the word behind the images)	exc=[12]|\[.*\] T\+\$0140|\| (OK|INFO|exp .*)$
 # The data output buffer of a read's fault is whatever was last written (the chip's: 1)
 F2[35]	the data output buffer of a read's fault is the last value written, not the chip's	dob=[0-9A-F]{8}|\| (OK|INFO|exp .*)$
-# Session S7 (see tb/mmu30/explained_s7.txt)
+# Session S7 (see tb/mmu30/explained_s8.txt)
 F3[34]	the data output buffer of a read's fault is the last value written, not the chip's	dob=[0-9A-F]{8}|\| (OK|INFO|exp .*)$
 F35	the same, and the late write's frame is the long one	dob=[0-9A-F]{8}|\[[AB]008|\| (OK|INFO|exp .*)$
 F3[78]	D-17: the frame of MOVEM's last write is the next instruction's	\[B008 pc=slot\+\$0[04] ssw=0105|\| (OK|INFO|exp .*)$

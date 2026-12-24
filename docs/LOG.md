@@ -1,5 +1,215 @@
 # Log (newest first)
 
+## 24 December 2026: acceptance in simulation, first part: what does not depend on the bus timing (row A20, session S8 of MMU_SPEC.md section 16; branch a20-s8)
+
+**Goal (the coordinator's task).** The first part of session S8 of `docs/MMU_SPEC.md` section 16: everything of
+S8 that does not depend on the 68000 bus timing (`PHASE_OFS` and `DTACK_LAT` at 12x, O-230 to O-239, which this
+session neither decides nor changes). In this order: (1) O-204, remedy 1, measured on 8 seeds with and without
+the FPU before anything else goes in; (2) O-200, NOP's wait, and F08 against the chip again; (3) O-203, a script
+that proves from the micro-code source how many values a flow reads before its last access; (4) O-188, a model of
+the translation cache's entries in the traffic test; (5) 13.5's first list, points 3 and 4, then 1 and 2 on the
+final source; (6) the slot check of `tb/boot` for the 68030 build with the timing pairs 2/2 and 1/3 as build
+settings. What must not move: the default 68020 build and the behaviour with TC's E clear. **The 68030 was not
+made the default build**, and the two bus timing constants were not touched (their defaults are still only in
+`rtl/adapter/b64_top.v`, 3 and 3).
+
+**The owner's position, as given to this session:** the full 68030 with its MMU in the 68020's place on the 25F
+part, with the FPU and the IDE board in one build, fast RAM at 24 MB; the bus timing that proves right on the
+tester's board for the 68020 is to be used in the 68030 build the same way; the timing rule unchanged; additions
+lean, their cost reported. **O-181, O-182, O-184 to O-194 and O-200 to O-207 are not answered**: their
+recommendations were kept to. O-205 and O-207 are not part of this session.
+
+**What was read.** `CLAUDE.md`; `docs/LOG.md` (the entries of S7, of the bus timing window, of S6, and the
+question tables of S5 and S5b), `docs/MMU_SPEC.md` in full, `docs/INTERFACE.md` (the ports and the instruction
+port's timing), `tb/boot/README.md`; this repository's own RTL (`rtl/cr68020.v`, `rtl/mmu/cr_mmu.v` in full,
+`rtl/adapter/b64_icache.v` for how a request is taken), micro-code source, tools and benches. **Read only in
+part** (searched for what the work needed, not read through): `docs/PLAN.md` (rows A7 and A20 and A20's steps),
+`docs/ARCH.md` (sections 26 and the places that name NOP), `docs/ADAPTER_SPEC.md` and `tb/restart/README.md`.
+`tb/mmu` has no README; its scripts' headers were read. **No manual was opened and nothing was fetched from the
+web.** The chip's recorded answers (`tests/mmu/chip/`) were read through `tb/mmu30/cmp_chip.py` and, for F08, by
+eye; **they were not edited**. Oracles: Musashi was run inside `make -C tb directed smoke` (68020 and
+`CPU=030`; its source was not read) and its recorded reference records were replayed by `make -C tb ref` and
+`mmu-ref`; WinUAE was not run. mpmath made the FPU benches' cases (`PYM`, the main checkout's `build/mpv`, used
+as a tool, as in S7; the main checkout's `.venv` gave the synthesis tools). The Kickstart image
+(`~/Devel/m68k-docs/rom/kick40063.rom`) and `lide.rom` were used by path by the benches and are not in the
+repository; neither was copied or disassembled. No source of a target program was read. Nothing under
+`~/Devel/base64_gateware020` was opened, and no text about that project came into the session. Two parts
+(items 3 and 4) were worked by sub-sessions of this session under the same rules, in this worktree; what they
+made was run and read here before it was committed.
+
+**What was produced.**
+
+- `rtl/cr68020.v`, inside `CR68030` only: the fetch request's next value from three prepared values and the
+  port's answer as the last choice (`fq_*`, `fq_nx`), with a check in simulation that the value is the 68020's
+  equation's in every clock. `docs/ARCH.md` section 27.
+- `tools/ucode/ucode.py`: in the 68030's two sets NOP's word asks for the data port's address register, so it
+  waits for a write on its way. `rtl/gen/from_030.hex` and `from_030_fpu.hex` change in that one word; the other
+  generated files are the same bytes.
+- `tools/ucode/reads.py`, `reads_check.sh`, `make -C tb ucode-reads`: every flow's reads counted from the
+  micro-code source against the record's six values, with five cases of which three must fail.
+- `tb/mmu/tb_mmu.cpp`, `mutants.py`, `build.sh`: the traffic test's model of the translation cache's entries,
+  the options `-r` (the random part alone) and `-m`, four new must-fail copies and `mutants.py --random`.
+- `tb/mmu30/rc.s` parts 11 (a write to an invalid page with two NOPs behind it: one fault, at the first NOP)
+  and 12 (a guessed jump with a store in front of it to an address where the port answers with a bus error,
+  twelve times with eight lengths of code in front); `tb/mmu30/mutants_s8.sh` (seven copies; part of
+  `make -C tb mmu-top-mutants`); four copies more in `tb/restart/mutants030.sh` (27 now).
+- `tb/mmu30/cmp_model.py`: both probes' texts from the core against the reference model, and in
+  `tb/mmu30/run.sh` with a must-fail run. `tb/mmu30/explained_s8.txt` and `explained2_s8.txt` take the place
+  of S7's two files: F08 is no case of its own any more.
+- Documents: `docs/MMU_SPEC.md` (10.4, 10.11, the new 10.12, 12.7, 13.2, 13.5's table of where the first list
+  stands, D-20 closed, section 16's row S8 in two parts, 17), `docs/ARCH.md` section 27, `tb/boot/README.md`
+  (the 68030's slot check), `tb/restart/README.md`, `docs/PLAN.md`.
+
+**1. O-204: the fetch request.** The path that missed in S7 was the block's fetch answer through the core's
+fetch-accept logic into the request register. The request's next value depends on the answer in three ways
+only (no answer, an answer taken, an answer that is a bus error), so the 68030 build now prepares the value for
+each of the three from its own flip-flops and lets the port's four signals choose last (`docs/ARCH.md` 27.1).
+**This is not the form the S7 entry sketched and the task named** ("decide the request from registered state
+and cancel it a clock later"). That form was looked at first and not built, for this reason: the instruction
+cache takes a request as new in the first clock in which it sees one (`rtl/adapter/b64_icache.v`), so a request
+shown for one clock and taken back starts a look-up, or a cycle of the Amiga's bus, that nobody waits for. It
+would happen in the commonest case (the long word arrives and the queue has no room for the next), with
+translation off too, where the 68030 build must equal the 68020 build to the clock, and S7's estimate did not
+count it. The form that was built gives **the same value as the 68020's equation in every clock** (a check in
+simulation stops any bench where it does not), so no clock count can change, and it takes the answer out of
+the long path all the same. Question O-210.
+
+Placed before anything else went in (commit `dd46b11`), and again on the final source (``4c910d6` for the RTL and the micro-code; placed from `046e645``; the
+placements are the same to the hundredth, since what came after is block RAM contents and tests):
+
+| | Cells | Left of 24,288 | Flip-flops | Block RAMs | DSPs | Seeds 1 to 8, ns of 11.75 |
+|---|---|---|---|---|---|---|
+| With the FPU and the IDE board | 23,642 (S7: 23,563) | 646 | 9,308 | 50 | 8 | 10.99, 10.42, 10.89, 10.81, 10.53, 10.58, 10.56, 11.12 |
+| Without the FPU, with the IDE board | 17,653 (S7: 17,523) | 6,635 | 7,202 | 39 | 4 | 10.80, 11.31, 10.51, 11.15, 10.59, 10.70, 10.71, 11.47 |
+
+**All 16 meet 11.75 ns.** With the FPU the margin is 0.63 ns. Without the FPU seed 8, which missed at 11.94 ns,
+is at 11.47 ns; **two of its eight placements have less than the 0.5 ns the rule asks for** (seed 2: 0.44 ns,
+seed 8: 0.28 ns). Their worst paths are not the fetch request's: seed 8's is inside the flash loader (the
+flash's data input register to the loader's own "ok" flip-flop, 9.1 ns of its 11.5 ns are wire), seed 2's and
+seed 4's are the block's search state through the data port's acknowledge to the core's data input buffer
+(O-187's path). No clock per instruction changed. Since no placement misses, the remedies the S7 entry names
+next were not tried; what the margin of those two placements should mean is question O-211.
+
+**2. O-200: NOP.** As ARCH 27.2 and MMU_SPEC 10.12 say: one bit of NOP's word in the 68030's sets. F08 on the
+core now reads `[B008 pc=slot+$02 ...]`: the fault is taken before the first NOP, the stacked address is the
+chip's; the chip's frame is the short one (`A008`), which is D-17 and not F08's own. D-20 is closed. The five
+loads' clocks did not change (below); `tb/mmu30/rc.s` with its two new parts takes 91,040 clocks without waits.
+
+**3. O-203: the reads of every flow.** `tools/ucode/reads.py` (MMU_SPEC 10.12 has how it counts and what it
+cannot show). Results: the most reads done when a later access begins are 5 without the FPU (RTE through one
+throwaway frame) and 6 with it (FRESTORE with a memory indirect address, exactly the record's size); MOVEP.L
+from memory 3, a MOVE between two memory indirect operands 3. Two things it found that 10.4 did not say:
+FRESTORE stands at the limit, and **RTE through throwaway frames is a loop with reads that nothing bounds**
+(the script takes one such frame, which is all the processor makes, and says so on every run; with two it
+fails at seven). Question O-212. Its must-fail cases: four more reads in a flow (fails, naming the flow), three
+more (passes), a read that repeats without a bound (fails), one more read in FRESTORE's flow (fails).
+
+**4. O-188: the traffic test's model of the entries.** MMU_SPEC 13.2. With the random part alone
+(`tb_mmu -r`, 300,000 clocks at four settings) the 34 must-fail copies that concern entries and their removal:
+**3 noticed before, 26 now.** The four new copies (a flush of everything that removes nothing; a generation
+that wraps without the clear; a flush with an address that removes nothing; a PLOAD that keeps the old entry):
+one noticed before, all four now. The eight still not noticed by the random part alone: the entry kept over a
+reset and MMUSR's write (not random traffic), three faults of the key and three of the index (the function code's bit 1,
+the data port's index, the fetch port's index); the vectors and the directed part notice all eight. No fault of the block
+was found. `make -C tb mmu` passes (767 blocks, 38,236 steps at six settings; four traffic runs with 7 to 22
+answers by an older entry accepted and 775 to 863 checks that an entry is gone); the whole must-fail run:
+125 copies, none unnoticed.
+
+**5. The acceptance list's points 3 and 4** (MMU_SPEC 13.5 has the table).
+
+| Load (`make -C tb prof`) | 68020 | 68030, translation off | 68030, identity mapping |
+|---|---|---|---|
+| 1 | 32,659 clocks, 4.425 per instruction | 32,659 | 43,479 (5.891) |
+| 2 | 86,708, 5.157 | 86,708 | 115,116 (6.846) |
+| 3 | 33,851, 6.812 | 33,851 | 46,215 (9.301) |
+| 4 | 129,940, 5.639 | 129,940 | 170,984 (7.421) |
+| bench c from fast RAM | 60,413, 11.989 | 60,413 | 66,629 (13.223) |
+
+Point 3 is met to the clock; the identity mapping's numbers are S7's. Point 4: both probes run to END with
+status 0 (1,856,445,273 and 2,634,067,878 clocks). Against the chip: 539 cases of the first probe, 505 the
+same, 34 explained, 0 differ; 233 cases of the second probe's groups Q, R and F, 182 the same, 51 explained,
+0 differ. Against the model (`tb/mmu30/cmp_model.py`): 1,227 lines the same in every field, 28 explained by
+D-4 and D-17, R50 (the probe's own harness), 36 not asked of the model, 34 timings, 0 differ; with one rule of
+the model broken the comparison fails for 81 of the model's 85 rules (the four it does not notice:
+`tt_rmw_needs_rwm`, `fc7_untranslated`, `e_clear_identity`, `pflush_ea_places`, which the vectors hold).
+
+**6. The slot check for the 68030 build** (`tb/boot`, `MMU=1`, the pairs as `VPAR`; the table is in
+`tb/boot/README.md`).
+
+| Pair | `gary=56` | Last DTACK delay with every cycle in 4 clocks | 7M delays without a checker message |
+|---|---|---|---|
+| 2/2 | PASS: 73,236 cycles of 4 clocks, none longer, none of 5,766 chip bus reads lost | 61 ns (a 68000: 60.5); 5 ns beyond the check's 56 | 0 to 42 ns, all that were tried |
+| 1/3 | the same | the same | 0 to 30 ns; at 36 ns the E clock's edge is 66.7 ns after 7M's |
+| 3/3, today's default | fails, as known: every cycle 5 clocks, all 5,746 chip bus reads lost | | |
+
+The 68030 build behaves here as the 68020 build does. **Beyond the task's list, Kickstart 3.1 was run on the
+whole design as a 68030 with each pair and `gary=56`** (400 million clocks each, the build of `tb/boot`: no FPU,
+no IDE board): with both pairs exec.library 40.10 is built in fast RAM (ExecBase `$00200810`), AttnFlags
+`$0007` (a 68030), 8 libraries and 7 devices, the three tasks waiting as in the 68020's run, LastAlert empty;
+6,954,952 bus cycles of 4 clocks of 7M and none longer, none of 35,550 chip bus reads taken after the slot, no
+checker message.
+
+**The regression on the final source** (``4c910d6` for the RTL and the micro-code; placed from `046e645`` for everything under `rtl/`, `tools/` and `tb/`).
+
+| | |
+|---|---|
+| The 68020 build | **Not moved.** `sh tb/pp020.sh e16528a`: its source as the preprocessor gives it is the text of the session's base (21 comparisons) and its four ROM files are the same bytes. `make -C tb ref`: 33,936 of 33,936. `opmap`: 0 differences. `directed`, `smoke`: equal to Musashi. `fpu-int`: 0 differences. `fpu`: the unit's vectors and 984,550 values of the core's programs, all as the model says. `restart`: equals `expect.txt` (1,488 lines). `adapter`: 238 of 238. `ide`: 27 of 27. `ide-mutants`: 20 of 20 and 10 of 10. `a7`: 15 of 15 and 76 of 76. The five loads: above |
+| TC's E clear (the 68030 build) | The five loads to the clock. `CPU=030 ref`: 33,935 of 33,936 (the one is the word that is line F for a 68030). `CPU=030 opmap`: 0 differences. `directed`, `smoke`: equal. `mmu-rx`: passes (129 cases; the 68020 fails it, as it must). `MMU=1 adapter`: 238 of 238. `MMU=1 ide`: 27 of 27. `MMU=1 a7`: 15 of 15 and 76 of 76 |
+| Translating | `make -C tb mmu`: PASS. `mmu-ref`: 9 of 9 runs. `mmu30`: c1, fl, gw, fr and rc pass with no waits and with 0 to 3; both probes as in item 5, run again as a whole on the final source. `MMU=1 IDENT=1 adapter`: 238 of 238. `MMU=1 IDENT=1 ide`: 27 of 27. The five loads under the identity mapping: above |
+| The restart sweep as a 68030 | `RT_CPU=030 sh tb/restart/run.sh`: equals `expect030.txt` (1,488 lines), the tables as S7's |
+| The FPU as a 68030 | `make -C tb fpu30`: 981,058 values, all as the model says |
+| Kickstart 3.1 on the core | `make -C tb kick CPU=030 KMMU=1`: AttnFlags `$0007` from clock 8,781,824 on, the libraries, devices and waiting tasks as before; with `KFPU=1`: `$8037` |
+| The checks of this session | `make -C tb ucode-reads`: passes. `make -C tools/mmu check`: passes |
+| Must-fail builds | `tb/restart/mutants030.sh`: all 27 noticed (S6's 13, S7's 10, four terms of the fetch request). `make -C tb mmu-top-mutants`: all 40 noticed (the top level's 5, `mutants_fl.sh` 5, `mutants_s6.sh` 6, `mutants_s7.sh` 17, `mutants_s8.sh` 7). `python3 tb/mmu/mutants.py`: 125 copies, 0 not noticed. `make -C tools/mmu mutants`: 85 rules, 80 noticed by the chip's cases, 5 only by the vectors, 0 by nothing. `ide-mutants`: 20 of 20 fault bits and 10 of 10 runs. `fpu-broken`: as in S7 and as O-207 says: the first half notices all its builds, the second half (`broken_core.sh`) does not notice the same five (not this session's) |
+| Lint | Verilator `--lint-only -Wall` on the core as a 68030 with and without the FPU: the same warnings by class and number as the session's base commit (145 and 287, nearly all unused parameters and signals) |
+
+**What was found on the way.**
+
+- **Two terms of the new request were reached by no test.** The copy `fq_pend` (an answer that is dropped
+  counts as taken) passed the sweep, the reference records and the directed programs: no test had a dropped
+  answer that was also a bus error at a place where the next request depends on it. `rc.s` part 12 makes one.
+  `fq_half` is reached by the sweep only.
+- **For these copies "noticed" means that the check in simulation stops the run**, not that a result differs:
+  the copies show which states the tests reach. The first run of the sweep's list with all six copies failed
+  for two (`fq_hold`, `fq_pend`: the sweep does not reach them); they are in `mutants_s8.sh`, where the directed
+  programs do, and were taken out of the sweep's list.
+- **A handler of `rc.s` allows twelve faults in a part**; part 12's first form had 64 rounds and failed at the
+  thirteenth for that reason alone.
+- **The record's size has an unbounded case** (RTE through more than one throwaway frame), found by the count.
+
+**What was not done.**
+
+- The acceptance in simulation is not complete: point 1 of 13.5's first list stands on the bus timing
+  constants as they are (3 and 3), and `make -C tb/boot check` fails on them for the 68030 as for the 68020.
+  When the board has decided the constants, the adapter's, the IDE's and A7's benches and the slot check are to
+  be run again for the 68030 build. That is the rest of S8.
+- The 0.5 ns of margin on two placements of the build without the FPU (O-211).
+- Remedies 2 to 4 of the S7 entry (the block's answer registered in the core, and so on) were not tried: no
+  placement misses.
+- RTE's count through several throwaway frames was not bounded in the RTL (O-212).
+- The traffic test's mapping was not widened for the eight copies its random part alone does not notice.
+- O-205 (the 68020's address error in a flush's clock) and O-207 (`tb/fpu/broken_core.sh`): not part of this
+  session.
+- The 68030 was not made the default build, and no bitstream was packed.
+
+**The machine.** At most six heavy jobs was the rule. It was kept in the steady state; it was broken twice for
+a short time: the adapter bench started eight runs at once beside two placements (its default; stopped after
+about a minute and run again two and three wide), and Verilator's own compile steps (`-j 4`, `-j 8` in the
+make files) overlapped with running jobs for a minute or two each.
+
+**Questions for the owner** (O-181, O-182, O-184 to O-194, O-201, O-202 and O-205 to O-207 stay open with their
+recommendations; O-200, O-203 and O-204 were worked by their recommendations and O-188 is closed by item 4).
+
+| | Question | Recommendation |
+|---|---|---|
+| O-210 | **O-204's remedy was built in another form than the one named**: the request's value is prepared for the port's three possible answers and chosen last, instead of asked early and taken back a clock later. The value is the 68020's equation's in every clock (checked in every simulation); the named form would have shown the instruction cache requests that are withdrawn, which start look-ups and Amiga bus cycles nobody waits for, also with translation off. Is that accepted? | **Yes.** It removes the answer from the long path without changing a clock or the port's behaviour; cost 79 cells with the FPU. The named form would need a change of the instruction cache's request rule, which belongs to S9 if anywhere |
+| O-211 | **The margin without the FPU:** all eight placements meet 11.75 ns, two with less than 0.5 ns (0.44 and 0.28 ns); their worst paths are the flash loader's own and O-187's (the block's data side). With the FPU, which is the build that is to become the default, the margin is 0.63 ns. Is the rule met for the 68030? | **Take it as met for the full build, and do not spend cells on the build without the FPU now**: S9 rebuilds the block's paths at both ports and is measured on 8 seeds in both builds anyway. If the build without the FPU is to be handed to a tester before S9, O-81's exception covers it, or the flash loader's path (which is not the 68030's) can get a register |
+| O-212 | **RTE through two or more throwaway frames in a row** counts on in the record without a bound (`tools/ucode/reads.py` fails with two: an access behind seven reads). The processor never stacks two in a row; software could. The check in simulation would stop such a run; on the part a fault in the last access of such an RTE would not be continued rightly | **Leave it, as an assumption that is written down** (MMU_SPEC 10.12; the script prints it). If it is to be closed: start the counts again where RTE takes a throwaway frame's SR, a few cells, in S9 |
+| O-213 | **NOP's wait holds in the 68030 build with translation off too** (it is that build's micro-code): a NOP directly behind a store now ends when the store's bus cycle has ended. The five loads do not change by a clock | **Keep it**: it is what a 68030 does, and timing loops made of NOPs become slower only where a store stands in front of each |
+| O-214 | **The slot check for the 68030 build passes with 2/2 and with 1/3 alike**, with the same 5 ns beyond the check's 56 ns, and fails with 3/3: the 68030 adds nothing to the choice between the two pairs | **Let the 68020's board result decide and take it over unchanged** (the constants stay in `b64_top.v` alone); then run the rest of S8 |
+| O-215 | **FRESTORE with a memory indirect address uses the record's six values exactly.** One more read in that flow fails `make -C tb ucode-reads` | Nothing to decide: **the check is now part of the regression**, and a session that changes the FPU's frame flows must run it |
+| O-216 | **The random traffic alone still misses eight of the 34 copies** about entries (key, index bit 1, reset, MMUSR); the vectors and the directed part hold them | **Leave it**: widening the traffic's mapping to three function codes per page is an hour's work and can go with S9, which changes the block's ports anyway |
+
 ## 24 December 2026: the continuation, part 2: the record (row A20, session S7 of MMU_SPEC.md section 16; branch a20-s7)
 
 **Goal (the coordinator's task).** Session S7 of `docs/MMU_SPEC.md` section 16: the record as the specification
