@@ -371,6 +371,12 @@ fpu-broken:
 	cd $(ROOT) && tb/fpu/broken.sh
 	cd $(ROOT) && P=3 tb/fpu/broken_core.sh
 
+# (S8, O-203) the micro-code's reads against the bus fault record's six values, counted from tools/ucode/ucode.py for
+# every flow, with its must-fail cases (tools/ucode/reads.py, reads_check.sh; docs/MMU_SPEC.md 10.4)
+.PHONY: ucode-reads
+ucode-reads:
+	cd $(ROOT) && sh tools/ucode/reads_check.sh
+
 # The restart sweep (row A15; tb/restart/README.md): bus errors injected at every bus cycle of 248 instruction forms
 .PHONY: restart
 restart:
