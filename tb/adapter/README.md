@@ -241,6 +241,22 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   let go and the switches off from the first moment, and the test ROM
   must then pass from its start.
 
+- **The 68030 build only (session S9): the faster form of translation**
+  (`rom/xlat.s`, six runs: no waits, random waits, a second master, the
+  SDRAM's loop delay with a second master, the build with the FPU, the
+  build at 14x). The program has translation tables of its own in fast
+  RAM, in which some pages are not mapped onto themselves, and asks for
+  the cases in which a cache's answer before the translation would be
+  the wrong one: a logical page on another's physical page (reads and
+  fetches), every way of changing the translation behind a marked line,
+  reads over two lines and two pages, code that runs over the end of a
+  page, writes beside marked lines and into code, the supervisor's and
+  the user's tables, a table by function code, a transparent translation
+  register for one function code, translation off again. Its head says
+  what each group of checks is; a failure reports the check's number.
+  The copies that must fail are `tb/mmu30/mutants_s9.sh`
+  (`make -C tb mmu-top-mutants`).
+
 **The debug channel in every passing run.** When the ROM has finished,
 the counts in the adapter are compared with the model's (reads, writes,
 fetches, VPA cycles, acknowledges, bus errors, grants; a cycle cut by a

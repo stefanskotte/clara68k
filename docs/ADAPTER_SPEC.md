@@ -1204,6 +1204,19 @@ in the control board, section 9.1) makes the instruction cache behave as
 the 68020's CACR says, for a program that measures or depends on it.
 The data cache is not affected by either. Decision D-4, open point O-1.
 
+### 13.6 The 68030 build: answers before the translation (session S9 of row A20)
+
+Only with `CR68030`; the 68020 build's caches are, as the preprocessor gives them, unchanged. The caches' keys
+stay physical. Each recent line of the data cache (16), each of the instruction cache's four recent lines and
+its line looked up ahead has a **mark** and the address space it holds for. The MMU block sets a mark when it
+has brought an access to the line and the access's page is mapped onto itself; `pk_clr` (the block's "the
+translation has changed", or `map_chg`) clears them all. A read (`d_pk`) or a fetch (`i_pk`) that the block
+shows before it has translated it is answered only from a marked line of the same space, with the timing of
+13.2 and 13.3 (2 clocks for a fetch, 3 for a read inside one long word); otherwise the cache does nothing and
+the block brings the access itself. An untranslated request never starts the instruction cache's state
+machine, never asks a tag memory and never asks the SDRAM. The rules and their tests: `docs/MMU_SPEC.md`
+12.5.2, 13.2 and 13.4.
+
 ## 14. Chip RAM writes
 
 - A write to `$000000` - `$1FFFFF` that needs the Amiga bus is put in a

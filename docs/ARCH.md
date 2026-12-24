@@ -2566,3 +2566,65 @@ needs nothing of the RTL at run time; its model of the sequencer names the lines
 taken from, and must be looked at again when the dispatch (`dispt`), the built-in first steps (`w1a`, `w1k`),
 the address routines' entries (`eaddr`), the second bank (`fp_bank`) or the record's count (`cnt_on`, `lmode`)
 change.
+
+## 28. State after A20's session S9: the faster form of translation
+
+Session S9 of `docs/MMU_SPEC.md` section 16 (24 December 2026, branch `a20-s9`), run before the rest of S8. What
+is said here is only with `CR68030`; the 68020's source as the preprocessor gives it is the base's, the two
+caches included. The specification is `MMU_SPEC.md` 12.5 (12.5.1 the estimate, 12.5.2 what was built); the
+numbers are there and in the log.
+
+### 28.1 The form: marks, not logical keys
+
+The study's form gave the caches' recent lines logical keys. What is built keeps every key physical and adds
+one bit to each recent line, the mark: the block has brought an access to this line and the access's page is
+mapped onto itself. A request that is not translated yet is shown to the cache with the core's address
+(`pd_req` for a read, `pi_req` for a fetch) and is answered only from a marked line of its own address space,
+in the 68020's timing. The block's own look-up runs beside it and is dropped at the acknowledge. A page that
+is mapped elsewhere is never marked, and its accesses take the simple form's way.
+
+Why this and not logical keys: with 646 cells left, the logical form needed the two tightest compares of the
+adapter rebuilt wider and a translated line address carried back into the look-ahead; the marks need neither,
+and the systems the target set builds (`mmu.library`, WHDLoad) map nearly all memory onto itself.
+
+### 28.2 Where the pieces are
+
+- `rtl/mmu/cr_mmu.v`: the parameter `FAST` (bit 0 the reads, bit 1 the fetches; 0 is the simple form to the
+  clock). `pd_req`, `pd_fl`, `pi_req`, `pi_en`, `pi_fl`, and `x_chg` as before. The fetch side's states are
+  numbered so that bit 3 says "the adapter's fetch address is the block's register"; with it clear, or with
+  TC's E clear, the address is the core's. `cw_q` (a write of the core stood at the data port in the clock
+  before) and `nopk` (a command is being carried out) keep fetches from being shown untranslated where the
+  instruction cache cannot see what is on its way.
+- `rtl/adapter/b64_dcache.v`: `rl_pk` (16 marks, flip-flops), two more bits of the recent-line table's entry
+  for the address space, `pk_ok` beside the recent-line hit. A read shown with `pk` that finds no marked line
+  ends in the check state with nothing asked of the SDRAM or the tag memory.
+- `rtl/adapter/b64_icache.v`: `im_pk`, `im_sp` (the four recent lines), `in_pk`, `in_sp` (the line ahead).
+  Which lines count in a clock (`im_q`, `in_q`) comes from registers: the block says a clock early, with
+  `pi_en`, whether an untranslated request can stand in this clock, and such a request and one of the block's
+  own never stand in the same clock. So the marks are beside the address compares and the two requests join
+  last, where the core's request joins in the 68020 build.
+- `rtl/adapter/b64_ports.v`, `b64_top.v`: wires, and `pk_clr` = `x_chg` or `map_chg`.
+
+### 28.3 What the timing asked for
+
+The first form of the fetch side missed on one placement of eight (11.89 ns): the core's fetch address went
+through the compare into the marks, into the choice between the two kinds of request, and into the block's
+state. Three changes of structure: a mark is set a clock late from registers (`im_hq`, `rn_f`, guarded by
+`im_wq` against a line replaced in between); the per-line qualifiers come from `pi_en`; the mark of the line
+ahead is taken from the clock before the acknowledge (`nx_pkp`), as that line's address is.
+
+With the new logic off the worst paths, the final source's placements showed the block's table search (S4's
+logic) as the worst path of every seed, and four of eight missed: the limit compare of a long descriptor
+(`lim_ref`, a 15-bit carry chain) led through the verdict into the enables and the choice of three wide
+registers that the search shares with everything else (the address register, the write-back value, the index
+shifter). They are now loaded whatever the verdict is, in the state that judges a descriptor: their values are
+used only where the verdict lets the search go on (a write-back asks with its own request; the next state
+loads the address again). The verdict still decides the request, the write flag, the flags and the next state,
+which are single flip-flops. No behaviour changes: the vectors, the traffic test and every must-fail copy of
+the block are as before.
+
+### 28.4 What tests it
+
+`tb/adapter/rom/xlat.s` on the whole design (tables of its own with pages that are not mapped onto
+themselves), with `tb/mmu30/mutants_s9.sh`; the block's traffic test with the caches' answers (`tb_mmu -p`),
+with the `p_*` copies of `tb/mmu/mutants.py`. `MMU_SPEC.md` 13.2 and 13.4.
