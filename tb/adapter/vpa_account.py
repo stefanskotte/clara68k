@@ -14,6 +14,12 @@ a run is a clock of 7M off.
 Written for the change of 24 December 2026 (the strobes of a cycle answered with VPA stand past E's
 fall, b64_bus.v): a stretch may change its length only if it has a cycle answered with VPA (a CIA
 access, an interrupt acknowledge), or the second master, or a reset.  Status 1 if another one does.
+
+One more thing moves and is not a fault: the SDRAM's refresh timer runs free with a period of 640
+system clocks, so once a run is off by a number of clocks its accesses meet the refreshes differently
+and a stretch that works in the SDRAM can change by a few clocks.  To rule that in or out, run NEW
+again with the bench's refph=N, N = the clocks NEW is ahead of OLD at that stretch, modulo 640: the
+stretch must then have OLD's length.
 """
 import sys
 from collections import Counter
