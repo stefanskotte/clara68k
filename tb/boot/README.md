@@ -131,3 +131,8 @@ So against the check's 56 ns both pairs have 5 ns on the late side, which is a 6
 build behaves here exactly as the 68020 build does (the table above: sum 4, "the same"). The two pairs differ
 only in where the adapter's outputs lie against 7M, as for the 68020. Nothing in the 68030 build argues for
 one pair over the other.
+
+Kickstart 3.1 (40.63) on the 68030 build with each pair and `gary=56`, 400 million clocks: with both, exec
+40.10 in fast RAM (ExecBase $00200810), AttnFlags $0007, 8 libraries, 7 devices, the same three tasks waiting,
+LastAlert empty; 6,954,952 cycles of 4 clocks and none longer, none of 35,550 chip bus reads taken after the
+slot, no checker message.
