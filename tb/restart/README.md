@@ -258,9 +258,24 @@ the same. What differs:
   291.
 - The points of TAS, CAS and CAS2 under the completing handler are "wrong" and no longer "never ends": the
   handler clears DF, the 68030 takes the instruction as done (rule g) and the handler does not emulate it.
-- The other rows of the completing handler (c, d, h and the register lists) are as on the 68020: session S7.
+- **Since session S7 the other rows of the completing handler are right too.** With one access's bytes left
+  faulting: 691 points, 517 right, 15 wrong, 159 not applicable; with a page of 256 bytes left faulting: 374
+  points, 336 right, 15 wrong, 23 not applicable; no run that never ends, no halt, no wild end, with trace off
+  and on. The 15 wrong ends are TAS, CAS and CAS2 (taken as done) and RTD (its displacement, a hole of the
+  supervisor stack's kind). On the 68020 the same two rows never end at 370 points.
+- **LINK.L (hole R6) is closed on the 68030**: the push is in the record and is not made again.
+- **MOVEM (hole R1) is closed on the 68030**: a list goes on at the frame's address, not at a base register the
+  list has loaded.
+- **New under the repairing handler: 18 points of `movem_w_pd_sup` and `fsave_pd`.** Both write below the
+  supervisor stack pointer; the bus fault frame lies over the writes already made, and the instruction run
+  again does not make them again. The 68020 repeats every write and is right there. (`MMU_SPEC.md` 10.11,
+  D-21.)
+- The address error forms (`jmp_odd`, `jmp_odd_s`, `rts_odd`) have 24 points each where they had 17: the long
+  frame is written with more and longer cycles. A bus error in them halts, as before.
+- A fault of a traced instruction's last write keeps the trace exception: 462 points of the trace exception's
+  own cycles are right that were wrong.
 
-`sh tb/restart/mutants030.sh` breaks the stream record in thirteen ways, one at a time, in a copy of the core,
+`sh tb/restart/mutants030.sh` breaks the record in 23 ways (13 of the stream's half, 10 of session S7's half), one at a time, in a copy of the core,
 and runs the sweep's first step with each: the results must differ from `expect030.txt` (about three minutes
 for each copy).
 

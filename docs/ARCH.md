@@ -2421,3 +2421,69 @@ and any fault taken, ends the replay.
   (the stage B address, the data input buffer, a fetch fault's address, six long words of the record, the
   version word's low bits) and RTE's reads six more long words and the images: a fault and its return take
   that many bus cycles more. No load of the profiler takes a fault.
+
+## 26. State after A20's session S7: the record's other half
+
+Session S7 of `docs/MMU_SPEC.md` section 16 (24 December 2026, branch `a20-s7`). Everything here is inside
+`CR68030`; the 68020's source as the preprocessor gives it and its ROM images are the bytes they were
+(`tb/pp020.sh`). What a frame holds and what RTE does with it is `MMU_SPEC.md` 9.2 and 10.11; this section says
+where it is in `rtl/cr68020.v` ("the record's other half", behind the stream record) and in
+`tools/ucode/ucode.py`.
+
+### 26.1 The ring's output (O-192)
+
+`rpair`, the pair of ring words that the frame and the replay read, is a register of 32 flip-flops loaded
+every clock with the pair at `rra`. The ring's read is no part of the fetch path any more. The read address is
+known a clock before the pair is used, so no clock is lost.
+
+### 26.2 Counts and values
+
+`na` (6 bits) counts every `bus_go` of an instruction, `nv` (3 bits) the values. `rval` is a distributed RAM of
+eight long words; its write data is always `din`: one clock after a read that was really made (`vwq`), at RTE's
+reads of the frame's values, and at RTE's read of the data input buffer when the frame says that a read is done
+(`rap`). Its registered output `rvq` is the replay's value and the value the frame's flow writes. `rleft`
+counts what is still to be answered from the record; `rep` says that the access now starting is one of them.
+`rec_ok` says that the fault that was taken is not one of an exception's own flow; with `fmid` (the instruction
+has begun) the frame gets the counts, else 0.
+
+### 26.3 The replay at the data port
+
+A read with `rep` takes the path of the 68020's single substituted read (`d_hold`, `d_hold2`) without its
+address compare and gets `rvq`; a write with `rep` makes no request and does not set `pbusy`. The macros
+`HOLDC`, `NREQ`, `PBSY`, `SUBHIT` and `SUBD` keep the 68020's text as it was.
+
+### 26.4 The frame and RTE
+
+`fq` (4 bits) is the place in the frame for the fault's flow and for RTE alike: 0 the data output buffer, 1 to
+4 the values 0 to 3, 5 to 10 the six long words of the stream, 11 and 12 the values 4 and 5, 13 the images.
+The frame's flow is a loop of one micro-word for the long words behind +`$38` (`bfx_l`, ended by `fq` = 12
+through the condition MMEMPTY, which means that only while a frame is written). The flags word is XSTAT's upper
+half with the version word (`flg_f`), the list's mask the upper half of the long word with the special status
+word (`msk_f`). RTE's flow reads the same long words (`rab_v0` to `rab_v5`, `rab_e0` to `rab_e2`, `rab_o0`,
+`rab_o1`) and the special function BF tells the core what is on the data bus: `k` = 1 the status word and the
+mask, 8 the flags and the version word, 2 the data input buffer, 16 a long word of the record.
+The codes of the instruction's start (`cc0`, taken one clock after `ld_disp`) are put back by hardware when
+RTE loads the SR from a long frame.
+
+### 26.5 The register lists
+
+A word with BF and `k` = 40 in the flows of MOVEM from memory (`mmr0`) and of FMOVEM from memory (`fm_i1`)
+sets `lmode` and keeps the count at that moment (`lb`). MMNEXT in `lmode` puts `na` and `nv` back to `lb` and
+sets `lin` (a register of the list is done). RTE of a frame with the list bit sets `larm`, which becomes `lfix`
+at the instruction's start: the instruction's own loads of the mask are held off, the flows' test of an empty
+mask is true once, and the flow takes its address from T2, where RTE has put the fault address less the bytes
+of the register in progress (`rab_cl`; FMTVEC with `k` = 14 gives that number, `lcon`).
+
+### 26.6 Trace
+
+`evt_tr` keeps `tp` when an event is taken; a fault taken for an instruction that is over (`evx`) with it sets
+`tpf`, and `ipc` is then not moved to the next instruction (`EVXI`), so the frame's other address is the traced
+instruction's. RTE sets `tp` and `t4v` when the frame has the bit and the loaded SR has T1 or T0; the trace
+flow then takes the instruction address from T4 (`trc0` by the condition RFAB, `exc2t`, `e2t`).
+
+### 26.7 Size
+
+Measured on the build with the IDE board and the FPU: 425 cells more than the same source without the record's
+other half (23,474 against 23,049), of which eight are the cells of the value memory. The estimate made before
+building (O-193) was 170 to 230 cells; it left out the multiplexers that the frame's new fields and the
+replay's value put into the data paths (`dout`, the value given to `din`, XSTAT, the mask's load).

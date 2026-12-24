@@ -2311,6 +2311,7 @@ module cr68020 #(
             if (run & srw_q & rte_v & tpf & (r0[15] | r0[14])) t4v <= 1'b1;
             if (ld_disp) begin
                 na <= 6'd0; nv <= 3'd0; lmode <= 1'b0; lin <= 1'b0; t4v <= 1'b0;
+                evt_tr <= 1'b0;         // (what an older event left says nothing about this instruction)
                 r_on <= r_arm; r_arm <= 1'b0; lfix <= larm; larm <= 1'b0;
                 if (!r_arm) rleft <= 6'd0;
             end
@@ -2332,8 +2333,9 @@ module cr68020 #(
 `ifndef SYNTHESIS
     // The record's size, counted where it is used (docs/MMU_SPEC.md section 10.4): a frame holds six values, so an
     // instruction that is no register list must not start an access behind seven reads.  Every bench stops here.
+    // (An exception's own flow counts on from the instruction before it and is not looked at: it has no record.)
     always @(posedge clk)
-        if (!hrst && bus_go && cnt_on && !lmode && !lfix && !rep && (nv == 3'd7)) begin
+        if (!hrst && bus_go && cnt_on && !exf && !lmode && !lfix && !rep && (nv == 3'd7)) begin
             $display("cr68020: an access behind seven recorded reads, the record holds six (pc %h)", ipc);
             $stop;
         end
@@ -2561,6 +2563,12 @@ module cr68020 #(
                 aej <= r0[0] & ~exf;
                 rpc <= spc;             // the stream words were taken in the operand clock
             end
+`ifdef CR68030
+            // (S7) the address error of an odd target can arrive in the clock of a wrong guess's flush (the jump
+            // went past a remembered entry of its own, `rkeep`): its flow makes bus cycles too.  As a 68020 the
+            // flag stays up to the vector's jump and the frame is not written (question O-205).
+            if (flt_r) aej <= 1'b0;
+`endif
             spc <= qtg[31:1]; spn <= ~qtg[2:1]; fpc <= qtg[31:2]; fskip <= qtg[1]; pc0 <= qtg[0];
             sl_r <= qtg[2:1]; wsl_r <= qtg[2];
             rv <= 4'd0; ird_v <= 1'b0; freq <= ~qtg[0]; farm <= 1'b0; fen <= ~qtg[0];
