@@ -13,7 +13,8 @@
 `default_nettype none
 
 module cr030_mmu #(
-    parameter SPEC_NOSEARCH = 1
+    parameter SPEC_NOSEARCH = 1,
+    parameter FAST = 1              // cr_mmu.v: the faster form
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -76,7 +77,12 @@ module cr030_mmu #(
     output wire        x_low,
     output wire [31:0] x_adr,
     output wire        x_chg,
-    output wire        tr_on
+    output wire        tr_on,
+    output wire        pd_req,      // (S9) the faster form: see cr_mmu.v
+    output wire        pd_fl,
+    output wire        pi_req,
+    output wire        pi_fl,
+    output wire        pi_en
 );
     reg         kq = 1'b0;
     wire        k_done;
@@ -105,7 +111,7 @@ module cr030_mmu #(
     wire [63:0] k_rdata;
     assign mmu_rdata = r64 ? k_rdata : {32'd0, k_rdata[63:32]};
     assign mmu_done  = k_done;
-    cr_mmu #(.SPEC_NOSEARCH(SPEC_NOSEARCH)) u_blk (
+    cr_mmu #(.SPEC_NOSEARCH(SPEC_NOSEARCH), .FAST(FAST)) u_blk (
         .clk(clk), .rst(rst),
         .ci_req(c_i_req), .ci_addr(c_i_addr), .ci_super(c_i_super), .ci_spec(c_i_spec), .ci_ack(c_i_ack), .ci_berr(c_i_berr), .ci_ok(c_i_ok), .ci_flt(c_i_flt),
         .cd_req(c_d_req), .cd_we(c_d_we), .cd_addr(c_d_addr), .cd_size(c_d_size), .cd_wdata(c_d_wdata), .cd_fc(c_d_fc),
@@ -116,6 +122,7 @@ module cr030_mmu #(
         .ai_req(a_i_req), .ai_addr(a_i_addr), .ai_super(a_i_super), .ai_ack(a_i_ack), .ai_berr(a_i_berr),
         .ad_req(a_d_req), .ad_we(a_d_we), .ad_addr(a_d_addr), .ad_size(a_d_size), .ad_wdata(a_d_wdata), .ad_fc(a_d_fc),
         .ad_rmw(a_d_rmw), .ad_walk(a_d_walk), .ad_ack(a_d_ack), .ad_berr(a_d_berr), .ad_rdata(a_d_rdata),
-        .x_own(x_own), .x_low(x_low), .x_adr(x_adr), .x_chg(x_chg), .tr_on(tr_on));
+        .x_own(x_own), .x_low(x_low), .x_adr(x_adr), .x_chg(x_chg), .tr_on(tr_on),
+        .pd_req(pd_req), .pd_fl(pd_fl), .pi_req(pi_req), .pi_fl(pi_fl), .pi_en(pi_en));
 endmodule
 `default_nettype wire

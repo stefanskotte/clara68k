@@ -166,6 +166,19 @@ M = [   # name, the text, its replacement
     ('x_fle_nothing', "tlb_we = w_fsel;", "tlb_we = 1'b0;"),
     ('x_pload_keeps', "tlb_we = src != SRC_PTEST;", "tlb_we = src != SRC_PTEST && !(src == SRC_PLOAD && tlb_q[49:46] == gen);"),
     ('x_i_fault', "if (e_b) begin i_fsp <= 1'b0; i_st <= I_FLTP; end", "if (1'b0) begin i_fsp <= 1'b0; i_st <= I_FLTP; end"),
+    # (S9) the faster form (docs/MMU_SPEC.md 12.5.2): the traffic test with the caches' answers (tb_mmu -p)
+    ('p_mark_any_page_d', "!split && x_addr[31:8] == wla[31:8] && (wfc[1] ^ wfc[0]);", "!split && (wfc[1] ^ wfc[0]);"),
+    ('p_mark_any_page_i', "x_iid <= i_pa == il_addr[29:6];", "x_iid <= 1'b1;"),
+    ('p_mark_two_pages', "src == SRC_D && !split && x_addr", "src == SRC_D && x_addr"),
+    ('p_mark_any_fc', "wla[31:8] && (wfc[1] ^ wfc[0]);", "wla[31:8];"),
+    ('p_peek_any_fc', "!cd_rmw && (cd_fc[1] ^ cd_fc[0]) && !x_chg;", "!cd_rmw && !x_chg;"),
+    ('p_peek_write', "F_D && d_new && !cd_we && !cd_rmw", "F_D && d_new && !cd_rmw"),
+    ('p_peek_at_change', "(cd_fc[1] ^ cd_fc[0]) && !x_chg;", "(cd_fc[1] ^ cd_fc[0]);"),
+    ('p_peek_in_command', "nopk <= 1'b1;", ";"),
+    ('p_peek_beside_write', "i_st == I_IDLE && !cw_q && !nopk", "i_st == I_IDLE && !nopk"),
+    ('p_no_change_told', "x_chg <= chg; nopk <= 1'b0;", "nopk <= 1'b0;"),
+    ('p_e_clear_address', "(F_I ? (i_st[3] && tc_e) : tc_e)", "(F_I ? i_st[3] : tc_e)"),
+    ('p_read_twice', "S_DLOOK: if (F_D && ad_ack) m_st <= S_IDLE;", "S_DLOOK: if (1'b0) m_st <= S_IDLE;"),
 ]
 
 
@@ -191,9 +204,10 @@ def one(m):
         except subprocess.TimeoutExpired:
             why.append('the vectors (no end)')
             break
-    for w in ('2', '9'):            # short waits, then long ones if the short ones saw nothing
+    # short waits, then long ones if the short ones saw nothing; (S9) the copies of the faster form: with the caches' answers
+    for w in (('0', '-p'), ('2', '-p'), ('5', '-p')) if name.startswith('p_') else (('2',), ('9',)):
         try:
-            r = subprocess.run([exe, '-w', w, '-s', '7', '-x', '300000'], cwd=ROOT, capture_output=True, text=True, timeout=600)
+            r = subprocess.run([exe, '-w', w[0], '-s', '7', '-x', '300000'] + list(w[1:]), cwd=ROOT, capture_output=True, text=True, timeout=600)
             if r.returncode:
                 x = re.search(r'FAIL \((\d+); first: (.*?)( at clock|\))', r.stdout)
                 why.append('the traffic test (%s)' % (x.group(2) if x else 'fails'))
@@ -217,7 +231,7 @@ def rnd_one(m):
         return name, 'NOT BUILT', False
     for w, sd in (('2', '7'), ('9', '7'), ('2', '1'), ('5', '3')):
         try:
-            r = subprocess.run([os.path.join(d, 'tb_mmu'), '-w', w, '-s', sd, '-r', '-x', '300000'], cwd=ROOT, capture_output=True, text=True, timeout=600)
+            r = subprocess.run([os.path.join(d, 'tb_mmu'), '-w', w, '-s', sd, '-r', '-x', '300000'] + PK, cwd=ROOT, capture_output=True, text=True, timeout=600)
             if r.returncode:
                 x = re.search(r'FAIL \((\d+); first: (.*?)( at clock|\))', r.stdout)
                 return name, 'the random part alone: noticed (%s)' % (x.group(2) if x else 'fails'), True
@@ -227,6 +241,7 @@ def rnd_one(m):
 
 
 RDIR = 'build/mmu/mutr'
+PK = ['-p'] if os.environ.get('MUT_P') else []      # (S9, O-216) MUT_P=1: the random part with the wider traffic of -p
 
 
 def main():

@@ -122,6 +122,14 @@ module b64_dcache (
     output reg         s3_v,
     output wire [20:0] s3_la,
     output wire        busy,             // a write is in stages 1 to 3, or the port is at work
+`ifdef CR68030
+    // (the 68030's faster form of translation, docs/MMU_SPEC.md 12.5; the MMU block gives all four)
+    input  wire        pk,               // with `any`: a read that the block has not translated yet (d_addr is the core's
+                                         // address): answer it only from a recent line that is marked, else leave it
+    input  wire [1:0]  pk_sp,            // the access's address space: function code bits 2 and 0
+    input  wire        pk_fl,            // (from the second clock of an access) its line may be marked for that space
+    input  wire        pk_clr,           // every mark goes
+`endif
     // test bench: events, and rules that can be taken away
     output wire        ev_fast, ev_hit, ev_fill, ev_upd,
     input  wire [4:0]  fault             // [0] reads do not wait for pending writes; [1] writes do not update the cache;
@@ -220,15 +228,29 @@ module b64_dcache (
     // when a fill puts another one with the same index there, which has the same entry: the fill's own
     // line overwrites it.
     localparam RB = 4;
-    reg  [21-RB:0] rl_mem [0:(1<<RB)-1];  // valid, and the line's other bits
-    reg  [21-RB:0] rl_q;
+`ifdef CR68030
+    // The 68030's faster form (docs/MMU_SPEC.md 12.5).  An entry has a mark: "the block has brought a read to this
+    // line, its page is mapped onto itself, and the address space `sp` may read it".  A read that the block has
+    // not translated yet (`pk`) is answered from a marked entry of its own space exactly as a read from a recent
+    // line is (the address is the same before and after translation, so the memories and the decoder have the
+    // right one), and is left alone otherwise: the state goes back and the block brings the access itself.  The
+    // marks are flip-flops, because all of them go when the translation changes (pk_clr); the space is in the table.
+    localparam RLX = 2;
+    reg  [15:0] rl_pk = 16'd0;
+    reg         pkq = 1'b0, pk_ok, pkfq, ren = 1'b0;
+    reg  [1:0]  spq;
+`else
+    localparam RLX = 0;
+`endif
+    reg  [21-RB+RLX:0] rl_mem [0:(1<<RB)-1];  // (the space,) valid, and the line's other bits
+    reg  [21-RB+RLX:0] rl_q;
     reg         rl_we;
     reg  [RB-1:0] rl_wa;
-    reg  [21-RB:0] rl_wd;
+    reg  [21-RB+RLX:0] rl_wd;
     wire [20:0] hl      = (st == S_T2) ? sda0[22:2] : cur[22:2];
-    wire [21-RB:0] rl_rd = rl_mem[d_addr[3+RB:4]];
+    wire [21-RB+RLX:0] rl_rd = rl_mem[d_addr[3+RB:4]];
     always @(posedge clk) if (rl_we) rl_mem[rl_wa] <= rl_wd;
-    wire        rhit = rl_q == {1'b1, sda0[22:2+RB]};
+    wire        rhit = rl_q[21-RB:0] == {1'b1, sda0[22:2+RB]};
     reg         dt_mr;                    // the registered tag is the line's
     always @(posedge clk) dt_mr <= dt_qr == {1'b1, cur[22:12]};
 
@@ -239,7 +261,11 @@ module b64_dcache (
 
     wire        can     = st == S_IDLE && !flushing;
     wire        take_w  = start && d_we && can && wb_room;
+`ifdef CR68030
+    wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q && (!pkq || pk_ok);
+`else
     wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q;
+`endif
     // a read over two long words is complete: the first one is in `xa`, the second in the memory's register
     wire        x_hit   = (st == S_T2 && dt_mr && cross_q && !xl_q) || (st == S_T3 && (dt_mr || fault[3]));
     wire        fill1   = st == S_FILL && rd_beat && !cross_q && !acked;   // the long word wanted comes first
@@ -270,10 +296,30 @@ module b64_dcache (
         else begin dt_we = st == S_FT; dt_wa = cur[11:2]; dt_wd = {1'b1, cur[22:12]}; end
         // the recent lines: the line of an ordinary hit, or the line just filled
         // (in S_T2 `cur` may be the second line already; the hit is the first one's)
+`ifdef CR68030
+        // (and the line of a read from a recent line that the block has brought, in the clock of its acknowledge:
+        // the entry gets its mark, or the mark of another space, without waiting to leave the table and come back)
+        rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2]) || (ren && pk_fl);
+        rl_wa = flushing ? fl_cnt[RB-1:0] : hl[RB-1:0];
+        rl_wd = {spq, !flushing, hl[20:RB]};
+`else
         rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2]);
         rl_wa = flushing ? fl_cnt[RB-1:0] : hl[RB-1:0];
         rl_wd = {!flushing, hl[20:RB]};
+`endif
     end
+`ifdef CR68030
+    always @(posedge clk) begin
+        ren <= chk_hit && !pkq;
+        if (st == S_IDLE) begin
+            pkq <= pk; spq <= pk_sp;
+            pk_ok <= rl_pk[d_addr[3+RB:4]] && rl_rd[21-RB+RLX:22-RB] == pk_sp;
+        end
+        if (st == S_CHK) pkfq <= pk_fl;
+        if (rl_we) rl_pk[rl_wa] <= !flushing && (ren ? pk_fl : pkfq);
+        if (pk_clr || rst) rl_pk <= 16'd0;
+    end
+`endif
 
     always @(posedge clk) begin
         wb_push <= 1'b0;
@@ -310,6 +356,9 @@ module b64_dcache (
         // every input of this choice is a register
         S_CHK:
             if (!ours) st <= S_IDLE;
+`ifdef CR68030
+            else if (pkq) st <= S_IDLE;                          // answered in this clock (chk_hit), or left to the block
+`endif
             else if (cross_q) begin                                   // (the memories read the second long word now)
                 st <= conf_x ? S_XW : S_T1;
             end else if (!conf) st <= rhit ? S_IDLE : S_T1;      // (a recent line: acknowledged with `rot`)

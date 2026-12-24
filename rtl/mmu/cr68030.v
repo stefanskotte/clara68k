@@ -69,6 +69,6 @@ module cr68030 (
         .a_i_req(i_req), .a_i_addr(i_addr), .a_i_super(i_super), .a_i_ack(i_ack), .a_i_berr(i_berr),
         .a_d_req(d_req), .a_d_we(d_we), .a_d_addr(d_addr), .a_d_size(d_size), .a_d_wdata(d_wdata), .a_d_fc(d_fc),
         .a_d_rmw(d_rmw), .a_d_walk(d_walk), .a_d_ack(d_ack), .a_d_berr(d_berr), .a_d_rdata(d_rdata),
-        .x_own(), .x_low(), .x_adr(), .x_chg(), .tr_on(tr_on));
+        .x_own(), .x_low(), .x_adr(), .x_chg(), .tr_on(tr_on), .pd_req(), .pd_fl(), .pi_req(), .pi_fl(), .pi_en());
 endmodule
 `default_nettype wire
