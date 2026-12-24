@@ -20,7 +20,7 @@
 // S3), `cacr` (MOVEC: the core) and `frame` (the bus error frame: the core, sessions S6 and S7).
 //
 // Usage: tb_mmu [-w N] [-s SEED] [-i PERCENT] [-v] files...   exit status 1 if a block fails
-//        tb_mmu [-w N] [-s SEED] -x CLOCKS                    the traffic test (below)
+//        tb_mmu [-w N] [-s SEED] [-r] -x CLOCKS               the traffic test (below); -r: its random part alone
 #include "Vcr_mmu.h"
 #include "verilated.h"
 #include "Vcr_mmu___024root.h"      // (one look at the block's state, in the traffic test: see there)
@@ -296,6 +296,7 @@ static std::string step(std::vector<std::string> &t) {
 // faults as it must, with the right count of bytes done; the memory at the end; PTEST's MMUSR; no rule of the
 // ports is broken; nothing hangs.
 static long xclocks = 0;
+static bool x_ronly = false;           // -r: the random part alone, without the directed checks in front of it
 static bool x_on;                       // TC's E as the core has set it
 static std::map<u32, unsigned char> shadow;
 static bool x_tt(u32 la) { return (la >> 24) == 0x40; }
@@ -310,14 +311,72 @@ static bool x_xlate(u32 la, bool write, u32 &phys, bool old = false) {       // 
     phys = x_ppage(p, x_alt[p] != (old && p == x_old_p)) + (la & 0xFFF);
     return true;
 }
+static u32 x_ws[24];                    // (S8) the pages most of the traffic stays on, so that entries are used again and
+                                        // a page that was changed is met again before everything has been flushed
 static u32 x_addr() {
-    u32 r = rnd() % 100, p = rnd() % 4200, off = (rnd() & 3) ? 0xFF0 + (rnd() & 15) : rnd() & 0xFFF;
+    u32 r = rnd() % 100, p = r < 60 ? x_ws[rnd() % 24] : rnd() % 4200, off = (rnd() & 3) ? 0xFF0 + (rnd() & 15) : rnd() & 0xFFF;
     if (p >= 0x1FF && p < 0x210) p += 0x100;            // the tables' own pages are left alone (and the page in front: an access may cross into them)
     if (r < 12) return 0x40000000u | ((rnd() & 1) ? 0x00FFFFF0u + (rnd() & 15) : (rnd() & 0x00FFFFFFu));
     return (p << 12) | off;
 }
+// ---- (S8, O-188) the model of the translation cache's entries -------------------------------------------------------
+// What the random part knows about the entries (docs/MMU_SPEC.md section 7; the reference model's `idx512`), without
+// following the block clock by clock.  For every (page, function code) it keeps
+//   may    which translations an entry for it can hold: bit 0 the page's first place (or an entry of a page that
+//          is not mapped), bit 1 its second.  A bit is set from the first clock in which something that can make
+//          the entry is on a port (a fetch, a data access, a PLOAD) with the page's mapping of that clock, and all
+//          bits fall when a command that removes the entry is done: PFLUSHA, PFLUSH by function code (this design
+//          removes everything, D-2), PMOVE to TC without FD, and PFLUSH with an address for the page under the
+//          function codes its mask selects.  PLOAD leaves the one translation of its own search.
+//   sure   an entry is there (an access of it was answered, or a PLOAD of it is done), and since when.
+// and for every place of the cache (the model's `_ix`: 9 bits of the page, two of them flipped by function code
+// bits 2 and 0) which key was last on a port and when another one was: an entry is taken as still there only if
+// no other key of its place was on a port from X_LAG clocks before it was made (a search goes on for a while
+// after the core has left its address).
+// With it the random part asks three things it could not ask before:
+//   - an access is answered by the page's mapping of now, or by one that `may` allows: after a removal that covers
+//     the entry nothing but the mapping of now is right, and the program no longer has to flush everything it
+//     changes (it now changes a page and flushes it under some function codes, or not at all);
+//   - PTEST of level 0 of a key with no `may` bit says "no entry" (I alone): a removal that did not remove;
+//   - PTEST of level 0 of a key that is `sure` says what the entry is: a removal that took too much.
+struct XEnt { unsigned char may; bool sure; long t; };
+struct XPlace { u32 key; long ta, tb; };
+static const long X_LAG = 400;
+static std::map<u32, XEnt> x_ent;
+static std::vector<XPlace> x_place(512, XPlace{~0u, -1000000, -1000000});
+static bool x_nomodel = false;          // -m: the model's two PTEST checks are not made (to show what they are worth)
+static u32 x_key(u32 la, u32 fc) { return ((la >> 12) << 3) | fc; }
+static u32 x_ix(u32 key) { return ((key >> 3) & 511) ^ (((key >> 2) & 1) << 8) ^ ((key & 1) << 7); }
+static int x_cur(u32 pg) { return pg < 4096 && x_alt[pg] ? 1 : 0; }
+static void x_mark(u32 la, u32 fc) {    // something that can make the entry is on a port in this clock
+    u32 k = x_key(la, fc); XPlace &pl = x_place[x_ix(k)];
+    if (pl.key != k) { pl.tb = pl.ta; pl.key = k; }
+    pl.ta = clocks;
+    x_ent[k].may |= 1 << x_cur(la >> 12);
+}
+static void x_there(u32 la, u32 fc) {   // the entry is there now
+    XEnt &e = x_ent[x_key(la, fc)]; e.sure = true; e.t = clocks;
+}
+static bool x_sure(u32 la, u32 fc) {
+    u32 k = x_key(la, fc); auto it = x_ent.find(k);
+    if (it == x_ent.end() || !it->second.sure) return false;
+    const XPlace &pl = x_place[x_ix(k)];
+    return (pl.key == k ? pl.tb : pl.ta) < it->second.t - X_LAG;
+}
+static unsigned x_may(u32 la, u32 fc) { auto it = x_ent.find(x_key(la, fc)); return it == x_ent.end() ? 0 : it->second.may; }
+// the translation with the page at a given place (x_xlate: at the place of now)
+static bool x_xl2(u32 la, bool write, u32 &phys, int alt) {
+    phys = la;
+    if (x_tt(la) || !x_on) return true;
+    u32 p = la >> 12;
+    if (p >= 4096 || p % 13 == 5 || (write && p % 11 == 3)) return false;
+    phys = x_ppage(p, alt != 0) + (la & 0xFFF);
+    return true;
+}
 static int stress() {
     fresh();
+    x_ent.clear(); std::fill(x_place.begin(), x_place.end(), XPlace{~0u, -1000000, -1000000});
+    for (int i = 0; i < 24; i++) x_ws[i] = rnd() % 4096;
     for (u32 k = 0; k < 4; k++) {
         wr32(0x00200000 + 4 * k, (0x00201000 + k * 0x1000) | 2);
         for (u32 j = 0; j < 1024; j++) {
@@ -331,7 +390,7 @@ static int stress() {
     x_on = true;
     std::fill(x_alt.begin(), x_alt.end(), false);
     long bad0 = 0; std::string first0;
-    {   // PFLUSH with an address removes the entry of that page and leaves another page's entry in the same place
+    if (!x_ronly) {   // PFLUSH with an address removes the entry of that page and leaves another page's entry in the same place
         // of the translation cache (section 7): the vectors have no such pair
         command(4, 0, false, false, 1, 0, 0, 0x00003000, 0);
         command(3, 0, false, false, 1, 7, 0, 0x00003000 + (512u << 12), 0);
@@ -452,6 +511,11 @@ static int stress() {
     int dstate = 0; u32 dla = 0, dval = 0; int dsize = 0; bool dwe = false, drmw = false; int dage = 0, dgap = 0; long dwaitc = 0;
     // the control port's driver
     int kstate = 0, kop = 0; u32 kla = 0; bool knew_on = false, kchain = false; long kwait = 0;
+    int kcmd = 0; u32 kfc = 1, kmask = 7; bool kfd = false;     // the command on the port, as it was given
+    u32 hot[8]; int nhot = 0;           // addresses of the last pages changed or loaded: commands come back to them
+    u32 dfc = 1;
+    long n_stale = 0, n_absent = 0, n_present = 0;
+    static const int fcs4[4] = {1, 5, 2, 6};
     for (long c = 0; c < xclocks || dstate || kstate; c++) {     // (what is on its way at the end is finished)
         settle();
         bool n_ireq = ireq; u32 n_ia = ia; bool n_isup = isup;
@@ -466,6 +530,13 @@ static int stress() {
                 if (i_either) okold = x_xlate(ia, false, phold, true);
                 bool good = ok ? (!o.ci_berr && i_acked && i_ack_addr == ph >> 2) : (o.ci_berr && !i_acked);
                 bool goodold = i_either && (okold ? (!o.ci_berr && i_acked && i_ack_addr == phold >> 2) : (o.ci_berr && !i_acked));
+                // (the model: an entry made before the page was moved and not removed since)
+                u32 ifc = isup ? 6 : 2, ipg = ia >> 12; bool ixl = x_on && !x_tt(ia);
+                if (!good && !goodold && ok && ixl && ((x_may(ia, ifc) >> (1 - x_cur(ipg))) & 1)) {
+                    u32 ph2; x_xl2(ia, false, ph2, 1 - x_cur(ipg));
+                    if (!o.ci_berr && i_acked && i_ack_addr == ph2 >> 2) { good = true; n_stale++; }
+                }
+                if (good && ixl && kstate == 0) x_there(ia, ifc);
                 if (!good && !goodold) { if (getenv("XDBG") && bad < 6) printf("DBG clk %ld ia %X ok %d ph %X acked %d ackaddr %X berr %d either %d kstate %d kop %d kla %X on %d alt %d iage %d\n", clocks, ia, ok, ph, (int)i_acked, i_ack_addr << 2, (int)o.ci_berr, (int)i_either, kstate, kop, kla, (int)x_on, (int)x_alt[(ia >> 12) & 4095], iage); fail("a fetch of " + hex(ia) + " was answered wrongly"); }
                 nfetch++; iwait = 0;
                 u32 r = rnd() % 8;
@@ -482,13 +553,20 @@ static int stress() {
                 // it back with U set, and a program's write to the table would wait at the data port for it.  The
                 // bench writes the memory directly, so it looks at the block's state (the one place it does).
                 bool quiet = top->rootp->cr_mmu__DOT__m_st == 0;
-                kop = rnd() % (dstate == 0 && quiet ? 11 : 8); kla = x_addr(); kstate = 1; k_set = true; kwait = 0;
+                kop = rnd() % (dstate == 0 && quiet ? 16 : 8); kla = x_addr(); kstate = 1; k_set = true; kwait = 0;
+                // (everything is flushed less often than it was: two times in three another command is given)
+                if (kop == 0 && rnd() % 3) kop = 3 + rnd() % 2;
+                if (kop == 1 && rnd() % 3) kop = 2;
+                if ((kop == 8 || kop == 12) && rnd() % 3) kop = 11 + 3 * (rnd() & 1);
+                if (kop == 6 && x_on && rnd() % 4) kop = 4;         // (and translation is on for most of the time)
+                if (kop >= 2 && kop <= 4 && nhot && (rnd() & 1)) kla = hot[rnd() % nhot] ^ (rnd() & 0xFFF);    // a page of before
                 x_old_on = x_on; x_old_p = ~0u; knew_on = x_on;
-                if (kop == 6 || kop == 7) { knew_on = kop == 6 ? !x_on : x_on; i_either = true; }
+                if (kop == 6 || kop == 7 || kop == 13) { knew_on = kop == 6 ? !x_on : x_on; i_either = true; }
                 if (kop >= 8) {                         // the program maps a page to its other place, then flushes or loads it
-                    u32 p = rnd() % 4096; if ((rnd() & 1) && (ia >> 12) < 4096) p = ia >> 12;     // often the page that is being fetched
+                    u32 p = (rnd() & 1) ? x_ws[rnd() % 24] : rnd() % 4096; if ((rnd() & 1) && (ia >> 12) < 4096) p = ia >> 12;     // often the page that is being fetched
                     if (p >= 0x1FF && p < 0x210) p += 0x100;
                     kla = (p << 12) | (rnd() & 0xFFF);
+                    hot[nhot < 8 ? nhot++ : rnd() % 8] = kla;
                     if (p % 13 != 5) {
                         x_alt[p] = !x_alt[p]; x_old_p = p; i_either = true;
                         wr32(0x00201000 + 4 * p, x_ppage(p, x_alt[p]) | (p % 11 == 3 ? 4 : 0) | 1);
@@ -504,7 +582,24 @@ static int stress() {
                     u32 e = p >= 4096 ? 0x0401 : p % 13 == 5 ? 0x0402 : (p % 11 == 3 ? 0x0802 : 0x0002);
                     if (sr != e) fail("PTEST of " + hex(kla) + " gives " + hex4(sr));
                 }
-                if (kop == 4 && (((u32)(getreg(1) >> 32) >> 6) & 1) != (x_tt(kla) ? 1u : 0u)) fail("PTEST of level 0: T");
+                if (kcmd == 5 && kop != 5) {            // PTEST of level 0 (8.3), against the model of the entries
+                    u32 sr = (u32)(getreg(1) >> 32), p = kla >> 12;
+                    if (((sr >> 6) & 1) != (x_tt(kla) ? 1u : 0u)) fail("PTEST of level 0: T");
+                    sr &= ~0x0040u;
+                    if (x_nomodel) ;
+                    else if (!x_may(kla, kfc)) {
+                        n_absent++;
+                        if (sr != 0x0400) fail("PTEST of level 0 of " + hex(kla) + " under function code " + std::to_string(kfc) + " finds an entry that was removed or never made (" + hex4(sr) + ")");
+                    } else if (x_sure(kla, kfc)) {
+                        n_present++;
+                        u32 e = (p >= 4096 || p % 13 == 5) ? 0x8400 : (p % 11 == 3 ? 0x0800 : 0x0000);
+                        if ((sr & ~0x0200u) != e) fail("PTEST of level 0 of " + hex(kla) + " under function code " + std::to_string(kfc) + " does not find the entry that is there (" + hex4(sr) + ")");
+                    }
+                }
+                // what the command has removed and made
+                if (kcmd == 1 || kcmd == 2 || (kcmd == 0 && !kfd)) x_ent.clear();
+                if (kcmd == 3) for (u32 f = 0; f < 8; f++) if (((f ^ kfc) & kmask) == 0) x_ent.erase(x_key(kla, f));
+                if (kcmd == 4) { XEnt &e = x_ent[x_key(kla, kfc)]; e.may = 1 << x_cur(kla >> 12); x_there(kla, kfc); hot[nhot < 8 ? nhot++ : rnd() % 8] = kla; }
                 if (kop == 6 || kop == 7) x_on = knew_on;
                 kstate = 2; k_clr = true;
             }
@@ -523,37 +618,68 @@ static int stress() {
             dage++;
             if (++dwaitc > LIMIT) { fail("a data access got no answer"); dwaitc = 0; }
             if (dage >= 1 && (o.cd_ack || o.cd_berr)) {
-                // the reference: page by page, each part done before the next is translated (5.2)
-                int done = 0; bool flt = false; u32 exp = 0, ph0 = 0, base = 0; bool have = false;
-                for (int i = 0; i < dsize; i++) {
-                    u32 a = dla + i;
-                    if (!have || !(a & 0xFFF)) {
-                        u32 ph;
-                        if (!x_xlate(a, dwe || drmw, ph)) { flt = true; break; }
-                        if (!have) ph0 = ph;
-                        base = ph - (a & 0xFFF); have = true;
-                    }
-                    u32 pa = base + (a & 0xFFF);
-                    if (dwe) shadow[pa] = (dval >> (8 * (dsize - 1 - i))) & 0xFF;
-                    else exp = (exp << 8) | (shadow.count(pa) ? shadow[pa] : 0);
-                    done = i + 1;
-                }
+                // the reference: page by page, each part done before the next is translated (5.2).  Each of the
+                // (at most two) pages is tried at its place of now and, where the model allows an older entry, at
+                // its other place: the first combination that explains the answer is the one taken
                 u32 mask = dsize == 4 ? 0xFFFFFFFFu : (1u << (8 * dsize)) - 1;
-                if (flt != o.cd_berr) fail("a data access of " + hex(dla) + (flt ? " was not refused" : " was refused"));
-                else if (flt) {
-                    if ((int)o.cd_part != done) fail("the bytes done of " + hex(dla));
-                    else if (!dwe && done && (((o.cd_pdata << 8) >> (8 * (dsize - done))) & ((1u << (8 * done)) - 1)) != exp)
-                        fail("the bytes already read of " + hex(dla));
-                    nflt++;
-                } else {
-                    if (!dwe && (o.cd_rdata & mask) != exp) fail("the value read at " + hex(dla));
-                    if (!own_n || own_addr[0] != ph0) fail("the physical address of " + hex(dla));
+                u32 pg0 = dla >> 12, pg1 = (dla + dsize - 1) >> 12;
+                bool st0 = x_on && !x_tt(dla) && pg0 < 4096 && ((x_may(dla, dfc) >> (1 - x_cur(pg0))) & 1);
+                bool st1 = pg1 != pg0 && x_on && !x_tt(pg1 << 12) && pg1 < 4096 && ((x_may(pg1 << 12, dfc) >> (1 - x_cur(pg1))) & 1);
+                std::string why0; bool flt0 = false; bool okc = false;
+                for (int cb = 0; cb < 4 && !okc; cb++) {
+                    if (((cb & 1) && !st0) || ((cb & 2) && !st1)) continue;
+                    int done = 0; bool flt = false; u32 exp = 0, ph0 = 0, ph1 = 0, base = 0; bool have = false;
+                    std::vector<std::pair<u32, unsigned char>> wr;
+                    for (int i = 0; i < dsize; i++) {
+                        u32 a = dla + i;
+                        if (!have || !(a & 0xFFF)) {
+                            u32 ph, pg = a >> 12; int alt = x_cur(pg) ^ ((pg == pg0 ? cb : cb >> 1) & 1);
+                            if (!x_xl2(a, dwe || drmw, ph, alt)) { flt = true; break; }
+                            if (!have) ph0 = ph; else ph1 = ph;
+                            base = ph - (a & 0xFFF); have = true;
+                        }
+                        u32 pa = base + (a & 0xFFF);
+                        if (dwe) wr.push_back({pa, (unsigned char)((dval >> (8 * (dsize - 1 - i))) & 0xFF)});
+                        else {
+                            unsigned char b = shadow.count(pa) ? shadow[pa] : 0;
+                            for (auto &w : wr) if (w.first == pa) b = w.second;
+                            exp = (exp << 8) | b;
+                        }
+                        done = i + 1;
+                    }
+                    std::string why;
+                    if (flt != o.cd_berr) why = "a data access of " + hex(dla) + (flt ? " was not refused" : " was refused");
+                    else if (flt) {
+                        if ((int)o.cd_part != done) why = "the bytes done of " + hex(dla);
+                        else if (!dwe && done && (((o.cd_pdata << 8) >> (8 * (dsize - done))) & ((1u << (8 * done)) - 1)) != exp)
+                            why = "the bytes already read of " + hex(dla);
+                        else if (done && (!own_n || own_addr[0] != ph0)) why = "the physical address of " + hex(dla);
+                    } else {
+                        if (!dwe && (o.cd_rdata & mask) != exp) why = "the value read at " + hex(dla);
+                        else if (!own_n || own_addr[0] != ph0) why = "the physical address of " + hex(dla);
+                        else if (pg1 != pg0 && x_on && !x_tt(pg1 << 12) && (own_n != 2 || own_addr[1] != ph1)) why = "the physical address of the second part of " + hex(dla);
+                    }
+                    if (cb == 0) { why0 = why; flt0 = flt; }
+                    if (why.empty()) { okc = true; for (auto &w : wr) shadow[w.first] = w.second; if (cb) n_stale++; if (flt) nflt++; }
+                    else if (cb == 0 && !st0 && !st1) { for (auto &w : wr) shadow[w.first] = w.second; }
                 }
+                if (!okc) { fail(why0); if (flt0 && flt0 == o.cd_berr) nflt++; }
+                else if (x_on && !x_tt(dla) && kstate == 0) x_there(dla, dfc);
                 if (own_n == 2) nsplit++;
                 nacc++;
                 d_clr = true; dstate = 0; dgap = rnd() % 3;
             }
         }
+        // the model: what is on the ports in this clock can make an entry (with translation on, or going on)
+        if (x_on || (kstate == 1 && knew_on)) {
+            if (ireq && !x_tt(ia)) x_mark(ia, isup ? 6 : 2);
+            if (dstate) {
+                if (!x_tt(dla)) x_mark(dla, dfc);
+                u32 e = dla + dsize - 1;
+                if ((e >> 12) != (dla >> 12) && !x_tt(e)) x_mark(e, dfc);
+            }
+        }
+        if (kstate == 1 && kcmd == 4) x_mark(kla, kfc);
         cycle();
         ireq = n_ireq; isup = n_isup;
         if (n_ia != ia || !n_ireq) iage = 0; else iage++;
@@ -561,17 +687,24 @@ static int stress() {
         ia = n_ia;
         top->ci_req = ireq; top->ci_addr = ia >> 2; top->ci_super = isup; top->ci_spec = 0;
         if (d_set) { top->cd_req = 1; top->cd_we = dwe; top->cd_addr = dla; top->cd_size = dsize == 1 ? 0 : dsize == 2 ? 1 : dsize == 4 ? 2 : 3;
-                     top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); { static const int fcs[4] = {1, 5, 2, 6}; top->cd_fc = fcs[rnd() & 3]; } top->cd_rmw = drmw; }
+                     top->cd_wdata = dsize == 4 ? dval : (dval & ((1u << (8 * dsize)) - 1)) | (rnd() << (8 * dsize)); dfc = fcs4[rnd() & 3]; top->cd_fc = dfc; top->cd_rmw = drmw; }
         if (d_clr) { top->cd_req = 0; top->cd_rmw = 0; }
         if (k_set) {
             // PFLUSHA x2, PFLUSH ea, PLOAD, PTEST 0, PTEST 7, PMOVE TC x2; after a change of the tables: PFLUSHA, PFLUSH ea,
             // and PFLUSH ea with a PLOAD behind it.  A page has an entry for each function code (O-180), so the
             // program that has changed a page's descriptor flushes the page with mask 0, under every function code,
             // as it must on the chip too; a PLOAD alone would leave the entries of the other function codes.
-            static const int ops[11] = {1, 1, 3, 4, 5, 5, 0, 0, 1, 3, 3};
-            top->k_req = 1; top->k_op = kchain ? 4 : ops[kop]; top->k_reg = 0; top->k_fd = kop == 7 && (rnd() & 1); top->k_wr = rnd() & 1;
-            { static const int fcs[4] = {1, 5, 2, 6}; top->k_fc = kop >= 8 ? fcs[rnd() & 3] : 1; }
-            top->k_mask = kop >= 8 ? 0 : 7; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
+            // (S8) and after a change with less: PFLUSH ea under some function codes only (a random mask), PFLUSH by
+            // function code, PMOVE to TC with or without FD, a PLOAD alone, or nothing but a PTEST of level 0.  What
+            // each removes is the model's (above), and the accesses after it are held to that.
+            static const int ops[16] = {1, 1, 3, 4, 5, 5, 0, 0, 1, 3, 3, 3, 2, 0, 4, 5};
+            kcmd = kchain ? 4 : ops[kop]; kfd = (kop == 7 || kop == 13) && (rnd() & 3);
+            kfc = fcs4[rnd() & 3];
+            // (a PTEST of level 0 mostly asks under a function code the model knows something about)
+            if (kcmd == 5 && kop != 5 && (rnd() & 3)) for (int i = 0; i < 4; i++) { u32 f = fcs4[(kfc + i) & 3]; if (x_sure(kla, f)) { kfc = f; break; } }
+            kmask = (kop == 9 || kop == 10) ? 0 : (rnd() & 7);
+            top->k_req = 1; top->k_op = kcmd; top->k_reg = 0; top->k_fd = kfd; top->k_wr = rnd() & 1;
+            top->k_fc = kfc; top->k_mask = kmask; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
             top->k_wdata = knew_on ? 0x80C0AA0000000000ULL : 0x00C0AA0000000000ULL;
         }
         if (k_clr) top->k_req = 0;
@@ -582,7 +715,9 @@ static int stress() {
     if (memdiff) fail(std::to_string(memdiff) + " bytes of the memory differ at the end");
     if (protocol) fail("protocol: " + proto_first);
     printf("traffic: %ld clocks, %ld fetches answered, %ld data accesses (%ld refused, %ld in two parts), %ld commands, "
-           "%ld accesses of searches: %s\n", xclocks, nfetch, nacc, nflt, nsplit, ncmd, searches_acc,
+           "%ld accesses of searches; the entries' model: %ld answers by an older entry, PTEST of level 0 asked %ld times "
+           "of an entry that is not there and %ld times of one that is: %s\n", xclocks, nfetch, nacc, nflt, nsplit, ncmd, searches_acc,
+           n_stale, n_absent, n_present,
            bad ? ("FAIL (" + std::to_string(bad) + "; first: " + first + ")").c_str() : "PASS");
     return bad ? 1 : 0;
 }
@@ -596,6 +731,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-v")) verbose = true;
         else if (!strcmp(argv[i], "-i")) ishare = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-x")) xclocks = atol(argv[++i]);
+        else if (!strcmp(argv[i], "-r")) x_ronly = true;
+        else if (!strcmp(argv[i], "-m")) x_nomodel = true;
         else files.push_back(argv[i]);
     }
     if (xclocks) { int r = stress(); if (top) { top->final(); delete top; } return r; }

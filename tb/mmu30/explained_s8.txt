@@ -1,5 +1,5 @@
-# tb/mmu30/explained_s7.txt: where the first probe's text from core and block differs from the chip's file after
-# session S7, and why.  A name (regular expression), the reason, and what alone may differ (regular expression).
+# tb/mmu30/explained_s8.txt: where the first probe's text from core and block differs from the chip's file after
+# session S8, and why.  A name (regular expression), the reason, and what alone may differ (regular expression).
 # The comparison is made with -m 0E08 (D-6: the bits of the special status word that the manual does not define,
 # and the low byte of a fetch fault's word), -r 78017028 (the chip's machine had the probe's image that much
 # higher) and -d (a frame's dump is not compared: its defined fields are in the case's line).
@@ -13,9 +13,9 @@ A4[01]	D-1: 512 entries against the chip's 22: every page still has its entry	[0
 # The fault of an instruction's last write is taken here inside the instruction that follows (its bus cycle ends
 # after the instruction has ended), so the frame is the long one, with the next instruction's address; the chip
 # takes it at the instruction's end with the short frame and the same address.  Either frame restarts the same.
-# In F08 two NOPs follow the write and this core has run both before the fault is taken.
-A62|F0[3-6]|F13|F15|F26|F32	late write: the long frame ($B008) where the chip has the short one ($A008), the same address	\[[AB]008
-F08	late write: the long frame, and the two NOPs behind the write have run	\[[AB]008 pc=slot\+\$0[26]
+# In F08 two NOPs follow the write: since session S8 the 68030's NOP waits for the write's bus cycle (O-200), so
+# the fault is taken before the first NOP runs and the stacked address is the chip's.  (Until S7 both had run.)
+A62|F0[3-68]|F13|F15|F26|F32	late write: the long frame ($B008) where the chip has the short one ($A008), the same address	\[[AB]008
 # D-3: a fetch fault's frame is always the long one and its address is that of the instruction that could not be
 # fetched; the chip's names the instruction before it when that one has not ended.  FB is set with RB here.
 F18|F28	D-3: a fetch fault's frame names the instruction that could not be fetched	pc=\S+ ssw=[BF]000
