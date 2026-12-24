@@ -30,6 +30,7 @@
 //   first rising edge at least 75 ns after AS fell, and `waits`/`wbase` whole pairs of clocks later (a slot of
 //   the chip bus is two clocks of 7M).  A 68000 takes it at the falling edge 70.5 ns after that rising edge
 //   if it is there 10 ns before.
+//   gmiss=N: one cycle in N, at random, has its DTACK 12 ns later still (an answer that is sometimes late).
 //   slot=H (default 60): read data from Chip RAM and the custom chips is on the bus only in the processor's
 //   slot: from 40 ns after that DTACK until H ns after the falling edge at which a 68000 that took the DTACK
 //   in time would have taken the data (the end of its S6).  After that the bus carries something else (random
@@ -41,6 +42,7 @@
 class BootAmiga : public AmigaModel {
 public:
     bool mirror = true, xboard = false, front = false, unmapped_rnd = false;
+    int gmiss = 0;                                               // one cycle in gmiss has its DTACK 12 ns later
     double gary = -1, gjit = 0, slot = 60;                       // the answer in step with 7M (above); gary < 0: off
     long n_slot_lost = 0, n_slot_reads = 0;                      // chip bus reads whose data was taken after the slot; all of them
     double t_gone = 1e300, t_s6 = 0; bool slot_cyc = false, slot_bad = false;
@@ -51,6 +53,7 @@ public:
         double r = rise_before(t + 75.0) ; if (r < t + 75.0 - 1e-6) r += period7;      // the rising edge that begins S4
         r += 2 * cyc_waits * period7;
         double j = gjit > 0 ? (rnd() % 1000) * gjit / 1000.0 : 0;
+        if (gmiss && rnd() % (uint32_t)gmiss == 0) j += 12.0;
         t_dtack_at = r + gary + j;
         t_s6 = r + 1.5 * period7;                                // where a 68000 takes the data
         t_valid = t_dtack_at + 40.0;

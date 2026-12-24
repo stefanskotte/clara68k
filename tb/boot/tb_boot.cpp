@@ -22,13 +22,14 @@
 //     front=1       ... and one in front of it (cfgin_n is high until it is configured)
 //     rst=N[,L]     the Amiga pulls RESET at clock N for L clocks of 7M (default 2000); several: rst2= rst3=
 //     exmax=N       print at most N exceptions in full (default 12);  ints=1: interrupts are printed too
-//     stopex=N      stop the run 2,000,000 clocks after the Nth exception that is not an interrupt
+//     stopex=N      stop the run 2,000,000 clocks after the Nth exception that is neither an interrupt nor one a good
+//                   boot takes (privilege violation, line F)
 //     trace=A-B     print every instruction's address from clock A to clock B
 //     watch=ADDR    print every access of the core's data port to this long word
 //     prog=N        a progress line every 2^N clocks (default 25)
 //     dump=FILE     at the end: Chip RAM and the fast RAM regions as files FILE.chip, FILE.z2, FILE.hi (in build/)
 //     quiet=1       no list of the structures at the end
-//     gary=G gjit=J slot=H   the Amiga answers in step with 7M, and chip bus read data is there only in the
+//     gary=G gjit=J gmiss=N slot=H   the Amiga answers in step with 7M, and chip bus read data is there only in the
 //                   processor's slot (boot_model.h): DTACK G (to G+J) ns after the rising edge that begins S4
 //     diag=1        the ROM is not a Kickstart (DiagROM): the serial port's text is the result
 #include "Vb64_top.h"
@@ -141,7 +142,7 @@ int main(int argc, char **argv) {
     m.br_rand = (int)num("brrand", 0);
     m.chip_size = (uint32_t)num("chip", 512) * 1024;
     m.mirror = num("mirror", 1) != 0; m.xboard = num("xboard", 0) != 0; m.front = num("front", 0) != 0; m.unmapped_rnd = num("unmapped", 0) != 0;
-    m.gary = num("gary", -1); m.gjit = num("gjit", 0); m.slot = num("slot", 60);
+    m.gary = num("gary", -1); m.gjit = num("gjit", 0); m.gmiss = (int)num("gmiss", 0); m.slot = num("slot", 60);
     static long n_len[8] = {0}, n_lost = 0;                    // cycles answered with DTACK by their length in clocks of 7M (4, 5, 6, more)
     m.on_cycle = [&](const AmigaModel::Cyc &q) {
         if (q.how != 'D') return;
@@ -182,7 +183,7 @@ int main(int argc, char **argv) {
     // ---- what the processor does
     struct Insn { long k; uint32_t pc; };
     static Insn ring[64]; int ring_n = 0;
-    long n_insn = 0, n_exc[256] = {0}, n_ex_other = 0, stop_at = -1, halt_n = 0, n_iack = 0;
+    long n_insn = 0, n_exc[256] = {0}, n_ex_other = 0, n_ex_bad = 0, stop_at = -1, halt_n = 0, n_iack = 0;
     bool vec_pend = false; int vec_no = 0; uint32_t vec_val = 0; long vec_k = 0;
     uint32_t last_pc = 0; int boots_seen = 0; long k = 0, sdclk_bad = 0, n_resetinsn = 0; bool ro_was = false;
     long base_k = -1, fast_k = -1; uint32_t base_was = 0;
@@ -238,13 +239,13 @@ int main(int argc, char **argv) {
                     n_exc[vec_no]++;
                     bool irq = vec_no >= 24 && vec_no <= 31;
                     if (!irq) n_ex_other++;
-                    if ((!irq || ints) && n_ex_other <= exmax) {
+                    if ((!irq || ints) && (vec_no == 8 ? n_exc[8] <= 2 : n_ex_other - n_exc[8] <= exmax)) {
                         printf("[clock %ld, %.4f s] exception, vector %d ($%02X)%s: the handler is at $%08X; the instruction before it began at $%08X\n", k, k / 85.13e6, vec_no, vec_no,
                                vec_no == 2 ? " bus error" : vec_no == 3 ? " address error" : vec_no == 4 ? " illegal instruction" : vec_no == 8 ? " privilege violation" :
                                vec_no == 10 ? " line A" : vec_no == 11 ? " line F" : vec_no >= 32 && vec_no < 48 ? " TRAP" : "", pc, last_pc);
                         insns(16); cycles(12);
                     }
-                    if (!irq && stopex && n_ex_other == stopex) stop_at = k + 2000000;
+                    if (!irq && vec_no != 8 && vec_no != 11 && stopex && ++n_ex_bad == stopex) stop_at = k + 2000000;
                 }
             }
             n_insn++; last_pc = pc; ring[ring_n++ & 63] = {k, pc};

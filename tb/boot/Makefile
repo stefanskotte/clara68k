@@ -1,11 +1,12 @@
 # tb/boot: a real Kickstart on the complete design (b64_top.v), row A7, branch a7-kick.  See README.md.
 #   make -C tb/boot                 build build/boot/tb_boot (the 68020, the build of step 3: no FPU, no IDE board)
 #   make -C tb/boot run             Kickstart 3.1 by its path, ARGS="key=value ..."
+#   MMU=1                           the 68030 with its MMU block (CR68030), in build/boot030
 #   MODEL=path/amiga_model.h        another model of the Amiga side (branch a7-cia's)
 #   SRC=path                        the design of another tree (the worktree of 2247d61); OUT=name: its build directory
 ROOT  := $(abspath ../..)
 SRC   ?= $(ROOT)
-OUT   ?= boot
+OUT   ?= boot$(if $(MMU),030)
 B     := $(ROOT)/build/$(OUT)
 MODEL ?= $(SRC)/tb/adapter/amiga_model.h
 KICK  ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
@@ -16,8 +17,20 @@ ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables --public-flat-rw
 VPAR  ?=
 XDEF  ?=
+ifdef MMU
+ARTL  := rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v $(ARTL)
+XDEF  += +define+CR68030
+endif
 
-.PHONY: all run
+.PHONY: all run check
+# check: the design's default takes a DTACK that a 68000 takes (check.sh); the build with 3 and 3 must fail
+$(B)/slot.bin: rom/slot.s
+	mkdir -p $(B)
+	m68k-elf-as -m68020 rom/slot.s -o $(B)/slot.o
+	m68k-elf-ld -Ttext 0xF80000 --oformat binary $(B)/slot.o -o $@
+check: $(B)/tb_boot $(B)/slot.bin
+	$(MAKE) OUT=$(OUT)_o3l3 VPAR="-GPHASE_OFS=3 -GDTACK_LAT=3"
+	cd $(ROOT) && sh tb/boot/check.sh build/$(OUT)
 all: $(B)/tb_boot
 
 # The base class: the adapter bench's model with its device functions made virtual and its private part
