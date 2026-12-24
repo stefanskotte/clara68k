@@ -4,9 +4,9 @@
 # (make -C tb mmu30 does both).  The probes' sources are tools/mmu/probe and tools/mmu/probe2, unchanged;
 # tb/mmu30/shim.s stands in for the operating system and gives the memory the addresses of the chip's machine.
 # Since session S6 both probes must run to their END line with status 0, and every group of both is compared:
-# the first probe's X, S, A, T and F with the differences named in tb/mmu30/explained_s6.txt and no others, the
-# second probe's Q, R and F with those of tb/mmu30/explained2_s6.txt.  (Group F's cases of an instruction with
-# several accesses, and trace, are session S7's and are named there as such.)  The comparison leaves out the bits
+# the first probe's X, S, A, T and F with the differences named in tb/mmu30/explained_s7.txt and no others, the
+# second probe's Q, R and F with those of tb/mmu30/explained2_s7.txt.  (Group F's cases of an instruction with
+# several accesses, and trace, end as on the chip since session S7; what is left of them is named there.)  The comparison leaves out the bits
 # of the special status word that the manual does not define (D-6), moves the chip's addresses of the probe's own
 # image to where the bench has it, and does not compare a frame's dump.
 P=build/p30
@@ -25,6 +25,10 @@ done
 for w in 0 3; do
   $P/tb_p30 $P/fr/fr.bin -o $P/fr/out -c 5000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  fr (the frames and the stream, waits 0 to $w)" || { echo "FAIL  fr, waits 0 to $w"; exit 1; }
 done
+# and the directed program for the record of session S7 (tb/mmu30/rc.s)
+for w in 0 3; do
+  $P/tb_p30 $P/rc/rc.bin -o $P/rc/out -c 5000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  rc (the record: counts, values, lists, trace; waits 0 to $w)" || { echo "FAIL  rc, waits 0 to $w"; exit 1; }
+done
 # the second probe's group Z alone: the times of the MMU's instructions beside the chip's (for information)
 $P/tb_p30 $P/probe2z/p.bin -o $P/probe2z/out -q -c 400000000 2>&1 | tail -1 | grep -q 'ended, status 00000000' || { echo "FAIL  group Z did not end"; exit 1; }
 python3 tb/mmu30/ztimes.py $P/probe2z/out.1 tests/mmu/chip/probe2/run1/mmuprobe2.txt
@@ -36,6 +40,6 @@ bad=0
 for d in probe probe2; do
   tail -1 $P/$d/run.log | grep -q 'ended, status 00000000' || { echo "FAIL  $d did not run to its end"; bad=1; }
 done
-python3 tb/mmu30/cmp_chip.py $P/probe/out.1 tests/mmu/chip/run1/mmuprobe.txt -g XSATF -m 0E08 -r 78017028 -d -x tb/mmu30/explained_s6.txt | tail -6 || bad=1
-python3 tb/mmu30/cmp_chip.py $P/probe2/out.1 tests/mmu/chip/probe2/run1/mmuprobe2.txt -g "${P2G:-QRF}" -m 0E08 -r 78017630 -d -x tb/mmu30/explained2_s6.txt | tail -8 || bad=1
+python3 tb/mmu30/cmp_chip.py $P/probe/out.1 tests/mmu/chip/run1/mmuprobe.txt -g XSATF -m 0E08 -r 78017028 -d -x tb/mmu30/explained_s7.txt | tail -6 || bad=1
+python3 tb/mmu30/cmp_chip.py $P/probe2/out.1 tests/mmu/chip/probe2/run1/mmuprobe2.txt -g "${P2G:-QRF}" -m 0E08 -r 78017630 -d -x tb/mmu30/explained2_s7.txt | tail -8 || bad=1
 exit $bad

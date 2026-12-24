@@ -523,9 +523,17 @@ behind the instruction could not be fetched (Q01.1; D-7).
 | +`$10`, the fault address of a fetch fault | the address of the first word that is missing: the stage B address − 2 with RC set, the stage B address otherwise |
 | the special status word of a fetch fault | `$F000` (both words missing, in the long word that faulted), `$B000` (both missing, stage B's in the next long word), `$5000` (stage C's held, stage B's faulted) |
 | +`$2C`, the data input buffer | the value last read; after a fault in the second part of a read, the bytes already read in their place and 0 in the lowest byte (9.5) |
-| +`$36` | bits 15 to 12: 2. Bit 6: bit 1 of the instruction's address (where its first word lies in the record's long words). Bits 5, 4: the bytes done of a page-crossing read. Bits 3 to 0: NW, the count of words the instruction has taken |
+| +`$36` | bits 15 to 12: 2. Bits 8, 7 (S7): in a register list, the reads of the register in progress that were done before the faulted one. Bit 6: bit 1 of the instruction's address (where its first word lies in the record's long words). Bits 5, 4: the bytes done of a page-crossing read. Bits 3 to 0: NW, the count of words the instruction has taken |
 | +`$3C` to +`$53` | six long words of the record: the instruction's words as they were fetched, long word by long word; its first word is the upper or the lower word of the first by bit 6 above |
-| the other internal words | not written yet (session S7: NA, the values, the codes) |
+| +`$08` (S7) | a register list from memory: the registers still to be moved, the one in progress among them, as the instruction's mask has them |
+| +`$1C`, +`$20`, +`$30`, +`$38`, +`$54`, +`$58` (S7) | the record's six values, in the order of the reads |
+| +`$28` (S7) | the other address: the traced instruction's address when trace is pending, else the instruction's own |
+| +`$34` (S7) | bits 15 to 10: NA. Bits 9 to 7: NV. Bit 6: the fault is a read of a register list. Bit 5: trace pending. Bits 4 to 0: the codes X, N, Z, V, C of the instruction's start. All of an instruction that has begun; in the frame of a fault between two instructions the counts are 0 and the codes are those of the stacked SR |
+
+**NA as built counts the accesses the instruction has begun, the faulted one among them** (10.4 says "before
+the faulted one"; the frame's word is one more than that for a data fault inside an instruction). RTE takes one
+off again when the frame's cycle is a read that is to be made again. The layout is this core's and no software
+reads it; `tb/mmu30/rc.s` and the restart sweep do.
 
 The data output buffer of a read's frame is the value last written by anything (the chip has 1 there: F23).
 
@@ -786,6 +794,12 @@ handler in the chip's manner (it fills only the stage whose fault bit is set, as
 and the chip's cases F29 to F47 as programs, compared with the chip's lines in every field that section 9
 defines.
 
+**As built (S7).** The sweep's rows are those of `tb/restart/README.md`. The frames are checked against section
+9 by the bench (S6). The handler in the chip's manner and the chip's cases F29 to F47 are the first probe's
+group F itself, built for the bench and run on core and block (`make -C tb mmu30`): its handler is the probe's,
+and its lines are compared with the chip's in every field. `tb/mmu30/rc.s` asks the same of the record's own
+fields.
+
 ### 10.10 What session S6 built of this, and how
 
 The stream's half of the record; NA, the values, the codes, the register lists and trace are session S7's.
@@ -824,6 +838,80 @@ to F38, Q18.2, Q19, Q23 to Q25 wait for S7).
   that write is a last write, and its frame may be the next instruction's (9.3).
 - **The cost in the 68020 build: nothing.** Everything is inside `CR68030`; the 68020 build's source as the
   preprocessor gives it, and its ROM images, are the same bytes as before.
+
+### 10.11 What session S7 built of this, and how
+
+The record's other half: the count of accesses, the values, the replay, the codes, the register lists and the
+pending trace (24 December 2026). With it an instruction with several accesses is continued where it stopped,
+by running it again from its start with its finished accesses answered from the record.
+
+- **The count.** `na` counts every data access an instruction begins (not those of an exception's own flow, not
+  RTE's). At an instruction's start it is 0.
+- **The values.** A memory of eight long words (distributed RAM) takes the value of every read one clock after
+  it has arrived; `nv` is the next place. The frame has the first six.
+- **The frame** has the count as it stands plus what was still to be answered from an older record (a fault
+  inside an instruction that was itself being run again keeps what was done before), the values, the codes of
+  the instruction's start, and the bits of 9.2. A fetch fault between two instructions, and a last write's fault
+  that is taken there, have counts of 0.
+- **RTE** of a long frame loads the six values back, and then by the special status word: a read with DF clear
+  puts the data input buffer behind the frame's values as one more value; a read with DF set takes one off the
+  count; a write is made by RTE itself when DF is set (as before) and counts as done either way; RM set drops
+  the record (10.10). An interrupt or a trace exception taken before the instruction starts drops it too.
+- **The replay.** While the count lasts, a read is answered with the record's next value two clocks after it
+  was asked for and a write is not made: neither goes to the MMU block, the caches or the bus. An instruction
+  run again therefore repeats nothing a device could see, and reads nothing twice.
+- **The codes.** RTE of a long frame sets the condition codes from the record after it has loaded the SR (not
+  when RM ended the instruction). So a handler that changes the condition codes in the stacked SR of a long
+  frame does not get them: the record's are used. The trace bits, the S bit and the interrupt mask of the
+  stacked SR are taken as always.
+- **The register lists** (10.5). MOVEM from memory and FMOVEM of data registers from memory mark themselves as
+  lists when they begin. When a register of the list is complete, the counts go back to what they were at the
+  list's start, so the record never holds more than the register in progress (FMOVEM: up to two long words of
+  three). A fault of a list's read has bit 6 of the flags set, the registers that are left in the word at
+  +`$08` and the reads done of the register in progress in the version word. RTE loads that mask; the
+  instruction run again leaves its own mask alone, skips nothing but takes its address from the frame (the
+  fault address less the bytes of the register in progress that are done) and goes on with the first register
+  of the mask. A base register that the list has loaded is not used again. In the 68030 build MOVEM from memory
+  keeps its address in the address register of the data port from one register to the next; the number of its
+  micro-words is the 68020's. **FRESTORE is not a list here**: this FPU's frames are read with six reads at
+  most, which the record holds. MOVEM and FMOVEM to memory and FSAVE are writes: the count alone says how many
+  are done.
+- **Trace** (10.6). When a fault is taken for an instruction that is over and whose trace exception was due
+  (a traced instruction's last write), the frame has the next instruction's address as its PC, bit 5 of the
+  flags and the traced instruction's address at +`$28`. RTE, if the SR it loads still has T1 or T0 set, takes the
+  trace exception before the next instruction, with that PC and that instruction address. A bus error inside a
+  traced instruction leaves the instruction to be run again and traced as any other.
+- **The record's size is checked where it is used**: in simulation every bench stops if an instruction that is
+  no list begins an access behind seven recorded reads (the frame holds six, and the last access needs none).
+  The restart sweep, the reference records and both probes run with that check. The list of the reads of every
+  flow from the micro-code source, which 10.4 asks for, was not made (question O-203).
+- **What a completed write on a supervisor stack costs.** MOVEM to −(A7) and FSAVE to −(A7) in supervisor state
+  write below the stack pointer and move it at their end. A bus error on one of those writes puts its frame
+  over the writes already made, and the instruction run again does not make them again (they are in the
+  record). Until S7 it repeated every write, so these 18 points of the restart sweep were right and are now
+  wrong ends under the repairing handler. It is the rule of 10.8 (the supervisor stack must be valid) met at one
+  more place; question O-201.
+- **LINK.L** whose second displacement word faults (hole R6 of `tb/restart/README.md`) is closed: the push is in
+  the record and is not made again with the new A5.
+- **An address error in the clock of a flush.** A jump to an odd address stops the instruction's bus cycles
+  with a flag; the fault that follows clears it. When the jump went past a remembered entry of its own in the
+  jump memory and the guess was wrong, the queue's flush and the fault fall in one clock, and the flag stayed up
+  to the vector's jump: the frame's writes and the vector's read were not made. S6's flow of a fixed length hid
+  it; S7's loop over the frame did not end, which is how it was found (`make -C tb CPU=030 opmap`, 2,018 words
+  from `$4EFB` on). In the 68030 build the fault clears the flag in the flush's clock too. **The 68020 build has
+  the same fault and is not changed here** (its source must not move in this session): question O-205.
+- **A read through −(A7) in supervisor state that faults** (found with the FPU's fault programs run as a 68030).
+  The frame is stacked from the address register as it was before the instruction, so its last three long words
+  lie where the operand is. The 68020 build's frame flow does not write those long words, and such a read of up
+  to twelve bytes is right there; this frame has two of the record's values in them (+`$54`, +`$58`), so the
+  operand is overwritten and the instruction run again reads the frame's words. The chip stacks below the
+  decremented register. It is the rule of 10.8 at one more place (D-22, question O-206).
+- **The address a completed read is found by.** Since S7 a read the handler completed is found by its place
+  in the record, not by its address (S6's way, which is still the 68020 build's): the address RTE keeps for
+  it, and the form of it for a read over a page's end, change nothing in the 68030 build. S6's must-fail build
+  for that address (`sub_plain`) is retired for it; `lst_part` breaks the same sum where the lists use it.
+- **The cost in the 68020 build: nothing**, as in S6 (`tb/pp020.sh` compares its source as preprocessed and its
+  four ROM files with the commit before the session).
 
 ## 11. How the rest of the design meets the MMU
 
@@ -1157,6 +1245,18 @@ line in the data cache's recent lines. That is for 12.5 (S9).
   these from `mmu_go` until `mmu_done`, and the block's request has always come two clocks after `mmu_go`, so
   the registered fields are the command's when the request comes: **the register costs no clock**, and group
   Z's times are S5b's.
+- **The ring's pair is read into a register** (O-192, built first in S7): the ring's read is no part of the
+  fetch path. Placed on 8 seeds before S7's own logic: with the FPU 23,049 cells, 10.16 to 11.65 ns; without,
+  17,194 cells, 10.52 to 11.02 ns. The path of O-187 (the block's search state to the data input buffer) was
+  then the worst of the build with the FPU.
+- **With S7's record in** (24 December 2026, the committed source): with the FPU 23,563 cells (725 left),
+  10.39 to 11.12 ns on the 8 seeds: all meet 11.75 ns, the margin is 0.63 ns. **Without the FPU, 17,523 cells:
+  seven seeds at 10.41 to 11.37 ns and one, seed 8, at 11.94 ns: it misses by 0.19 ns.** The path is S5's and
+  S6's, not the record's: the block's fetch answer (its registered "ok") through the core's fetch-accept logic
+  into the fetch request, six levels and 9.8 ns of wire. (A source two lines earlier, without the flag's clearing
+  of 10.11 and the trace flag's reset, placed at 10.66 to 11.34 ns without the FPU and 10.25 to 11.52 ns with it:
+  the same paths, moved by the placement.) By the session's rule a placement that misses stops the work: the log
+  entry has every seed, the worst paths and the remedies with their costs (O-204).
 
 ## 13. Verification and the acceptance list
 
@@ -1239,6 +1339,16 @@ in the RTL, as in the other benches.
   through a frame whose memory has changed behind it, at both kinds of address; TAS, CAS and CAS2 marked as
   done; page-crossing reads completed; code on an invalid page completed in software. `tb/mmu30/mutants_s6.sh`
   (part of `make -C tb mmu-top-mutants`) breaks seven things that the sweep cannot see; each must fail it.
+- **Since S7** the sweep's expectation has the record: its rows of the completing handler by 10.9, and
+  `tb/restart/mutants030.sh` breaks the record in 23 ways (13 of S6, 10 of S7). `tb/mmu30/rc.s` on core and
+  block (part of `make -C tb mmu30`): the record's fields in the frame; a read in the record is not made again;
+  reads and writes completed by the handler with the pages left invalid; the codes of the record; MOVEM from
+  memory as a list, repaired and completed; a traced last write, with the trace kept and switched off.
+  A jump that the jump memory knows goes to an odd address (the address error in a flush's clock); a list
+  whose register lies across a page's end. `tb/mmu30/mutants_s7.sh` (part of `make -C tb mmu-top-mutants`)
+  breaks seventeen things; each must fail it. `make -C tb fpu30` runs the FPU's programs on the core as a
+  68030 (plain, with bus errors on the first to the fourth access of an operand, with interrupts, in user
+  state, traced), without operands under the supervisor stack pointer with predecrement (D-22).
 - The chip's cases as programs on the whole core with the block: groups S, A, T and F, compared with the
   chip's lines field by field (the probe's own source built for the bench).
 - Random programs under an identity mapping and under a scattered mapping, compared with the same programs
@@ -1337,7 +1447,7 @@ matter to the target set; each is checked against it on the board.
 | D-2 | PFLUSH by function code and mask, without an address | exactly the selected entries (A10, A11, A14, A15) | removes all entries | removing more is always allowed; no search of 512 entries. The form with an address removes exactly the selected entries of the page since 23 December 2026 (section 7), as the chip does |
 | D-3 | A fetch fault on the next instruction's first word | `$B` (or `$A`) with the PC of the instruction before, which has not run yet when the fault is taken (Q01.5: FB and RB, the frame at the two-word instruction, its register still unchanged) | `$B` with the PC of the instruction that could not be fetched; the one before it has run. FB is set with FC when stage B's word is in the long word that faulted (`$F000` where the chip has `$B000`). A handler that fills both images gets one exception where the chip takes a second for the word behind them (F41, F42) | this core has no pipeline whose state would be the previous instruction's; both return correctly by RTE, and PC = the faulted address is what a handler expects to print |
 | D-4 | A traced instruction's last write faults | `$B` at the instruction, the instruction continued after RTE | `$B` at the next instruction with the trace pending in the record | the instruction is over in this core; the write and the trace both happen, in the same order |
-| D-5 | MOVEM's last write faults | `$B` at the instruction (F37, F38; Q19.2, Q23.1) | `$A` at the next instruction, like any last write | one rule for every instruction |
+| D-5 | MOVEM's last write faults | `$B` at the instruction (F37, F38; Q19.2, Q23.1) | a frame at the next instruction, like any last write (`$A`, or `$B` by D-17). The end state is the chip's (S7) | one rule for every instruction |
 | D-6 | Undefined bits of the special status word (11 to 9, 3; the low byte of a fetch fault) | set by rules not documented | 0 | not defined by the manual |
 | D-7 | RC, RB in a data fault; a data fault while the words behind the instruction cannot be fetched | clear when the words were fetched; when they could not be, FC, RC and RB are set in the data fault's own frame and one exception serves both (Q01.1, Q01.2) | clear when the word is held, else set (never FC or FB in a data fault's frame); the fetch fault is a second exception after RTE | the manual allows a rerun bit at any time; a handler that completes or repairs ends the same on both. S6's test expects two exceptions here. Following the chip would need the pipeline's fault bits in a data fault's frame, which is structure: asked as O-171 |
 | D-8 | The frame's version nibble and internal words | `$F`, the chip's own | 2, this core's record | internal; a frame cannot be carried between the two anyway |
@@ -1351,6 +1461,9 @@ matter to the target set; each is checked against it on the board.
 | D-17 | A last write's fault when the next instruction has started (S6) | `$A` at the next instruction | `$B` at the next instruction, with that instruction's record (9.3). `$A` only between two instructions | the core does not wait for a last write; both frames have the same PC and both return the same way. O-190 |
 | D-18 | The two images of a short frame (S6) | the words at PC + 2 and PC + 4 | the words at PC and PC + 2 | this core has not taken the word at PC when it stacks a short frame. No data fault needs a handler to write these images |
 | D-19 | The data output buffer in a read's frame (S6) | 1 in every case of the probes | the value last written | not defined for a read |
+| D-20 | NOP behind a write whose bus cycle is still pending (S7; the chip's F08) | the fault is taken before the first NOP runs (the frame's PC is the NOP's), as the manual says of NOP | the NOPs run; the fault is taken where the core stands (two NOPs later in F08) | NOP does not wait for the data port here. Keeping it: question O-200 |
+| D-22 | A bus error on a read through −(A7) in supervisor state (S7) | not asked of the chip; by the manual the frame lies below the decremented register | the frame's last three long words lie over the operand (10.11); the instruction run again reads them | 10.8: the supervisor stack must be valid. O-206 |
+| D-21 | A bus error on a write of MOVEM or FSAVE to −(A7) in supervisor state (S7) | not asked of the chip | the frame lies over the writes already made, and they are not made again (10.11) | 10.8: the supervisor stack must be valid. O-201 |
 | D-16 | The stacked SR's condition codes in a `$B` frame | the chip's internal state | the codes at the fault | not defined; after TAS, CAS and CAS2 taken as done both leave the codes as the handler leaves them (Q03.1 to Q03.7), and a last write's `$A` frame has the instruction's result on both (Q18.1, Q18.2) |
 
 ## 15. What the second probe answered
@@ -1424,7 +1537,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S5 | **(done, 22 December 2026; see its log entry for what is open)** The block in the design, the simple form | the block between core and adapter; PFLUSH, PLOAD, PTEST complete; `d_part`; faults of the MMU as today's restart takes them | the chip's groups S, A, T as programs; random programs under mappings; 13.4's adapter benches; timing on 8 seeds; clocks per instruction measured (O-41) |
 | S5b | **(done, 23 December 2026)** The function code in the translation cache's index (O-180) | the index rule in the model, the vectors and the block; PFLUSH with an address at the page's four places, by its mask | the chip's cases as in S5 or better; every PFLUSH form, PLOAD and PTEST against entries at places that depend on the function code; clocks per instruction; 8 seeds with and without the FPU |
 | S6 | **(done, 23 December 2026; see its log entry for what is open)** The continuation, part 1: frames and stream | the stage images, RC and RB, the version, fetch faults not a double fault, row e; C-2, C-3, C-4; the register on the command to the block (O-183) | the restart sweep's row e without a halt (669 points right, 285 prefetches that were not needed, 1 wrong: LINK.L, hole R6); the chip's F18 to F22 and F41 to F44 with D-3's differences and no others (9.2, 10.10, section 14) |
-| S7 | The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace | the restart sweep by 10.9; the chip's F29 to F47; the FPU's fault tests |
+| S7 | **(done, 24 December 2026; see its log entry for what is open)** The continuation, part 2: the record | NA, the values, the replay, rows c, d, g, h, the register lists, trace; the register on the ring's output (O-192) | the restart sweep by 10.9: the completing handler's rows have no run that never ends and no halt, and their wrong ends are TAS, CAS, CAS2 (taken as done, which the sweep's handler does not emulate) and RTD (10.8); the chip's F29 to F47 end as on the chip, with the differences of `tb/mmu30/explained_s7.txt` (D-4, D-17, D-19) and no others; the FPU's fault tests: the sweep's FPU forms (10.11) and `make -C tb fpu30`, which passes with the one kind of operand of D-22 left out. **Open at its end: one placement of the build without the FPU misses 11.75 ns (12.7, O-204)** |
 | S8 | Acceptance in simulation | nothing new: fixes | 13.5's first list. Then the question to the owner: make the 68030 the default |
 | S9 | The faster form (step 6) | translations beside the caches' lines | the same tests; the clocks per instruction |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
@@ -1434,6 +1547,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

@@ -1,9 +1,10 @@
-# tb/mmu30/explained_s6.txt: where the first probe's text from core and block differs from the chip's file after
-# session S6, and why.  A name (regular expression), the reason, and what alone may differ (regular expression).
+# tb/mmu30/explained_s7.txt: where the first probe's text from core and block differs from the chip's file after
+# session S7, and why.  A name (regular expression), the reason, and what alone may differ (regular expression).
 # The comparison is made with -m 0E08 (D-6: the bits of the special status word that the manual does not define,
 # and the low byte of a fetch fault's word), -r 78017028 (the chip's machine had the probe's image that much
 # higher) and -d (a frame's dump is not compared: its defined fields are in the case's line).
 # Gone since S5: the 18 cases S0xx read and A60 (the special status word is now the chip's).
+# Gone since S6: the end states of F33 to F35, F37, F38 and F46 (they were allowed to differ in everything).
 #
 # D-2 of docs/MMU_SPEC.md section 14: PFLUSH by function code without an address removes every entry
 A1[0145]	D-2: a flush by function code without an address removes every entry	fc[156]=0[04]00|\| (OK|exp entries left.*)$
@@ -22,9 +23,18 @@ F22|F43	D-3: the same; the MOVEQ in the valid page has run before the fault is t
 F4[12]	D-3: one exception where the chip takes two (its second is for the word behind the images)	exc=[12]|\[.*\] T\+\$0140
 # The data output buffer of a read's fault is whatever was last written (the chip's: 1)
 F2[35]	the data output buffer of a read's fault is the last value written, not the chip's	dob=[0-9A-F]{8}
-# S7 of section 16: an instruction with several accesses, completed access by access; trace with a fault
-F3[3-58]|F37	S7: an instruction with several accesses is not yet continued where it stopped (rows c, d)	.*
-F36|F39	late write: the second frame is the long one (S7 gives its values)	\[[AB]008 pc=slot\+\$02 ssw=[01]105
-F46	S7: trace and a completed write (row h)	.*
+# Session S7: an instruction with several accesses is continued from its record, and the end state of F33 to F35,
+# F37, F38 and F46 is the chip's (registers, memory, the count and the order of the exceptions).  What is left:
+# the data output buffer of a read's fault (as F23), and the frame of a last write (as F03).
+F3[34]	the data output buffer of a read's fault is the last value written, not the chip's	dob=[0-9A-F]{8}
+F35	the same, and the late write's frame is the long one	dob=[0-9A-F]{8}|\[[AB]008
+# The last write of MOVEM to memory: the chip's frame is at the instruction, which it continues; here the
+# instruction is over and the frame is the next instruction's with the write in it (D-17).  RTE makes or drops the
+# write and nothing is run twice either way.
+F3[78]	D-17: the frame of MOVEM's last write is the next instruction's	\[B008 pc=slot\+\$0[04] ssw=0105
+F36|F39	late write: the second frame is the long one	\[[AB]008 pc=slot\+\$02 ssw=[01]105
+# D-4: the fault of a traced instruction's last write has the next instruction's address and the trace pending in
+# its record; the chip's frame has the instruction's.  The trace exception behind it is the chip's in every field.
+F46	D-4: the bus fault frame of a traced last write has the next instruction's address	\[B008 pc=slot\+\$0[02] ssw=0105
 # D-11: this design's caches are physical and always coherent; the chip's data cache gives the old value
 F5[01]	D-11: the chip's data cache answers without the MMU; here the access is translated	.*

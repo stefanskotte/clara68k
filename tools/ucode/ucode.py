@@ -81,6 +81,7 @@ KREG = dict(USP=28, ISP=16, MSP=17, VBR=18, CAAR=19, T0=20, T1=21, T2=22, T3=23,
 KREG_CREG = 32      # k value: the control register named by the latched extension word (MOVEC)
 KREG_BFO, KREG_BFW = 34, 35   # k values: the offset / width register of a bit field, or the zero register when
                               # the extension word holds the number itself (as a MISC source the same k gives that number)
+KREG_T4 = 24        # (S7, 68030) a register file entry of its own: RTE keeps the traced instruction's address of a frame here
 KREG_UNDO = 36      # k values 36, 37: the registers of the undo log (bus fault processing)
 KREG_DU = 33        # k value: the data register in bits 8-6 of the latched extension word (CAS, CAS2: Du)
 NOTRACE = 32        # added to the k of a VECK: the instruction did not execute, so no trace exception follows
@@ -366,7 +367,10 @@ def build(fpu=False, m030=False):
     # (the data output buffer is written first: it is still in the port's register)
     w('bf_b', ra='SP', bsel='IMM', src='K', k=38, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L', next='bf_b1')
     w('bf_b1', next='bf_b2', **PUSHK(30, 'L', dsel='RPC'))
-    w('bf_b2', ra='SP', bsel='IMM', src='K', k=30, fn='SUM', mar='ALU', rb='T0', dsel='RFB', bus='WRITE', sz='W', next='bf_s0' if m030 else 'bf_c')
+    if m030:    # (S7: a long word at +$34: the record's counts and bits, and the version word)
+        w('bf_b2', ra='SP', bsel='IMM', src='K', k=28, fn='SUM', mar='ALU', rb='T0', dsel='RFB', bus='WRITE', sz='L', next='bf_s0')
+    else:
+        w('bf_b2', ra='SP', bsel='IMM', src='K', k=30, fn='SUM', mar='ALU', rb='T0', dsel='RFB', bus='WRITE', sz='W', next='bf_c')
     w('bf_a', next='bf_c', **PUSHK(8, 'L', dsel='RPC'))
     if m030:
         # (S6, docs/MMU_SPEC.md section 9.2) the 68030's frames: the long one also gets the address of the second
@@ -377,21 +381,44 @@ def build(fpu=False, m030=False):
         w('bf_s0', asel='SPC', bsel='IMM', src='K', k=2, fn='SUM', wa='T0', we=1, sz='L', next='bf_s1')
         w('bf_s1', next='bf_s2', **WRK(12, rb='T0', dsel='RFB'))
         # (a fetch fault, cond RRW here: the fault address is that of the first word that is missing, as on the chip)
-        w('bf_s2', cond='RRW', next=('bfx_r0', 'bfx_f'), **WRK(20, dsel='DIN'))
-        w('bfx_f', asel='SPC', bsel='XBUS', src='FMTVEC', k=13, fn='SUM', wa='T2', we=1, sz='L', next='bfx_r0')
-        for i in range(6):
-            w('bfx_r%d' % i, next='bfx_r%d' % (i + 1) if i < 5 else 'bf_c', **WRK(36 + 4 * i, dsel='RPC'))
+        w('bf_s2', cond='RRW', next=('bfx_o0', 'bfx_f'), **WRK(20, dsel='DIN'))
+        w('bfx_f', asel='SPC', bsel='XBUS', src='FMTVEC', k=13, fn='SUM', wa='T2', we=1, sz='L', next='bfx_o0')
+        # (S7, docs/MMU_SPEC.md sections 9.2 and 10.4) the record's other address (+$28): the instruction's own, which
+        # is the traced instruction's when the fault was taken in its trace exception; after an RTE that had set the
+        # trace pending again that address is in the register file (cond RFAB here: `t4v`).  Then the long words the
+        # hardware gives in the order of `fq`: four values (+$1C, +$20, +$30, +$38), the six long words of the stream,
+        # two values (+$54, +$58); the last word loops (cond MMEMPTY here: `fq` is 12).
+        MARK = lambda k, **f: dict(asel='MAR', bsel='IMM', src='K', k=k, fn='SUM', mar='ALU', sz='L', **f)
+        w('bfx_o0', bsel='XBUS', src='IPC', fn='PASSB', wa='T0', we=1, sz='L', cond='RFAB', next=('bfx_o1', 'bfx_o0t'))
+        w('bfx_o0t', rb='KREG', k=KREG_T4, bsel='RFB', fn='PASSB', wa='T0', we=1, sz='L', next='bfx_o1')
+        w('bfx_o1', next='bfx_a', **WRK(16, rb='T0', dsel='RFB'))
+        w('bfx_a', next='bfx_b', **WRK(4, dsel='RPC'))
+        w('bfx_b', next='bfx_c', **MARK(4, bus='WRITE', dsel='RPC'))
+        w('bfx_c', next='bfx_d', **WRK(24, dsel='RPC'))
+        w('bfx_d', next='bfx_l', **WRK(32, dsel='RPC'))
+        w('bfx_l', cond='MMEMPTY', next=('bfx_l', 'bf_c'), **MARK(4, bus='WRITE', dsel='RPC'))
         w('bf_c', next='bf_i', **PUSHK(8, 'L', rb='T2', dsel='RFB'))
         w('bf_i', next='bf_d', **PUSHK(4, 'L', dsel='RPC'))
-        w('bf_d', next='bf_e', **PUSHK(2, 'W', rb='T1', dsel='RFB'))
+        # (S7: the special status word as the lower half of a long word at +$08; its upper half is the list of
+        # registers a MOVEM or FMOVEM from memory has still to move.  Cond HC in bf_g: the trace is pending, and the
+        # frame's PC is the next instruction's, from the stream pointer.)
+        w('bf_d', next='bf_f', **PUSHK(4, 'L', rb='T1', dsel='RFB'))
     else:
         w('bf_c', next='bf_d', **PUSHK(8, 'L', rb='T2', dsel='RFB'))
         w('bf_d', next='bf_e', **PUSHK(6, 'W', rb='T1', dsel='RFB'))
-    w('bf_e', ra='SP', bsel='IMM', src='K', k=2, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L', next='bf_f')
+        w('bf_e', ra='SP', bsel='IMM', src='K', k=2, binv=1, cin='ONE', fn='SUM', wa='SP', we=1, sz='L', next='bf_f')
     w('bf_f', next='bf_g', **T1X('FMTVEC', 10))
-    w('bf_g', rb='KREG', k=KREG['T3'], bsel='RFB', fn='PASSB', wa='T0', we=1, sz='L', next='e0b')
+    if m030:
+        w('bf_g', rb='KREG', k=KREG['T3'], bsel='RFB', fn='PASSB', wa='T0', we=1, sz='L', cond='HC', next=('e0b', 'en_b'))
+    else:
+        w('bf_g', rb='KREG', k=KREG['T3'], bsel='RFB', fn='PASSB', wa='T0', we=1, sz='L', next='e0b')
     # trace: vector 9, format $2
-    w('trc0', at=TRACE_ENTRY, sp='VECK', k=9 + NOTRACE, next='exc2')
+    if m030:    # (S7: the trace exception that RTE of a frame with the trace pending brings: the instruction's address is the frame's)
+        w('trc0', at=TRACE_ENTRY, sp='VECK', k=9 + NOTRACE, cond='RFAB', next=('exc2', 'exc2t'))
+        w('exc2t', sp='SETS', next='e2t', **SAVE)
+        w('e2t', rb='KREG', k=KREG_T4, bsel='RFB', fn='PASSB', wa='T1', we=1, sz='L', next='e2b')
+    else:
+        w('trc0', at=TRACE_ENTRY, sp='VECK', k=9 + NOTRACE, next='exc2')
     # interrupt: acknowledge cycle (CPU space, the level in the address), then
     # the frame; taken in master mode it is followed by a throwaway frame on
     # the interrupt stack, whose SR image has S set
@@ -502,12 +529,26 @@ def build(fpu=False, m030=False):
         w('earf' + sfx, rb='EW_R', sp='XSEW', sz='ISZ', disp='EWB', next=FT[sfx])
 
     # ---- MOVEM
-    w('mmr0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmr1', 'done'))
-    w('mmr1', asel='MAR', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
-    w('mmr2', wa='MOVEM', we=1, bsel='DIN', fn='PASSB', sz='L', sp='MMNEXT', cond='MMEMPTY', next=('mmr3', 'mmr4'))
-    w('mmr3', ra='T0', mar='A', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
-    w('mmr4', cond='MC3', next=('done', 'mmr5'))
-    w('mmr5', wa='RY_A', we=1, ra='T0', bsel='ZERO', fn='SUM', sz='L', last=1)
+    if m030:
+        # (S7, docs/MMU_SPEC.md section 10.5) As a 68030 the list from memory is marked for the record (BF with
+        # k = 40), every read is at the address of the one before plus the size, and An is taken from there at the
+        # end.  Run again behind RTE with the list armed (cond MMEMPTY in mmr0 is then true, cond RRW in mmr_x too)
+        # the address is the one RTE left in T2, and the mask is the frame's.
+        w('mmr0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', sp='BF', k=40, cond='MMEMPTY', next=('mmr1', 'mmr_x'))
+        w('mmr_x', cond='RRW', next=('done', 'mmr_l'))
+        w('mmr_l', ra='T2', mar='A', sz='L', next='mmr1')
+        w('mmr1', asel='MAR', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
+        w('mmr2', wa='MOVEM', we=1, bsel='DIN', fn='PASSB', sz='L', sp='MMNEXT', cond='MMEMPTY', next=('mmr3', 'mmr4'))
+        w('mmr3', asel='MAR', bsel='IMM', src='SIZE', fn='SUM', mar='ALU', sz='ISZ', bus='READ', next='mmr2')
+        w('mmr4', cond='MC3', next=('done', 'mmr5'))
+        w('mmr5', wa='RY_A', we=1, asel='MAR', bsel='IMM', src='SIZE', fn='SUM', sz='ISZ', last=1)
+    else:
+        w('mmr0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmr1', 'done'))
+        w('mmr1', asel='MAR', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
+        w('mmr2', wa='MOVEM', we=1, bsel='DIN', fn='PASSB', sz='L', sp='MMNEXT', cond='MMEMPTY', next=('mmr3', 'mmr4'))
+        w('mmr3', ra='T0', mar='A', bsel='IMM', src='SIZE', fn='SUM', wa='T0', we=1, sz='ISZ', bus='READ', next='mmr2')
+        w('mmr4', cond='MC3', next=('done', 'mmr5'))
+        w('mmr5', wa='RY_A', we=1, ra='T0', bsel='ZERO', fn='SUM', sz='L', last=1)
     w('mmw0', asel='MAR', bsel='ZERO', fn='SUM', wa='T0', we=1, sz='L', cond='MMEMPTY', next=('mmw1', 'done'))
     w('mmw1', ra='T0', mar='A', rb='MOVEM', dsel='RFB', bus='WRITE', bsel='IMM', src='SIZE', fn='SUM',
       wa='T0', we=1, sz='ISZ', sp='MMNEXT', cond='MMEMPTY', next=('mmw1', 'done'))
@@ -605,25 +646,42 @@ def build(fpu=False, m030=False):
         w('rte_9a', ra='SP', bsel='IMM', src='K', k=2, fn='SUM', mar='ALU', bus='READ', sz='L', next='rte_9b')
         w('rte_9b', ra='SP', bsel='IMM', src='K', k=20, fn='SUM', wa='SP', we=1, sz='L', next='rte_sr9')
         w('rte_sr9', rb='T0', bsel='RFB', fn='PASSB', sz='W', sp='SRW', k=1, next='to_pc')       # (k: T1 of the new SR gives the trace exception, F-34)
-    w('rab0', cond='FB12', next=('rab_a', 'rab_b'), **RDK('SP', 10, 'W'))
+    if m030:    # (S7: with the list of registers in the upper half)
+        w('rab0', cond='FB12', next=('rab_a', 'rab_b'), **RDK('SP', 8, 'L'))
+    else:
+        w('rab0', cond='FB12', next=('rab_a', 'rab_b'), **RDK('SP', 10, 'W'))
     w('rab_a', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_c')
     w('rab_b', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=1, next='rab_b2')
-    w('rab_b2', next='rab_b3', **RDK('SP', 54, 'W'))
+    w('rab_b2', next='rab_b3', **(RDK('SP', 52, 'L') if m030 else RDK('SP', 54, 'W')))      # (S7: with the record's counts and bits)
     if m030:                                            # (S6: the version is 2; its low bits say what the record holds)
         w('rab_b3', bsel='DIN', fn='PASSB', sz='W', sp='BF', k=8, cond='RF1', next=('rte_bad', 'rab_b5'))
     else:
         w('rab_b3', bsel='DIN', fn='PASSB', sz='W', cond='RF1', next=('rte_bad', 'rab_b5'))
     w('rab_b5', next='rab_b6', **RDK('T2', 44, 'L'))                 # the data input buffer
     w('rab_b6', bsel='DIN', fn='PASSB', sz='L', sp='BF', k=2, next='rab_b4')
-    w('rab_b4', ra='SP', bsel='IMM', src='K', k=60, fn='SUM', wa='SP', we=1, sz='L', next='rab_r0' if m030 else 'rab_c')
+    w('rab_b4', ra='SP', bsel='IMM', src='K', k=60, fn='SUM', wa='SP', we=1, sz='L', next='rab_v0' if m030 else 'rab_c')
     if m030:
         # (S6, docs/MMU_SPEC.md section 10.3) the record's six long words go back into the ring (BF with k = 16); the PC
         # (k = 24) and then the two words behind the record (k = 32); after a read-modify-write cycle that the handler
         # has marked as done (cond FMID here: `rmd`) the instruction is over: on at the frame's address of the second
         # word less 2.  From the first of these reads a bus error halts: the ring is no longer the stream's.
-        for i in range(6):
-            w('rab_r%d' % i, next='rab_s%d' % i, **RDK('SP', 4 * i, 'L', **(dict(sp='BF') if i == 0 else {})))
-            w('rab_s%d' % i, bsel='DIN', fn='PASSB', sz='L', sp='BF', k=16, next='rab_r%d' % (i + 1) if i < 5 else 'rab_c')
+        # (S7) ... and the values with them, in the order the fault flow wrote them (`fq`; cond MMEMPTY: it is 12);
+        # then the record's other address into the register file.  (The codes of the instruction's start are put
+        # back by the hardware when the SR is loaded.)  After the last read from the frame T2 becomes the address a
+        # register list goes on at.
+        TAKE = dict(bsel='DIN', fn='PASSB', sz='L', sp='BF', k=16)
+        MARK = lambda k, **f: dict(asel='MAR', bsel='IMM', src='K', k=k, fn='SUM', mar='ALU', sz='L', **f)
+        w('rab_v0', next='rab_v1', **RDK('T2', 28, 'L', sp='BF'))
+        w('rab_v1', next='rab_v2', **TAKE)
+        w('rab_v2', next='rab_v3', **MARK(4, bus='READ'))
+        w('rab_v3', next='rab_v4', **TAKE)
+        w('rab_v4', next='rab_v5', **RDK('T2', 48, 'L'))
+        w('rab_v5', next='rab_e0', **TAKE)
+        w('rab_e0', next='rab_e1', **RDK('T2', 56, 'L'))
+        w('rab_e1', cond='MMEMPTY', next=('rab_e2', 'rab_o0'), **TAKE)
+        w('rab_e2', next='rab_e1', **MARK(4, bus='READ'))
+        w('rab_o0', next='rab_o1', **RDK('T2', 40, 'L'))
+        w('rab_o1', bsel='DIN', fn='PASSB', wa='KREG', k=KREG_T4, we=1, sz='L', next='rab_c')
         w('rab_i0', next='rab_i1', **RDK('T2', 12, 'L'))
         w('rab_i1', bsel='DIN', fn='PASSB', sz='L', sp='BF', k=32, cond='FMID', next=('rab_c4', 'rab_i2'))
         w('rab_i2', next='rab_i3', **RDK('T2', 36, 'L'))
@@ -638,7 +696,9 @@ def build(fpu=False, m030=False):
         w('rab_c3', bsel='DIN', fn='PASSB', sz='L', sp='BF', k=24, next='rab_i0')
     else:
         w('rab_c3', bsel='DIN', fn='PASSB', wa='KREG', k=KREG['T3'], we=1, sz='L', next='rab_c4')
-    w('rab_c4', next='rab_c5', **RDK('T2', 24, 'L'))
+    w('rab_c4', next='rab_cl' if m030 else 'rab_c5', **RDK('T2', 24, 'L'))
+    if m030:
+        w('rab_cl', ra='T1', bsel='XBUS', src='FMTVEC', k=14, binv=1, cin='ONE', fn='SUM', wa='T2', we=1, sz='L', next='rab_c5')
     w('rab_c5', ra='SP', bsel='IMM', src='K', k=32, fn='SUM', wa='SP', we=1, sz='L', next='rab_c6')
     w('rab_c6', rb='T0', bsel='RFB', fn='PASSB', sz='W', sp='SRW', next='rab_c7')
     w('rab_c7', bsel='DIN', fn='PASSB', sz='L', cond='RRW', next=('rab_c9', 'rab_c8'))
@@ -975,7 +1035,7 @@ def build(fpu=False, m030=False):
     if fpu or m030:
         G = Flow()
     if fpu:
-        fp_rows = fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL)
+        fp_rows = fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL, m030)
     if m030:
         mm_flows(G)
     # the rows whose flow stands in the second bank
@@ -1418,7 +1478,7 @@ def mm_flows(G):
 
 
 # ------------------------------------------------------------------ the FPU's instructions (docs/FPU_ARCH.md 10.3)
-def fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL):
+def fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL, m030=False):
     """The flows of line F with coprocessor number 1, in a bank of the flow ROM of their own.  The core reads that
     bank while such an instruction runs and no exception is being processed.  The address routine, the first
     words of every exception and a few others stand there too, at the same addresses, as copies (place_beside).
@@ -1498,7 +1558,12 @@ def fp_flows(G, SAVE, T1X, T1SPC, PUSHW, PUSHL):
     # A dynamic list comes from Dn: its number was put into bits 14-12 of the extension word that EWRST brings back.
     w('fm_i', at=FPX_ENTRY + 4, sp='EWRST', cond='EW11', next=('fm_i1', 'fm_id'))
     w('fm_id', rb='EW_D12', bsel='RFB', fn='PASSB', sz='L', sp='FCPROG', next='fm_i1')
-    w('fm_i1', cond='MMEMPTY', next=('fm_i2', 'fp_w'))
+    if m030:    # (S7: the list is marked for the record; run again with the list armed, the address is the one RTE left in T2)
+        w('fm_i1', sp='BF', k=40, cond='MMEMPTY', next=('fm_i2', 'fm_ix'))
+        w('fm_ix', cond='RRW', next=('fp_w', 'fm_il'))
+        w('fm_il', ra='T2', mar='A', sz='L', next='fm_i2')
+    else:
+        w('fm_i1', cond='MMEMPTY', next=('fm_i2', 'fp_w'))
     w('fm_i2', bus='READ', sp='MMNEXT', next='fm_i3', **WAITMAR)
     w('fm_i3', bus='READ', sz='L', sp='DIVHI', cond='RSTBUSY', next=('fm_i4', 'fm_i3'), **MAR(4))
     w('fm_i4', asel='MAR', bsel='ZERO', fn='SUM', sz='L', sp='DIVHI', cond='MMEMPTY', next=('fm_i5', 'fm_i6'))
@@ -1726,7 +1791,7 @@ def write_set(outdir, fpu, m030=False):
             assert ucf(w, 'rb') not in (RC['SP'], RC['ZERO'], RC['IRD_R']), 'port B code'
             assert ucf(w, 'wa') not in (RC['IRD_R'], RC['ZERO']), 'write port code'
             assert ucf(w, 'sp') != SC['SRW'] or ucf(w, 'fl') == 0, 'SRW with flags of its own'
-            assert ucf(w, 'cond') != CODES['cond']['MMEMPTY'] or ucf(w, 'sp') in (0, SC['MMNEXT'], SC['DIVHI']), 'MMEMPTY with another mask step'
+            assert ucf(w, 'cond') != CODES['cond']['MMEMPTY'] or ucf(w, 'sp') in (0, SC['MMNEXT'], SC['DIVHI']) or (m030 and ucf(w, 'sp') == SC['BF']), 'MMEMPTY with another mask step'    # (S7: BF is no mask step)
 
         # The row class ROM (session A2b), rtl/gen/prom.hex: 18 bits per opcode row that the core
         # reads when a word enters the prefetch queue, so that the early decode of the word in IRD

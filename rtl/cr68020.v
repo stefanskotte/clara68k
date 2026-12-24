@@ -50,10 +50,27 @@
 `define SSWF (f_ae ? 4'b0011 : {rc_q, fb_q, rc_q, rb_q})
 // (k = 12: the long frame's version word; k = 13: 2 if stage C's word is held, else 0: what is added to the stream
 // pointer for the address of the first word a fetch fault is missing)
-`define FMTK ((kk[3:0] == 4'd12) ? 4'd2 : (kk[3:0] == 4'd13) ? 4'd0 : kk[3:0])
-`define FMTLO ((kk[3:0] == 4'd12) ? {5'd0, ipc[1], f_data ? dpd : 2'd0, nwf} : (kk[3:0] == 4'd13) ? {10'd0, ~rc_q, 1'b0} : {2'b00, vec, 2'b00})
-`define RRWC (rte_v ? rsw[5] : (~f_data & ~f_ae))
+// (S7: k = 14: what RTE takes from the fault address for the address a register list goes on at.  With k = 12 the
+// upper word has the record's counts and bits, `flg_f`.)
+`define FMTK ((kk[3:0] == 4'd12) ? 4'd2 : ((kk[3:0] == 4'd13) | (kk[3:0] == 4'd14)) ? 4'd0 : kk[3:0])
+`define FMTLO ((kk[3:0] == 4'd12) ? {3'd0, lin_f, ipc[1], f_data ? dpd : 2'd0, nwf} : (kk[3:0] == 4'd13) ? {10'd0, ~rc_q, 1'b0} : (kk[3:0] == 4'd14) ? {8'd0, lcon} : {2'b00, vec, 2'b00})
+`define FMTHI ((kk[3:0] == 4'd12) ? flg_f : 16'd0)
+`define SSWHI msk_f
+`define RRWC (rte_v ? rsw[5] : bfm ? (~f_data & ~f_ae) : lfix)
 `define SUBA ((pdl != 2'd0) ? {din[31:8] - 24'd1, 6'h3F, 2'd0 - pdl} : din)
+// (S7: the instruction run again is answered from the record by position: no address is compared)
+`define SUBHIT d_hold2
+`define SUBD rvq
+`define HOLDC rep & (u_bus != BUS_WRITE)
+`define NREQ if (!rep)
+`define PBSY ~(rep & (u_bus == BUS_WRITE))
+`define LFN if (!lfix)
+`define LFA & ~lfix
+`define EVXI (evx & ~evt_tr)
+`define MMZ (bfm ? (fq == 4'd12) : (mm_zero | lfix))
+`define MMZO (bfm ? (fq == 4'd12) : ((mm_mask == 16'd0) | lfix))
+`define HCC (bfm ? tpf : hc)
+`define RFABC ((evx | bfm) ? t4v : (din[15:13] == 3'b101))
 `else
 `define SM(x)
 `define I_ACK i_ack
@@ -69,6 +86,20 @@
 `define FMTLO 2'b00, vec, 2'b00
 `define RRWC rsw[5]
 `define SUBA din
+`define FMTHI 16'd0
+`define SSWHI 16'd0
+`define SUBHIT d_hold2 & sub_eq
+`define SUBD sub_d
+`define HOLDC sub_v & (u_bus == BUS_READ)
+`define NREQ
+`define PBSY 1'b1
+`define LFN
+`define LFA
+`define EVXI evx
+`define MMZ mm_zero
+`define MMZO (mm_mask == 16'd0)
+`define HCC hc
+`define RFABC (din[15:13] == 3'b101)
 `endif
 `ifdef CR68020_FPU
 `define CR_BANK2
@@ -211,7 +242,29 @@ module cr68020 #(
     reg         rte_v;        // RTE has read a bus fault frame's status word
     reg         rc_q, rb_q, fb_q;     // the fault taken: stage C's word is not held, stage B's; stage B's fetch faulted
     reg         smov;         // the instruction has redirected: the queue's words are not the ones behind it
-    reg  [2:0]  fq;           // bus fault processing: which long word the next write of the frame's own data is
+    reg  [3:0]  fq;           // bus fault processing: which long word the next write of the frame's own data is; RTE: the next read
+    // (S7) the record's other half: the data accesses, the values read, the register lists, the pending trace
+    // (the logic is behind "the stream record"; docs/MMU_SPEC.md sections 10.3 to 10.6, docs/ARCH.md section 26)
+    reg  [5:0]  na;           // data accesses the instruction has started, answered from the record or made
+    reg  [5:0]  rleft;        // accesses that are still to be answered from the record
+    reg  [2:0]  nv;           // values the instruction has read so far (the next value's place)
+    reg         r_arm, r_on;  // RTE has loaded a record; the instruction in execute is the one it is for
+    reg         rec_ok;       // the fault was taken outside exception processing: the counts are the instruction's
+    reg         rrd, rap, rrm;        // RTE: the frame's read is made again; its value is the handler's; a read-modify-write
+    reg         lmode, lin;   // the instruction is in its register list; (FMOVEM) inside a register
+    reg  [1:0]  lb;           // ... the accesses it had made before the list
+    reg         larm, lfix;   // RTE has loaded a list's mask; the instruction in execute goes on in its list
+    reg  [1:0]  rlin;         // RTE: the reads of the list's register that were done before the faulted one
+    reg         evt_tr;       // the event taken at the instruction's end is the trace exception
+    reg         tpf;          // the fault was taken in a trace exception's processing: the trace is pending (and RTE's copy)
+    reg         t4v;          // the pending trace was set by RTE: the traced instruction's address is in the register file
+    reg  [4:0]  cc0;          // the condition codes at the instruction's start
+    reg         ldq, vwq;
+    reg  [31:0] rvq;          // the value memory's output, a clock behind its address
+    wire [15:0] flg_f, msk_f;
+    wire [1:0]  lin_f;
+    wire [3:0]  lcon;
+    wire        rep;
     reg         pm_aw;        // PTEST: the block says that the address register is written (C-1; read by CS_EW8 and COND_EW8)
     wire        i_ack_e  = (i_ack & i_ok) | i_flt;      // the fetch answer with the block's two words (`I_ACK, `I_BERR)
     wire        i_berr_e = ((i_berr & i_ok) | i_flt) & ~rp_on;  // (S6: an answer the record replaces is no fault)
@@ -400,7 +453,7 @@ module cr68020 #(
     reg         rsub, sub_arm, sub_v, d_hold;
     // (two clocks: the address compare is registered in the first, S-polish)
     reg         d_hold2, sub_eq;
-    wire        sub_hit = d_hold2 & sub_eq;
+    wire        sub_hit = `SUBHIT;
     wire        hrst = rst | halted;
     function [4:0] undov(input [9:0] e);        // what puts the register back (to be sign extended)
         undov = e[4] ? {1'b0, e[3:0]} : {|e[3:0], 4'd0 - e[3:0]};
@@ -689,7 +742,7 @@ module cr68020 #(
             XBUS_IPC:    xstat = {ipc, ipc0};
             XBUS_VECA:   xstat = {22'd0, vec, 2'b00};
             // (k = 10: a bus fault frame, $A at a boundary and $B inside an instruction)
-            XBUS_FMTVEC: xstat = {16'd0, (kk[3:0] == 4'd10) ? {3'b101, `FLONG} : `FMTK, `FMTLO};
+            XBUS_FMTVEC: xstat = {`FMTHI, (kk[3:0] == 4'd10) ? {3'b101, `FLONG} : `FMTK, `FMTLO};
 `ifndef CR68020_FPU
             XBUS_BCD:    xstat = {24'd0, bcd_res};
 `else
@@ -700,15 +753,15 @@ module cr68020 #(
 `ifdef CR68020_FPU
             XBUS_CTL:    xstat = {29'd0, ctl_q} `SM(| cacr_rd);
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
-            XBUS_SSW:    xstat = {16'd0, ssw_q};
+            XBUS_SSW:    xstat = {`SSWHI, ssw_q};
 `else
             XBUS_CTL:    xstat = (ew[1:0] == 2'd0) ? {29'd0, sfc} : (ew[1:0] == 2'd1) ? {29'd0, dfc}
                                  : {30'd0, cacr} `SM(| cacr_rd);
             XBUS_IACK:   xstat = {28'hFFFFFFF, ilv, 1'b1};
             // special status word: a data fault with the port's own registers, which nothing has
             // changed since; else a fetch fault (FC) or an odd address; RC and RB are always set
-            XBUS_SSW:    xstat = f_data ? {16'd0, `SSWD, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
-                                        : {16'd0, `SSWF, 12'd0};
+            XBUS_SSW:    xstat = f_data ? {`SSWHI, `SSWD, 3'b000, 1'b1, f_rm, ~d_we, d_size[0], ~(d_size[1] ^ d_size[0]), 1'b0, d_fc}
+                                        : {`SSWHI, `SSWF, 12'd0};
 `endif
             XBUS_CCR:    xstat = {27'd0, sr_now[4:0]};
             // rearrangements of the last result (PACK, UNPK), and the bit-field values: see xmisc
@@ -1569,9 +1622,9 @@ module cr68020 #(
             COND_C:       cnd_s = `SM(pm_on ? mmu_cfg :) cc_c;
 `endif
             COND_V:       cnd_s = cc_v;
-            COND_MMEMPTY: cnd_s = (u_sp == SP_MMNEXT) ? mm_le1 : mm_zero;   // (the word's own step counted)
+            COND_MMEMPTY: cnd_s = (u_sp == SP_MMNEXT) ? mm_le1 : `MMZ;   // (the word's own step counted)
             COND_EAREG:   cnd_s = (mc <= 4'd1);
-            COND_RFAB:    cnd_s = (din[15:13] == 3'b101);   // RTE: format $A or $B
+            COND_RFAB:    cnd_s = `RFABC;   // RTE: format $A or $B
             COND_EW8:     cs_s = CS_EW8;
 `ifdef CR68020_FPU
             // (in RTE: frame $9.  FMOVE to memory: an enabled exception has happened.  FSAVE: the FPU is in its reset state.)
@@ -1583,7 +1636,7 @@ module cr68020 #(
             COND_FB12:    cnd_s = din[12];
             COND_EAIMM:   cnd_s = (mc == 4'd11);
             COND_EACPLX:  cnd_s = (mc == 4'd6) | (mc == 4'd10);
-            COND_HC:      cnd_s = hc;
+            COND_HC:      cnd_s = `HCC;
             COND_BF5:     cnd_s = bf_5q;                    // the bit field reaches into a fifth byte
 `ifdef CR68020_FPU
             COND_MC3:     cnd_s = (mc == 4'd3) | (fp_line & (mc == 4'd4));      // (An)+, -(An): each FP instruction has one of them
@@ -1656,9 +1709,9 @@ module cr68020 #(
             COND_C:       cond_o = `SM(pm_line ? cnd_q :) cc_c;
 `endif
             COND_V:       cond_o = cc_v;
-            COND_MMEMPTY: cond_o = (mm_mask == 16'd0);
+            COND_MMEMPTY: cond_o = `MMZO;
             COND_EAREG:   cond_o = (mc <= 4'd1);
-            COND_RFAB:    cond_o = (din[15:13] == 3'b101);   // RTE: format $A or $B
+            COND_RFAB:    cond_o = `RFABC;   // RTE: format $A or $B
             COND_EW8:     cond_o =`SM( pm_on ? (ew[8] & pm_aw) :) ew[8];
 `ifdef CR68020_FPU
             COND_ROX:     cond_o = `SM(pm_line ? cnd_q :) (fp_line | ~ir[13]) ? cnd_q : (ir[4:3] == 2'd2);
@@ -1669,7 +1722,7 @@ module cr68020 #(
             COND_FB12:    cond_o = din[12];
             COND_EAIMM:   cond_o = (mc == 4'd11);
             COND_EACPLX:  cond_o = (mc == 4'd6) | (mc == 4'd10);
-            COND_HC:      cond_o = hc;
+            COND_HC:      cond_o = `HCC;
             COND_BF5:     cond_o = bf_5;                     // the bit field reaches into a fifth byte
 `ifdef CR68020_FPU
             COND_MC3:     cond_o = (mc == 4'd3) | (fp_line & (mc == 4'd4));
@@ -2040,6 +2093,11 @@ module cr68020 #(
                 // (F-34: RTE from frame $9 ends a traced FMOVE that took its own exception: the trace exception follows now)
                 if (srw_q & u_k[0] & r0[15]) tp <= 1'b1;
 `endif
+`ifdef CR68030
+                // (S7; MMU_SPEC 10.6) RTE of a frame with the trace pending: the trace exception follows RTE, if the SR it
+                // loads still has a trace bit
+                if (srw_q & rte_v & tpf & (r0[15] | r0[14])) tp <= 1'b1;
+`endif
                 if (u_sp == SP_STOP) stopped <= 1'b1;
             end
             // A fault is taken where nothing else can happen: a word that waits for
@@ -2125,9 +2183,18 @@ module cr68020 #(
     initial for (rwk = 0; rwk < 8; rwk = rwk + 1) begin rwe[rwk] = 16'd0; rwo[rwk] = 16'd0; end
     reg         rm0, rfb;                               // RTE: a read of a read-modify-write with DF clear; the frame is long
     wire [3:0]  fb0   = wix - nwf;                      // the ring's place of the frame's first word
-    wire [2:0]  fpr   = (fq == 3'd7) ? (wix[3:1] + 3'd1) : (fb0[3:1] + (fq - 3'd1));   // (7: the images' pair)
+    // (S7: the frame's long words written from here, and read back by RTE, in the order of `fq`: 1 to 4 values 0 to 3
+    // (+$1C, +$20, +$30, +$38), 5 to 10 the six long words of the stream (+$3C to +$50), 11 and 12 values 4 and 5
+    // (+$54, +$58), 13 the images)
+    wire        fqv   = ((fq != 4'd0) & (fq <= 4'd4)) | (fq == 4'd11) | (fq == 4'd12);
+    wire [2:0]  vix   = fq[3] ? {2'b10, fq[2]} : (fq[2:0] - 3'd1);
+    wire [2:0]  fpr   = (fq == 4'd13) ? (wix[3:1] + 3'd1) : (fb0[3:1] + (fq[2:0] - 3'd5));   // (13: the images' pair)
     wire [2:0]  rra   = bfm ? fpr : rp;
-    wire [31:0] rpair = {rwe[rra], rwo[rra]};
+    // (S7, O-192) the pair is read one clock ahead into a register: a fetch takes two clocks at least and so does a
+    // write of the frame, and the place of the pair (`rp`, `fq`) changes only with the answer or the write before, so
+    // the register holds the pair of the place when it is used.  The ring's read is then no part of the fetch path.
+    reg  [31:0] rpair;
+    always @(posedge clk) rpair <= {rwe[rra], rwo[rra]};
     wire [31:0] fdat  = rp_on ? rpair : i_rdata;
     wire        rhalf = rp_on & ~fskip & (rn == 4'd1);  // the pair's second word is not the record's
     wire [3:0]  rused = fskip ? 4'd1 : 4'd2;
@@ -2138,13 +2205,13 @@ module cr68020 #(
     wire        bf_rng = bf_k & (u_k == 6'd16);         // ... a long word of the record,
     wire        bf_pc  = bf_k & (u_k == 6'd24);         // ... the PC,
     wire        bf_img = bf_k & (u_k == 6'd32);         // ... the stage images
-    wire        rl     = bf_rng | bf_img;
+    wire        rl     = (bf_rng & ~fqv) | bf_img;
     wire [3:0]  widx   = {3'd0, roff} + (rmd ? nwl : 4'd0);                 // the place of the first word behind RTE
     wire [3:0]  wtk    = ld_disp ? wix + {3'd0, wix[0] ^ spc[1]} : wix;     // the place of the word taken now
     always @(posedge clk) begin
         if (hrst) begin
             wix <= 4'd0; nw <= 4'd0; s_n <= 2'd0; rp_on <= 1'b0; rp_arm <= 1'b0; rn <= 4'd0; rte_v <= 1'b0; smov <= 1'b0;
-            fq <= 3'd0; rmd <= 1'b0; rm0 <= 1'b0; rfb <= 1'b0; nwl <= 4'd0; pdl <= 2'd0; roff <= 1'b0; lix <= 3'd0;
+            fq <= 4'd0; rmd <= 1'b0; rm0 <= 1'b0; rfb <= 1'b0; nwl <= 4'd0; pdl <= 2'd0; roff <= 1'b0; lix <= 3'd0;
             rc_q <= 1'b1; rb_q <= 1'b1; fb_q <= 1'b0; rrc <= 1'b1; rrb <= 1'b1; rp <= 3'd0;
         end else begin
             // the write stage: the words taken; at a fault the two words the queue holds, into the pair above the
@@ -2160,10 +2227,11 @@ module cr68020 #(
             // RTE of a bus fault frame
             if (bf_ssw) begin
                 rte_v <= 1'b1; rrc <= din[13]; rrb <= din[12]; rm0 <= din[7] & din[6] & ~din[8];
-                rmd <= 1'b0; rfb <= 1'b0; nwl <= 4'd0; pdl <= 2'd0; roff <= 1'b0; lix <= 3'd0;
+                rmd <= 1'b0; rfb <= 1'b0; nwl <= 4'd0; pdl <= 2'd0; roff <= 1'b0; lix <= 3'd0; fq <= 4'd1;
             end
             if (bf_ver) begin nwl <= din[3:0]; pdl <= din[5:4]; roff <= din[6]; rmd <= rm0; rfb <= 1'b1; end
-            if (bf_rng) lix <= lix + 3'd1;
+            if (bf_rng) begin fq <= fq + 4'd1; if (!fqv) lix <= lix + 3'd1; end
+            if (run & veck_q) rp_arm <= 1'b0;           // (S7: an exception taken by RTE itself drops the record)
             if (bf_pc & ~rfb) roff <= din[1];           // (a short frame's images are the words at its PC)
             if (bf_img) begin
                 wix <= widx; nw <= 4'd0; rp_arm <= 1'b1;
@@ -2173,9 +2241,9 @@ module cr68020 #(
             // the fault: what the queue holds; the frame's writes count its long words
             if (flt_r) begin
                 rc_q <= ~hcq; rb_q <= ~(hcq & rv[1]); fb_q <= fbad & ~(hcq & rv[1]) & (hcq | ~spc[1]);
-                fq <= 3'd0; rp_on <= 1'b0; rp_arm <= 1'b0;
+                fq <= 4'd0; rp_on <= 1'b0; rp_arm <= 1'b0;
             end
-            if (bus_go & (u_bus == BUS_WRITE) & (u_dsel == DSEL_RPC) & bfm) fq <= ((fq == 3'd0) & ~`FLONG) ? 3'd7 : fq + 3'd1;
+            if (bus_go & (u_bus == BUS_WRITE) & (u_dsel == DSEL_RPC) & bfm) fq <= ((fq == 4'd0) & ~`FLONG) ? 4'd13 : fq + 4'd1;
             // the replay
             if (fok & rp_on) begin
                 rp <= rp + 3'd1; rn <= (rn <= rused) ? 4'd0 : rn - rused;
@@ -2190,6 +2258,88 @@ module cr68020 #(
         if ((s_n != 2'd0) & (~s_w[0] | s_n[1])) rwe[s_w[3:1] + {2'd0, s_w[0]}] <= s_w[0] ? s_b : s_a;
         if ((s_n != 2'd0) & ( s_w[0] | s_n[1])) rwo[s_w[3:1]] <= s_w[0] ? s_a : s_b;
     end
+    // ---- (S7) the record's other half (docs/MMU_SPEC.md sections 10.3 to 10.6; docs/ARCH.md section 26)
+    // The instruction's data accesses are counted where they start (`na`), and the value of every read goes into a
+    // memory of eight long words (`nv` is the next place).  A bus fault frame gets the count, six values, the codes
+    // of the instruction's start and, for a register list, the registers still to be moved.  RTE loads them back
+    // (`rleft`: accesses to be answered from the record) and the instruction at its PC is run again from its start:
+    // while `rleft` lasts a read gets the memory's next value two clocks after it was asked for (the port's
+    // `d_hold`, `d_hold2`), a write is not made, and no access goes to the port.  Then it runs as always.
+    (* ram_style = "distributed" *) reg [31:0] rval [0:7];
+    integer rvk;
+    initial for (rvk = 0; rvk < 8; rvk = rvk + 1) rval[rvk] = 32'd0;
+    assign      rep    = r_on & ~exf & (rleft != 6'd0);
+    wire        bf_dib = bf_k & (u_k == 6'd2);          // RTE has the frame's data input buffer in `din`,
+    wire        bf_lst = bf_k & (u_k == 6'd40);         // a flow of a register list from memory: the list begins
+    wire        mmn    = sgo & (u_sp == SP_MMNEXT);     // a register of the list
+    wire        cnt_on = ~bfm & ~rte_v;
+    wire        rec_f  = rec_ok & fmid;                         // the frame is for an instruction that has begun
+    wire        lst_f  = lmode & rec_f & f_data & ~d_we;        // the fault is a read of the list
+    wire [5:0]  na_t   = na + rleft;
+    wire [1:0]  lin_n  = na[1:0] - lb - 2'd1;
+    assign      flg_f  = {rec_f ? na_t : 6'd0, nv, lst_f, tpf, rec_f ? cc0 : sr_now[4:0]};
+    assign      lin_f  = lst_f ? lin_n : 2'd0;
+    assign      lcon   = {rlin, 2'b00} + {2'b00, pdl};
+`ifdef CR68020_FPU
+    // (FMOVEM has taken the register it is in out of its mask: the frame's mask has it again)
+    assign      msk_f  = mm_mask | ((lin & fp_line) ? (16'd1 << ew[9:7]) : 16'd0);
+`else
+    assign      msk_f  = mm_mask;
+`endif
+    // (the frame's values are loaded after the data input buffer: the place of the appended value is kept)
+    wire        rv_we  = vwq | (bf_rng & fqv & ~(rap & (vix == nv))) | (bf_dib & rap);
+    wire [2:0]  rv_wa  = bf_rng ? vix : nv;
+    always @(posedge clk) begin
+        if (rv_we) rval[rv_wa] <= din;
+        rvq <= rval[(bfm & ~rte_v) ? vix : nv];
+    end
+    always @(posedge clk) begin
+        if (hrst) begin
+            na <= 6'd0; rleft <= 6'd0; nv <= 3'd0; r_arm <= 1'b0; r_on <= 1'b0; rec_ok <= 1'b0; rrd <= 1'b0; rap <= 1'b0;
+            rrm <= 1'b0; lmode <= 1'b0; lin <= 1'b0; lb <= 2'd0; larm <= 1'b0; lfix <= 1'b0; rlin <= 2'd0; evt_tr <= 1'b0;
+            tpf <= 1'b0; t4v <= 1'b0; cc0 <= 5'd0; ldq <= 1'b0; vwq <= 1'b0;
+        end else begin
+            ldq <= ld_disp;
+            if (ldq) cc0 <= sr_now[4:0];
+            vwq <= dacc & ~d_we & ~dfault & cnt_on;
+            if (bus_go & cnt_on) begin na <= na + 6'd1; if (rep) rleft <= rleft - 6'd1; end
+            if (vwq | (sub_hit & cnt_on)) nv <= nv + {2'd0, nv != 3'd7};
+            // the register lists: a register that is done takes its reads out of the counts
+            if (bf_lst) begin lmode <= 1'b1; lb <= na[1:0]; end
+            if (mmn) lfix <= 1'b0;
+            if (mmn & lmode) begin na <= {4'd0, lb}; nv <= {1'b0, lb}; lin <= 1'b1; end
+            if (run & srw_q & rte_v & tpf & (r0[15] | r0[14])) t4v <= 1'b1;
+            if (ld_disp) begin
+                na <= 6'd0; nv <= 3'd0; lmode <= 1'b0; lin <= 1'b0; t4v <= 1'b0;
+                evt_tr <= 1'b0;         // (what an older event left says nothing about this instruction)
+                r_on <= r_arm; r_arm <= 1'b0; lfix <= larm; larm <= 1'b0;
+                if (!r_arm) rleft <= 6'd0;
+            end
+            if (evt_take) begin r_arm <= 1'b0; larm <= 1'b0; evt_tr <= tp; end
+            if (run & veck_q) begin r_arm <= 1'b0; larm <= 1'b0; end
+            // RTE of a bus fault frame
+            if (bf_ssw) begin
+                rrd <= din[6] & din[8] & ~din[7]; rap <= din[6] & ~din[8] & ~din[7]; rrm <= din[7]; tpf <= 1'b0;
+                r_arm <= 1'b0; larm <= 1'b0; rleft <= 6'd0;
+            end
+            if (bf_ver) begin
+                rleft <= (rrm | (din[31:26] == 6'd0)) ? 6'd0 : din[31:26] - {5'd0, rrd};
+                nv <= din[25:23]; larm <= din[22] & ~rrm; tpf <= din[21]; cc0 <= din[20:16]; rlin <= din[8:7];
+                r_arm <= 1'b1;
+            end
+            if (flt_r) begin r_arm <= 1'b0; larm <= 1'b0; rec_ok <= ~exf; tpf <= evx & evt_tr; end
+        end
+    end
+`ifndef SYNTHESIS
+    // The record's size, counted where it is used (docs/MMU_SPEC.md section 10.4): a frame holds six values, so an
+    // instruction that is no register list must not start an access behind seven reads.  Every bench stops here.
+    // (An exception's own flow counts on from the instruction before it and is not looked at: it has no record.)
+    always @(posedge clk)
+        if (!hrst && bus_go && cnt_on && !exf && !lmode && !lfix && !rep && (nv == 3'd7)) begin
+            $display("cr68020: an access behind seven recorded reads, the record holds six (pc %h)", ipc);
+            $stop;
+        end
+`endif
 `endif
 
     // ---- (A14b) the branch predictor: table, return stack, the recorded jump (docs/ARCH.md sections 22.4 to 22.8)
@@ -2413,6 +2563,12 @@ module cr68020 #(
                 aej <= r0[0] & ~exf;
                 rpc <= spc;             // the stream words were taken in the operand clock
             end
+`ifdef CR68030
+            // (S7) the address error of an odd target can arrive in the clock of a wrong guess's flush (the jump
+            // went past a remembered entry of its own, `rkeep`): its flow makes bus cycles too.  As a 68020 the
+            // flag stays up to the vector's jump and the frame is not written (question O-205).
+            if (flt_r) aej <= 1'b0;
+`endif
             spc <= qtg[31:1]; spn <= ~qtg[2:1]; fpc <= qtg[31:2]; fskip <= qtg[1]; pc0 <= qtg[0];
             sl_r <= qtg[2:1]; wsl_r <= qtg[2];
             rv <= 4'd0; ird_v <= 1'b0; freq <= ~qtg[0]; farm <= 1'b0; fen <= ~qtg[0];
@@ -2478,7 +2634,7 @@ module cr68020 #(
                 else if (ae_tgt) begin ipc <= spc; ipc0 <= pc0; end
                 else if (ae_p2) ipc <= ipn;
             end else
-            if (disp_now | (flt_r & ((~fmid & ~stopped) | evx))) begin ipc <= spc; ipc0 <= pc0; end
+            if (disp_now | (flt_r & ((~fmid & ~stopped) | `EVXI))) begin ipc <= spc; ipc0 <= pc0; end
             if (disp_now) evx <= 1'b0; else if (evt_take) evx <= 1'b1;
         end
     end
@@ -2608,6 +2764,11 @@ module cr68020 #(
                 if (f_ccr_q) begin cc_x <= r0[4]; cc_n <= r0[3]; cc_z <= r0[2]; cc_v <= r0[1]; cc_c <= r0[0]; end
                 if (f_ar_q)  begin cc_v <= v_out; cc_c <= c_out ^ f_sub_q; end
                 if (f_arx_q) cc_x <= c_out ^ f_sub_q;
+`ifdef CR68030
+                // (S7; MMU_SPEC 10.3) RTE of a long frame: the instruction that is run again gets the codes it began with
+                // (not after a read-modify-write cycle marked as done: the stacked codes stay)
+                if (srw_q & rte_v & rfb & ~rmd) begin cc_x <= cc0[4]; cc_n <= cc0[3]; cc_z <= cc0[2]; cc_v <= cc0[1]; cc_c <= cc0[0]; end
+`endif
                 // (one of these at most)
                 if (srw_q) begin
                     sr_t1 <= r0[15]; sr_t0 <= r0[14]; sr_s <= r0[13]; sr_m <= r0[12];
@@ -2707,7 +2868,7 @@ module cr68020 #(
                     SP_EWRST:  ew <= iw;
                     SP_XSLD:   begin xs <= xn_s; ew <= ird; end
                     SP_XSEW:   xs <= xn_s;
-                    SP_MMLD:   mm_mask <= ird;
+                    SP_MMLD:   `LFN mm_mask <= ird;
 `ifdef CR68020_FPU
                     SP_MMNEXT: begin
                         mm_mask <= mm_mask & (mm_mask - 16'd1);
@@ -2721,8 +2882,11 @@ module cr68020 #(
             end
 `ifdef CR68020_FPU
             // (bit 0 of mm_mask is the register that goes first: FP0, or FP7 for -(An))
-            if (fp_first) mm_mask <= {8'd0, revb(fp_ek[7:0])};
-            if (run & fp_line & (u_sp == SP_FCPROG)) mm_mask <= {8'd0, revb(r0[7:0])};
+            if (fp_first `LFA) mm_mask <= {8'd0, revb(fp_ek[7:0])};
+            if (run & fp_line & (u_sp == SP_FCPROG) `LFA) mm_mask <= {8'd0, revb(r0[7:0])};
+`endif
+`ifdef CR68030
+            if (bf_ssw) mm_mask <= din[31:16];        // (S7: RTE; the frame's list of registers still to be moved)
 `endif
             // a word that adds a bit field's offset or width (MISC source, k bit 5) loads the latch
             if (run & (u_bsel == BSEL_XBUS) & (u_src == XBUS_MISC) & u_k[5]) begin
@@ -2774,7 +2938,7 @@ module cr68020 #(
     wire dfault = d_berr & (d_fc != 3'd7);      // (on an interrupt acknowledge it means: spurious)
 `endif
     wire bf_wr = (u_sp == SP_BF) & (u_bus == BUS_WRITE);
-    wire [31:0] rdat = d_hold2 ? sub_d : d_rdata;
+    wire [31:0] rdat = d_hold2 ? `SUBD : d_rdata;
 `ifdef CR68030
     wire [2:0]  dp_left = ((d_size == 2'd0) ? 3'd1 : (d_size == 2'd1) ? 3'd2 : (d_size == 2'd2) ? 3'd4 : 3'd3) - {1'b0, d_part};
 `endif
@@ -2834,8 +2998,8 @@ module cr68020 #(
             if (flt_r) din_v <= 1'b1;
 `endif
             if (bus_go) begin
-                if (sub_v & (u_bus == BUS_READ)) d_hold <= 1'b1; else d_req <= 1'b1;
-                d_arm <= 1'b0; pbusy <= 1'b1;
+                if (`HOLDC) d_hold <= 1'b1; else `NREQ d_req <= 1'b1;
+                d_arm <= 1'b0; pbusy <= `PBSY;
                 d_we <= (u_bus == BUS_WRITE);
                 d_size <= bf_wr ? {~(rsw[4] ^ rsw[3]), rsw[4]} : szq;
                 // a read of an instruction with a PC-relative operand is that operand
@@ -2858,7 +3022,7 @@ module cr68020 #(
                         DSEL_DIN: dout <= din;
                         default:  if (!bfm) dout <= {rpc, 1'b0};   // (in bus fault processing: the data output buffer as it is)
 `ifdef CR68030
-                                  else if (fq != 3'd0) dout <= rpair;  // (S6: then the record's long words and the images)
+                                  else if (fq != 4'd0) dout <= fqv ? rvq : rpair;  // (S6, S7: then the record's long words and the images)
 `endif
                     endcase
                 end

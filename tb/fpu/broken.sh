@@ -64,7 +64,7 @@ t "integer out: -2^n"      '(im_s == sb)' '(im_s & ~im_s | ~im_s)'
 t "integer out: word"      '((fmt == 3'"'"'d4) | hz3)' "1'b1"
 t "integer out: saturated" 'i_lim = uw[U_WR] & st_i' "i_lim = 1'b0 & st_i"
 t "integer out: which limit" '{(fmt == 3'"'"'d0) ? sb : ~sb' '{(fmt == 3'"'"'d0) ? ~sb : ~sb'
-t "a NaN gets quiet"       'mb[70] | (nanb & o_st)' 'mb[70]'
+t "a NaN gets quiet"       'mb[70] | (nanb & o_st & ~q_fr)' 'mb[70]'
 t "default NaN"            "{3{uw[U_SPEC] & q_oe}}" "3'b000"
 t "denormal out"           'x_den <= ~rq[64] & ~rq[63]' "x_den <= 1'b0"
 t "F-14: condition codes of a result held back" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~o_st;" "& ~o_cmp & ~o_tst & ~o_st; x_ccw <= ~hold & ~o_st;"

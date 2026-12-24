@@ -1,5 +1,5 @@
 #!/bin/sh
-# tb/restart/mutants030.sh: the stream record of session S6 (docs/MMU_SPEC.md sections 9 and 10), broken on purpose,
+# tb/restart/mutants030.sh: the record of sessions S6 and S7 (docs/MMU_SPEC.md sections 9 and 10), broken on purpose,
 # one fault at a time, in a copy of rtl/cr68020.v under build/.  Each copy is built as the restart sweep's 68030
 # bench and the sweep is run (its first step only): the results must differ from tb/restart/expect030.txt.
 # From the repository root, after `RT_CPU=030 sh tb/restart/run.sh`.  About 3 minutes for each copy.
@@ -28,7 +28,18 @@ L = [
  ('nw_zero',    "wire [3:0]  nwf = (fmid & ~f_ae) ? nw : 4'd0;", "wire [3:0]  nwf = 4'd0;", "the version word says the instruction has taken no word"),
  ('rm_rerun',   "rm0 <= din[7] & din[6] & ~din[8];", "rm0 <= 1'b0;", 'a read-modify-write cycle marked as done is run again (C-4)'),
  ('no_replay',  "rp_on <= redir & rp_arm & (rn != 4'd0) & (qtg[1] == wix[0]);", "rp_on <= 1'b0;", 'RTE answers no fetch from the record'),
- ('fq_stuck',   "fq <= ((fq == 3'd0) & ~`FLONG) ? 3'd7 : fq + 3'd1;", "fq <= ((fq == 3'd0) & ~`FLONG) ? 3'd7 : (fq == 3'd3) ? 3'd3 : fq + 3'd1;", "the frame's third long word of the record is written again and again"),
+ ('fq_skip',    "fq <= ((fq == 4'd0) & ~`FLONG) ? 4'd13 : fq + 4'd1;", "fq <= ((fq == 4'd0) & ~`FLONG) ? 4'd13 : (fq == 4'd6) ? 4'd8 : fq + 4'd1;", "one long word of the record's stream is left out of the frame"),
+ # session S7: the record's other half (docs/MMU_SPEC.md sections 10.3 to 10.6)
+ ('rep_never',  "assign      rep    = r_on & ~exf & (rleft != 6'd0);", "assign      rep    = 1'b0;", 'no access is answered from the record: every access is made again'),
+ ('wr_again',   "`define NREQ if (!rep)", "`define NREQ", 'a write that is in the record is made again'),
+ ('val_first',  "rvq <= rval[(bfm & ~rte_v) ? vix : nv];", "rvq <= rval[(bfm & ~rte_v) ? vix : 3'd0];", "every read that is answered from the record gets the record's first value"),
+ ('dib_lost',   "| (bf_dib & rap);", "| (1'b0 & bf_dib & rap);", 'the value a handler puts into the data input buffer does not become a value of the record'),
+ ('dib_over',   "(bf_rng & fqv & ~(rap & (vix == nv)))", "(bf_rng & fqv)", "the frame's unused value overwrites the one from the data input buffer"),
+ ('na_all',     "6'd0 : din[31:26] - {5'd0, rrd};", "6'd0 : din[31:26];", 'a read that the handler wants made again is answered from the record'),
+ ('rec_always', "wire        rec_f  = rec_ok & fmid;", "wire        rec_f  = 1'b1;", "a fault between two instructions carries the counts of the instruction before"),
+ ('lst_base',   "larm <= din[22] & ~rrm;", "larm <= 1'b0;", 'a register list that is run again starts from its base register and its whole mask'),
+ ('lst_count',  "if (mmn & lmode) begin na <= {4'd0, lb}; nv <= {1'b0, lb}; lin <= 1'b1; end", "if (mmn & lmode) lin <= 1'b1;", "a register list's accesses are all counted: the record overflows"),
+ ('tp_lost',    "tpf <= evx & evt_tr; end", "tpf <= 1'b0; end", "a fault of a traced instruction's last write loses the trace exception"),
 ]
 for name, a, b, why in L:
     if want and name not in want: continue
@@ -49,4 +60,4 @@ for m in $(cat $M/list.txt); do
   if diff -q tb/restart/expect030.txt $M/$m/results.txt > /dev/null 2>&1; then echo "FAIL  $m: not noticed ($(cat $M/$m/why.txt))"; bad=1
   else echo "noticed  $m: $(diff tb/restart/expect030.txt $M/$m/results.txt | grep -c '^>') lines differ ($(cat $M/$m/why.txt))"; fi
 done
-[ $bad = 0 ] && echo "restart, 68030: all $n must-fail builds of the stream record were noticed" || { echo "restart, 68030: FAIL"; exit 1; }
+[ $bad = 0 ] && echo "restart, 68030: all $n must-fail builds of the record were noticed" || { echo "restart, 68030: FAIL"; exit 1; }
