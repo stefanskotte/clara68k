@@ -25,6 +25,8 @@
 |   6xx  translation off again: X is X.
 |   7xx  (S9b) the data port's answers that the MMU block makes or holds back (its own bus error, a search's
 |        answers, the first part of an access over a page's end): each fault once, and the bytes already read.
+|        715, 716: a fetch's bus error is not the data port's (a jump to where the bus answers with a bus error;
+|        a fetch ahead of the program that ends in one while a read waits for the bus).
 |        Its must-fail copies are tb/mmu30/mutants_s9b.sh.
 | The failure code (register $F00004) is the number of the check that failed, counted in D7 from the group's base.
         .equ    BENCH,  0xF00000
@@ -522,6 +524,35 @@ start:  move.w  #0x2700,%sr
         bra     bad
 1:      cmp.w   #6,%d5
         bne     bad
+        addq.w  #1,%d7                  | 715: a fetch from where the bus answers with a bus error: it is the fetch's own,
+        lea     1f(%pc),%a6             | and the data port's registers for the core must not show it
+        jmp     0xF10000
+1:      cmp.w   #7,%d5
+        bne     bad
+        | 716: a fetch ahead of the program that ends in a bus error while a read of the data port waits for the bus.
+        | R is on the page where the bus answers with a bus error; the last words of Q read a CIA register (a long
+        | bus cycle) and leave.  The words of R are fetched ahead and never used: no bus error is taken, and the
+        | fetch's bus error must not be taken for the waiting read's.
+        move.l  #0x00F10000+PD,ER
+        pflusha
+        move.l  #0x103900BF,PQ+0xFF8    | move.b $BFE001,d0
+        move.l  #0xE0014ED6,PQ+0xFFC    | jmp (a6)
+        move.l  #0x4C412002,%d0         | divu.l d1,d2: in front of the read, none to six of them, so that the read
+        lea     PQ+0xFE0,%a0            | asks at different moments of the fetch's bus cycle
+        moveq   #5,%d2
+2:      move.l  %d0,(%a0)+
+        dbra    %d2,2b
+        addq.w  #1,%d7
+        moveq   #1,%d1
+        lea     PQ+0xFE0,%a1
+        moveq   #6,%d3
+2:      lea     1f(%pc),%a6
+        jmp     (%a1)
+1:      addq.l  #4,%a1
+        dbra    %d3,2b
+        cmp.w   #7,%d5
+        bne     bad
+        move.l  #PR+PD,ER
         move.l  #0x0A000000+PD,TA+0x0A*4
         pflusha
         lea     exc(%pc),%a0
