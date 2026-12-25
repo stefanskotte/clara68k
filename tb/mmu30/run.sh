@@ -29,6 +29,20 @@ done
 for w in 0 3; do
   $P/tb_p30 $P/rc/rc.bin -o $P/rc/out -c 5000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  rc (the record: counts, values, lists, trace; waits 0 to $w)" || { echo "FAIL  rc, waits 0 to $w"; exit 1; }
 done
+# and the directed program for one page with different code for user and supervisor, and every way from one state to
+# the other on it (tb/mmu30/us.s; S9e, O-272): three runs at a time; then what it expects of its tables against the
+# reference model, and the same with the model's SRE rule broken, which must fail.  (The same program on the whole
+# design is tb/mmu30/us_whole.sh, which is not part of this run: question O-280.)
+for w in 0 1 3; do
+  ( nice $P/tb_p30 $P/us/us.bin -o $P/us/out$w -c 200000000 -w $w -s $((w + 7)) > $P/us/run$w.log 2>&1 ) &
+done
+wait
+for w in 0 1 3; do
+  tail -1 $P/us/run$w.log | grep -q 'ended, status 00000000' && echo "pass  us (user and supervisor code on one page: $((0x$(tail -2 $P/us/run$w.log | head -1 | cut -c1-8))) cases, waits 0 to $w)" || { echo "FAIL  us, waits 0 to $w: $(tail -1 $P/us/run$w.log | cut -c1-60)"; exit 1; }
+done
+python3 tb/mmu30/us_model.py $P/us/out0.1 || exit 1
+if python3 tb/mmu30/us_model.py $P/us/out0.1 --broken sre > /dev/null 2>&1; then echo "FAIL  us.s against the model: a broken rule is not noticed"; exit 1
+else echo "pass  us.s against the model fails when the model's SRE rule is broken"; fi
 # the second probe's group Z alone: the times of the MMU's instructions beside the chip's (for information)
 $P/tb_p30 $P/probe2z/p.bin -o $P/probe2z/out -q -c 400000000 2>&1 | tail -1 | grep -q 'ended, status 00000000' || { echo "FAIL  group Z did not end"; exit 1; }
 python3 tb/mmu30/ztimes.py $P/probe2z/out.1 tests/mmu/chip/probe2/run1/mmuprobe2.txt

@@ -8,6 +8,10 @@
 // $7F000003; $7F000004 a long word written ends the run, with that status; $7F000008 and $7F00000C read the count
 // of clocks (low, and the high half as it was when the low half was read).  Any other address ends in a bus error
 // and is counted.  The exit status is 0 when the program ended with status 0.
+// (S9e) $7F000010, a long word written: an interrupt request.  Bits 26 to 24 are the level and bits 23 to 0 a count
+// of clocks; the level is shown on `ipl` that many clocks after the write's acknowledge and stays until its
+// interrupt acknowledge cycle, which is answered with the autovector.  A level of 0 takes a request back.  Every
+// other CPU space cycle ends in a bus error, as before.
 #include "Vcr68030.h"
 #include "verilated.h"
 #include <cstdio>
@@ -42,6 +46,7 @@ int main(int argc, char **argv) {
     Vcr68030 *top = new Vcr68030;
     bool p_ireq = false, p_dpend = false, i_after_w = false, ended = false;
     uint32_t p_iaddr = 0, status = 0, clk_hi = 0; int i_wait = 0, d_wait = 0;
+    int irq_lvl = 0, irq_now = 0; long irq_cd = 0;
     uint64_t cyc = 0, n_walk = 0, n_insn = 0, n_data = 0, n_fetch = 0, tr_clocks = 0;
     top->rst = 1; top->ipl = 0;
     for (; cyc < limit && !ended; cyc++) {
@@ -57,12 +62,16 @@ int main(int argc, char **argv) {
         if (p_dpend && top->d_req && d_wait) d_wait--;
         int sz = top->d_size == 0 ? 1 : top->d_size == 1 ? 2 : top->d_size == 3 ? 3 : 4;
         uint32_t a = top->d_addr;
-        bool dev = (a & 0xFFFFFFF0u) == DEV, cpu_space = top->d_fc == 7;
-        bool dfault = dack && (cpu_space || (!dev && !ok_addr(a, sz)));
+        bool cpu_space = top->d_fc == 7, dev = !cpu_space && ((a & 0xFFFFFFF0u) == DEV || a == DEV + 16);
+        bool iack = dack && cpu_space && irq_now && !top->d_we && top->d_size == 0 && a == 0xFFFFFFF1u + 2u * irq_now;
+        bool dfault = dack && !iack && (cpu_space || (!dev && !ok_addr(a, sz)));
         if (dfault && !cpu_space) outside++;
-        top->d_ack = dack && !dfault; top->d_berr = dfault; top->d_avec = 0;
+        top->d_ack = dack && !dfault; top->d_berr = dfault; top->d_avec = iack;
+        if (irq_cd > 0 && --irq_cd == 0) irq_now = irq_lvl;
+        if (iack) irq_now = 0;
+        top->ipl = irq_now;
         uint32_t v = 0xDEADBEEF;
-        if (dack && !top->d_we && !dfault) {
+        if (dack && !top->d_we && !dfault && !iack) {
             if (dev) { if (a == DEV + 8) { v = (uint32_t)cyc; clk_hi = cyc >> 32; } else if (a == DEV + 12) v = clk_hi; else v = 0; }
             else v = rd(a, sz);
         }
@@ -82,6 +91,7 @@ int main(int argc, char **argv) {
                     fputc(top->d_wdata & 0xFF, out[chan]);
                     if (chan == 0 && !quiet) { fputc(top->d_wdata & 0xFF, stderr); }
                 } else if (a == DEV + 4) { status = top->d_wdata; ended = true; }
+                else if (a == DEV + 16) { irq_lvl = (top->d_wdata >> 24) & 7; irq_cd = (top->d_wdata & 0xFFFFFF) + 1; if (!irq_lvl) { irq_now = 0; irq_cd = 0; } }
             } else wr(a, sz, top->d_wdata);
         }
         top->clk = 0; top->eval();
