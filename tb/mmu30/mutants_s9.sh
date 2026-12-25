@@ -29,12 +29,18 @@
 #   blk_peek_any_fc          cr_mmu.v: reads of the function codes 0, 3, 4 and 7 are shown to the cache as well
 # a write and the fetch behind it
 #   blk_peek_beside_write    cr_mmu.v: a fetch is shown to the cache while a write of the core is inside the block
+# (session S9g) the two registers on the data request's way: each must be the old expression in every clock (the bench stops
+# on the block's check)
+#   blk_go_without_m         cr_mmu.v: the request's register (x_go) lets a first write to a page through
+#   blk_pda_after_search     cr_mmu.v: the leave for the data cache (pd_a) is given in the clock after a data search's end
+#   blk_pda_without_e        cr_mmu.v: ... and while nothing is translated
 set -e
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 ROM=build/adapter030id/xlat.bin
 [ -f $ROM ] || { echo "no $ROM: make -C tb MMU=1 IDENT=1 adapter first"; exit 2; }
 ALL="blk_mark_any_page_data blk_mark_any_page_fetch dc_peek_unmarked ic_peek_unmarked top_no_clear dc_no_clear ic_no_clear
-     blk_no_clear_tt dc_peek_two_lines ic_next_line_any dc_no_space ic_no_space blk_peek_any_fc blk_peek_beside_write"
+     blk_no_clear_tt dc_peek_two_lines ic_next_line_any dc_no_space ic_no_space blk_peek_any_fc blk_peek_beside_write
+     blk_go_without_m blk_pda_after_search blk_pda_without_e"
 [ $# -gt 0 ] && ALL="$*"
 mkdir -p build/mut_s9
 one() {
@@ -59,8 +65,11 @@ M = {
  'dc_no_space':             (DC, "pk_ok <= rl_pk[d_addr[3+RB:4]] && rl_rd[21-RB+RLX:22-RB] == pk_sp;", "pk_ok <= rl_pk[d_addr[3+RB:4]];"),
  'ic_no_space':             (IC, "wire [3:0]  im_q    = {4{!i_pke}} | (im_pk & ~(im_sp ^ {4{i_super}}));\n    wire        in_q    = !i_pke || (in_pk && in_sp == i_super);",
                                  "wire [3:0]  im_q    = {4{!i_pke}} | im_pk;\n    wire        in_q    = !i_pke || in_pk;"),
- 'blk_peek_any_fc':         (B, "&& !cd_we && !cd_rmw && (cd_fc[1] ^ cd_fc[0]) && !x_chg;", "&& !cd_we && !cd_rmw && !x_chg;"),
+ 'blk_peek_any_fc':         (B, "&& !cd_we && !cd_rmw && (cd_fc[1] ^ cd_fc[0]);", "&& !cd_we && !cd_rmw;"),
  'blk_peek_beside_write':   (B, "&& i_st == I_IDLE && !cw_q && !nopk && !x_chg;", "&& i_st == I_IDLE && !nopk && !x_chg;"),
+ 'blk_go_without_m':        (B, " && !q_b && !q_wpw && !(wr_w && !q_m);\n        pd_a", " && !q_b && !q_wpw;\n        pd_a"),
+ 'blk_pda_after_search':    (B, "W_FIN:   pd_nx = src == SRC_I && !d_gate;", "W_FIN:   pd_nx = !d_gate;"),
+ 'blk_pda_without_e':       (B, "pd_a <= !rst && tc_e && pd_nx;", "pd_a <= !rst && pd_nx;"),
 }
 f, a, b = M[m]
 p = d + '/' + f; s = open(p).read()

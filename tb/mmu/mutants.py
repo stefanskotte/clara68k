@@ -2,7 +2,7 @@
 """tb/mmu/mutants.py: the must-fail runs of the MMU block's unit bench (docs/MMU_SPEC.md 13.2; session S4).
 
 rtl/mmu/cr_mmu.v with one rule broken at a time, as tb/mutants.sh does for the core: a text of the file (it must
-be there exactly once) is replaced, the bench is built from the changed file, and the vectors or the traffic
+be there exactly once) is replaced (since S9g a copy can replace several texts: a rule that the source makes in two places), the bench is built from the changed file, and the vectors or the traffic
 test must notice.  The names are the rules of tools/mmu/mmu_model.py where the block has the rule; the rules of
 the ports and of the sequencing, which the model does not have, are named x_*.
 
@@ -121,7 +121,9 @@ M = [   # name, the text, its replacement
     ('b_stays', "gFl <= q_b || q_wpw;", "gFl <= q_wpw;"),
     ('wp_stays', "gFl <= q_b || q_wpw;", "gFl <= q_b;"),
     ('wp_faults_write', "wire        q_wpw   = wr_w && q_wp;", "wire        q_wpw   = 1'b0;"),
-    ('m_second_search', "!q_wpw && !(wr_w && !q_m);", "!q_wpw;"),
+    # (S9g: the verdict is made in two places since then, gC and x_go; the copy breaks both, so that the vectors and not the block's check notice it)
+    ('m_second_search', ("gC  <= eq_p && eq_f && !q_b && !q_wpw && !(wr_w && !q_m);", " && !q_b && !q_wpw && !(wr_w && !q_m);\n        pd_a"),
+                        ("gC  <= eq_p && eq_f && !q_b && !q_wpw;", " && !q_b && !q_wpw;\n        pd_a")),
     ('pflush_ea_page', "tlb_we = w_fsel;", "tlb_we = gM;"),
     ('x_pflush_ea_all', "tlb_we = w_fsel;", "tlb_we = 1'b1;"),
     # the function code in the index, and PFLUSH with an address at the page's four places (O-180)
@@ -172,7 +174,9 @@ M = [   # name, the text, its replacement
     ('x_kill', "if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; i_try <= 1'b0; end  // no fetch", "if (1'b0) begin end  // no fetch"),
     ('x_i_grant', "wire        i_grant = !d_new && !w_sel && !tlb_we;", "wire        i_grant = 1'b1;"),
     ('x_gate_at_e', "d_gate <= !(tcv[31] && tc_okr);", ";"),
-    ('x_try_verdict', "|| x_req || (x_try && v_go);", "|| x_req || x_try;"),
+    # (S9g: the request is the register x_go since then; the copy loads it without the verdict and takes the verdict out of the block's check too)
+    ('x_try_verdict', ("\n                && q_v && q_tag[14:3] == wla[31:20] && eq_p && eq_f && !q_b && !q_wpw && !(wr_w && !q_m);", "if (x_go !== (x_try && v_go) || pd_a"),
+                      (";", "if (x_go !== x_try || pd_a")),
     ('x_k_second_clock', "if (k_req && !k_rdy) begin", "if (1'b0) begin"),
     ('x_noack', "assign cd_ack   = ad_ack && !x_noack;", "assign cd_ack   = ad_ack;"),
     ('x_walk_berr', "assign cd_berr  = (ad_berr && !x_walk) || x_dberr;", "assign cd_berr  = ad_berr || x_dberr;"),
@@ -190,9 +194,11 @@ M = [   # name, the text, its replacement
     ('p_mark_any_page_i', "x_iid <= i_pa == il_addr[29:6];", "x_iid <= 1'b1;"),
     ('p_mark_two_pages', "src == SRC_D && !split && x_addr", "src == SRC_D && x_addr"),
     ('p_mark_any_fc', "wla[31:8] && (wfc[1] ^ wfc[0]);", "wla[31:8];"),
-    ('p_peek_any_fc', "!cd_rmw && (cd_fc[1] ^ cd_fc[0]) && !x_chg;", "!cd_rmw && !x_chg;"),
-    ('p_peek_write', "F_D && d_new && !cd_we && !cd_rmw", "F_D && d_new && !cd_rmw"),
-    ('p_peek_at_change', "(cd_fc[1] ^ cd_fc[0]) && !x_chg;", "(cd_fc[1] ^ cd_fc[0]);"),
+    ('p_peek_any_fc', "!cd_rmw && (cd_fc[1] ^ cd_fc[0]);\n    assign pi_en", "!cd_rmw;\n    assign pi_en"),
+    ('p_peek_write', "F_D && pd_a && cd_req && !cd_we && !cd_rmw", "F_D && pd_a && cd_req && !cd_rmw"),
+    # (S9g: "not in the clock of a change" is a part of the register pd_a since then; the copy takes it out there and out of the block's check)
+    ('p_peek_at_change', ("S_KDONE: pd_nx = !d_gate && !chg;", "pd_a !== (m_idle && !d_gate && tc_e && !x_chg)) begin"),
+                         ("S_KDONE: pd_nx = !d_gate;", "pd_a !== (m_idle && !d_gate && tc_e)) begin")),
     ('p_peek_in_command', "nopk <= 1'b1;", ";"),
     ('p_peek_beside_write', "i_st == I_IDLE && !cw_q && !nopk", "i_st == I_IDLE && !nopk"),
     ('p_no_change_told', "x_chg <= chg; nopk <= 1'b0;", "nopk <= 1'b0;"),
@@ -209,18 +215,40 @@ M = [   # name, the text, its replacement
     ('pu_sre_off', "(tc[25] && wfc[2]) ? srp : crp", "crp"),
     # an untranslated fetch is shown to the instruction cache in the clock of a change of the translation as well
     ('pu_peek_at_change_i', "i_st == I_IDLE && !cw_q && !nopk && !x_chg;", "i_st == I_IDLE && !cw_q && !nopk;"),
+    # (S9g) the two registers on the data request's way (x_go: the look-up's verdict; pd_a: idle, gate closed, E, no change):
+    # each must be the old expression in every clock (the bench stops on the block's check), in the traffic with the caches' answers
+    ('p_go_without_m', " && !q_b && !q_wpw && !(wr_w && !q_m);\n        pd_a", " && !q_b && !q_wpw;\n        pd_a"),
+    ('p_go_other_function_code', "&& q_v && q_tag[14:3] == wla[31:20] && eq_p && eq_f && !q_b", "&& q_v && q_tag[14:3] == wla[31:20] && eq_p && !q_b"),
+    ('p_go_after_cache_answer', "x_go <= !rst && m_st == S_DLOOK && !(F_D && ad_ack)", "x_go <= !rst && m_st == S_DLOOK"),
+    ('p_pda_split_first_half', "S_DOWN:  pd_nx = (ad_ack || ad_berr) && !(!ad_berr && split && !p2) && !d_gate;", "S_DOWN:  pd_nx = (ad_ack || ad_berr) && !d_gate;"),
+    ('p_pda_after_data_search', "W_FIN:   pd_nx = src == SRC_I && !d_gate;", "W_FIN:   pd_nx = !d_gate;"),
+    ('p_pda_command_waits', "k_req ? !k_rdy : !(i_st == I_WANT && i_same);", "k_req ? 1'b1 : !(i_st == I_WANT && i_same);"),
+    ('p_pda_fetch_search', "k_req ? !k_rdy : !(i_st == I_WANT && i_same);", "k_req ? !k_rdy : 1'b1;"),
+    ('p_pda_without_e', "pd_a <= !rst && tc_e && pd_nx;", "pd_a <= !rst && pd_nx;"),
     ('p_cache_read_drops_entry', "        end else if (m_st == W_FIN)\n", "        end else if (m_st == S_DLOOK && F_D && ad_ack) begin\n            tlb_we = 1'b1;\n            tlb_wd = 50'd0;\n        end else if (m_st == W_FIN)\n"),
     ('p_cache_fetch_drops_entries', "i_st <= (i_same && !(F_I && ai_ack)) ? I_LOOK : I_IDLE;", "i_st <= (i_same && !(F_I && ai_ack)) ? I_LOOK : I_IDLE; if (F_I && ai_ack) gen <= gen == 4'd15 ? 4'd1 : gen + 4'd1;"),
 ]
 
 
+def changed(m):
+    """the block's source with the copy's change: one text and its replacement, or (S9g) several of each; None if a text is not there exactly once"""
+    olds, news = (m[1], m[2]) if isinstance(m[1], tuple) else ((m[1],), (m[2],))
+    text = SRC
+    for old, new in zip(olds, news):
+        if SRC.count(old) != 1:
+            return None
+        text = text.replace(old, new)
+    return text
+
+
 def one(m):
-    name, old, new = m
-    if SRC.count(old) != 1:
-        return name, 'TEXT NOT FOUND ONCE (%d)' % SRC.count(old), False
+    name = m[0]
+    text = changed(m)
+    if text is None:
+        return name, 'TEXT NOT FOUND ONCE', False
     d = os.path.join(ROOT, 'build/mmu/mut', name)
     os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, 'cr_mmu.v'), 'w').write(SRC.replace(old, new))
+    open(os.path.join(d, 'cr_mmu.v'), 'w').write(text)
     env = dict(os.environ, VOPT='-O1', COPT='-O1')
     if subprocess.run(['tb/mmu/build.sh', d, d], cwd=ROOT, env=env, capture_output=True).returncode:
         return name, 'NOT BUILT', False
@@ -253,12 +281,13 @@ def one(m):
 
 def rnd_one(m):
     """(S8, O-188) the traffic test's random part alone (-r) on one copy: is it noticed, and by what"""
-    name, old, new = m
-    if SRC.count(old) != 1:
-        return name, 'TEXT NOT FOUND ONCE (%d)' % SRC.count(old), False
+    name = m[0]
+    text = changed(m)
+    if text is None:
+        return name, 'TEXT NOT FOUND ONCE', False
     d = os.path.join(ROOT, RDIR, name)
     os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, 'cr_mmu.v'), 'w').write(SRC.replace(old, new))
+    open(os.path.join(d, 'cr_mmu.v'), 'w').write(text)
     env = dict(os.environ, VOPT='-O1', COPT='-O1')
     if subprocess.run(['tb/mmu/build.sh', d, d], cwd=ROOT, env=env, capture_output=True).returncode:
         return name, 'NOT BUILT', False
