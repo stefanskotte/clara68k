@@ -75,6 +75,16 @@ M = [   # name, the text, its replacement
     # (S9b) the two verdicts W_DESC takes from registers: each must be the one of W_DESC's own clock (the bench stops on the block's check)
     ('x_islast_prev_level', "islast_q <= islast;", "if (m_st == W_DESC) islast_q <= islast;"),
     ('x_lim_before_word', "lim_q <= lim_ref;", "if (m_st == W_RD0) lim_q <= lim_ref;"),
+    # (S9c) the root's verdict in W_ROOT comes from a register, made from an index of a shifter of its own: the index must be the
+    # search's own first index, and the verdict the one of W_ROOT's own clock (the bench stops on the block's check)
+    ('x_ridx_no_is', "wire [31:0] ris    = wla << t_is;", "wire [31:0] ris    = wla;"),
+    ('x_ridx_second_field', "wire [46:0] rsx    = {15'd0, ris} << t_a;", "wire [46:0] rsx    = {15'd0, ris} << t_b;"),
+    ('x_ridx_before_address', "ridx_q <= rsx[46:32];", "if (m_st == S_IDLE) ridx_q <= rsx[46:32];"),
+    ('x_rlim_shared_index', "rlim_q <= d0[31] ? ridx_q < d0[30:16] : ridx_q > d0[30:16];", "rlim_q <= d0[31] ? idxr < d0[30:16] : idxr > d0[30:16];"),
+    ('x_rlim_before_root', "rlim_q <= d0[31] ? ridx_q", "if (m_st == W_INIT) rlim_q <= d0[31] ? ridx_q"),
+    ('x_rlim_lower_only', "rlim_q <= d0[31] ? ridx_q < d0[30:16] : ridx_q > d0[30:16];", "rlim_q <= d0[31] && ridx_q < d0[30:16];"),
+    ('x_root_table_descriptor_verdict', "else if (rlim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end", "else if (lim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end"),
+    ('x_root_page_descriptor_verdict', "if (rlim_q) begin bL <= 1'b1; bI <= 1'b1; end", "if (lim_q) begin bL <= 1'b1; bI <= 1'b1; end"),
     ('et_add', "+ (wla & lowm);", "| (wla & lowm);"),
     ('indirect_one', "(ind && dt != 2'd1)", "(1'b0)"),
     ('indirect_unwritten', IND, "else begin ind <= 1'b1; tlong <= dt == 2'd3; if (upd && !sv && !d0[3]) begin " + WB + " stopl <= 1'b0; m_st <= W_WB; end else m_st <= W_ADDR; end"),

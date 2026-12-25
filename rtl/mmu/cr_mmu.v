@@ -365,9 +365,41 @@ module cr_mmu #(
     // limit's compare of a long descriptor.  Their operands stand a clock or more before W_DESC: the level's number
     // and FCL change in W_ROOT and W_DESC, and W_ADDR and a read come before the next W_DESC; a long descriptor's
     // first word and the index are there before its second word is asked for.  (A short descriptor has no limit, and
-    // W_ROOT, a clock after the index is loaded, keeps the compare itself.)  A check in simulation is below.
+    // W_ROOT has a verdict of its own, below.)  A check in simulation is below.
     reg         islast_q = 1'b0, lim_q = 1'b0;
     always @(posedge clk) begin islast_q <= islast; lim_q <= lim_ref; end
+    // (S9c, O-251 form b) The root pointer's limit in W_ROOT.  The first index is made a second time, by a shifter of
+    // its own straight from the logical address, into a register in every clock; the compare with the root's limit
+    // is made on that register and goes into a second one, and W_ROOT takes its verdict from there.  The logical
+    // address, the function code, TC and the two root pointers are loaded in S_IDLE or S_DOWN only, so they stand
+    // from W_INIT on: the index's copy is the search's from W_IS on, d0 is the root's first word from W_IS on, and
+    // the verdict is the search's in W_PRE already, a clock before W_ROOT looks at it.  No clock moves.  A check in
+    // simulation is below.
+    // The shifter gives what the two shifts of W_IS and W_PRE give with the shared one (left by IS, then TIA bits from
+    // the top), as one shift for the 15 bits that are wanted: the index's lowest bit is the address's bit
+    // 32 - IS - TIA, so the address goes right by that much, a step for each bit of the amount, and what lies above
+    // the index's TIA bits is taken away.  (About 200 cells as the mapper builds it; the two plain shifts: about 480.)
+    wire [4:0]  rs_s   = {1'b0, t_is} + {1'b0, t_a};                        // IS + TIA: 32 minus the index's lowest bit
+    wire [4:0]  rs_r   = 5'd0 - rs_s;                                       // the shift to the right (32 for 0: no index then)
+    reg  [29:0] rs1;
+    reg  [21:0] rs2;
+    reg  [17:0] rs3;
+    reg  [15:0] rs4;
+    reg  [14:0] rsx;
+    integer     ri;
+    always @* begin
+        for (ri = 0; ri < 30; ri = ri + 1) rs1[ri] = rs_r[4] ? (ri < 16 && wla[ri < 16 ? ri + 16 : 0]) : wla[ri];
+        for (ri = 0; ri < 22; ri = ri + 1) rs2[ri] = rs_r[3] ? rs1[ri + 8] : rs1[ri];
+        for (ri = 0; ri < 18; ri = ri + 1) rs3[ri] = rs_r[2] ? rs2[ri + 4] : rs2[ri];
+        for (ri = 0; ri < 16; ri = ri + 1) rs4[ri] = rs_r[1] ? rs3[ri + 2] : rs3[ri];
+        for (ri = 0; ri < 15; ri = ri + 1) rsx[ri] = (rs_r[0] ? rs4[ri + 1] : rs4[ri]) && {28'd0, t_a} > ri;
+    end
+    reg  [14:0] ridx_q = 15'd0;
+    reg         rlim_q = 1'b0;
+    always @(posedge clk) begin
+        ridx_q <= rsx;
+        rlim_q <= d0[31] ? ridx_q < d0[30:16] : ridx_q > d0[30:16];
+    end
     wire        wp_n   = wp || d0[2];
     wire        sv_n   = sv || (plong && d0[8] && !wfc[2]);
     wire [31:0] nd_pg  = d0 | 32'h8 | ((wr_w && !wp_n) ? 32'h10 : 32'h0);
@@ -433,6 +465,20 @@ module cr_mmu #(
     always @(posedge clk) if (!rst && m_st == W_DESC && (islast_q !== islast || (plong && lim_q !== lim_ref))) begin
         $display("cr_mmu: the search's registered verdicts (last level %b, limit %b) are not the ones of this clock (%b, %b)",
                  islast_q, lim_q, islast, lim_ref);
+        $stop;
+    end
+    // (S9c; in simulation only) the root's index from its own shifter and the root's registered verdict are the ones
+    // of W_ROOT's own clock
+    always @(posedge clk) if (!rst && m_st == W_ROOT && (ridx_q !== idxr || rlim_q !== lim_ref)) begin
+        $display("cr_mmu: the root's own index and registered verdict (%h, %b) are not the ones of this clock (%h, %b)",
+                 ridx_q, rlim_q, idxr, lim_ref);
+        $stop;
+    end
+    // (and, in every clock, its shifter gives what the two plain shifts give)
+    wire [46:0] rs_pl = {15'd0, wla << t_is} << t_a;
+    always @(posedge clk) if (!rst && rsx !== rs_pl[46:32]) begin
+        $display("cr_mmu: the root's own shifter gives %h where the two shifts give %h (address %h, IS %d, TIA %d)",
+                 rsx, rs_pl[46:32], wla, t_is, t_a);
         $stop;
     end
     // (in simulation only: every bench stops in the clock in which the block's own bus error is not what cd_fnx said
@@ -684,14 +730,14 @@ module cr_mmu #(
             W_ROOT: begin
                 if (dt == 2'd0) begin bI <= 1'b1; r0 <= 1'b1; m_st <= W_FIN; end        // (Q13.1)
                 else if (dt == 2'd1) begin                                              // the root is a page
-                    if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; end
+                    if (rlim_q) begin bL <= 1'b1; bI <= 1'b1; end
                     else begin pg <= 1'b1; rootpg <= 1'b1; m <= 1'b1; end
                     m_st <= W_FIN;
                 end else begin
                     tlong <= dt == 2'd3;
                     last <= {29'd0, wfc};                                               // what PTEST gives when no descriptor is fetched (Q05)
                     if (tc[24]) begin atfc <= 1'b1; idx <= {12'd0, wfc}; m_st <= W_ADDR; end   // FCL: no limit
-                    else if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                    else if (rlim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
                     else begin
                         idx <= idxr; sh <= shn; pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1;
                         m_st <= W_ADDR;
