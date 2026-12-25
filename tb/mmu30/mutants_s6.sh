@@ -50,7 +50,7 @@ m, d = sys.argv[1], sys.argv[2]
 C = 'rtl/cr68020.v'
 M = {
  'sub_plain':  (C, "`define SUBA ((pdl != 2'd0) ? {din[31:8] - 24'd1, 6'h3F, 2'd0 - pdl} : din)", "`define SUBA din"),
- 'pdata_lost': (C, "if (dacc & dfault & ~d_we & (d_part != 2'd0)) din <= {d_pdata, 8'd0};", "if (1'b0) din <= {d_pdata, 8'd0};"),
+ 'pdata_lost': (C, "if (dfl_q) din <= {d_pdata, 8'd0};", "if (1'b0) din <= {d_pdata, 8'd0};"),
  'pdata_zero': ('rtl/mmu/cr_mmu.v', "assign cd_pdata = p1s;", "assign cd_pdata = 24'd0;"),
  'fa_stage_c': (C, "(kk[3:0] == 4'd13) ? {10'd0, ~rc_q, 1'b0}", "(kk[3:0] == 4'd13) ? {10'd0, 1'b0, 1'b0}"),
  'ver_bytes':  (C, "ipc[1], f_data ? dpd : 2'd0, nwf}", "ipc[1], 2'd0, nwf}"),
