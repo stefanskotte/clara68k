@@ -8,6 +8,10 @@
 #   JOBS=n   placements at a time (default 3: the machine is shared)
 #   FAST=n   the block's parameter FAST for this build (session S9c: 1 is step A alone, the way back from step B;
 #            without it the source's own setting, 3).  Use a NAME of its own: a20_<step>f1_fpu, ...
+#   TOPPAR="PHASE_OFS 1 DTACK_LAT 3 ..."   parameters of b64_top for this build, as name and value pairs (session S9g:
+#            the bus timing pairs that may become the default); without it the source's own
+#   PNR_MORE="--detailed-timing-report"   more options for place and route (S9g: the report then holds every net's
+#            arrival times, for syn/a20/fam.py)
 # The pin table is the one of syn/a19/build.sh.
 set -e -o pipefail
 export PATH="$PWD/.venv/bin:$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
@@ -30,7 +34,8 @@ IOBUF PORT "flash_miso" IO_TYPE=LVCMOS33 PULLMODE=UP ;
 PINS
 . syn/synth.sh
 if [ -z "$NOSYNTH" ]; then
-  synth "$O/net" b64_top "chparam -set SD_RD_EDGE 0 b64_top;${FAST:+ chparam -set FAST $FAST cr030_mmu;}" $DEF $SRC
+  TP=""; set -- $TOPPAR; while [ $# -ge 2 ]; do TP="$TP chparam -set $1 $2 b64_top;"; shift 2; done
+  synth "$O/net" b64_top "chparam -set SD_RD_EDGE 0 b64_top;$TP${FAST:+ chparam -set FAST $FAST cr030_mmu;}" $DEF $SRC
   mv "$O/net.log" "$O/yosys.log"
 fi
 [ -n "$SYNTHONLY" ] && exit 0
@@ -38,7 +43,7 @@ for s in $SEEDS; do rm -f "$O/report_$s.json"; done
 n=0
 for s in $SEEDS; do
   (nice yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json "$O/net.json" --lpf "$O/pins.lpf" --freq 85.13 --seed "$s" \
-    $PNR_OPT --report "$O/report_$s.json" > "$O/nextpnr_$s.log" 2>&1 || echo "seed $s failed: $(grep -m1 ERROR "$O/nextpnr_$s.log")") &
+    $PNR_OPT $PNR_MORE --report "$O/report_$s.json" > "$O/nextpnr_$s.log" 2>&1 || echo "seed $s failed: $(grep -m1 ERROR "$O/nextpnr_$s.log")") &
   n=$((n + 1)); if [ $((n % JOBS)) = 0 ]; then wait; fi
 done
 wait
