@@ -32,7 +32,7 @@ done
 # and the directed program for one page with different code for user and supervisor, and every way from one state to
 # the other on it (tb/mmu30/us.s; S9e, O-272): three runs at a time; then what it expects of its tables against the
 # reference model, and the same with the model's SRE rule broken, which must fail.  (The same program on the whole
-# design is tb/mmu30/us_whole.sh, which is not part of this run: question O-280.)
+# design is tb/mmu30/us_whole.sh, which `make -C tb mmu30` runs after this script: O-280 and O-281, session S9f.)
 for w in 0 1 3; do
   ( nice $P/tb_p30 $P/us/us.bin -o $P/us/out$w -c 200000000 -w $w -s $((w + 7)) > $P/us/run$w.log 2>&1 ) &
 done

@@ -21,6 +21,8 @@
 //
 // Usage: tb_mmu [-w N] [-s SEED] [-i PERCENT] [-v] files...   exit status 1 if a block fails
 //        tb_mmu [-w N] [-s SEED] [-r] -x CLOCKS               the traffic test (below); -r: its random part alone
+//                 -p: the adapter answers as the caches do in the faster form; -u: user and supervisor have different
+//                 mappings (S9f); -c N: checks of the marks switched off (1 the look into the block, 2 the model's)
 #include "Vcr_mmu.h"
 #include "verilated.h"
 #include "Vcr_mmu___024root.h"      // (one look at the block's state, in the traffic test: see there)
@@ -80,6 +82,24 @@ static long n_dpk = 0, n_ipk = 0, n_dmk = 0, n_imk = 0, n_pkclr = 0;
 // (S9d, O-260) the clock in which the cache's own answer to a read or to a fetch was decided: the answer is on the
 // port in the next clock, and the traffic test's model of the entries must know that the block made no look-up for it
 static long t_dpk = -1, t_ipk = -1;
+// (S9f, O-280 and O-283) A mark's address space is the space of the translation it came from.  The marks of this
+// bench are the caches' own: a fetch mark has the space the PORT shows (ai_super), as b64_icache.v takes it, and a
+// read's mark the port's function code.  Checked for every mark, in every run with -p:
+//   - by a look into the block: the port's space is the one the block looked the address up with (il_super, wfc);
+//   - by the traffic test's model: that space's tables map the page onto itself (now, or by an entry the model
+//     still allows).  The verdict waits one clock: a mark made in the clock before x_chg goes with it.
+// With -u the traffic test's mapping depends on the supervisor bit (two trees, SRE), and a fetch mark is made in
+// every clock in which a request of the block's own stands with pi_fl, as the instruction cache may (its recent
+// lines take the mark from any clock of the request, answered or not).  -c N switches checks off, to show what
+// each is worth: 1 the look into the block, 2 the model's verdict.
+static bool x_sre = false;
+static int mk_off = 0;
+static long n_mk_su = 0, n_mk_us = 0, n_dmk_bad = 0;       // marks for another space: looked up as supervisor, as user; data
+static bool (*mk_model)(u32 la, u32 fc) = nullptr;
+static bool mk_bad = false; static std::string mk_what;
+static void mk_note(u32 la, u32 fc, const char *what) {
+    if (mk_model && !mk_model(la, fc) && !mk_bad) { mk_bad = true; mk_what = what; }
+}
 
 static void sample() {
     o.ci_ack = top->ci_ack; o.ci_berr = top->ci_berr; o.cd_ack = top->cd_ack; o.cd_berr = top->cd_berr;
@@ -98,6 +118,7 @@ static void cycle() {
     bool d_ans = top->ad_ack || top->ad_berr;           // the answer that is on the port in this clock
     bool nack = false, nberr = false; u32 nrdata = top->ad_rdata;
     bool niack = false, niberr = false;
+    if (mk_bad) { if (!top->x_chg && !(mk_off & 2)) proto(mk_what.c_str()); mk_bad = false; }
     // the data port
     if (d_gap) { if (o.ad_req) proto("the data port's request is not low after its answer"); d_gap = false; }
     else if (d_ans) { d_seen = false; d_gap = true; }
@@ -131,12 +152,23 @@ static void cycle() {
         else {
             niack = true; niberr = is_berr(i_cur << 2) && !xl_mode; i_ack_addr = i_cur; i_seen = false;
             if (pk_mode && top->pi_fl && !niberr) {         // the fetch that is answered is of a page mapped onto itself
-                u32 il = top->rootp->cr_mmu__DOT__il_addr, isp = top->rootp->cr_mmu__DOT__il_super;
+                u32 il = top->rootp->cr_mmu__DOT__il_addr;
                 if ((i_cur >> 6) != (il >> 6)) proto("pi_fl with a fetch whose page is not mapped onto itself");
-                pk_im[((u64)(i_cur >> 2) << 1) | isp] = 1; n_imk++;
+                if (!x_sre) { pk_im[((u64)(i_cur >> 2) << 1) | (top->ai_super ? 1 : 0)] = 1; n_imk++; }
             }
         }
     } else i_seen = false;
+    if (pk_mode && o.ai_req && top->pi_fl) {                // (S9f) a mark may be made in this clock: for which space?
+        bool isp = top->rootp->cr_mmu__DOT__il_super, psp = top->ai_super;
+        if (psp != isp) {
+            (isp ? n_mk_su : n_mk_us)++;
+            if (!(mk_off & 1)) proto(isp ? "a fetch mark for user from a translation of supervisor program space"
+                                         : "a fetch mark for supervisor from a translation of user program space");
+        }
+        mk_note(o.ai_addr << 2, psp ? 6 : 2, psp ? "a fetch mark for supervisor of a page that the supervisor's tables do not map onto itself"
+                                                 : "a fetch mark for user of a page that the user's tables do not map onto itself");
+        if (x_sre) { u64 k = ((u64)(o.ai_addr >> 2) << 1) | (psp ? 1 : 0); if (!pk_im.count(k)) { pk_im[k] = 1; n_imk++; } }
+    }
     if (pk_mode) {
         // the rules of 12.5 as the block must keep them
         if (top->pd_req && (top->cd_we || top->cd_rmw || !top->cd_req)) proto("pd_req with something that is not a read of the core");
@@ -148,7 +180,14 @@ static void cycle() {
         if (top->pd_fl && o.ad_req && !o.ad_walk && (o.ad_addr >> 8) != (top->cd_addr >> 8)) proto("pd_fl with an access whose page is not mapped onto itself");
         pk_cwq = top->cd_req && top->cd_we;
         // a mark from a read of the block's own that is answered in this clock (the clock in which the data cache looks)
-        if (pk_pend && top->ad_ack && top->pd_fl) { pk_dm[((u64)(pk_pa >> 4) << 2) | ((pk_pf >> 1) & 2) | (pk_pf & 1)] = pk_pf; n_dmk++; }
+        if (pk_pend && top->ad_ack && top->pd_fl) {
+            pk_dm[((u64)(pk_pa >> 4) << 2) | ((pk_pf >> 1) & 2) | (pk_pf & 1)] = pk_pf; n_dmk++;
+            if (pk_pf != top->rootp->cr_mmu__DOT__wfc) {    // (S9f) the port's function code is the one the block looked up
+                n_dmk_bad++;
+                if (!(mk_off & 1)) proto("a read's mark under another function code than its translation's");
+            }
+            mk_note(pk_pa, pk_pf, "a read's mark of a page that its address space's tables do not map onto itself");
+        }
         pk_pend = nack && o.ad_req && !o.ad_we && !o.ad_walk;
         if (pk_pend) { pk_pa = o.ad_addr; pk_pf = o.ad_fc; }
         // the answer to a read shown a clock ago
@@ -358,13 +397,23 @@ static bool x_tt(u32 la) { return (la >> 24) == 0x40; }
 static std::vector<bool> x_alt(4096, false);       // the page has been mapped to its second place
 static bool x_old_on; static u32 x_old_p = ~0u;      // the mapping before the command that is on its way
 // (S9) every third page is mapped onto itself in its first place: the faster form's marks are for such pages only
-static u32 x_ppage(u32 p, bool alt) { return alt ? 0x02000000u + (p << 12) : p % 3 == 0 ? p << 12 : 0x01000000u + ((p ^ 0x5A5) << 12); }
-static bool x_xlate(u32 la, bool write, u32 &phys, bool old = false) {       // false: a bus error
+// (S9f, O-283) with -u the supervisor has a tree of its own (SRE): other pages are mapped onto themselves (every
+// third, one further on), other pages are invalid and write-protected, and the other pages lie elsewhere.  A page
+// is moved to its second place in both trees at once.
+static u32 x_ppage(u32 p, bool alt, bool sup = false) {
+    if (x_sre && sup) return alt ? 0x04000000u + (p << 12) : p % 3 == 1 ? p << 12 : 0x03000000u + ((p ^ 0x3C3) << 12);
+    return alt ? 0x02000000u + (p << 12) : p % 3 == 0 ? p << 12 : 0x01000000u + ((p ^ 0x5A5) << 12);
+}
+static bool x_inv(u32 p, bool sup) { return p % 13 == ((x_sre && sup) ? 7u : 5u); }
+static bool x_wp(u32 p, bool sup) { return p % 11 == ((x_sre && sup) ? 6u : 3u); }
+static const u32 X_UT = 0x00201000, X_ST = 0x00207000;     // the page tables of the user's tree and of the supervisor's
+static u32 x_desc(u32 p, bool alt, bool sup) { return x_inv(p, sup) ? 0 : x_ppage(p, alt, sup) | (x_wp(p, sup) ? 4 : 0) | 1; }
+static bool x_xlate(u32 la, bool write, u32 &phys, bool old = false, bool sup = false) {       // false: a bus error
     phys = la;
     if (x_tt(la) || !(old ? x_old_on : x_on)) return true;
     u32 p = la >> 12;
-    if (p >= 4096 || p % 13 == 5 || (write && p % 11 == 3)) return false;
-    phys = x_ppage(p, x_alt[p] != (old && p == x_old_p)) + (la & 0xFFF);
+    if (p >= 4096 || x_inv(p, sup) || (write && x_wp(p, sup))) return false;
+    phys = x_ppage(p, x_alt[p] != (old && p == x_old_p), sup) + (la & 0xFFF);
     return true;
 }
 static u32 x_ws[24];                    // (S8) the pages most of the traffic stays on, so that entries are used again and
@@ -426,25 +475,43 @@ static bool x_sure(u32 la, u32 fc) {
 }
 static unsigned x_may(u32 la, u32 fc) { auto it = x_ent.find(x_key(la, fc)); return it == x_ent.end() ? 0 : it->second.may; }
 // the translation with the page at a given place (x_xlate: at the place of now)
-static bool x_xl2(u32 la, bool write, u32 &phys, int alt) {
+static bool x_xl2(u32 la, bool write, u32 &phys, int alt, bool sup = false) {
     phys = la;
     if (x_tt(la) || !x_on) return true;
     u32 p = la >> 12;
-    if (p >= 4096 || p % 13 == 5 || (write && p % 11 == 3)) return false;
-    phys = x_ppage(p, alt != 0) + (la & 0xFFF);
+    if (p >= 4096 || x_inv(p, sup) || (write && x_wp(p, sup))) return false;
+    phys = x_ppage(p, alt != 0, sup) + (la & 0xFFF);
     return true;
+}
+// (S9f) the model's verdict on a mark: the page is mapped onto itself for this function code, at its place of now
+// or at the place of an entry that the model still allows.  (With translation off, or going on, it says nothing.)
+static bool x_mk_ok(u32 la, u32 fc) {
+    if (x_tt(la) || !x_on) return true;
+    u32 p = la >> 12; bool sup = (fc >> 2) & 1;
+    if (p >= 4096) return false;
+    for (int alt = 0; alt < 2; alt++) {
+        if (alt != x_cur(p) && !((x_may(la, fc) >> alt) & 1)) continue;
+        u32 ph; if (x_xl2(la, false, ph, alt, sup) && ph == la) return true;
+    }
+    return false;
 }
 static int stress() {
     fresh();
     x_ent.clear(); std::fill(x_place.begin(), x_place.end(), XPlace{~0u, -1000000, -1000000});
     for (int i = 0; i < 24; i++) x_ws[i] = rnd() % 4096;
     if (pk_mode) for (int i = 0; i < 24; i += 2) x_ws[i] -= x_ws[i] % 3;     // (S9) half of them pages mapped onto themselves
+    if (x_sre) for (int i = 2; i < 24; i += 4) x_ws[i] += x_ws[i] < 4093 ? 1 : -2;      // (S9f) ... half of those for the supervisor
+    mk_model = x_mk_ok;
     for (u32 k = 0; k < 4; k++) {
         wr32(0x00200000 + 4 * k, (0x00201000 + k * 0x1000) | 2);
         for (u32 j = 0; j < 1024; j++) {
             u32 p = k * 1024 + j;
             wr32(0x00201000 + k * 0x1000 + 4 * j, p % 13 == 5 ? 0 : x_ppage(p, false) | (p % 11 == 3 ? 4 : 0) | 1);
         }
+    }
+    if (x_sre) for (u32 k = 0; k < 4; k++) {            // (S9f) the supervisor's tree
+        wr32(0x00206000 + 4 * k, (X_ST + k * 0x1000) | 2);
+        for (u32 j = 0; j < 1024; j++) wr32(X_ST + 4 * (k * 1024 + j), x_desc(k * 1024 + j, false, true));
     }
     command(0, 3, false, false, 0, 0, 0, 0, 0x7FFF000200200000ULL);
     command(0, 4, false, false, 0, 0, 0, 0, 0x4000810700000000ULL);
@@ -596,6 +663,12 @@ static int stress() {
         wr32(0x00201000 + 4 * P, x_ppage(P, false) | 1);
         command(1, 0, false, false, 0, 0, 0, 0, 0);
     }
+    // (S9f) the directed checks above have one tree; from here on, with -u, the supervisor has its own
+    const u64 TCV = x_sre ? 0x82C0AA0000000000ULL : 0x80C0AA0000000000ULL;
+    if (x_sre) {
+        command(0, 2, false, false, 0, 0, 0, 0, 0x7FFF000200206000ULL);
+        command(0, 0, false, false, 0, 0, 0, 0, TCV);
+    }
     long bad = bad0, nfetch = 0, nacc = 0, nflt = 0, ncmd = 0, nsplit = 0; std::string first = first0;
     auto fail = [&](const std::string &w) { bad++; if (first.empty()) first = w + " at clock " + std::to_string(clocks); };
     // the instruction port's driver
@@ -620,24 +693,29 @@ static int stress() {
             if (iwait > LIMIT) { fail("a fetch got no answer"); iwait = 0; }
             if (o.ci_ack && iage >= 1) {
                 bool on_now = x_on; if (i_either && kstate == 1) x_on = knew_on;    // (the new mapping is the one after the command)
-                u32 ph; bool ok = x_xlate(ia, false, ph); x_on = on_now;
+                u32 ph; bool ok = x_xlate(ia, false, ph, false, isup); x_on = on_now;
                 bool okold = true; u32 phold = ia;      // (the mapping before, while a command that changes it is on its way)
-                if (i_either) okold = x_xlate(ia, false, phold, true);
+                if (i_either) okold = x_xlate(ia, false, phold, true, isup);
                 bool good = ok ? (!o.ci_berr && i_acked && i_ack_addr == ph >> 2) : (o.ci_berr && !i_acked);
                 bool goodold = i_either && (okold ? (!o.ci_berr && i_acked && i_ack_addr == phold >> 2) : (o.ci_berr && !i_acked));
                 // (the model: an entry made before the page was moved and not removed since)
                 u32 ifc = isup ? 6 : 2, ipg = ia >> 12; bool ixl = x_on && !x_tt(ia);
                 if (!good && !goodold && ok && ixl && ((x_may(ia, ifc) >> (1 - x_cur(ipg))) & 1)) {
-                    u32 ph2; x_xl2(ia, false, ph2, 1 - x_cur(ipg));
+                    u32 ph2; x_xl2(ia, false, ph2, 1 - x_cur(ipg), isup);
                     if (!o.ci_berr && i_acked && i_ack_addr == ph2 >> 2) { good = true; n_stale++; }
                 }
                 if (good && ixl && kstate == 0 && t_ipk != clocks - 1) x_there(ia, ifc);       // (not for the cache's own answer: O-260)
-                if (!good && !goodold) { if (getenv("XDBG") && bad < 6) printf("DBG clk %ld ia %X ok %d ph %X acked %d ackaddr %X berr %d either %d kstate %d kop %d kla %X on %d alt %d iage %d\n", clocks, ia, ok, ph, (int)i_acked, i_ack_addr << 2, (int)o.ci_berr, (int)i_either, kstate, kop, kla, (int)x_on, (int)x_alt[(ia >> 12) & 4095], iage); fail("a fetch of " + hex(ia) + " was answered wrongly"); }
+                if (!good && !goodold) { if (getenv("XDBG") && bad < 6) printf("DBG clk %ld ia %X ok %d ph %X acked %d ackaddr %X berr %d either %d kstate %d kop %d kla %X on %d alt %d iage %d\n", clocks, ia, ok, ph, (int)i_acked, i_ack_addr << 2, (int)o.ci_berr, (int)i_either, kstate, kop, kla, (int)x_on, (int)x_alt[(ia >> 12) & 4095], iage); fail("a fetch of " + hex(ia) + (x_sre ? isup ? " in supervisor state" : " in user state" : "") + " was answered wrongly"); }
                 nfetch++; iwait = 0;
                 u32 r = rnd() % 8;
                 if (r == 0) n_ireq = false;
                 else if (r < 5) n_ia = ia + 4; else n_ia = x_addr() & ~3u;
+                // (S9f) with -u the state often changes where the program is, as behind MOVE to SR, RTE or a trap
+                if (x_sre && rnd() % 4 == 0) n_isup = !isup;
             } else if (rnd() % 23 == 0) { n_ia = x_addr() & ~3u; if (rnd() & 1) n_isup = !isup; }
+            else if (x_sre && rnd() % 11 == 0) {         // (S9f) ... and under a fetch that is on its way: the bit alone, or with the next long word
+                n_isup = !isup; u32 r = rnd() % 4; if (r == 1) n_ia = ia + 4; else if (r == 2) n_ia = ia & ~15u;
+            }
         } else if (rnd() % 3 == 0) { n_ireq = true; if (rnd() & 1) n_ia = x_addr() & ~3u; }
         bool k_set = false, k_clr = false;
         // ---- commands
@@ -663,9 +741,10 @@ static int stress() {
                     if (p >= 0x1FF && p < 0x210) p += 0x100;
                     kla = (p << 12) | (rnd() & 0xFFF);
                     hot[nhot < 8 ? nhot++ : rnd() % 8] = kla;
-                    if (p % 13 != 5) {
+                    if (p % 13 != 5 && !(x_sre && x_inv(p, true))) {
                         x_alt[p] = !x_alt[p]; x_old_p = p; i_either = true;
                         wr32(0x00201000 + 4 * p, x_ppage(p, x_alt[p]) | (p % 11 == 3 ? 4 : 0) | 1);
+                        if (x_sre) wr32(X_ST + 4 * p, x_desc(p, x_alt[p], true));
                     }
                 }
             }
@@ -675,8 +754,8 @@ static int stress() {
                 ncmd++;
                 if (kcmd != 5) xchg_wait = 4;           // (S9) every command but PTEST is followed by x_chg
                 if (kop == 5) {
-                    u32 sr = (u32)(getreg(1) >> 32) & ~0x0200u, p = kla >> 12;
-                    u32 e = p >= 4096 ? 0x0401 : p % 13 == 5 ? 0x0402 : (p % 11 == 3 ? 0x0802 : 0x0002);
+                    u32 sr = (u32)(getreg(1) >> 32) & ~0x0200u, p = kla >> 12; bool ks = (kfc >> 2) & 1;
+                    u32 e = p >= 4096 ? 0x0401 : x_inv(p, ks) ? 0x0402 : (x_wp(p, ks) ? 0x0802 : 0x0002);
                     if (sr != e) fail("PTEST of " + hex(kla) + " gives " + hex4(sr));
                 }
                 if (kcmd == 5 && kop != 5) {            // PTEST of level 0 (8.3), against the model of the entries
@@ -689,7 +768,8 @@ static int stress() {
                         if (sr != 0x0400) fail("PTEST of level 0 of " + hex(kla) + " under function code " + std::to_string(kfc) + " finds an entry that was removed or never made (" + hex4(sr) + ")");
                     } else if (x_sure(kla, kfc)) {
                         n_present++;
-                        u32 e = (p >= 4096 || p % 13 == 5) ? 0x8400 : (p % 11 == 3 ? 0x0800 : 0x0000);
+                        bool ks = (kfc >> 2) & 1;
+                        u32 e = (p >= 4096 || x_inv(p, ks)) ? 0x8400 : (x_wp(p, ks) ? 0x0800 : 0x0000);
                         if ((sr & ~0x0200u) != e) fail("PTEST of level 0 of " + hex(kla) + " under function code " + std::to_string(kfc) + " does not find the entry that is there (" + hex4(sr) + ")");
                     }
                 }
@@ -733,7 +813,7 @@ static int stress() {
                         u32 a = dla + i;
                         if (!have || !(a & 0xFFF)) {
                             u32 ph, pg = a >> 12; int alt = x_cur(pg) ^ ((pg == pg0 ? cb : cb >> 1) & 1);
-                            if (!x_xl2(a, dwe || drmw, ph, alt)) { flt = true; break; }
+                            if (!x_xl2(a, dwe || drmw, ph, alt, (dfc >> 2) & 1)) { flt = true; break; }
                             if (!have) ph0 = ph; else ph1 = ph;
                             base = ph - (a & 0xFFF); have = true;
                         }
@@ -810,7 +890,7 @@ static int stress() {
             kmask = (kop == 9 || kop == 10) ? 0 : (rnd() & 7);
             top->k_req = 1; top->k_op = kcmd; top->k_reg = 0; top->k_fd = kfd; top->k_wr = rnd() & 1;
             top->k_fc = kfc; top->k_mask = kmask; top->k_level = kop == 5 ? 7 : 0; top->k_addr = kla;
-            top->k_wdata = knew_on ? 0x80C0AA0000000000ULL : 0x00C0AA0000000000ULL;
+            top->k_wdata = knew_on ? TCV : TCV & 0x7FFFFFFFFFFFFFFFULL;
         }
         if (k_clr) top->k_req = 0;
     }
@@ -826,6 +906,9 @@ static int stress() {
            bad ? ("FAIL (" + std::to_string(bad) + "; first: " + first + ")").c_str() : "PASS");
     if (pk_mode) printf("  the faster form: %ld reads and %ld fetches answered from a mark before their translation; %ld and %ld marks made, "
                         "all dropped %ld times\n", n_dpk, n_ipk, n_dmk, n_imk, n_pkclr);
+    if (pk_mode && (x_sre || n_mk_su || n_mk_us || n_dmk_bad))
+        printf("  marks for another space than their translation's: %ld fetch marks for user from supervisor, %ld for supervisor "
+               "from user, %ld of reads%s\n", n_mk_su, n_mk_us, n_dmk_bad, x_sre ? "; the mapping depends on the supervisor bit (-u)" : "");
     return bad ? 1 : 0;
 }
 
@@ -841,6 +924,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-r")) x_ronly = true;
         else if (!strcmp(argv[i], "-m")) x_nomodel = true;
         else if (!strcmp(argv[i], "-p")) pk_mode = true;
+        else if (!strcmp(argv[i], "-u")) x_sre = true;
+        else if (!strcmp(argv[i], "-c")) mk_off = atoi(argv[++i]);
         else files.push_back(argv[i]);
     }
     if (xclocks) { int r = stress(); if (top) { top->final(); delete top; } return r; }

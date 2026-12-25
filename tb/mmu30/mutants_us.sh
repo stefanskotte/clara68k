@@ -34,7 +34,8 @@
 #                      the bit changes ("the same fetch" has the bit in it: blk_same_no_super), so no answer of the
 #                      old state's translation can come while the bit is wrong.  The bench of core and block has no
 #                      cache that could answer sooner.  (In the whole design the requests of just these clocks are
-#                      what sets the instruction cache's marks: question O-280.)
+#                      what set the instruction cache's marks: O-280, repaired in session S9f; tb/mmu30/us_whole.sh has
+#                      this copy on the whole design, where it must fail.)
 #   core_super_late6   SIX clocks late: the same.  The redirect's first request comes three clocks after the write
 #                      of SR and the block's request four clocks after that, in the clock in which the late bit
 #                      turns; the block starts again.
