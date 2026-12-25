@@ -165,6 +165,10 @@ M = [   # name, the text, its replacement
     # the ports and the sequencing (the traffic test)
     ('x_iok', "assign ci_ack   = (ai_ack && iok) || x_iflt;", "assign ci_ack   = ai_ack || x_iflt;"),
     ('x_i_same', "if (!i_same || (ai_ack && iok)) begin x_ireq", "if (ai_ack && iok) begin x_ireq"),
+    # (S9d) the supervisor bit is a part of a fetch's address: the traffic test no longer takes an acknowledge in the clock
+    # after the bit alone has changed as the new request's (O-260), and its directed part holds that the new request is
+    # not answered with the translation of the other function code
+    ('x_i_same_super', "wire        i_same  = ci_req && ci_addr == il_addr && ci_super == il_super;", "wire        i_same  = ci_req && ci_addr == il_addr;"),
     ('x_kill', "if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; i_try <= 1'b0; end  // no fetch", "if (1'b0) begin end  // no fetch"),
     ('x_i_grant', "wire        i_grant = !d_new && !w_sel && !tlb_we;", "wire        i_grant = 1'b1;"),
     ('x_gate_at_e', "d_gate <= !(tcv[31] && tc_okr);", ";"),
@@ -194,6 +198,10 @@ M = [   # name, the text, its replacement
     ('p_no_change_told', "x_chg <= chg; nopk <= 1'b0;", "nopk <= 1'b0;"),
     ('p_e_clear_address', "(F_I ? (i_st[3] && tc_e) : tc_e)", "(F_I ? i_st[3] : tc_e)"),
     ('p_read_twice', "S_DLOOK: if (F_D && ad_ack) m_st <= S_IDLE;", "S_DLOOK: if (1'b0) m_st <= S_IDLE;"),
+    # (S9d, O-260) an entry lost where the cache answers by itself: the traffic test's model of the entries no longer
+    # takes such an answer as proof of an entry, and must still notice an entry that was certain before it and is gone
+    ('p_cache_read_drops_entry', "        end else if (m_st == W_FIN)\n", "        end else if (m_st == S_DLOOK && F_D && ad_ack) begin\n            tlb_we = 1'b1;\n            tlb_wd = 50'd0;\n        end else if (m_st == W_FIN)\n"),
+    ('p_cache_fetch_drops_entries', "i_st <= (i_same && !(F_I && ai_ack)) ? I_LOOK : I_IDLE;", "i_st <= (i_same && !(F_I && ai_ack)) ? I_LOOK : I_IDLE; if (F_I && ai_ack) gen <= gen == 4'd15 ? 4'd1 : gen + 4'd1;"),
 ]
 
 
