@@ -1,5 +1,191 @@
 # Log (newest first)
 
+## 25 December 2026: the cause of O-260: the bench's model of the entries, in two places; the block is not at fault (row A20, session S9d; branch a20-s9d)
+
+**Goal (the coordinator's task).** A short session: find the cause of O-260. The block's traffic test with the
+caches' answers failed on rare seeds (`FAST` 1 with `-w 3 -s 10 -p`, `FAST` 3 with `-w 4 -s 28 -p`): a PTEST of
+level 0 did not find an entry that the bench's model held for certain. In this order: reproduce both; find the
+cause of each clock by clock, without assuming one cause or which side is at fault; if the model claims too
+much, correct it narrowly, with a must-fail copy and the seeds in `tb/mmu/run.sh`; if the block is at fault,
+change no RTL and describe it; then run many more seeds with `FAST` 3 and `FAST` 1. What must not move:
+everything under `rtl/` and `syn/`, and the default 68020 build.
+
+**The owner's position, as given to this session, recorded here:** **O-260, O-261 and O-262 are answered on
+25 December 2026**: the look of O-260 is agreed (this session), S9c's cells are accepted (O-261), and O-250 is
+closed as met (O-262). **O-252 waits**: it is not answered, and the work goes on by its recommendation, as it
+did by O-251's (carried out in S9c). `FAST` 3 stays the setting that is built. The bus timing default and the
+default build were not touched.
+
+**The result in one paragraph.** **The block is right in every failure found; the bench's model of the entries
+claimed too much, in two places that have nothing to do with each other.** The two seeds of O-260 are both the
+first place. A much rarer second place showed only in the long run after the first was corrected. Both are
+corrected in `tb/mmu/tb_mmu.cpp`; nothing under `rtl/` or `syn/` changed. After the corrections 44,000 runs of
+the traffic test with the caches' answers pass.
+
+**What was read.** `CLAUDE.md`; `docs/LOG.md`: S9c's entry in full, and the question rows O-250 to O-252 of
+S9b's; `docs/PLAN.md` row A20 (its text and step 6); `docs/MMU_SPEC.md` sections 7, 8, 12.5 (to the end of the
+rules of 12.5.2), 13.2, the line of 12.2 on the instruction port, 4.2's last point, and the session table;
+`docs/ARCH.md` only the line of 22.7 on the supervisor bit; `docs/INTERFACE.md` lines 20 to 60 and 100 to 128;
+`docs/spec/mmu-chip.md` only the lines that name A40 and A41; `tests/mmu/chip/README.md` (its first 40 lines)
+and the two lines A40 and A41 of `tests/mmu/chip/run1/mmuprobe.txt` (read, not edited); this repository's own
+`rtl/mmu/cr_mmu.v` in full, `rtl/cr68020.v` lines 2150 to 2172 and the three lines that load `farm` (its own
+RTL: how the core takes a fetch answer), `tb/mmu/tb_mmu.cpp` in full, `tb/mmu/mutants.py`, `run.sh`,
+`build.sh`, `tb/mmu30/run.sh` and `ref.sh` (their job control), the 68030's targets of `tb/Makefile`. **Not
+read, though the task named them:** the sections of `docs/ARCH.md` on the translation cache, PTEST and faults
+(only the line above); `docs/MMU_SPEC.md` section 9; `tb/mmu` has no README (the heads of its scripts and the
+bench's own comments were read). **No manual was opened and nothing was fetched from the web.** Oracles:
+Musashi's recorded reference records were replayed by `make -C tb mmu-ref`; neither Musashi nor WinUAE was run
+and no source of either was read. The chip's recorded answers were used through `make -C tb mmu30` and the two
+lines named above. No Kickstart image and no `lide.rom` was used. No source of a target program was read.
+Nothing under `~/Devel/base64_gateware020` was opened, and no text about that project came into the session.
+Only this worktree was written to (the main checkout's `.venv` gave the tools). No sub-session was used.
+
+**What was produced.**
+
+- `tb/mmu/tb_mmu.cpp`: the two corrections of the model and a directed check (commit `0b2ad70`).
+- `tb/mmu/mutants.py`: three must-fail copies (152 in all).
+- `tb/mmu/run.sh`: four seeds kept for their traffic; the bench is built a second time with `FAST` 1 for two
+  of them (`build/mmu/f1`).
+- `docs/MMU_SPEC.md` 13.2 (a point) and the session table; `docs/PLAN.md` row A20; this entry.
+
+**1. Both failures reproduced on the unchanged source** (`ee1b941`), to the clock: `FAST` 3, `-w 4 -s 28 -p`:
+"PTEST of level 0 of FFFFF1 under function code 2 does not find the entry that is there (0400) at clock
+477927"; `FAST` 1 (the bench built with `-GFAST=1`), `-w 3 -s 10 -p`: the same for CAB1A1 under function code 2
+at clock 460327. A run takes about 0.2 s.
+
+**A correction of S9c's entry.** It says both are "an entry with B (a page that is not mapped, fetched in user
+state)". Neither is. Page `$FFF` is mapped onto itself and write-protected (the model expects `$0800`), page
+`$CAB` is mapped onto itself (`$0000`); both entries were made by **data reads under function code 2**, which
+the traffic with `-p` has, and neither by a fetch.
+
+**2. The first cause, clock by clock** (a copy of the bench that prints, for one key, every change of the
+block's entry as read from its memory, and the model's events; the copy was in `build/` and is not kept).
+
+| | `FAST` 3, `-s 28`, key (page `$FFF`, function code 2) | `FAST` 1, `-s 10`, key (page `$CAB`, function code 2) |
+|---|---|---|
+| The block makes the entry (a data read's search ends) | clock 474921 | clock 457632 |
+| The model: "certain" (the read is answered) | 474924, again 475168 and 475515 | 457633, again 457946 |
+| A data access to the same page under **function code 0** comes to the port (the model notes the other key in the place) | 475720 | 458004 |
+| Its search ends and **its entry replaces ours**: function codes 0 and 2 share a place (section 7) | 475763 | 458032 |
+| A read under function code 2 of a line whose **mark** is still there is **answered by the cache itself**; the block drops its look-up and makes no entry | 476412 | 459719 |
+| The model: "certain" again, with this clock as its time; the other key's time is now more than 400 clocks older, so the model lets the claim stand | 476412 | 459719 |
+| PTEST of level 0 under function code 2: no entry (`$0400`). The model: fail | 477927 | 460327 |
+
+So each of the two has the same cause, shown for each by itself. **What the specification promises:** section 7
+says a new entry replaces the entry in its place and names "one page under two function codes that differ only
+in bit 1 (… 0 and 2 …)" among the keys that cannot both have an entry, with "PTEST of level 0 may report no
+entry"; 12.5.2 says the block starts its look-up beside the cache "and drops it when the adapter's acknowledge
+comes", and that marks go only with `x_chg` (a replacement is none; "a mark may outlive its entry" is among the owner's answers to O-240 to O-245). The answers themselves were right in both runs (the page is mapped onto itself: the mark's answer is
+the mapping's). **What the chip's recorded answers promise:** nothing that this breaks. The chip replaces an
+entry by a rule it does not define (A40: of 23 pages loaded in turn the first is gone; A41: of 40, 15 of the
+first 32 are left, and not simply the newest), and section 7's "what software may rely on" asks only that a
+flushed translation is never used. **A program can see of it:** nothing but PTEST of level 0 saying "no entry"
+for a page whose entry was replaced, which section 7 already allows, and the clocks of one search when the
+page is next accessed where no mark answers.
+
+*How often, before the correction.* The unchanged bench on seeds 100 to 599 (waits: seed mod 6): **24 of 500
+fail with `FAST` 3 and 9 of 500 with `FAST` 1** (5 % and 2 %; S9c saw 1 of 30 each). All 33 were checked by a
+script against the same pattern: at the failing PTEST the block's entry is gone, replaced by another key of its
+place (one of the three kinds that section 7 names), and every "certain" of the model after that clock came from an answer of the cache's
+own (a read's in 16, a fetch's in 15, both in 2). 33 of 33.
+
+*The correction* (`x_there` is not called for an answer of the cache's own; the bench's adapter notes the clock
+in which it decides such an answer). An answer of the cache's own leaves "certain" and its time as they were:
+an entry that was certain before stays so, because the answer removes nothing, and one that was not is not
+made so. Nothing else of the model moved. With it both seeds pass, and seeds 100 to 599 pass with both
+settings (1,000 runs).
+
+**3. The second cause, found by the long run on the bench with the first correction.** About 7,700 runs
+(seeds 1000 up and 11000 up, both settings; stopped by me when the cause was known, since the bench had
+changed) gave **14 failures**: 11 times the same PTEST message, and 3 times "a fetch of … was answered
+wrongly", which fails without the model's PTEST checks (`-m`) too. All 14 were traced to one event, seven by
+hand in the clock list and all 14 by a script:
+
+- The bench's fetch driver now and then picks a new request with **the same address and the other supervisor
+  bit** (its random address is now and then the old one). The block is in `I_OWN` for the old
+  request, and the adapter's acknowledge comes in the very next clock.
+- That acknowledge **answers the fetch of the clock before**, under the old function code: the port's rule
+  (12.2: "an answer is passed only for the address the core showed in the clock before"; the supervisor bit is
+  part of a fetch's address, `docs/ARCH.md` 22.7, and the block's "the same fetch" compares it). The block
+  then leaves `I_OWN` and looks the new request up under its own function code. It is right.
+- The bench counted a request as new only when its **address** changed. So it took the acknowledge as the new
+  request's: it held the answer to the new function code's mapping (wrong only when an older entry made the
+  two differ: the 3 wrong fetches, e.g. `FAST` 1 `-w 5 -s 2153`, user fetch of `$BA0FFC` answered by its older
+  entry in clock 187579, judged as a supervisor fetch), and it made the new function code's entry "certain"
+  though none was made (the 11 PTEST failures, e.g. `FAST` 3 `-w 1 -s 1225`, clock 500343).
+
+*The correction:* a change of the supervisor bit makes a request new in the bench, as a change of the address
+does. All 14 seeds pass with it.
+
+*What the core does with such an acknowledge* (its own RTL was read for this, not changed): the core takes a
+fetch answer only when its request stood in the clock before (`farm`), and a redirect clears that; ARCH 22.7
+says the core fetches again behind a MOVE to SR by a redirect of its own, which empties the queue (an exception
+and RTE redirect by their nature).
+So a word taken between the bit's change and the redirect is thrown away. That is the whole design's affair
+and its benches' (`mmu30`, the restart sweep), not the unit bench's; it is question O-272.
+
+**4. Is the corrected model still sharp?** Three must-fail copies, and a directed check where the random
+traffic cannot see the fault.
+
+| Copy | What is broken | Noticed by |
+|---|---|---|
+| `p_cache_read_drops_entry` | the block removes the access's entry when the data cache answers a read by itself | the traffic test with `-p`: "PTEST of level 0 … does not find the entry that is there" (the entry was certain before the cache's answer, and the model keeps it so) |
+| `p_cache_fetch_drops_entries` | the block empties the translation cache (a new generation) when the instruction cache answers a fetch by itself | the same message |
+| `x_i_same_super` | the block's "the same fetch" leaves out the supervisor bit, so a supervisor fetch goes on with the user translation | **not by the random traffic** (three runs of 300,000 clocks with `-p`): the traffic's mapping does not depend on the function code, so only an older entry tells the two apart. By the **new directed check**: the user entry of page `$16` is made, its descriptor is changed with no flush, the page is fetched in user state and the supervisor bit alone changes in each of the first 15 clocks; an acknowledge from the second clock of the supervisor request on must be by a search (the descriptor of now). The copy fails it at the first try |
+
+The directed check takes no random number (the generator's state is put back) and its 15 flushes bring the
+block's generation number back to where it was, so **every seed's random part is the traffic it was**: the
+summary lines of the bench before and after the check were compared on 248 runs (seeds 1 to 120 with `-p` for
+both settings, 8 without `-p`) and are the same but for the two counters that include the directed part.
+
+`tb/mmu/run.sh` now also runs `-w 4 -s 28` and `-w 1 -s 1225` (`FAST` 3) and, on a bench built with `FAST` 1,
+`-w 3 -s 10` and `-w 5 -s 2153`: the two seeds of O-260 and one seed of each setting for the second cause.
+
+**5. The long run on the corrected bench.** Seeds 1000 to 20999 for each setting, waits seed mod 6, 500,000
+clocks each, four at a time: **40,000 runs (20,000 with `FAST` 3, 20,000 with `FAST` 1), about 28 minutes: no
+failure.** These ran on the bench with both corrections, built before the directed check was added (the same
+random traffic, as shown above). On the final bench as committed: seeds 21000 to 22999 for each setting,
+**4,000 runs: no failure.** With the 1,000 runs of seeds 100 to 599: 45,000 runs without a failure. Every
+failure of the session is one of the two causes above: the 2 of O-260, the 33 of the old bench on seeds 100 to
+599 (first cause), and the 14 of the run between the corrections (second cause).
+
+**The tests on the final state** (`rtl/` and `syn/` are the text of `ee1b941`; `git diff ee1b941 -- rtl syn` is
+empty).
+
+| | |
+|---|---|
+| The 68020 build | **Not moved.** `sh tb/pp020.sh 942f475`: its source as the preprocessor gives it is that commit's text (35 comparisons) and its four ROM files are the same bytes |
+| `make -C tb mmu` | PASS: 767 blocks, 38,236 steps at six settings; four traffic runs; six with the caches' answers; the four seeds of O-260 (two with `FAST` 1) |
+| `python3 tb/mmu/mutants.py` (whole) | 152 copies, 0 not noticed |
+| `make -C tb mmu-ref` | all nine runs pass (33,935 of 33,936 each, as before) |
+| `make -C tb mmu30` | the directed programs pass (c1, and fl, gw, fr, rc each with waits 0 and 0 to 3); the first probe 539 cases, 505 the same as the chip and 34 explained; the second 233 cases, 182 the same and 51 explained; against the model 1,227 the same, none differs (S9c's numbers). The result is of the second run (see "The machine") |
+
+**Not run:** everything else (the 68020's benches, `CPU=030 ref`, the adapter benches, `mmu-top-mutants`,
+`fpu`, the IDE and boot benches, lint). No placement (none was needed: no RTL changed). The coordinator runs
+the whole regression afterwards.
+
+**What was not done.**
+
+- The model was not made sharper where it now knows less than it could (O-271).
+- The random traffic was not given a mapping that depends on the function code (O-270).
+- The whole design was not looked at for the supervisor bit beyond the lines of the core named above (O-272).
+- The documents named above as not read.
+
+**The machine.** At most six heavy jobs at once (four runs of the traffic test and two others); every job with
+`nice`. **One run was lost by my own mistake:** `make -C tb mmu30` was started with a time limit of ten minutes
+and was stopped by the tool before its last part (the second probe's program) had ended; it was started again
+with a long limit and the result above is of that second run. The first long run of seeds was stopped by me
+(by process number) when the second cause was known. `build/` is about 0.4 GB; the printing copies of the
+bench were in `build/dbg` and are deleted.
+
+**Questions for the owner.** O-260, O-261 and O-262 are answered (above); O-252 waits.
+
+| | Question | Recommendation |
+|---|---|---|
+| O-270 | **The unit bench's random traffic cannot tell a fetch's two function codes apart but by an older entry**: its mapping is the same for user and supervisor. A block that mixes them is held by the vectors, by two directed checks (the second is new) and by the whole design's benches, not by the random part. Give the traffic test a mapping that depends on the function code (a second root pointer with SRE, or a function code table)? | **Not now.** It would be a larger change of the bench than this session's, and what it would catch is held elsewhere. Worth doing if the block's fetch side is changed again |
+| O-271 | **The corrected model knows a little less than it could**: when the cache answers by itself for another key of an entry's place, the model still counts that key as "was on a port" and gives up "certain" for the entry, though the block replaced nothing. A check is then not made; no false failure can come of it. Sharpen it? | **No.** The must-fail copies show the model catches an entry lost at the cache's own answers, and sharper bookkeeping would follow the block more closely than a model should |
+| O-272 | **An acknowledge in the clock after the supervisor bit alone has changed is the old request's, and the block passes it** (the port's rule). The core is safe only because every change of the bit is followed by a redirect that throws away what was fetched in between (ARCH 22.7; the core's `farm`). No directed program was found that maps one logical page differently for user and supervisor (SRE) and crosses a trap, RTE and MOVE to SR on it (looked for by name only, in `tb/mmu30` and `tb/adapter/rom/xlat.s`; the probes' programs were not searched). Add one to `mmu30`? | **Yes, as a small step before the board or beside S10**: it is a place where a wrong word could be executed and not only clocks lost. Not a reason to hold S10 |
+
 ## 25 December 2026: the root pointer's limit compare in the table search, O-251 by its form (b) (row A20, session S9c; branch a20-s9c)
 
 **Goal (the coordinator's task).** A small session: question O-251 of S9b's entry, by its form (b) only, the one
