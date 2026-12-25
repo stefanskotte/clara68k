@@ -17,6 +17,8 @@ ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables --public-flat-rw
 VPAR  ?=
 XDEF  ?=
+# XCF: flags for the bench's own compile (-DOLD_Z2 with SRC= a tree of commit 2247d61, whose file list is given as ARTL=)
+XCF   ?=
 ifdef MMU
 ARTL  := rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v $(ARTL)
 XDEF  += +define+CR68030
@@ -53,7 +55,7 @@ $(B)/inc/amiga_model_boot.h: $(MODEL) Makefile
 
 $(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(addprefix $(SRC)/,$(ARTL))
 	mkdir -p $(B)/obj
-	cd $(SRC) && verilator --cc --exe --build -j 4 $(AVF) -CFLAGS "-O2 -std=c++17 -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
+	cd $(SRC) && verilator --cc --exe --build -j 4 $(AVF) -CFLAGS "-O2 -std=c++17 $(XCF) -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
 	  -GPWRUP_BIT=10 $(VPAR) --top-module b64_top $(ARTL) $(ROOT)/tb/boot/tb_boot.cpp --Mdir $(B)/obj -o ../tb_boot >/dev/null
 
 run: $(B)/tb_boot

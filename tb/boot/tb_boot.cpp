@@ -32,6 +32,9 @@
 //     gary=G gjit=J gmiss=N slot=H   the Amiga answers in step with 7M, and chip bus read data is there only in the
 //                   processor's slot (boot_model.h): DTACK G (to G+J) ns after the rising edge that begins S4
 //     diag=1        the ROM is not a Kickstart (DiagROM): the serial port's text is the result
+//     df0=FILE      a disk image (901,120 bytes) in drive 0, write protected (boot_model.h);  fdbit=N: system clocks a
+//                   bit cell (default 170: 2 us);  fdpos=N: where the disk stands at the start, in bit cells
+//     node=HEX      at the end: the name of the exec node at this address
 #include "Vb64_top.h"
 #include "Vb64_top___024root.h"
 #include "verilated.h"
@@ -66,20 +69,27 @@ static BootAmiga m;
 static SdramModel sd;
 static Vb64_top *top;
 #define R(x) (top->rootp->b64_top__DOT__##x)
+#ifdef OLD_Z2
+// (session A7-guru: the design of commit 2247d61, the tester's files, has the fast RAM board as on/base/megabytes)
+static uint32_t z2_map_old() { uint32_t mp = 0; if (R(z2_on)) for (int i = 0; i < (int)R(z2_mbs); i++) mp |= 1u << ((R(z2_base) + i) & 15); return mp; }
+#define Z2MAP z2_map_old()
+#else
+#define Z2MAP R(z2_map)
+#endif
 
 // the machine's memory as the core sees it, for the reports (not through the design: straight from the models)
 static bool mapped(uint32_t a) {
     if ((a >> 24) == 0x08) return true;
     if (a >> 24) return false;
     if (a < 0x200000) return true;
-    if (R(z2_map) >> ((a >> 20) & 15) & 1) return true;
+    if (Z2MAP >> ((a >> 20) & 15) & 1) return true;
     return a >= 0xF80000;
 }
 static uint8_t mem8(uint32_t a) {
     if ((a >> 24) == 0x08) { uint16_t w = sd.word(0x1000000u + (a & 0xFFFFFFu)); return (a & 1) ? w : w >> 8; }
     if (a >> 24) return 0;
     if (a < 0x200000) return m.chip[a & m.chip_mask()];
-    if (R(z2_map) >> ((a >> 20) & 15) & 1) {
+    if (Z2MAP >> ((a >> 20) & 15) & 1) {
         uint32_t o = ((((a >> 20) - R(z2_base)) & 7) << 20) | (a & 0xFFFFF);
         uint16_t w = sd.word(o); return (a & 1) ? w : w >> 8;
     }
@@ -107,6 +117,7 @@ static void list(const char *what, uint32_t l, bool addr = false) {
     }
     printf("%s\n", k ? "" : " (none)");
 }
+static uint32_t node_at = 0;
 static void structures() {
     uint32_t e = execbase();
     printf("the long word at 4 is $%08X; at $100: $%08X $%08X; overlay %s\n", mem(4, 4), mem(0x100, 4), mem(0x104, 4), m.overlay() ? "on" : "off");
@@ -125,6 +136,9 @@ static void structures() {
     list("libraries", e + 0x17A); list("devices", e + 0x15E); list("resources", e + 0x150); list("ports", e + 0x188);
     uint32_t t = mem(e + 0x114, 4);
     printf("  the running task: %s($%08X)\n", t && mapped(t) ? str(mem(t + 10, 4)).c_str() : "(none)", t);
+    if (node_at && mapped(node_at))
+        printf("  the node at $%08X: type %u, name \"%s\"; as a task: state %u, SPReg $%08X, SPLower $%08X, SPUpper $%08X, TrapCode $%08X\n", node_at, mem8(node_at + 8),
+               str(mem(node_at + 10, 4)).c_str(), mem8(node_at + 15), mem(node_at + 54, 4), mem(node_at + 58, 4), mem(node_at + 62, 4), mem(node_at + 50, 4));
     list("tasks ready", e + 0x196, true); list("tasks waiting", e + 0x1A4, true);
 }
 
@@ -166,6 +180,9 @@ int main(int argc, char **argv) {
         Rst r; r.at = strtol(kv[k].c_str(), 0, 0); size_t c = kv[k].find(','); r.len = c == std::string::npos ? 2000 : atoi(kv[k].c_str() + c + 1); rsts.push_back(r);
     }
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
+    if (kv.count("df0") && !m.load_adf(kv["df0"].c_str())) { fprintf(stderr, "%s: not a disk image of 901,120 bytes\n", kv["df0"].c_str()); return 2; }
+    if (kv.count("node")) node_at = (uint32_t)strtoul(kv["node"].c_str(), 0, 16);
+    m.fd_bit = (int)num("fdbit", 170); m.fd_pos = (long)num("fdpos", 0) % BootAmiga::TRK_BITS;
     const double P = m.period7 / 12;
     std::deque<std::pair<double, SdPins>> sd_edges;
     auto sd_dq = [&](double t) {
@@ -208,6 +225,8 @@ int main(int argc, char **argv) {
         m.plain = m.cfgin_n();
         m.tick(te + INS);
         m.beam(te + INS);
+        m.disk_tick(te + INS);
+        if (!m.fd_note.empty()) { printf("[clock %ld, %.4f s] %s", k, k / 85.13e6, m.fd_note.c_str()); m.fd_note.clear(); }
         AdapterInputs in = m.inputs(te + INS);
         top->cpu_dtack_n = in.dtack_n; top->cpu_vpa_n = in.vpa_n; top->cpu_berr_n = in.berr_n;
         top->cpu_br_n = in.br_n; top->cpu_bgack_n = in.bgack_n; top->cpu_ipl_n = in.ipl_n;
@@ -264,7 +283,7 @@ int main(int argc, char **argv) {
         if ((k & 0xFFFF) == 0 && !diag) {
             uint32_t e = execbase();
             if (e != base_was) { printf("[clock %ld, %.4f s] ExecBase is now $%08X\n", k, k / 85.13e6, e); base_was = e; if (e && base_k < 0) base_k = k; }
-            if (fast_k < 0 && R(z2_map)) { fast_k = k; printf("[clock %ld, %.4f s] the fast RAM board is configured: base $%X00000, map $%04X\n", k, k / 85.13e6, (int)R(z2_base), (int)R(z2_map)); }
+            if (fast_k < 0 && Z2MAP) { fast_k = k; printf("[clock %ld, %.4f s] the fast RAM board is configured: base $%X00000, map $%04X\n", k, k / 85.13e6, (int)R(z2_base), (int)Z2MAP); }
         }
         if ((k & ((1L << prog) - 1)) == 0 && k)
             fprintf(stderr, "clock %ldM (%.2f s): instruction at $%08X, %ld instructions, ExecBase $%08X, exceptions %ld, checker errors %d/%d, INTENA $%04X INTREQ $%04X DMACON $%04X, slot lost %ld\n",
@@ -285,7 +304,7 @@ int main(int argc, char **argv) {
     printf("exceptions by vector:");
     for (int v = 0; v < 256; v++) if (n_exc[v]) printf(" %d:%ld", v, n_exc[v]);
     printf("; interrupt acknowledges %ld\n", n_iack);
-    printf("boards: fast RAM map $%04X base $%X, control board %s at $%02X0000; cfgout_n %d; the model's board behind: $%06X\n", (int)R(z2_map), (int)R(z2_base), R(io_on) ? "on" : "off", (int)R(io_base), (int)top->cfgout_n, m.xbase());
+    printf("boards: fast RAM map $%04X base $%X, control board %s at $%02X0000; cfgout_n %d; the model's board behind: $%06X\n", (int)Z2MAP, (int)R(z2_base), R(io_on) ? "on" : "off", (int)R(io_base), (int)top->cfgout_n, m.xbase());
     printf("red LED %d (halted or grid slipped); SDRAM clock wrong %ld times\n", (int)top->led_r, sdclk_bad);
     printf("cycles answered with DTACK: %ld of 4 clocks of 7M, %ld of 5, %ld of 6, %ld longer; chip bus reads %ld, of them taken after the slot's data had gone: %ld\n",
            n_len[0], n_len[1], n_len[2], n_len[3], m.n_slot_reads, n_lost);
@@ -294,7 +313,7 @@ int main(int argc, char **argv) {
     if (kv.count("dump")) {
         auto wr = [&](const char *ext, uint32_t a, uint32_t n) { FILE *f = fopen((kv["dump"] + ext).c_str(), "wb"); if (!f) return; for (uint32_t i = 0; i < n; i++) fputc(mem8(a + i), f); fclose(f); };
         wr(".chip", 0, m.chip_size);
-        if (R(z2_map)) { int b = 0; while (!(R(z2_map) >> b & 1)) b++; int n = 0; for (int i = 0; i < 16; i++) n += R(z2_map) >> i & 1; wr(".z2", (uint32_t)b << 20, (uint32_t)n << 20); }
+        if (Z2MAP) { int b = 0; while (!(Z2MAP >> b & 1)) b++; int n = 0; for (int i = 0; i < 16; i++) n += Z2MAP >> i & 1; wr(".z2", (uint32_t)b << 20, (uint32_t)n << 20); }
         wr(".hi", 0x08000000, 0x1000000);
     }
     delete top;

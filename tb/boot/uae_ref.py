@@ -7,7 +7,10 @@ alone for some seconds, then stopped through its gdb server (README_unix.md, "GD
 emulator that was read).  What is read is memory: exec's public structures (exec/execbase.h, exec/memory.h,
 exec/nodes.h), as tb_boot prints them, and Chip RAM and fast RAM as files.  The emulator is stopped by its PID only.
 
-usage: uae_ref.py ROM OUTDIR [seconds=20] [fast=8] [port=2391] [chipset=ocs] [frames=N]
+usage: uae_ref.py ROM OUTDIR [seconds=20] [fast=8] [port=2391] [chipset=ocs] [frames=N] [df0=ADF] [node=HEX]
+
+df0=ADF puts a disk image (write-protected by its file mode: give a read-only copy) in drive 0;
+node=HEX prints the name and type of the exec node at that address (session A7-guru: whose task is $00203290).
 """
 import os, socket, subprocess, sys, time, json
 
@@ -74,6 +77,8 @@ def main():
         f.write("use_gui=no\nchipset=%s\nchipset_compatible=A500\nntsc=false\ncpu_model=68020\ncpu_24bit_addressing=true\n" % kv.get("chipset", "ocs"))
         f.write("cpu_compatible=false\ncpu_cycle_exact=false\ncycle_exact=false\ncpu_speed=max\nchipmem_size=1\nbogomem_size=0\n")
         f.write("fastmem_size=%d\nnr_floppies=1\nfloppy0type=0\nsound_output=none\nrndseed=1\n" % fast)
+        if "df0" in kv:
+            f.write("floppy0=%s\nfloppy0wp=true\nfloppy_speed=100\n" % kv["df0"])
         f.write("kickstart_rom_file=%s\ndebugging_features=gdbserver\ngdb_port=%d\n" % (rom, port))
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     log = open(os.path.join(out, "emu.log"), "w")
@@ -150,6 +155,10 @@ def main():
             t = mem(e + 0x114, 4)
             print("  the running task: %s($%08X)" % (s(mem(t + 10, 4)) if t else "(none)", t))
             lst("tasks ready", e + 0x196, True); lst("tasks waiting", e + 0x1A4, True)
+            if "node" in kv:
+                a = int(kv["node"], 16)
+                print("  the node at $%08X: type %u, pri %d, name \"%s\"; as a task: state %u, SPReg $%08X, SPLower $%08X, SPUpper $%08X, TrapCode $%08X" % (
+                    a, m8(a + 8), (m8(a + 9) ^ 128) - 128, s(mem(a + 10, 4)), m8(a + 15), mem(a + 54, 4), mem(a + 58, 4), mem(a + 62, 4), mem(a + 50, 4)))
         print("custom registers (the emulator's snapshot): DMACONR $%04X INTENAR $%04X INTREQR $%04X" % tuple(int.from_bytes(g.mem(0xDFF000 + o, 2), "big") for o in (2, 0x1C, 0x1E)))
         shot = os.path.join(out, "shot.png")
         print("screenshot:", g.monitor("screenshot " + shot).strip())
