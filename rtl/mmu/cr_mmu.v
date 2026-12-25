@@ -507,7 +507,11 @@ module cr_mmu #(
     assign pd_req   = F_D && d_new && !cd_we && !cd_rmw && (cd_fc[1] ^ cd_fc[0]) && !x_chg;
     assign pi_en    = F_I && tc_e && i_st == I_IDLE && !cw_q && !nopk && !x_chg;
     assign pi_req   = pi_en && ci_req;
-    assign pi_fl    = F_I && tc_e && (!i_st[3] || x_iid);
+    // (S9f, O-280, repair b) A mark belongs to the address space of the translation it came from.  The block's own
+    // request stands at the adapter beside the core's supervisor bit, and that bit can change under it (MOVE to SR,
+    // RTE, an exception: the block then drops the request in the next clock, but in this one it still stands).  So a
+    // request of the block's own allows a mark only while the core's bit is the one it was looked up with.
+    assign pi_fl    = F_I && tc_e && (!i_st[3] || (x_iid && ci_super == il_super));
 
     // ---- the sequencer ----------------------------------------------------------------------------------------------
     always @(posedge clk) begin

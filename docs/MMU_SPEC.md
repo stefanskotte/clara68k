@@ -1332,6 +1332,21 @@ were renumbered so that one state bit says "the address at the adapter's fetch p
    block shows and marks only function codes 1, 2, 5 and 6, so program space and data space, which can have
    different tables (or one of them transparent translation), never share a mark. Fetches: the supervisor
    bit.
+   **The block keeps this rule on the instruction port by a term of its own (session S9f, 25 December 2026;
+   O-280).** The block's own request on the instruction port (its states `I_CHK` and `I_OWN`) stands at the
+   adapter beside the core's supervisor bit of that clock, and the bit can change under it (MOVE to SR and the
+   like, RTE, an exception, with a fetch ahead still being looked up; the block drops the request in the next
+   clock). Until S9f the leave to mark (`pi_fl`) did not look at that: the cache made a mark for the new state
+   from the old state's translation, and the new state's fetches of that page were answered from the old
+   state's physical page, where one state's tables map a page onto itself and the other's do not (found by
+   S9e with `tb/mmu30/us.s` on the whole design). Now a request of the block's own gives the leave only in a
+   clock in which the core's bit is the bit the address was looked up with (`ci_super == il_super`). The
+   cache takes a mark's space and the leave in one and the same clock in each of its four places (the recent
+   lines, the line it adds, the line ahead, the line it fills), so no mark can be made for a space that is
+   not its translation's. The port's supervisor bit is still the core's (the other repair, the block's own
+   request carrying the bit it was looked up with, was tried beside this one and taken back: S9f's log
+   entry). The data side needs no such term: the core's function code is a register loaded with the
+   request, so the space the data cache takes is the one the block translated with (13.4 has the check).
 6. **A write and the fetch behind it** (12.3). A write of the core is inside the block for some clocks, where
    the instruction cache's own order rule (ADAPTER_SPEC 13.4) cannot see it. No fetch is shown untranslated
    from the second clock of a write's request until the write has left the core's port.
@@ -1701,6 +1716,32 @@ in the RTL, as in the other benches.
   of the traffic test with the caches' answers (20,000 seeds each with `FAST` 3 and `FAST` 1) and 4,000 more on
   the final bench: no failure.
 
+- **S9f (25 December 2026, O-283 and O-270): a mapping that depends on the supervisor bit, and the marks'
+  address space.** Two things the traffic test could not see until then, and with them it finds the fault of
+  O-280 in the block alone.
+  1. *The option `-u`.* After the directed part the bench sets TC's SRE and gives the supervisor a tree of
+     its own (SRP), in which other pages are mapped onto themselves, other pages are refused and other pages
+     are write protected than in the user's; the fetch driver changes the supervisor bit under fetches that
+     are on their way and in the clock after an answer. The model of the entries and the PTEST checks follow
+     the function code. Without `-u` every seed's traffic is what it was.
+  2. *A mark's space is the space of its translation* (in every run with `-p`). In every clock in which the
+     block's own request stands on the instruction port with the leave to mark, the bench looks into the
+     block (the port's supervisor bit must be the bit the address was looked up with) and asks its own model
+     (is the address a page mapped onto itself for the port's space?); with `-u` it makes a mark in any such
+     clock, which a cache is free to do. For reads the space the cache would take is compared with the
+     block's function code in the same way. `-c N` switches the look into the block (1) and the model's
+     verdict (2) off, to show what the answers alone find.
+  **What it finds on the source before the repair** (100 seeds each, 500,000 clocks, waits seed mod 6): with
+  `-p -u` and `FAST` 3 all 100 seeds fail, also with both checks switched off, by a fetch answered from the
+  other state's page; the first failure comes after 8,063 to 28,596 clocks (median 10,641), 63 seeds first by
+  a supervisor fetch answered with the user's translation and 37 the other way. So one seed of about 10,000
+  clocks finds O-280. With the old mapping (`-p` alone) all 100 fail by the look into the block and none by
+  an answer. With `FAST` 1 all 200 runs pass. No read's mark for another space in any of the 600 runs. On the
+  repaired source all pass. `tb/mmu/run.sh` runs six seeds with `-p -u` and two on the `FAST` 1 bench;
+  `tb/mmu/mutants.py` has four copies under this traffic (`pu_`: the repair taken out; "the same fetch"
+  without the supervisor bit, which the random part alone now notices; SRE ignored; a look ahead not held at
+  a change), 156 in all.
+
 ### 13.3 The core
 
 - `make -C tb` as today for the 68020 build (nothing may change), and again for the 68030 build with every E
@@ -1750,6 +1791,22 @@ just cleared; a read answered twice); all twelve are noticed by these runs. **Th
 of the block** before it was committed: with E cleared by a command, the fetch address still chose the block's
 register for one clock (12.5.2's state bit without TC's E).
 
+- **S9e (25 December 2026, O-272): one page with different code for user and supervisor.** `tb/mmu30/us.s`
+  sets SRE and gives two logical pages one pair of physical pages for the supervisor and another for the user.
+  A stream of code is cut into supervisor parts and user parts, each copied into its own state's physical page
+  at the stream's addresses, and every other word of the pages is TRAP #15: a word fetched under the wrong
+  state is noticed. 30 kinds of stream cross between the states on the page (MOVE, ANDI and EORI to SR; the
+  four with the bit left set; RTE with frames of format 0, 2 and a throwaway frame; STOP; interrupts in user
+  state, also with M set; trace; the traps and faults of user state, and handlers that return), at every
+  place of the stream over the page's end (steps of 2), in three mappings and with four states of the
+  translation cache: 9,216 cases. `tb/mmu30/run.sh` runs it on core and block at waits 0, 0 to 1 and 0 to 3
+  and compares its tables with the reference model (`us_model.py`). `tb/mmu30/mutants_us.sh` has six
+  must-fail copies, all noticed, and names three that are not, with the reason (the supervisor bit one, three
+  and six clocks late on the port: on core and block these only cost clocks).
+  **On the whole design the same program failed with `FAST` 3 until S9f** (`tb/mmu30/us_whole.sh`): the fault
+  of 12.5.2's rule 5, O-280. Since the repair it passes with `FAST` 3 and `FAST` 1 and is part of
+  `make -C tb mmu30` (13.4).
+
 ### 13.4 The whole design
 
 - `make -C tb adapter`, `a7`, `ide` and the FPU's benches in the 68030 build, with translation off and under
@@ -1772,6 +1829,24 @@ function code, where function code 3 differs from 1; `5Cx` a transparent transla
 code 1 only; `6xx` translation off. Fourteen must-fail copies, each a rule of 12.5.2 broken in the block, a
 cache or the top level (`tb/mmu30/mutants_s9.sh`, part of `make -C tb mmu-top-mutants`): the program must
 report a check's number or the bench a message for each. The same program passes with `FAST` 0.
+
+**One page with two mappings on the whole design, and the marks' address space (S9f, O-280 and O-281).**
+`tb/mmu30/us_whole.sh` builds the whole design's bench from `rtl/` and from a copy with `FAST` 1 and runs
+`tb/mmu30/us.s` (13.3; 9,216 cases) three times on each: with the caches as the design starts them, in the
+adapter's strict mode with the instruction cache off, and in strict mode with the cache on and emptied before
+every case, each at another phase, wait count and seed. It is part of `make -C tb mmu30`. The bench of the
+whole design (`tb/adapter/tb_adapter.cpp`, in every run of a 68030 build; `mkchk=0` switches it off, `mkchk=2`
+prints the counts, `mkchk=3` every event and every change of the recent lines' marks) checks in every clock:
+a request of the block's own with the leave to mark stands with the supervisor bit it was looked up with; the
+space the data cache holds for a read's mark is function code bits 2 and 0 of the block's translation; and no
+read's mark is written from a leave taken before the marks were last dropped. Four must-fail copies
+(`us_whole.sh mutants`, part of `make -C tb mmu-top-mutants`): the repair taken out, noticed by the bench's
+check; the same with the check off, where the program itself must fail by executing a word of the other
+state's page; the core's supervisor bit six clocks late on the instruction port; and the instruction cache
+answering from a marked line whatever space the mark is for. **One copy is not noticed and is named in the
+script with its reason:** the supervisor bit three clocks late. Only clocks move: the words fetched while the
+bit is late are the ones between the write of the status register and the redirect that follows it, which
+the core throws away.
 
 **As run in S5.** `make -C tb MMU=1 ...` builds the adapter's benches with `CR68030` and the block in
 `build/adapter030`; with `IDENT=1` too the test ROMs are assembled with `tb/adapter/rom/ident.s` behind their
@@ -1973,6 +2048,8 @@ default build), a log entry and a commit. Sizes are estimates.
 | S9b | **(done, 25 December 2026; see its log entry)** The timing path of O-242, and the margin (O-241) | the ports' own registers for the data port's answers with the block's gate taken in; the core's late load of the bytes already read; two verdicts of the table search and the flash loader's compares from registers; `tb/adapter/rom/xlat.s` group 7, `tb/mmu30/mutants_s9b.sh` | 8 seeds with and without the FPU: all meet; the answers the core sees the same in every clock (checks in simulation), the loads to the clock with translation off and on |
 | S9c | **(done, 25 December 2026; see its log entry)** The root pointer's limit compare in the table search (O-251, form (b)) | the first index by a shifter of the block's own and the root's verdict from a register (`rtl/mmu/cr_mmu.v`; `docs/ARCH.md` section 30); ten must-fail copies in `tb/mmu/mutants.py`; `syn/a20/build.sh` takes `FAST` | 8 seeds of four builds (`FAST` 3 and 1, with and without the FPU): all 32 meet, each build with 0.55 ns of margin or more; no clock moves (checks in simulation in every clock; the loads to the clock) |
 | S9d | **(done, 25 December 2026; see its log entry)** The cause of O-260 (the traffic test with the caches' answers failing on rare seeds) | nothing in `rtl/`: the bench's model of the entries corrected in two places (13.2), a directed check of the supervisor bit as a part of a fetch's address, three must-fail copies, four seeds in `tb/mmu/run.sh` | `make -C tb mmu`, `mmu-ref`, `mmu30`; `tb/mmu/mutants.py` (152 copies, none unnoticed); 44,000 runs of the traffic test with the caches' answers, `FAST` 3 and `FAST` 1: no failure |
+| S9e | **(done, 25 December 2026; see its log entry)** O-272: a directed program for one page with different code for user and supervisor | nothing in `rtl/`: `tb/mmu30/us.s` with `us_model.py`, `mutants_us.sh` (6 of 6 noticed, three named as not noticed), `us_whole.sh`; an interrupt request device in `tb_p30` | core and block pass with `FAST` 3 and `FAST` 1 (9,216 cases at three wait settings) and are in `make -C tb mmu30`. **The whole design fails with `FAST` 3: a fault of the fetch marks (12.5.2 rule 5's note; O-280), not repaired**; it passes with `FAST` 1 and with either of two trial repairs of one line |
+| S9f | **(done, 25 December 2026; see its log entry)** The repair of O-280: a mark of the instruction cache belongs to the address space of its translation | one line of `rtl/mmu/cr_mmu.v` (12.5.2 rule 5; `docs/ARCH.md` section 31): the block's own request gives the leave to mark only while the core's supervisor bit is the bit it was looked up with (repair (b); (a) was built beside it, placed and taken back by the timing rule). The unit bench's traffic with a mapping that depends on the supervisor bit and the check of a mark's space (13.2); the same check in every clock of the whole design's bench, and `us.s` on the whole design in `make -C tb mmu30` with four must-fail copies and one named as not noticed (13.4). The data cache has no such fault (read, and checked in every clock) | before the repair every one of 100 seeds of the unit bench finds the fault, in about 10,000 clocks, in both directions; after it all pass. All 32 placements of four builds meet 11.75 ns, **with less margin than S9c's** (`FAST` 3: 0.32 ns with the FPU, 0.13 without; `FAST` 1: 0.33 and 0.61; the repair is on no worst path; O-290). The five loads to the clock, translation off and on |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
@@ -1980,6 +2057,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S9c: O-260 to O-262, in its log entry; answered by the owner on 25 December 2026 (O-252 waits). Session S9d: O-270 to O-272, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S9c: O-260 to O-262, in its log entry; answered by the owner on 25 December 2026 (O-252 waits). Session S9d: O-270 to O-272, in its log entry. They wait (25 December 2026); S9e went on by their recommendations. Session S9e: O-280 to O-283, in its log entry; O-280, O-281 and O-283 (with it O-270) were answered by the owner on 25 December 2026 (repair (b), with (a) beside it if the placements allow; yes; yes), and O-271 and O-282 wait (S9f went on by their recommendations). Session S9f: O-290 to O-292, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

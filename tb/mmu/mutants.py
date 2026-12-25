@@ -200,6 +200,15 @@ M = [   # name, the text, its replacement
     ('p_read_twice', "S_DLOOK: if (F_D && ad_ack) m_st <= S_IDLE;", "S_DLOOK: if (1'b0) m_st <= S_IDLE;"),
     # (S9d, O-260) an entry lost where the cache answers by itself: the traffic test's model of the entries no longer
     # takes such an answer as proof of an entry, and must still notice an entry that was certain before it and is gone
+    # (S9f, O-280 and O-283) under the traffic whose mapping depends on the supervisor bit (-p -u):
+    # the repair of O-280 taken out: a mark is allowed whatever the core's supervisor bit is in that clock
+    ('pu_mark_space', "assign pi_fl    = F_I && tc_e && (!i_st[3] || (x_iid && ci_super == il_super));", "assign pi_fl    = F_I && tc_e && (!i_st[3] || x_iid);"),
+    # x_i_same_super again: the random part alone now notices it (python3 tb/mmu/mutants.py --random pu_), which it could not (O-270)
+    ('pu_i_same_super', "wire        i_same  = ci_req && ci_addr == il_addr && ci_super == il_super;", "wire        i_same  = ci_req && ci_addr == il_addr;"),
+    # SRE ignored: the supervisor's fetches and accesses go by the user's tree
+    ('pu_sre_off', "(tc[25] && wfc[2]) ? srp : crp", "crp"),
+    # an untranslated fetch is shown to the instruction cache in the clock of a change of the translation as well
+    ('pu_peek_at_change_i', "i_st == I_IDLE && !cw_q && !nopk && !x_chg;", "i_st == I_IDLE && !cw_q && !nopk;"),
     ('p_cache_read_drops_entry', "        end else if (m_st == W_FIN)\n", "        end else if (m_st == S_DLOOK && F_D && ad_ack) begin\n            tlb_we = 1'b1;\n            tlb_wd = 50'd0;\n        end else if (m_st == W_FIN)\n"),
     ('p_cache_fetch_drops_entries', "i_st <= (i_same && !(F_I && ai_ack)) ? I_LOOK : I_IDLE;", "i_st <= (i_same && !(F_I && ai_ack)) ? I_LOOK : I_IDLE; if (F_I && ai_ack) gen <= gen == 4'd15 ? 4'd1 : gen + 4'd1;"),
 ]
@@ -228,7 +237,8 @@ def one(m):
             why.append('the vectors (no end)')
             break
     # short waits, then long ones if the short ones saw nothing; (S9) the copies of the faster form: with the caches' answers
-    for w in (('0', '-p'), ('2', '-p'), ('5', '-p')) if name.startswith('p_') else (('2',), ('9',)):
+    # (S9f) pu_: with the mapping that depends on the supervisor bit as well
+    for w in (('0', '-p', '-u'), ('2', '-p', '-u'), ('5', '-p', '-u')) if name.startswith('pu_') else (('0', '-p'), ('2', '-p'), ('5', '-p')) if name.startswith('p_') else (('2',), ('9',)):
         try:
             r = subprocess.run([exe, '-w', w[0], '-s', '7', '-x', '300000'] + list(w[1:]), cwd=ROOT, capture_output=True, text=True, timeout=600)
             if r.returncode:
@@ -254,7 +264,7 @@ def rnd_one(m):
         return name, 'NOT BUILT', False
     for w, sd in (('2', '7'), ('9', '7'), ('2', '1'), ('5', '3')):
         try:
-            r = subprocess.run([os.path.join(d, 'tb_mmu'), '-w', w, '-s', sd, '-r', '-x', '300000'] + PK, cwd=ROOT, capture_output=True, text=True, timeout=600)
+            r = subprocess.run([os.path.join(d, 'tb_mmu'), '-w', w, '-s', sd, '-r', '-x', '300000'] + (['-p', '-u'] if name.startswith('pu_') else PK), cwd=ROOT, capture_output=True, text=True, timeout=600)
             if r.returncode:
                 x = re.search(r'FAIL \((\d+); first: (.*?)( at clock|\))', r.stdout)
                 return name, 'the random part alone: noticed (%s)' % (x.group(2) if x else 'fails'), True

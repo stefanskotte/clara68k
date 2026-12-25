@@ -144,6 +144,8 @@ int main(int argc, char **argv) {
     long pwrup = (long)num("pwrup", 1024), max_clk = (long)num("max", 40e6);
     bool expect_fail = kv.count("expect") && kv["expect"] == "fail", trace = num("trace", 0) != 0, dport = num("dport", 0) != 0; (void)dport;
     long blk_from = (long)num("blk", 0), blk_n = (long)num("blkn", 200); (void)blk_from; (void)blk_n;
+    const bool mkchk = num("mkchk", 1) != 0, mkchk3 = num("mkchk", 1) == 3; (void)mkchk3;   /* mkchk=2: the counts at the end; 3: and every such clock */
+    long mk_n[6] = {0}, mk_kpkf = -1, mk_kclr = -1; (void)mkchk; (void)mk_kpkf; (void)mk_kclr;
     TCO = num("tco", 8.0);
     m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
@@ -373,6 +375,53 @@ int main(int argc, char **argv) {
         if (trace && top->rootp->b64_top__DOT__core__DOT__dbg_insn)
             fprintf(stderr, "%10ld  %08x\n", k, top->rootp->b64_top__DOT__core__DOT__dbg_pc);
 #ifdef TB_MMU
+        if (mkchk) {
+            // (S9f, O-280) A mark of a cache holds for the address space of the translation it came from, in every clock
+            // of every run of the 68030 (mkchk=0 switches the check off).  The caches take a mark's space from the port:
+            //  - the instruction cache in any clock of a request of the block's own with i_pkf (its recent lines, the
+            //    line it fills, the line it looks up ahead): the port's supervisor bit must be the one the block
+            //    looked the address up with (il_super);
+            //  - the data cache in the clock before its second (spq) and the mark's leave in its second clock or with
+            //    the acknowledge of a read from a recent line (pk_fl): the space it holds must be function code bits 2
+            //    and 0 of the block's translation (wfc), which is still the access in hand in both clocks;
+            //  - and no mark is written from a leave that was taken before the marks were last dropped.
+            auto *r = top->rootp;
+            #define BLK(x) r->b64_top__DOT__u_mmu__DOT__u_blk__DOT__##x
+            #define DCA(x) r->b64_top__DOT__u_ports__DOT__u_dc__DOT__##x
+            if (r->b64_top__DOT__i_req && r->b64_top__DOT__pi_fl && r->b64_top__DOT__i_super != BLK(il_super)) {
+                if (!mk_n[0] && !mk_n[1]) m.bench_err(te, "a fetch mark may be made for another address space than its translation's (O-280)");
+                mk_n[BLK(il_super) ? 0 : 1]++;
+                if (mkchk3) fprintf(stderr, "%10ld  mark: the block's request for %08x, looked up as %s, stands with the port's bit %d\n", k,
+                                    (unsigned)(r->b64_top__DOT__i_addr << 2), BLK(il_super) ? "supervisor" : "user", (int)r->b64_top__DOT__i_super);
+            }
+            const bool d_chk = DCA(st) == 2 && DCA(ours), d_ren = DCA(ren);
+            if (r->b64_top__DOT__pd_fl && (d_chk || d_ren)) {
+                unsigned wf = BLK(wfc);
+                if (DCA(spq) != (((wf >> 1) & 2) | (wf & 1))) {
+                    if (!mk_n[2]) m.bench_err(te, "a read's mark may be made for another address space than its translation's");
+                    mk_n[2]++;
+                }
+                mk_n[4]++;
+            }
+            if (DCA(rl_we) && !DCA(flushing) && !d_ren && DCA(pkfq) && !r->b64_top__DOT__u_ports__DOT__pk_clr && mk_kclr >= mk_kpkf && mk_kpkf >= 0) {
+                if (!mk_n[3]) m.bench_err(te, "a read's mark is written from a leave taken before the marks were dropped");
+                mk_n[3]++;
+            }
+            if (DCA(st) == 2) mk_kpkf = k;
+            if (r->b64_top__DOT__u_ports__DOT__pk_clr) mk_kclr = k;
+            if (r->b64_top__DOT__i_req && r->b64_top__DOT__pi_fl) mk_n[5]++;
+            if (mkchk3) {   // (mkchk=3) the instruction cache's marks of its recent lines whenever they change, and every drop
+                #define ICA(x) r->b64_top__DOT__u_ports__DOT__u_ic__DOT__##x
+                static unsigned o_pk = 0, o_sp = 0; static bool o_clr = false;
+                unsigned pk = ICA(im_pk), sp = ICA(im_sp) & pk; bool clr = r->b64_top__DOT__u_ports__DOT__pk_clr;
+                if (pk != o_pk || sp != o_sp)
+                    fprintf(stderr, "%10ld  marks of the recent lines %x, for supervisor %x; lines %07x0 %07x0 %07x0 %07x0; the core's bit %d, pc %08x\n", k, pk, sp,
+                            (unsigned)ICA(im_la)[0], (unsigned)ICA(im_la)[1], (unsigned)ICA(im_la)[2], (unsigned)ICA(im_la)[3],
+                            (int)r->b64_top__DOT__i_super, (unsigned)r->b64_top__DOT__core__DOT__dbg_pc);
+                if (clr && !o_clr) fprintf(stderr, "%10ld  the marks are dropped\n", k);
+                o_pk = pk; o_sp = sp; o_clr = clr;
+            }
+        }
         if (dport) {   // the data port on both sides of the MMU block (dport=1)
             auto *r = top->rootp;
             if (r->b64_top__DOT__c_d_ack || r->b64_top__DOT__c_d_berr)
@@ -503,6 +552,12 @@ int main(int argc, char **argv) {
                 r->b64_top__DOT__sdc_present ? "found" : "not found", (int)(r->b64_top__DOT__ide_dbg & 0xFF), (int)(r->b64_top__DOT__ide_dbg >> 16));
         m.errors += flash.errors + card.errors;
     }
+#endif
+#ifdef TB_MMU
+    if (mk_n[0] || mk_n[1] || mk_n[2] || mk_n[3] || num("mkchk", 1) == 2)
+        fprintf(stderr, "marks: %ld clocks in which a fetch mark could be made for user from a supervisor translation, %ld for supervisor from a user "
+                        "translation (of %ld clocks with a mark's leave); %ld of a read for another space (of %ld); %ld written after the marks were dropped\n",
+                mk_n[0], mk_n[1], mk_n[5], mk_n[2], mk_n[4], mk_n[3]);
 #endif
     if (sdclk_bad) { fprintf(stderr, "FAIL: the SDRAM clock is not the inverted system clock (%ld samples)\n", sdclk_bad); bad = 1; }
     // E never stops: one edge every 5 clocks of 7M on average

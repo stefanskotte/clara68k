@@ -27,8 +27,9 @@ m68k-elf-gcc $CF -iquote tools/mmu/probe2 -Wno-unused-function -c build/p30/prob
 m68k-elf-ld -Ttext 0 -e shim_vec build/p30/shim.o build/p30/probe2/harness.o build/p30/probe2z/main.o -o build/p30/probe2z/p.elf 2>/dev/null
 m68k-elf-objcopy -O binary build/p30/probe2z/p.elf build/p30/probe2z/p.bin
 # the directed programs: PTEST's address register (C-1), the translation cache's places (O-180), a write and a
-# guessed fetch beside a table search (gw.s), the bus fault frames of session S6 (fr.s) and the record of session S7 (rc.s)
-for d in c1 fl gw fr rc; do
+# guessed fetch beside a table search (gw.s), the bus fault frames of session S6 (fr.s), the record of session S7 (rc.s),
+# and one page with different code for user and supervisor (us.s, session S9e)
+for d in c1 fl gw fr rc us; do
   mkdir -p build/p30/$d
   m68k-elf-as -m68030 tb/mmu30/$d.s -o build/p30/$d/$d.o
   m68k-elf-ld -Ttext 0 -e vec build/p30/$d/$d.o -o build/p30/$d/$d.elf 2>/dev/null

@@ -22,5 +22,10 @@ for a in "-w 0 -s 5" "-w 0 -s 6" "-w 2 -s 7" "-w 5 -s 8" "-w 1 -s 9" "-w 3 -s 10
 for a in "-w 4 -s 28" "-w 1 -s 1225"; do build/mmu/tb_mmu $a -p -x 500000 || bad=1; done
 VOPT="-O2 -GFAST=1" tb/mmu/build.sh rtl/mmu build/mmu/f1 || exit 1
 for a in "-w 3 -s 10" "-w 5 -s 2153"; do r=$(build/mmu/f1/tb_mmu $a -p -x 500000) || bad=1; echo "FAST 1: $r"; done
+# (S9f, O-283) the traffic test with a mapping that depends on the supervisor bit (-u: a tree of its own for the
+# supervisor, other pages mapped onto themselves, the state changing under fetches that are on their way), and the
+# check that a mark's space is the space of its translation (in every run with -p; O-280).  FAST 3, and FAST 1.
+for a in "-w 0 -s 31" "-w 2 -s 32" "-w 5 -s 33" "-w 1 -s 34" "-w 3 -s 35" "-w 4 -s 36"; do build/mmu/tb_mmu $a -p -u -x 500000 || bad=1; done
+for a in "-w 0 -s 37" "-w 3 -s 38"; do r=$(build/mmu/f1/tb_mmu $a -p -u -x 500000) || bad=1; echo "FAST 1: $r"; done
 [ $bad = 0 ] && echo "mmu: PASS" || echo "mmu: FAIL"
 exit $bad
