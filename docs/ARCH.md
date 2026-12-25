@@ -2595,6 +2595,8 @@ and the systems the target set builds (`mmu.library`, WHDLoad) map nearly all me
   TC's E clear, the address is the core's. `cw_q` (a write of the core stood at the data port in the clock
   before) and `nopk` (a command is being carried out) keep fetches from being shown untranslated where the
   instruction cache cannot see what is on its way.
+  Since S9f `pi_fl` for a request of the block's own also needs the core's supervisor bit of the clock to be
+  the bit the address was looked up with (section 31).
 - `rtl/adapter/b64_dcache.v`: `rl_pk` (16 marks, flip-flops), two more bits of the recent-line table's entry
   for the address space, `pk_ok` beside the recent-line hit. A read shown with `pk` that finds no marked line
   ends in the check state with nothing asked of the SDRAM or the tag memory.
@@ -2800,3 +2802,56 @@ change the register's use in `W_ROOT`, and are noticed by the vectors as before.
 `syn/a20/build.sh` takes `FAST=1` (the block's parameter, set with `chparam` on `cr030_mmu`), so that the way
 back from step B is a build setting and not an edit.
 
+## 31. State after A20's session S9f: a mark's address space is its translation's (O-280)
+
+One line of `rtl/mmu/cr_mmu.v` changed. This section says what the fault was and why the line is enough.
+
+### 31.1 The fault
+
+The instruction cache keeps, for each line it marks, the address space the mark is for: the supervisor bit
+(section 28). It takes that bit from the instruction port (`i_super`), in the same clock in which it takes
+the block's leave to mark (`pi_fl`, the cache's `i_pkf`). The port's bit is the core's status register bit
+of that clock. The block's own request (its states `I_CHK` and `I_OWN`, bit 3 of the state) is for the
+address in the block's register, translated with the bit the block took when the core's request came
+(`il_super`). When the core's bit changes while that request stands (MOVE to SR and the like, RTE, an
+exception), the block drops the request in the next clock, because a change of the bit is a change of the
+fetch (section 22.7). In the one clock in between the request still stood with the leave, beside the new
+bit: the cache marked the line for the new space from the old space's translation. Where one state's tables
+map a page onto itself and the other's do not, the new state's later fetches of that line were then answered
+untranslated from the wrong physical page.
+
+### 31.2 The repair
+
+`pi_fl` for a request of the block's own is given only while `ci_super == il_super`. In the clock of the
+change the leave is absent, so no place of the cache can make a mark with the new bit. The cache has four
+places that make a mark (its recent lines, a line it adds to them, the line ahead, the line it fills), and
+each takes the leave and the space in one clock, so the term covers all four. A request of the core's own
+shown untranslated (bit 3 clear) needs no term: it asks, it does not tell, and the cache answers it only from
+a mark of the port's own space. The supervisor bit on the port is still the core's in every clock; the other
+form (the block's own request carrying `il_super`) was built beside this one, placed and taken back by the
+timing rule (S9f's log entry). `FAST` 1 makes no fetch marks and is the same logic as before.
+
+What it costs in clocks: nothing where the bit does not change under a request of the block's own. Where it
+does, the line is not marked in that clock (before, it was marked for the new space, rightly or wrongly); a
+later fetch of it by the new state goes through the block once more. The five loads are the same to the
+clock, translation off and on; none of them has such a clock.
+
+### 31.3 The data side
+
+The data cache takes a mark's space from the port's function code (bits 2 and 0). The core's function code
+is a register loaded when an access starts and constant over it, the block translates with the same value,
+and the block makes no request of its own ahead of the core on the data port. So a read's mark cannot get
+another space than its translation's, whatever changes the supervisor bit or the function code between
+accesses (MOVES, an exception's stacking, RTE's reads, a posted write still on its way: each access has its
+own registered code, and a write makes no mark). The benches check it in every clock (31.4).
+
+### 31.4 What tests it
+
+- The block alone: `tb/mmu/tb_mmu.cpp` with `-p -u` (a mapping that depends on the supervisor bit; a mark
+  made in any clock the leave allows; the look into the block and the model's verdict in every such clock).
+  One seed of about 10,000 clocks finds the fault in the source before the repair. Must-fail copies `pu_` in
+  `tb/mmu/mutants.py`.
+- The whole design: `tb/mmu30/us_whole.sh` (`tb/mmu30/us.s`, one page with other code for user and
+  supervisor, with `FAST` 3 and `FAST` 1; in `make -C tb mmu30`), its five must-fail copies (in
+  `make -C tb mmu-top-mutants`), and the bench's check in every clock of every run of a 68030 build
+  (`tb_adapter.cpp`, `mkchk`).
