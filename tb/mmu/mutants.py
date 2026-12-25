@@ -61,10 +61,10 @@ M = [   # name, the text, its replacement
     # the search
     ('sre', "(tc[25] && wfc[2]) ? srp : crp", "crp"),
     ('fcl', "if (tc[24]) begin atfc", "if (1'b0) begin atfc"),
-    ('root_limit', "else if (lim_ref) begin bL", "else if (1'b0) begin bL"),
+    ('root_limit', "else if (rlim_q) begin bL", "else if (1'b0) begin bL"),
     ('fcl_no_root_limit', "if (tc[24]) begin atfc", "if (tc[24] && !lim_ref) begin atfc"),
-    ('rootpage_limit', "if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; end", "if (1'b0) begin bL <= 1'b1; bI <= 1'b1; end"),
-    ('rootpage_limit_fcl', "if (lim_ref) begin bL <= 1'b1; bI <= 1'b1; end", "if (lim_ref && !tc[24]) begin bL <= 1'b1; bI <= 1'b1; end"),
+    ('rootpage_limit', "if (rlim_q) begin bL <= 1'b1; bI <= 1'b1; end", "if (1'b0) begin bL <= 1'b1; bI <= 1'b1; end"),
+    ('rootpage_limit_fcl', "if (rlim_q) begin bL <= 1'b1; bI <= 1'b1; end", "if (rlim_q && !tc[24]) begin bL <= 1'b1; bI <= 1'b1; end"),
     ('rootpage_m', "pg <= 1'b1; rootpg <= 1'b1; m <= 1'b1;", "pg <= 1'b1; rootpg <= 1'b1;"),
     ('rootpage_low_bits', "wire [31:0] phys   = {dsel[31:15], dsel[14:8] & ~pgm, 8'd0}", "wire [31:0] phys   = (rootpg ? dsel : {dsel[31:15], dsel[14:8] & ~pgm, 8'd0})"),
     ('limit_before_u', "if (plong && lim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end",
@@ -77,9 +77,11 @@ M = [   # name, the text, its replacement
     ('x_lim_before_word', "lim_q <= lim_ref;", "if (m_st == W_RD0) lim_q <= lim_ref;"),
     # (S9c) the root's verdict in W_ROOT comes from a register, made from an index of a shifter of its own: the index must be the
     # search's own first index, and the verdict the one of W_ROOT's own clock (the bench stops on the block's check)
-    ('x_ridx_no_is', "wire [31:0] ris    = wla << t_is;", "wire [31:0] ris    = wla;"),
-    ('x_ridx_second_field', "wire [46:0] rsx    = {15'd0, ris} << t_a;", "wire [46:0] rsx    = {15'd0, ris} << t_b;"),
-    ('x_ridx_before_address', "ridx_q <= rsx[46:32];", "if (m_st == S_IDLE) ridx_q <= rsx[46:32];"),
+    ('x_ridx_no_is', "wire [4:0]  rs_s   = {1'b0, t_is} + {1'b0, t_a};", "wire [4:0]  rs_s   = {1'b0, t_a};"),
+    ('x_ridx_second_field', "wire [4:0]  rs_s   = {1'b0, t_is} + {1'b0, t_a};", "wire [4:0]  rs_s   = {1'b0, t_is} + {1'b0, t_b};"),
+    ('x_ridx_step_of_8', "rs2[ri] = rs_r[3] ? rs1[ri + 8] : rs1[ri];", "rs2[ri] = rs_r[3] ? rs1[ri + 4] : rs1[ri];"),
+    ('x_ridx_no_mask', "(rs_r[0] ? rs4[ri + 1] : rs4[ri]) && {28'd0, t_a} > ri;", "(rs_r[0] ? rs4[ri + 1] : rs4[ri]);"),
+    ('x_ridx_before_address', "ridx_q <= rsx;", "if (m_st == S_IDLE) ridx_q <= rsx;"),
     ('x_rlim_shared_index', "rlim_q <= d0[31] ? ridx_q < d0[30:16] : ridx_q > d0[30:16];", "rlim_q <= d0[31] ? idxr < d0[30:16] : idxr > d0[30:16];"),
     ('x_rlim_before_root', "rlim_q <= d0[31] ? ridx_q", "if (m_st == W_INIT) rlim_q <= d0[31] ? ridx_q"),
     ('x_rlim_lower_only', "rlim_q <= d0[31] ? ridx_q < d0[30:16] : ridx_q > d0[30:16];", "rlim_q <= d0[31] && ridx_q < d0[30:16];"),
