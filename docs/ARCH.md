@@ -2628,3 +2628,104 @@ the block are as before.
 `tb/adapter/rom/xlat.s` on the whole design (tables of its own with pages that are not mapped onto
 themselves), with `tb/mmu30/mutants_s9.sh`; the block's traffic test with the caches' answers (`tb_mmu -p`),
 with the `p_*` copies of `tb/mmu/mutants.py`. `MMU_SPEC.md` 13.2 and 13.4.
+
+## 29. State after A20's session S9b: the data port's answers from registers (O-242), and the margin
+
+Session S9b changed no behaviour of the 68030 build but one clock inside the core that nothing looks at. It took
+three paths out of the way of the timing rule: the data port's answers into the core's data input register
+(question O-242 of S9, recommendation (b), accepted by the owner), the table search's verdict, and a compare in
+the flash loader. The numbers are in `MMU_SPEC.md` 12.7. Nothing here is in the 68020 build: every change is
+inside `CR68030`, or in the MMU block.
+
+### 29.1 The path
+
+Since S5 the MMU block stood between the adapter's two answers of the data port and the core with a gate:
+`cd_ack = ad_ack && !x_noack`, `cd_berr = (ad_berr && !x_walk) || x_dberr`. The adapter's answers are
+registers in `b64_ports.v`, and the block's three flags are registers too, so the gate was one level. But
+behind it the core makes "this access has ended" (`dacc`) and "it ended with a fault" (`dfault`), and those
+went into the choice and the enable of the 32 bits of the data input register (`din`), which since S6 has a
+second load: after a bus error on the second part of a read over a page's end it takes the bytes already
+read. Six levels and 9 to 10 ns of wire, from flip-flops that sit in three modules. Which placement missed
+was the placer's choice (S9: two of eight without the FPU, none with it).
+
+### 29.2 First half: the gate in front of the register
+
+`b64_ports.v` has two more registers in the 68030 build, `c_ack` and `c_berr`. They are loaded from the same
+next-clock values as its `d_ack` and `d_berr` (`d_ack_nx`, and a `d_berr_nx` that S9b names), with the block's
+gate taken in:
+
+| Register | Loaded with |
+|---|---|
+| `c_ack` | `d_ack_nx && !g_nak` |
+| `c_berr` | `(d_berr_nx && !g_walk) || g_fnx` |
+
+- `g_nak` is the block's `x_noack` (output `cd_nak`): the adapter's acknowledge is not the core's (an access
+  of a table search, or the first part of an access over a page's end).
+- `g_walk` is the block's `x_walk` (it was an output already): a bus error now is the search's own.
+- `g_fnx` is new (`cd_fnx`): the block says a clock ahead that its own bus error (`x_dberr`) will be up. It is
+  the two places where `x_dberr` is set, written as a function of the state and of registers: the look-up
+  that refuses (`S_DCHK`), and the end of a search for a data access that the new entry refuses (`W_FIN`).
+
+The gate needs the flags of the clock of the answer and the registers are loaded a clock before it. That is
+the same thing, because `x_noack` and `x_walk` change only in a clock in which the adapter has no answer
+pending for the block's request (they are set when a search starts and cleared in its last state, both
+without a request of the block out).
+
+The core's `d_ack` and `d_berr` are these two registers. The block's gate is still there and is what the
+core's own benches use (`rtl/mmu/cr68030.v` has no ports module). In the whole design it drives nothing in
+synthesis; in simulation `b64_top.v` compares the two pairs in every clock and stops the run in the clock
+they differ, and `cr_mmu.v` compares `cd_fnx`, a clock late, with `x_dberr`.
+
+### 29.3 Second half: the late load
+
+In the core, the load of the bytes already read moved by one clock, behind a flip-flop of its own:
+
+| Before | Now |
+|---|---|
+| in the clock of the bus error: `if (dacc & dfault & ~d_we & (d_part != 0)) din <= {d_pdata, 8'd0}` | in the clock of the bus error: `dfl_q <= dacc & dfault & ~d_we & (d_part != 0)`; in the next: `if (dfl_q) din <= {d_pdata, 8'd0}` |
+
+So the bus error is no longer part of the choice of the register's value; it still enables the ordinary load
+(a read's data), which is its one remaining load term.
+
+Why the one clock is free: the register is looked at by the microcode, by the bus fault record and by the
+frame's writes. In the clock after a bus error of a read the read's data is not valid (`din_v` is low, so no
+word that waits for it runs), the port is closed (`df_p`), and the fault is taken two clocks after the bus
+error at the earliest; the frame is written after that. The block holds `d_pdata` from the end of the first
+part until the next access over a page's end. In simulation the core keeps a copy of the register loaded the
+old way (`din_o`): the two must be equal in every clock but the one of the late load, and in that clock no
+microcode word may act, no access may start or end, the fault may not be taken and nothing may go into the
+record. Either stops the run. No load of the five moves by a clock (`MMU_SPEC.md` 12.7).
+
+### 29.4 The margin: two verdicts of the search, and the flash loader
+
+With that path gone the placements showed two others.
+
+**The table search** (S4's logic; five of eight placements without the FPU, 12.08 ns the worst): in the state
+that judges a descriptor (`W_DESC`) the next state and the write-back's request waited for "this is the last
+level" (`islast`: from TC's four index fields through the count of levels and a compare with the level's
+number, or from FCL) and for the limit compare of a long descriptor (`lim_ref`). Both now come from registers
+(`islast_q`, `lim_q`) that follow the two wires in every clock. Their operands stand at least a clock before
+`W_DESC`: the level's number and FCL change only in `W_ROOT` and `W_DESC`, and an address state and a read
+come before the next `W_DESC`; a long descriptor's first word and the index are loaded before the second word
+is asked for. A short descriptor has no limit, so `lim_q` is used only with `plong`. `W_ROOT` judges the root
+pointer a clock after the index is loaded and keeps the compare itself. A check in simulation compares both
+registers with the wires in every `W_DESC`.
+
+**The flash loader** (`b64_flash.v`, row A12's; the worst path of the full build on one placement, 11.57 and
+11.64 ns): it compares the last four bytes read with a word in the clock the last bit comes in (twice with
+"LIV2", once with "LIDE"), and the result went through the state into several registers. The shift register
+changes in one clock of four. In the 68030 build the compare of its 31 bits that are already there is made in
+a register a clock ahead (`e_liv2`, `e_lide`), and only the incoming bit is compared in the clock itself. The
+68020 build's text of the loader is as it was (`ifdef CR68030`): the tester's files are built from it.
+
+### 29.5 What tests it
+
+- `tb/adapter/rom/xlat.s` group 7 (the whole design, translating): the block's own bus error at a search's
+  end and from an entry, a write to a write-protected page, a long read over a page's end whose second part
+  faults (the frame's data input buffer holds the two bytes already read), the same read with both pages
+  valid, and a table whose address the Amiga answers with a bus error (the search's own bus error must not
+  reach the core as one of its own: one bus error is counted, not two).
+- `tb/mmu30/mutants_s9b.sh`: twelve copies (the ports' two registers, the block's three gates, the core's
+  late load, the flash loader's compares). `tb/mmu/mutants.py`: `x_islast_prev_level`, `x_lim_before_word`.
+- The checks in simulation of 29.2 to 29.4 are in every bench that builds these files, so every test of the
+  regression runs with them.

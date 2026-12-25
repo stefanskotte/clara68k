@@ -216,6 +216,13 @@ open with their recommendations; O-216 was looked at in item 4 and can be closed
 | O-244 | **Writes, and data accesses through a transparent translation register, keep the simple form's clocks.** Form L (the block's last two pages in flip-flops, an access to them after 1 clock) would shorten both: 80 to 120 cells by estimate, on the block's data side. Build it? | **Not before the board has run the simple and the faster form**: with 0.23 ns of margin nothing should be added to the data port's paths until O-242's path is repaired |
 | O-245 | **A change to S4's table search was made in this session** to get its limit compare out of three wide registers' paths (they are loaded whatever the verdict is). No behaviour changes and every test of the block passes, but it is logic outside the faster form. Accepted? | **Yes.** Without it four of eight placements of the full build miss |
 
+**The owner's answers to O-240 to O-245** (added by session S9b on 25 December 2026, from its task: "S9's
+recommendations O-240 to O-245 are accepted"). O-240: pages that are not mapped onto themselves keep the simple
+form's clocks for the first board test. O-241: both steps of the faster form stay (`FAST` 3); the margin was
+worked on in S9b. O-242: recommendation (b), the small session for the path itself; it is session S9b, the
+entry above this one. O-243: a mark may outlive its entry (D-23). O-244: form L ("the last pages") is not built
+now. O-245: the change to the table search stays.
+
 ## 24 December 2026: acceptance in simulation, first part: what does not depend on the bus timing (row A20, session S8 of MMU_SPEC.md section 16; branch a20-s8)
 
 **Goal (the coordinator's task).** The first part of session S8 of `docs/MMU_SPEC.md` section 16: everything of
