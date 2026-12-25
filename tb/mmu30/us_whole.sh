@@ -15,10 +15,20 @@
 #     nofix          the repair of O-280 taken out (the line of pi_fl in rtl/mmu/cr_mmu.v as it was)
 #     nofix_prog     the same, with the bench's own check of the marks switched off (mkchk=0): the PROGRAM must
 #                    fail, by executing a word of the other state's page
-#     super_late3    the core's supervisor bit reaches the instruction port three clocks late (O-281)
-#     super_late6    ... six clocks late (O-281)
+#     super_late6    the core's supervisor bit reaches the instruction port six clocks late (O-281)
 #     mark_no_space  the instruction cache answers an untranslated fetch from a marked line whatever space the
 #                    mark is for (O-281: "the mark without its space")
+#   One copy that O-281 names is NOT noticed and is not in the list (it can be asked for by name; the script then
+#   fails):
+#     super_late3    the core's supervisor bit reaches the instruction port three clocks late.  All 9,216 cases
+#                    pass in all three runs; only clocks move (11,088 of 27.9 million in the first run).  Measured
+#                    in that run: the port's bit is not the core's in 71,835 clocks, the instruction cache answers
+#                    from a marked line in 1,290 of them and the core gets 2,615 acknowledges in them, and none of
+#                    these words is executed: they are the fetches between the write of the status register and
+#                    the redirect that follows every change of the bit, which the core throws away (docs/ARCH.md
+#                    22.7); the redirect's first request comes three clocks after the write, when the late bit has
+#                    turned.  tb/mmu30/mutants_us.sh has the same copy on core and block, not noticed there
+#                    either.  Six clocks late reaches past the redirect and is noticed.
 #   The repair is the one called (b) in docs/LOG.md: a request of the block's own allows a mark only while the
 #   core's supervisor bit is the one the address was looked up with.  Repair (a) (the block's own request carries
 #   the bit it was looked up with) was tried beside it and taken back by the timing rule (docs/LOG.md, S9f).
@@ -34,7 +44,7 @@
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 W=build/usw
 mkdir -p $W
-MUT="nofix nofix_prog super_late3 super_late6 mark_no_space"
+MUT="nofix nofix_prog super_late6 mark_no_space"
 WHAT=""
 for a in ${*:-fast3 fast1}; do [ $a = mutants ] && WHAT="$WHAT $MUT" || WHAT="$WHAT $a"; done
 USJ=${USJ:-6}

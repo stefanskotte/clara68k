@@ -2852,6 +2852,6 @@ own registered code, and a write makes no mark). The benches check it in every c
   One seed of about 10,000 clocks finds the fault in the source before the repair. Must-fail copies `pu_` in
   `tb/mmu/mutants.py`.
 - The whole design: `tb/mmu30/us_whole.sh` (`tb/mmu30/us.s`, one page with other code for user and
-  supervisor, with `FAST` 3 and `FAST` 1; in `make -C tb mmu30`), its five must-fail copies (in
+  supervisor, with `FAST` 3 and `FAST` 1; in `make -C tb mmu30`), its four must-fail copies (in
   `make -C tb mmu-top-mutants`), and the bench's check in every clock of every run of a 68030 build
   (`tb_adapter.cpp`, `mkchk`).
