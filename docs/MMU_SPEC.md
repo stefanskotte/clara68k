@@ -1557,7 +1557,12 @@ itself, and the reads behind it are then the 68020's.
   pointer's limit compare in the search's `W_ROOT` state (the index and the root's limit through a 15-bit
   carry chain and the verdict into the search's flags and counters, 19 to 24 levels as the mapper built it in
   that netlist). In the netlists of `FAST` 3 it is the worst path of none of the 16 final placements, so how
-  far below it lies there is not known; question O-251.
+  far below it lies there is not known. The same `FAST` 1 build from the source with both halves and without
+  the search's two registers placed at 10.52 to 11.14 ns with the FPU (22,948 cells): **the registers took the
+  search's verdict out of the build that is built and left the root's compare more exposed in this other
+  one.** One remedy was tried and thrown away: the root's compare made a clock ahead, on the index on its way
+  into its register. Its own path (the index shifter and then the compare, 19 to 23 levels) is no shorter:
+  10.87 to 11.68 ns without the FPU, and 10.95 to **11.94** ns with it, two of eight missing. Question O-251.
 
 ## 13. Verification and the acceptance list
 

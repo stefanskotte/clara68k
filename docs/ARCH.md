@@ -2724,7 +2724,10 @@ a register a clock ahead (`e_liv2`, `e_lide`), and only the incoming bit is comp
   end and from an entry, a write to a write-protected page, a long read over a page's end whose second part
   faults (the frame's data input buffer holds the two bytes already read), the same read with both pages
   valid, and a table whose address the Amiga answers with a bus error (the search's own bus error must not
-  reach the core as one of its own: one bus error is counted, not two).
+  reach the core as one of its own: one bus error is counted, not two). Then a fetch's bus error, which is
+  not the data port's: a jump to an address the Amiga answers with a bus error, and words fetched ahead of the
+  program from such a page while a read of a CIA register waits for the bus (the copy that takes any owner's
+  bus error for the data port's was noticed by no run before this last check was written).
 - `tb/mmu30/mutants_s9b.sh`: twelve copies (the ports' two registers, the block's three gates, the core's
   late load, the flash loader's compares). `tb/mmu/mutants.py`: `x_islast_prev_level`, `x_lim_before_word`.
 - The checks in simulation of 29.2 to 29.4 are in every bench that builds these files, so every test of the
