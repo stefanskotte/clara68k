@@ -1563,6 +1563,37 @@ itself, and the reads behind it are then the 68020's.
   one.** One remedy was tried and thrown away: the root's compare made a clock ahead, on the index on its way
   into its register. Its own path (the index shifter and then the compare, 19 to 23 levels) is no shorter:
   10.87 to 11.68 ns without the FPU, and 10.95 to **11.94** ns with it, two of eight missing. Question O-251.
+- **The root pointer's limit from a register** (O-251, form (b); session S9c, 25 December 2026; `docs/ARCH.md`
+  section 30). The search has three clocks before the state that judges the root (`W_ROOT`), and in them the
+  logical address, TC and the root pointers stand still. The block makes the first index a second time, by a
+  shifter of its own straight from the logical address, into a register; rule L is applied to that register and
+  the root's first word a clock ahead, into a second register; `W_ROOT` takes its verdict from there. **No clock
+  moves and no behaviour changes**: the build has two checks in simulation that stop the run, one in every
+  clock of `W_ROOT` (the index's copy and the registered verdict are the shared index and the compare as it was
+  made before) and one in every clock (the shifter gives what the two plain shifts of the search give), and the
+  shifter was proved equal to the two shifts for every address, IS and TIA. Form (a) of O-251 (one more clock at
+  the start of every search) was not built. It costs about 200 cells (the estimate was about a hundred; the
+  shifter written as the two plain shifts cost about 480 and was replaced before anything was committed). The
+  placements, with the IDE board, 12x, seeds 1 to 8:
+
+  | Build | Cells (left) | Flip-flops | Seeds 1 to 8 (ns) | Worst | Margin |
+  |---|---|---|---|---|---|
+  | With the FPU, `FAST` 3, before (S9b's source, reproduced) | 23,247 (1,041) | 9,366 | 10.82 10.97 10.90 10.61 10.52 11.03 10.54 10.83 | 11.03 | 0.72 |
+  | With the FPU, `FAST` 1, before (reproduced) | 22,936 | 9,340 | 10.81 **12.01 11.88 12.35** 11.42 11.67 **12.00 11.85** | five miss | |
+  | **With the FPU, `FAST` 3, final** | **23,447 (841)** | 9,382 | 11.09 10.96 10.69 10.92 10.64 10.53 10.97 10.73 | **11.09** | **0.66** |
+  | **With the FPU, `FAST` 1, final** | 23,802 (486) | 9,356 | 10.44 10.37 10.86 10.26 10.84 10.53 10.16 10.31 | **10.86** | **0.89** |
+  | **Without the FPU, `FAST` 3, final** | **17,612 (6,676)** | 7,276 | 10.75 11.20 10.75 10.97 10.60 10.95 10.85 10.82 | **11.20** | **0.55** |
+  | **Without the FPU, `FAST` 1, final** | 17,765 (6,523) | 7,250 | 10.54 10.40 10.88 10.99 10.73 10.60 10.49 10.63 | **10.99** | **0.76** |
+
+  Block RAMs 50 with the FPU and 39 without, multipliers 8 and 4, as before. **All 32 final placements meet
+  11.75 ns, and all four builds have the margin of the rule.** The root's compare is the worst path of none of
+  them. `FAST` 1 is set for a build with `FAST=1 syn/a20/build.sh` (`chparam` on `cr030_mmu`); the same source
+  with the parameter's default edited to 1 gives another netlist of the same logic (with the FPU 23,104 cells,
+  10.25 to 11.07 ns on the eight seeds): the mapper's cell counts differ by several hundred between two such
+  netlists, so a difference of that size between two rows of these tables says nothing by itself. The first form
+  of the shifter (the two plain shifts) placed at 10.55 to 11.09 ns on seven seeds of the full `FAST` 3 build
+  and at **11.91 ns** on one (a path inside the core with 10.2 ns of wire, not the new logic), at 23,358
+  cells; it is not the committed form.
 
 ## 13. Verification and the acceptance list
 
@@ -1784,7 +1815,7 @@ number):
 | Point | State |
 |---|---|
 | 1 | As after S8's first part, with S9's tests added (13.2, 13.4) and passing on the final source. The bus timing constants are untouched (3 and 3); the slot check passes for the 68030 build with 2/2 and 1/3 given as build settings and fails with 3/3, with S8's numbers |
-| 2 | **After S9b (25 December 2026; 12.7's last point): with the FPU met with the margin.** 23,247 cells (1,041 left), all eight placements at 10.52 to 11.03 ns: margin 0.72 ns. **Without the FPU: met, with 0.34 ns of margin.** 17,667 cells, 10.44 to 11.41 ns; one placement of eight is above 11.25 ns. (After S9: 23,261 cells and 0.23 ns with the FPU; without it two of eight placements missed, O-242.) |
+| 2 | **After S9c (25 December 2026; 12.7's last point): met with the margin in both builds.** With the FPU 23,447 cells (841 left), all eight placements at 10.53 to 11.09 ns: margin 0.66 ns. Without the FPU 17,612 cells, 10.60 to 11.20 ns: margin 0.55 ns. With `FAST` 1 (step A alone, the way back from step B) both builds meet on all eight too: 10.16 to 10.86 ns with the FPU, 10.40 to 10.99 ns without. (After S9b: 23,247 cells and 0.72 ns with the FPU, 17,667 cells and 0.34 ns without it, and five of eight placements of `FAST` 1 with the FPU missed, O-251.) (After S9: 23,261 cells and 0.23 ns with the FPU; without it two of eight placements missed, O-242.) |
 | 3 | Met: 32,659, 86,708, 33,851, 129,940 and 60,413 clocks, as before |
 | 4 | As after S8: both probes run to END and compare as before |
 
@@ -1913,6 +1944,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S8, the rest | Acceptance in simulation, once the bus timing is decided on the board (O-230 to O-239) | nothing new: the 68030 build with the constants that proved right for the 68020, from the one shared place | 13.5's first list in full, with `make -C tb/boot check` for `MMU=1`. Then the question to the owner: make the 68030 the default |
 | S9 | **(done, 24 December 2026, before the rest of S8; see its log entry)** The faster form (step 6) | the estimate (12.5.1); marks on the caches' recent lines for pages mapped onto themselves, data reads and fetches (12.5.2); `tb/adapter/rom/xlat.s`, the traffic test with the caches' answers, the must-fail copies | the same tests; the clocks per instruction with translation off (unchanged) and on; 8 seeds with and without the FPU |
 | S9b | **(done, 25 December 2026; see its log entry)** The timing path of O-242, and the margin (O-241) | the ports' own registers for the data port's answers with the block's gate taken in; the core's late load of the bytes already read; two verdicts of the table search and the flash loader's compares from registers; `tb/adapter/rom/xlat.s` group 7, `tb/mmu30/mutants_s9b.sh` | 8 seeds with and without the FPU: all meet; the answers the core sees the same in every clock (checks in simulation), the loads to the clock with translation off and on |
+| S9c | **(done, 25 December 2026; see its log entry)** The root pointer's limit compare in the table search (O-251, form (b)) | the first index by a shifter of the block's own and the root's verdict from a register (`rtl/mmu/cr_mmu.v`; `docs/ARCH.md` section 30); ten must-fail copies in `tb/mmu/mutants.py`; `syn/a20/build.sh` takes `FAST` | 8 seeds of four builds (`FAST` 3 and 1, with and without the FPU): all 32 meet, each build with 0.55 ns of margin or more; no clock moves (checks in simulation in every clock; the loads to the clock) |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return

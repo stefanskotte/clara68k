@@ -2732,3 +2732,71 @@ a register a clock ahead (`e_liv2`, `e_lide`), and only the incoming bit is comp
   late load, the flash loader's compares). `tb/mmu/mutants.py`: `x_islast_prev_level`, `x_lim_before_word`.
 - The checks in simulation of 29.2 to 29.4 are in every bench that builds these files, so every test of the
   regression runs with them.
+
+## 30. State after A20's session S9c: the root pointer's limit from a register (O-251, form b)
+
+Session S9c (25 December 2026, branch `a20-s9c`) changed no behaviour and no clock. It took one path of the
+table search out of the way of the timing rule: the root pointer's limit compare in the search's first judging
+state, which S9b's `FAST` 1 trial had shown (five of eight placements of the full build missed on it). Only
+`rtl/mmu/cr_mmu.v` changed. The numbers are in `MMU_SPEC.md` 12.7.
+
+### 30.1 The path
+
+`W_ROOT` judged the root pointer in the clock after the first index was loaded: the index register (`idxr`) and
+the root's first word (`d0`) went through the 15-bit compare of rule L (`lim_ref`) into the search's flags, its
+next state, and the enables of the registers that go on to the first table (`idx`, `sh`, `pos`, `lvl`, `nx`).
+S9b gave `W_DESC` registered verdicts and left `W_ROOT` its compare, because the index is loaded only a clock
+before. Its own trial, the compare made on the index on its way into the register, put the shared shifter in
+front of the compare and was no shorter.
+
+### 30.2 What is built
+
+The search needs three clocks before `W_ROOT` (`W_INIT`, `W_IS`, `W_PRE`) because the one shared shifter makes
+the first index in two steps. In those clocks its operands do not change: the logical address (`wla`), the
+function code, TC and the two root pointers are loaded only in `S_IDLE` and `S_DOWN`. So the block makes the
+first index a second time, straight from the logical address:
+
+| Register | Loaded in every clock with | Is the search's own from |
+|---|---|---|
+| `ridx_q` (15 bits) | the first index by a shifter of its own (`rsx`) | `W_IS` |
+| `rlim_q` | rule L on `ridx_q` and `d0` | `W_PRE` (`d0` is the root's first word from `W_IS`) |
+
+`W_ROOT` takes `rlim_q` where it took `lim_ref`, in both of its places (a root of type page, and a root that
+leads to a table without FCL). Everything else in `W_ROOT` is as it was: the index that goes on to the first
+table is still `idxr` from the shared shifter. The verdict stands a clock before it is looked at, so there is
+one clock to spare.
+
+**The shifter.** The first index is TIA bits of the logical address below the IS bits that are ignored: its
+lowest bit is the address's bit 32 - IS - TIA. `rsx` is the address shifted right by that amount (the low five
+bits of 0 - (IS + TIA)), one step for each bit of the amount (16, 8, 4, 2, 1), each step only as wide as the 15
+wanted bits need, and then the bits above TIA taken away. Written as the two plain shifts of `W_IS` and `W_PRE`
+(`({15'd0, wla << IS} << TIA)[46:32]`) the mapper built about 480 cells of it in the block; this form is about
+200 (the block alone: 2,846 lookup tables before, 3,045 after, 16 flip-flops more). The estimate of O-251 was
+about a hundred.
+
+### 30.3 What shows that no clock moves
+
+- In simulation, in every clock of `W_ROOT`: `ridx_q` must be `idxr` and `rlim_q` must be `lim_ref`, the compare
+  as it was made before. The run stops in the clock they differ.
+- In simulation, in every clock at all: `rsx` must be what the two plain shifts give from the same address and
+  TC. And once, for every address and every IS and TIA: the two forms were given to Yosys's SAT prover as a
+  miter (`sat -prove`), which found no input on which they differ (the opposite claim fails, as it must).
+- The states, their order and every port signal are the same text as before; the checks are in every bench that
+  builds the block, so every test of the regression runs with them.
+
+### 30.4 What tests it
+
+`tb/mmu/mutants.py` has ten copies for the new rules: the shifter without IS (`x_ridx_no_is`), with TIB for
+TIA (`x_ridx_second_field`), with one step of the wrong width (`x_ridx_step_of_8`) and without the mask above
+TIA (`x_ridx_no_mask`); the index's copy loaded before the address is (`x_ridx_before_address`); the compare
+made on the shared index register, which is a clock too late (`x_rlim_shared_index`); the verdict loaded before
+the root's word is there (`x_rlim_before_root`); rule L with its upper limit left out (`x_rlim_lower_only`);
+and `W_ROOT` taking `W_DESC`'s register in either of its two places (`x_root_table_descriptor_verdict`,
+`x_root_page_descriptor_verdict`). The first eight stop the bench on the checks of 30.3. The last two leave the
+new registers right, so the checks say nothing, and the vectors notice them by themselves (46 and 20 blocks
+fail). The three older copies of the root's limit (`root_limit`, `rootpage_limit`, `rootpage_limit_fcl`) now
+change the register's use in `W_ROOT`, and are noticed by the vectors as before.
+
+`syn/a20/build.sh` takes `FAST=1` (the block's parameter, set with `chparam` on `cr030_mmu`), so that the way
+back from step B is a build setting and not an edit.
+

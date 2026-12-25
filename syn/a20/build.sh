@@ -6,6 +6,8 @@
 # registers-only stub at the block's place, as a20_s3_fpu and a20_s3_nofpu; b64_top no longer has the stub.)
 #   syn/a20/build.sh NAME [seeds...]     NAME: a20_<step>_fpu, a20_<step>_nofpu (a20_s5_fpu, a20_s7a_nofpu, ...); default seeds 1 to 8
 #   JOBS=n   placements at a time (default 3: the machine is shared)
+#   FAST=n   the block's parameter FAST for this build (session S9c: 1 is step A alone, the way back from step B;
+#            without it the source's own setting, 3).  Use a NAME of its own: a20_<step>f1_fpu, ...
 # The pin table is the one of syn/a19/build.sh.
 set -e -o pipefail
 export PATH="$PWD/.venv/bin:$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
@@ -28,7 +30,7 @@ IOBUF PORT "flash_miso" IO_TYPE=LVCMOS33 PULLMODE=UP ;
 PINS
 . syn/synth.sh
 if [ -z "$NOSYNTH" ]; then
-  synth "$O/net" b64_top "chparam -set SD_RD_EDGE 0 b64_top;" $DEF $SRC
+  synth "$O/net" b64_top "chparam -set SD_RD_EDGE 0 b64_top;${FAST:+ chparam -set FAST $FAST cr030_mmu;}" $DEF $SRC
   mv "$O/net.log" "$O/yosys.log"
 fi
 [ -n "$SYNTHONLY" ] && exit 0
