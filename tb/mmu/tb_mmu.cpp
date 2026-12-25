@@ -77,6 +77,9 @@ static std::map<u64, u32> pk_dm, pk_im;
 static int dpk = 0; static u32 dpk_addr = 0, dpk_nb = 0;
 static bool pk_cwq = false, pk_pend = false; static u32 pk_pa = 0, pk_pf = 0;
 static long n_dpk = 0, n_ipk = 0, n_dmk = 0, n_imk = 0, n_pkclr = 0;
+// (S9d, O-260) the clock in which the cache's own answer to a read or to a fetch was decided: the answer is on the
+// port in the next clock, and the traffic test's model of the entries must know that the block made no look-up for it
+static long t_dpk = -1, t_ipk = -1;
 
 static void sample() {
     o.ci_ack = top->ci_ack; o.ci_berr = top->ci_berr; o.cd_ack = top->cd_ack; o.cd_berr = top->cd_berr;
@@ -152,7 +155,7 @@ static void cycle() {
         if (dpk) {
             if (o.ad_req) proto("a request of the block's own beside a read that the cache answers");
             nack = true; u32 v = 0; for (u32 i = 0; i < dpk_nb; i++) v = (v << 8) | rd8(dpk_addr + i);
-            nrdata = v | (dpk_nb < 4 ? (rnd() << (8 * dpk_nb)) : 0); dpk = 0;
+            nrdata = v | (dpk_nb < 4 ? (rnd() << (8 * dpk_nb)) : 0); dpk = 0; t_dpk = clocks;
         } else if (top->pd_req && !top->x_chg) {
             u32 a = top->cd_addr, fc = top->cd_fc; dpk_nb = top->cd_size == 0 ? 1 : top->cd_size == 1 ? 2 : top->cd_size == 2 ? 4 : 3;
             auto it = pk_dm.find(((u64)(a >> 4) << 2) | ((fc >> 1) & 2) | (fc & 1));
@@ -164,7 +167,7 @@ static void cycle() {
         // the answer to a fetch shown in this clock
         if (top->pi_req && !top->x_chg && !niack) {
             u32 a = top->ci_addr;
-            if (pk_im.count(((u64)(a >> 2) << 1) | (top->ci_super ? 1 : 0)) && rnd() % 8) { niack = true; niberr = false; i_ack_addr = a; i_seen = false; n_ipk++; }
+            if (pk_im.count(((u64)(a >> 2) << 1) | (top->ci_super ? 1 : 0)) && rnd() % 8) { niack = true; niberr = false; i_ack_addr = a; i_seen = false; n_ipk++; t_ipk = clocks; }
         }
         if (top->x_chg) { pk_dm.clear(); pk_im.clear(); n_pkclr++; }
     }
@@ -382,6 +385,11 @@ static u32 x_addr() {
 //          removes everything, D-2), PMOVE to TC without FD, and PFLUSH with an address for the page under the
 //          function codes its mask selects.  PLOAD leaves the one translation of its own search.
 //   sure   an entry is there (an access of it was answered, or a PLOAD of it is done), and since when.
+//          (S9d, O-260) An answer that the cache gave by itself from a mark (-p; docs/MMU_SPEC.md 12.5.2) proves
+//          no entry: the block drops its look-up for it and makes none, and the mark outlives the entry when
+//          another key has taken the entry's place since (section 7: the mark goes only with x_chg, and a
+//          replacement is no x_chg).  Such an answer leaves `sure` and its time as they were: an entry that was
+//          certain before stays certain (the answer removes nothing), and one that was not is not made so.
 // and for every place of the cache (the model's `_ix`: 9 bits of the page, two of them flipped by function code
 // bits 2 and 0) which key was last on a port and when another one was: an entry is taken as still there only if
 // no other key of its place was on a port from X_LAG clocks before it was made (a search goes on for a while
@@ -485,6 +493,38 @@ static int stress() {
             wr32(0x00201000 + 4 * R, x_ppage(R, false) | 1);
             command(1, 0, false, false, 0, 0, 0, 0, 0);
         }
+        // (S9d) The supervisor bit is a part of a fetch's address.  The entry of user program (2) is made, the page's
+        // descriptor is changed with no flush, the page is fetched in user state and the supervisor bit alone changes
+        // in each of the fetch's first clocks.  An acknowledge in the clock after the change answers the user fetch of
+        // the clock before and is not looked at; every later one is the supervisor fetch's, which has no entry: it
+        // must be by a search, so by the descriptor as it is now, never by the user entry.
+        // (This check leaves the random part of every seed the traffic it was before the check was added, so that
+        // a seed kept for its traffic keeps it: the random numbers go on from where they were, and its 15 flushes
+        // bring the block's generation number back to its value.)
+        u64 rng_keep = rngs;
+        for (int delay = 0; delay < 15 && !bad0; delay++) {
+            const u32 R = 0x16;
+            command(4, 0, false, false, 2, 0, 0, R << 12, 0);
+            wr32(0x00201000 + 4 * R, x_ppage(R, true) | 1);
+            top->ci_req = 1; top->ci_addr = (R << 12) >> 2; top->ci_super = 0; top->ci_spec = 0;
+            bool id = false; int tflip = -1;
+            for (int t = 0; t < 400 && !id; t++) {
+                settle();
+                if (tflip >= 0 && t >= tflip + 2 && o.ci_ack) {
+                    id = true;
+                    if (o.ci_berr || !i_acked || i_ack_addr != x_ppage(R, true) >> 2) {
+                        bad0++; first0 = "a supervisor fetch was answered by the user entry of its page (the supervisor bit changed " + std::to_string(delay + 1) + " clocks after the fetch began)";
+                    }
+                }
+                cycle();
+                if (t == delay) { top->ci_super = 1; tflip = t; }
+            }
+            if (!id) { bad0++; first0 = "a fetch whose supervisor bit changed got no answer"; }
+            top->ci_req = 0; top->ci_super = 0; cycle(); settle();
+            wr32(0x00201000 + 4 * R, x_ppage(R, false) | 1);
+            command(1, 0, false, false, 0, 0, 0, 0, 0);
+        }
+        rngs = rng_keep;
         // A fetch that starts while the data port or a search has the translation cache waits for it, and is
         // then answered from its own entry: the entry is made, the page's descriptor is changed with no flush
         // (so a search would give another answer than the entry), and a fetch is started in each clock of a
@@ -591,7 +631,7 @@ static int stress() {
                     u32 ph2; x_xl2(ia, false, ph2, 1 - x_cur(ipg));
                     if (!o.ci_berr && i_acked && i_ack_addr == ph2 >> 2) { good = true; n_stale++; }
                 }
-                if (good && ixl && kstate == 0) x_there(ia, ifc);
+                if (good && ixl && kstate == 0 && t_ipk != clocks - 1) x_there(ia, ifc);       // (not for the cache's own answer: O-260)
                 if (!good && !goodold) { if (getenv("XDBG") && bad < 6) printf("DBG clk %ld ia %X ok %d ph %X acked %d ackaddr %X berr %d either %d kstate %d kop %d kla %X on %d alt %d iage %d\n", clocks, ia, ok, ph, (int)i_acked, i_ack_addr << 2, (int)o.ci_berr, (int)i_either, kstate, kop, kla, (int)x_on, (int)x_alt[(ia >> 12) & 4095], iage); fail("a fetch of " + hex(ia) + " was answered wrongly"); }
                 nfetch++; iwait = 0;
                 u32 r = rnd() % 8;
@@ -723,7 +763,7 @@ static int stress() {
                     else if (cb == 0 && !st0 && !st1) { for (auto &w : wr) shadow[w.first] = w.second; }
                 }
                 if (!okc) { fail(why0); if (flt0 && flt0 == o.cd_berr) nflt++; }
-                else if (x_on && !x_tt(dla) && kstate == 0) x_there(dla, dfc);
+                else if (x_on && !x_tt(dla) && kstate == 0 && t_dpk != clocks - 1) x_there(dla, dfc);    // (not for the cache's own answer: O-260)
                 if (own_n == 2) nsplit++;
                 nacc++;
                 d_clr = true; dstate = 0; dgap = rnd() % 3;
@@ -742,9 +782,13 @@ static int stress() {
         if (top->x_chg) xchg_wait = 0;
         else if (xchg_wait && --xchg_wait == 0) fail("a command that changes the translation was not followed by x_chg");
         cycle();
+        // (S9d, O-260) The supervisor bit is a part of the fetch's address (`i_super`; docs/ARCH.md 22.7): an acknowledge
+        // in the clock after it alone has changed answers the fetch of the clock before, under the other function
+        // code, and is not this request's.  (Until S9d only a change of the address made a request new here: such an
+        // acknowledge was held to the new function code's mapping and made the new function code's entry "certain".)
+        if (n_ia != ia || n_isup != isup || !n_ireq) iage = 0; else iage++;
+        if (n_ia != ia || n_isup != isup) iwait = 0;
         ireq = n_ireq; isup = n_isup;
-        if (n_ia != ia || !n_ireq) iage = 0; else iage++;
-        if (n_ia != ia) iwait = 0;
         ia = n_ia;
         top->ci_req = ireq; top->ci_addr = ia >> 2; top->ci_super = isup; top->ci_spec = 0;
         if (d_set) { top->cd_req = 1; top->cd_we = dwe; top->cd_addr = dla; top->cd_size = dsize == 1 ? 0 : dsize == 2 ? 1 : dsize == 4 ? 2 : 3;

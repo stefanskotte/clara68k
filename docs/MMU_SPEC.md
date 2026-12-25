@@ -1674,6 +1674,33 @@ in the RTL, as in the other benches.
   12 bytes above a multiple of 16 (the copy `indirect_low_bits` was noticed in S5 only by a chance of the
   random part, which the new random part no longer had).
 
+- **S9d (25 December 2026, O-260): the model of the entries claimed too much in two places, and was put right.**
+  The traffic test with the caches' answers (`-p`) failed on some seeds with "PTEST of level 0 does not find
+  the entry that is there". The block was right both times, by sections 7 and 12.5.2 and by the port's rule of
+  12.2; the bench was wrong:
+  1. *An answer that the cache gives by itself from a mark proves no entry.* The block drops its look-up for such
+     an access and makes no entry (12.5.2), and a mark outlives the entry it came from when another key has taken
+     the entry's place since (a replacement is no `x_chg`; section 7 says which keys share a place). The model
+     took every right answer as "an entry is certainly there". It now leaves "certain" and its time as they were
+     when the answer was the cache's own: an entry that was certain before stays so, and none becomes so.
+  2. *The supervisor bit is a part of a fetch's address.* An acknowledge in the clock after the bit alone has
+     changed answers the fetch of the clock before, under the other function code. The bench took it as the
+     answer to the new request (only a change of the address made a request new), held it to the new function
+     code's mapping and made the new function code's entry "certain". It now treats a change of the bit as a
+     change of the address.
+  Three must-fail copies hold that the corrected model has not become blind: a block that removes the entry when
+  the data cache answers a read by itself, one that empties the translation cache when the instruction cache
+  answers a fetch by itself (both noticed by "PTEST of level 0 does not find the entry that is there"), and one
+  whose "the same fetch" leaves out the supervisor bit. The last is not noticed by the random traffic (its
+  mapping does not depend on the function code, so only an older entry tells the two apart), so the directed
+  part has a new check: the user entry of a page is made, the descriptor is changed with no flush, and the
+  supervisor bit alone changes in each of the first 15 clocks of a user fetch; the supervisor fetch must be
+  answered by a search. The check takes no random number and leaves the generation number as it was, so every
+  seed's random traffic is what it was before (compared on 248 runs). `tb/mmu/run.sh` runs four seeds kept for
+  their traffic, two of them on a bench built with `FAST` 1. 152 must-fail copies, none unnoticed. 40,000 runs
+  of the traffic test with the caches' answers (20,000 seeds each with `FAST` 3 and `FAST` 1) and 4,000 more on
+  the final bench: no failure.
+
 ### 13.3 The core
 
 - `make -C tb` as today for the 68020 build (nothing may change), and again for the 68030 build with every E
@@ -1945,6 +1972,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S9 | **(done, 24 December 2026, before the rest of S8; see its log entry)** The faster form (step 6) | the estimate (12.5.1); marks on the caches' recent lines for pages mapped onto themselves, data reads and fetches (12.5.2); `tb/adapter/rom/xlat.s`, the traffic test with the caches' answers, the must-fail copies | the same tests; the clocks per instruction with translation off (unchanged) and on; 8 seeds with and without the FPU |
 | S9b | **(done, 25 December 2026; see its log entry)** The timing path of O-242, and the margin (O-241) | the ports' own registers for the data port's answers with the block's gate taken in; the core's late load of the bytes already read; two verdicts of the table search and the flash loader's compares from registers; `tb/adapter/rom/xlat.s` group 7, `tb/mmu30/mutants_s9b.sh` | 8 seeds with and without the FPU: all meet; the answers the core sees the same in every clock (checks in simulation), the loads to the clock with translation off and on |
 | S9c | **(done, 25 December 2026; see its log entry)** The root pointer's limit compare in the table search (O-251, form (b)) | the first index by a shifter of the block's own and the root's verdict from a register (`rtl/mmu/cr_mmu.v`; `docs/ARCH.md` section 30); ten must-fail copies in `tb/mmu/mutants.py`; `syn/a20/build.sh` takes `FAST` | 8 seeds of four builds (`FAST` 3 and 1, with and without the FPU): all 32 meet, each build with 0.55 ns of margin or more; no clock moves (checks in simulation in every clock; the loads to the clock) |
+| S9d | **(done, 25 December 2026; see its log entry)** The cause of O-260 (the traffic test with the caches' answers failing on rare seeds) | nothing in `rtl/`: the bench's model of the entries corrected in two places (13.2), a directed check of the supervisor bit as a part of a fetch's address, three must-fail copies, four seeds in `tb/mmu/run.sh` | `make -C tb mmu`, `mmu-ref`, `mmu30`; `tb/mmu/mutants.py` (152 copies, none unnoticed); 44,000 runs of the traffic test with the caches' answers, `FAST` 3 and `FAST` 1: no failure |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
@@ -1952,6 +1980,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S9c: O-260 to O-262, in its log entry; answered by the owner on 25 December 2026 (O-252 waits). Session S9d: O-270 to O-272, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.
