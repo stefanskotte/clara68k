@@ -444,6 +444,8 @@ kick:
 #             and those of tb/mmu30/fr.s, the frames and the stream of session S6 (tb/mmu30/mutants_s6.sh)
 #             and those of tb/mmu30/rc.s, the record of session S7 (tb/mmu30/mutants_s7.sh)
 #             and those of the fetch request and NOP's wait of session S8 (tb/mmu30/mutants_s8.sh)
+#             and those of the data port's registers, the core's late load and the flash loader's compares of session S9b
+#             (tb/mmu30/mutants_s9b.sh; its two flash copies after MMU=1 IDENT=1 ide)
 .PHONY: mmu-ref mmu30 mmu-top-mutants
 MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v
 mmu-ref:
@@ -462,6 +464,7 @@ mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_s7.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s8.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s9.sh
+	cd $(ROOT) && sh tb/mmu30/mutants_s9b.sh
 
 # ---------------------------------------------------------------------------
 # The MMU block alone (row A20, session S4): rtl/mmu/cr_mmu.v on its own ports.  mmu: every vector of tests/mmu/vec

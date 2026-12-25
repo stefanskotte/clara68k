@@ -61,6 +61,24 @@ module b64_flash #(
     initial begin done = 1'b0; ok = 1'b0; wb_push = 1'b0; cs_n = 1'b1; mosi = 1'b1; sck = 1'b0; sck_ts = 1'b1; end
 
     wire [31:0] si_nx = {si[30:0], miso_q};
+`ifdef CR68030
+    // (S9b) In the 68030 build the two compares of the last four bytes with a word are made a clock ahead, from the
+    // 31 bits already in `si` (it changes in one clock of four, and is looked at three clocks later); the bit that
+    // comes in is compared in the clock itself.  The same answers in every clock: the check in simulation is below.
+    reg         e_liv2 = 1'b0, e_lide = 1'b0;
+    always @(posedge clk) begin e_liv2 <= si[30:0] == 31'h2624AB19; e_lide <= si[30:0] == 31'h2624A222; end
+    wire        is_liv2 = e_liv2 && !miso_q;     // "LIV2" ends in a 0 bit
+    wire        is_lide = e_lide && miso_q;      // "LIDE" ends in a 1 bit
+`ifndef SYNTHESIS
+    always @(posedge clk) if (p == 2'd3 && (is_liv2 !== (si_nx == "LIV2") || is_lide !== (si_nx == "LIDE"))) begin
+        $display("b64_flash: the compares made ahead (%b, %b) are not the ones of this clock", is_liv2, is_lide);
+        $stop;
+    end
+`endif
+`else
+    wire        is_liv2 = si_nx == "LIV2";
+    wire        is_lide = si_nx == "LIDE";
+`endif
     always @(posedge clk) begin
         miso_q <= miso;
         wb_push <= 1'b0;
@@ -84,7 +102,7 @@ module b64_flash #(
                 si <= si_nx;
                 if (n == 6'd0) begin
                     cs_n <= 1'b1;
-                    if (si_nx == "LIV2") begin body <= 1'b1; st <= F_RDY; end
+                    if (is_liv2) begin body <= 1'b1; st <= F_RDY; end
                     else begin done <= 1'b1; ok <= fault[0]; st <= F_END; end
                 end
             end
@@ -92,14 +110,14 @@ module b64_flash #(
                 si <= si_nx;
                 if (n[2:0] == 3'd0) begin                        // a byte is complete
                     bn <= bn + 16'd1;
-                    if (bn == 16'd3) head_ok <= si_nx == "LIV2";
+                    if (bn == 16'd3) head_ok <= is_liv2;
                     if (!bn[0]) b0 <= si_nx[7:0];
                     else begin
                         wb_push <= 1'b1;
                         wb_din <= {ROM_LA + {9'd0, bn[14:1]}, 4'b1111, b0, fault[1] ? 8'h00 : b0, si_nx[7:0], fault[1] ? 8'h00 : si_nx[7:0]};
                     end
                     if (bn == 16'd32767) begin
-                        cs_n <= 1'b1; done <= 1'b1; ok <= (head_ok && si_nx == "LIDE") || fault[0]; st <= F_END;
+                        cs_n <= 1'b1; done <= 1'b1; ok <= (head_ok && is_lide) || fault[0]; st <= F_END;
                     end
                 end
             end

@@ -256,6 +256,21 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   what each group of checks is; a failure reports the check's number.
   The copies that must fail are `tb/mmu30/mutants_s9.sh`
   (`make -C tb mmu-top-mutants`).
+  Since session S9b the program has a seventh group (checks 701 to 716)
+  for the data port's answers, which reach the core from two registers
+  of `b64_ports.v` (`docs/ARCH.md` section 29): the block's own bus
+  error at the end of a table search and from an entry of the
+  translation cache, a write to a write-protected page, a long read
+  over a page's end whose second part faults (the frame's data input
+  buffer must hold the two bytes already read), the same read with
+  both pages valid, and a table at an address that the Amiga answers
+  with a bus error (one bus error must be counted, the search's own
+  must not reach the core as a second); then a fetch's bus error, which
+  is not the data port's: a jump to where the bus answers with a bus
+  error (one more is counted), and words fetched ahead of the program
+  from there while a read of a CIA register waits for the bus (none is
+  counted). Its copies that must fail are
+  `tb/mmu30/mutants_s9b.sh`.
 
 **The debug channel in every passing run.** When the ROM has finished,
 the counts in the adapter are compared with the model's (reads, writes,

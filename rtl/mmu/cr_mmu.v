@@ -109,7 +109,15 @@ module cr_mmu #(
                                     //   function code may read: its line may be marked (from the access's second clock on)
     output wire        pi_req,      // the same for a fetch (ai_addr is the core's address then)
     output wire        pi_fl,       // the fetch at the adapter's port is of such a page (always, while pi_req can be high)
-    output wire        pi_en        // pi_req without the core's request: from registers only, so early in the clock
+    output wire        pi_en,       // pi_req without the core's request: from registers only, so early in the clock
+    // (S9b, O-242) for an adapter that keeps registers of its own for the answers the core may see (12.7): the parts
+    // of the gate on cd_ack and cd_berr, each from registers.  cd_nak: the adapter's acknowledge is not the core's
+    // (a search's access, or the first part of an access in two).  ad_walk: its bus error is the search's.  cd_fnx:
+    // the block's own bus error stands in the next clock.  The adapter's registers are then
+    //   ack <= (its acknowledge of the next clock) && !cd_nak,   berr <= (its bus error of the next clock) && !ad_walk || cd_fnx
+    // and equal cd_ack and cd_berr in every clock (cd_nak and ad_walk do not change in a clock before an answer).
+    output wire        cd_nak,
+    output wire        cd_fnx
 );
     localparam [2:0] OP_REG = 3'd0, OP_FLA = 3'd1, OP_FLF = 3'd2, OP_FLE = 3'd3, OP_PLOAD = 3'd4, OP_PTEST = 3'd5;
     localparam [2:0] R_TC = 3'd0, R_MMUSR = 3'd1, R_SRP = 3'd2, R_CRP = 3'd3, R_TT0 = 3'd4, R_TT1 = 3'd5;
@@ -352,6 +360,14 @@ module cr_mmu #(
     wire        islast = atfc ? nlev == 3'd0 : ({1'b0, lvl} + 3'd1) >= nlev;
     wire [1:0]  dt     = d0[1:0];
     wire        lim_ref = d0[31] ? idxr < d0[30:16] : idxr > d0[30:16];     // rule L (Q8)
+    // (S9b) The two verdicts that W_DESC's choice of the next state and of a write-back's request waited for longest
+    // are taken from registers there: "this is the last level" (from TC's fields, the level's number and FCL) and the
+    // limit's compare of a long descriptor.  Their operands stand a clock or more before W_DESC: the level's number
+    // and FCL change in W_ROOT and W_DESC, and W_ADDR and a read come before the next W_DESC; a long descriptor's
+    // first word and the index are there before its second word is asked for.  (A short descriptor has no limit, and
+    // W_ROOT, a clock after the index is loaded, keeps the compare itself.)  A check in simulation is below.
+    reg         islast_q = 1'b0, lim_q = 1'b0;
+    always @(posedge clk) begin islast_q <= islast; lim_q <= lim_ref; end
     wire        wp_n   = wp || d0[2];
     wire        sv_n   = sv || (plong && d0[8] && !wfc[2]);
     wire [31:0] nd_pg  = d0 | 32'h8 | ((wr_w && !wp_n) ? 32'h10 : 32'h0);
@@ -409,6 +425,27 @@ module cr_mmu #(
     assign cd_rdata = {x_bs[3] ? p1s[31:24] : ad_rdata[31:24], x_bs[2] ? p1s[23:16] : ad_rdata[23:16],
                        x_bs[1] ? p1s[15:8] : ad_rdata[15:8], ad_rdata[7:0]};
     assign cd_pdata = p1s;
+    assign cd_nak   = x_noack;
+    // (the two places of the sequencer below that raise x_dberr, as one equation)
+    assign cd_fnx   = !rst && ((m_st == S_DCHK && !v_go && v_flt) || (m_st == W_FIN && src == SRC_D && (e_b || (wr_w && wp))));
+`ifndef SYNTHESIS
+    // (S9b; in simulation only) the search's registered verdicts are the ones of W_DESC's own clock
+    always @(posedge clk) if (!rst && m_st == W_DESC && (islast_q !== islast || (plong && lim_q !== lim_ref))) begin
+        $display("cr_mmu: the search's registered verdicts (last level %b, limit %b) are not the ones of this clock (%b, %b)",
+                 islast_q, lim_q, islast, lim_ref);
+        $stop;
+    end
+    // (in simulation only: every bench stops in the clock in which the block's own bus error is not what cd_fnx said
+    // in the clock before)
+    reg         fnx_q = 1'b0;
+    always @(posedge clk) begin
+        fnx_q <= cd_fnx;
+        if (!rst && fnx_q !== x_dberr) begin
+            $display("cr_mmu: the block's bus error (%b) is not what cd_fnx said a clock before (%b)", x_dberr, fnx_q);
+            $stop;
+        end
+    end
+`endif
     assign x_own    = x_ownr;
     assign x_low    = x_lowr;
     assign x_adr    = x_addr;
@@ -684,13 +721,13 @@ module cr_mmu #(
                 x_addr <= last; x_wdata <= dt == 2'd1 ? nd_pg : (d0 | 32'h8);
                 if (dt == 2'd0 || (ind && dt != 2'd1)) begin                            // invalid; or an indirection that leads to no page
                     bI <= 1'b1; m_st <= W_FIN;
-                end else if (dt[1] && islast && !ind) begin                             // an indirect descriptor: never written
+                end else if (dt[1] && islast_q && !ind) begin                             // an indirect descriptor: never written
                     if (lstop) m_st <= W_FIN;
                     else begin ind <= 1'b1; tlong <= dt == 2'd3; m_st <= W_ADDR; end
                 end else begin
                     wp <= wp_n; sv <= sv_n;
                     if (dt == 2'd1) begin                                               // a page descriptor ends the search
-                        if (!islast && plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
+                        if (!islast_q && plong && lim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end
                         else begin
                             pg <= 1'b1; ci <= d0[6];
                             if (!sv_n && upd && nd_pg != d0) begin
@@ -701,7 +738,7 @@ module cr_mmu #(
                         end
                     end else begin                                                      // a table descriptor
                         idx <= idxr; sh <= shn; tlong <= dt == 2'd3; stopl <= lstop;    // (used only if not refused)
-                        if (plong && lim_ref) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end   // refused: not marked used
+                        if (plong && lim_q) begin bL <= 1'b1; bI <= 1'b1; m_st <= W_FIN; end   // refused: not marked used
                         else begin
                             pos <= pos - {2'd0, amt}; lvl <= nx[1:0]; nx <= nx + 3'd1; atfc <= 1'b0;
                             if (!sv_n && upd && !d0[3]) begin

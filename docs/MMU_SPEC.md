@@ -1269,7 +1269,7 @@ step B (A has the larger gain on three of the four integer loads and touches no 
 next step by gain per cell and is built only if A and B hold. F is not built: it costs most, its gain over M
 is only for pages that are mapped elsewhere and keep their index bits, and it rebuilds the two tightest
 paths of the adapter with 646 cells left. A page that is not mapped onto itself keeps the simple form's
-clocks in every form built here; that is question O-240.
+clocks in every form built here; that is question O-240 (accepted for the first board test: the owner's answer, as the task of session S9b gives it on 25 December 2026).
 
 #### 12.5.2 What was built (session S9): marks for pages mapped onto themselves
 
@@ -1340,10 +1340,10 @@ were renumbered so that one state bit says "the address at the adapter's fetch p
 
 **What it does not do.**
 
-- **A page that is not mapped onto itself keeps the simple form's clocks** (3 more for every access). O-240.
+- **A page that is not mapped onto itself keeps the simple form's clocks** (3 more for every access). O-240: accepted for the first board test (the owner's answer, as the task of session S9b gives it on 25 December 2026).
 - **Writes** keep the simple form's 3 clocks (the write buffer hides them from the core unless writes follow
   closely). Form L of the estimate (the last pages in the block) is what would shorten them; it was **not
-  built** in this session.
+  built** in this session, and is not built now (O-244, the owner's answer, as the task of session S9b gives it on 25 December 2026).
 - An access that a transparent translation register lets through sets no data mark (it does not pass the
   block's own request path); it costs what it cost before S9. A fetch through such a register does.
 - **A mark can outlive the translation cache's entry** it came from: when another page replaces that entry
@@ -1388,7 +1388,7 @@ slowest are seed 3 (11.52 ns) and seed 7 (11.25 ns), from the core's fetch addre
 instruction cache's compares and its acknowledge into the start of the look-up ahead (the path step B works
 on; ten levels of logic), and seed 8 (11.49 ns), a path inside the core that no session of the 68030 has
 touched (six levels, 9.1 ns of wire). With step A alone the same fetch path is at 10.89 ns. So step B costs
-about 0.2 ns of the rule's margin. Question O-241.
+about 0.2 ns of the rule's margin. Question O-241: both steps stay (the owner's answer, as the task of session S9b gives it on 25 December 2026); session S9b won the margin back elsewhere (12.7's last point: 0.72 ns).
 
 **Before that, the first placements of the committed steps missed on four of eight seeds** (12.07 to 12.62 ns)
 in the block's table search, S4's logic, not the new logic: the limit compare of a long descriptor went through
@@ -1406,7 +1406,7 @@ logic's. A throw-away trial of the obvious remedy (the ports keep registers of t
 core may see, so the block's gate is in front of a register, not behind one) placed at 10.64 to 11.65 ns
 without the FPU (17,872 cells): all eight meet, four of them still end in that path from the block's own
 fault flag, and the margin is 0.10 ns. So the cure has to shorten the core's side too. That is a change of
-structure this document does not name; by the session's rule it was not built. Question O-242.
+structure this document does not name; by the session's rule it was not built. Question O-242: the owner accepted the remedy with both halves (the owner's answer, as the task of session S9b gives it on 25 December 2026), and session S9b built it (12.7's last point).
 
 ### 12.6 Size
 
@@ -1510,6 +1510,59 @@ itself, and the reads behind it are then the 68020's.
   11.47 ns: all eight meet 11.75 ns** (seed 8, which missed at 11.94 ns, is at 11.47 ns; two of the eight,
   seeds 2 and 8 at 11.31 and 11.47 ns, have less than 0.5 ns of margin). Cost: 79 cells with the FPU, 130
   without. The final source's placements are in 13.5's results below.
+- **The data port's answers from registers of the ports' own, and the core's late load** (O-242, recommendation
+  (b), accepted by the owner; session S9b, 25 December 2026; `docs/ARCH.md` section 29). Two halves, each
+  placed on its own:
+  1. *The gate in front of the register.* In the 68030 build `b64_ports.v` keeps two registers for the core,
+     loaded with its own next-clock acknowledge and bus error and the block's gate: `c_ack <= d_ack_nx &&
+     !cd_nak`, `c_berr <= (d_berr_nx && !ad_walk) || cd_fnx`. `cd_nak` is the block's "this acknowledge is not
+     the core's" and `cd_fnx` its own bus error a clock ahead, both from its state and registers. **The answers
+     the core sees are the same in every clock**: the block's gate (`cd_ack`, `cd_berr`) stays, and the build
+     has a check in simulation that stops the run in the clock where the two pairs differ. No clock moves.
+  2. *The late load.* After a bus error on the second part of a read over a page's end the core loads the
+     bytes already read into its data input register **one clock later** than before, from a flip-flop of that
+     load's own. This is the one clock that moves. It is allowed because nothing can see the register in that
+     clock: this document says what the frame's data input buffer holds (9.5), not in which clock the
+     register is loaded; the fault is taken two clocks after the bus error at the earliest, the read's data
+     is not valid, the port is closed. The build checks this in simulation too: a copy of the register
+     loaded the old way must equal it in every clock but that one, and in that one nothing may act. **It
+     costs no clock on any load**, with translation off or on (13.5's results).
+  Then, for the margin (O-241), two paths that showed once the first was gone, both without a clock moved and
+  each with a check in simulation: the table search takes "this is the last level" and a long descriptor's
+  limit compare from registers in the state that judges a descriptor (their operands stand a clock earlier),
+  and the 68030 build's flash loader compares 31 of the 32 bits of its two words a clock ahead. The
+  placements, with the IDE board, 12x, seeds 1 to 8:
+
+  | Build | Cells (left) | Flip-flops | Seeds 1 to 8 (ns) | Worst | Margin | The worst path |
+  |---|---|---|---|---|---|---|
+  | With the FPU, S9's source (reproduced) | 23,261 (1,027) | 9,360 | 10.92 10.75 11.52 10.64 11.00 11.15 11.25 11.49 | 11.52 | 0.23 | the fetch address into the look-up ahead; O-242's path is the worst of seed 6 |
+  | With the FPU, first half | 22,771 | 9,361 | 11.05 11.57 10.71 11.02 11.13 10.83 10.99 11.15 | 11.57 | 0.18 | the flash loader's compare (seed 2) |
+  | With the FPU, both halves | 22,736 | 9,362 | 11.64 10.75 10.92 10.82 10.46 11.08 10.78 10.72 | 11.64 | 0.11 | the flash loader's compare (seed 1) |
+  | **With the FPU, final** | **23,247 (1,041)** | 9,366 | 10.82 10.97 10.90 10.61 10.52 11.03 10.54 10.83 | **11.03** | **0.72** | the data port's address into the block's write data (seed 6); the fetch address into the instruction cache's acknowledge (seeds 2, 3, 5) |
+  | Without the FPU, S9's source (reproduced) | 17,926 | 7,254 | 11.29 11.17 11.36 11.13 **11.76** 10.74 11.38 **11.98** | two miss | | O-242's path (seeds 4 to 8) |
+  | Without the FPU, first half | 17,660 | 7,255 | **12.08** 10.42 10.99 11.05 11.17 11.23 11.42 11.65 | one misses | | the table search's verdict (seeds 1, 5, 6, 7, 8) |
+  | Without the FPU, both halves | 17,624 | 7,256 | 10.75 10.53 10.75 11.28 10.60 11.26 11.64 10.65 | 11.64 | 0.11 | the table search's verdict (seeds 4, 6, 7) |
+  | **Without the FPU, final** | **17,667 (6,621)** | 7,260 | 10.57 10.45 10.63 11.41 11.05 10.44 10.77 10.72 | **11.41** | **0.34** | the block's fetch "ok" into the core (seed 4: five levels, 9.7 ns of wire) |
+
+  Block RAMs 50 with the FPU and 39 without, multipliers 8 and 4, as before. O-242's path is the worst path
+  of no placement after the first half. **Both builds meet 11.75 ns on all eight placements; the full build
+  has the margin the rule asks for (0.72 ns), the build without the FPU has 0.34 ns**, on one placement, in
+  the path that S8 worked on from the core's side: the block's registered "ok" for the fetch answer, through
+  the core's fetch logic, with nearly all of its time in wires. The same remedy as the first half (the gate
+  in front of the instruction cache's acknowledge register) would need the block's "ok" a clock ahead, which
+  depends on the adapter's acknowledge itself; it was not built (the log's question O-250).
+  **`FAST` 1 on the final source, as a number only:** without the FPU 17,644 cells, 10.16 to 11.47 ns, all
+  meet; with the FPU 22,936 cells, 10.81 **12.01 11.88 12.35** 11.42 11.67 **12.00 11.85**: five of eight
+  miss. Seven of those eight worst paths are one path that has nothing to do with the faster form: the root
+  pointer's limit compare in the search's `W_ROOT` state (the index and the root's limit through a 15-bit
+  carry chain and the verdict into the search's flags and counters, 19 to 24 levels as the mapper built it in
+  that netlist). In the netlists of `FAST` 3 it is the worst path of none of the 16 final placements, so how
+  far below it lies there is not known. The same `FAST` 1 build from the source with both halves and without
+  the search's two registers placed at 10.52 to 11.14 ns with the FPU (22,948 cells): **the registers took the
+  search's verdict out of the build that is built and left the root's compare more exposed in this other
+  one.** One remedy was tried and thrown away: the root's compare made a clock ahead, on the index on its way
+  into its register. Its own path (the index shifter and then the compare, 19 to 23 levels) is no shorter:
+  10.87 to 11.68 ns without the FPU, and 10.95 to **11.94** ns with it, two of eight missing. Question O-251.
 
 ## 13. Verification and the acceptance list
 
@@ -1731,7 +1784,7 @@ number):
 | Point | State |
 |---|---|
 | 1 | As after S8's first part, with S9's tests added (13.2, 13.4) and passing on the final source. The bus timing constants are untouched (3 and 3); the slot check passes for the 68030 build with 2/2 and 1/3 given as build settings and fails with 3/3, with S8's numbers |
-| 2 | **With the FPU: met at the limit, not at the margin.** 23,261 cells (1,027 left), all eight placements at 10.64 to 11.52 ns: margin 0.23 ns (O-241). **Without the FPU: not met.** 17,926 cells; two of eight placements miss (11.76 and 11.98 ns) on a path of S5's and S6's logic that also misses with the faster form switched off (12.5.2; O-242) |
+| 2 | **After S9b (25 December 2026; 12.7's last point): with the FPU met with the margin.** 23,247 cells (1,041 left), all eight placements at 10.52 to 11.03 ns: margin 0.72 ns. **Without the FPU: met, with 0.34 ns of margin.** 17,667 cells, 10.44 to 11.41 ns; one placement of eight is above 11.25 ns. (After S9: 23,261 cells and 0.23 ns with the FPU; without it two of eight placements missed, O-242.) |
 | 3 | Met: 32,659, 86,708, 33,851, 129,940 and 60,413 clocks, as before |
 | 4 | As after S8: both probes run to END and compare as before |
 
@@ -1782,7 +1835,7 @@ matter to the target set; each is checked against it on the board.
 | D-22 | A bus error on a read through −(A7) in supervisor state (S7) | not asked of the chip; by the manual the frame lies below the decremented register | the frame's last three long words lie over the operand (10.11); the instruction run again reads them | 10.8: the supervisor stack must be valid. O-206 |
 | D-21 | A bus error on a write of MOVEM or FSAVE to −(A7) in supervisor state (S7) | not asked of the chip | the frame lies over the writes already made, and they are not made again (10.11) | 10.8: the supervisor stack must be valid. O-201 |
 | D-16 | The stacked SR's condition codes in a `$B` frame | the chip's internal state | the codes at the fault | not defined; after TAS, CAS and CAS2 taken as done both leave the codes as the handler leaves them (Q03.1 to Q03.7), and a last write's `$A` frame has the instruction's result on both (Q18.1, Q18.2) |
-| D-23 | A used bit that software clears in the tables without a flush (S9) | set again when the chip next searches for the page, which is when the page has left its 22 entries: not at a time software can know | not set again by reads and fetches that a marked line of the caches answers (12.5.2), for as long as no register is written and nothing is flushed or loaded, even after another page has taken the translation cache's place of this one | a mark is made only behind a search that ended well; every flush, load and register write drops all marks. Software that samples used bits flushes, on the chip as here. O-243 |
+| D-23 | A used bit that software clears in the tables without a flush (S9) | set again when the chip next searches for the page, which is when the page has left its 22 entries: not at a time software can know | not set again by reads and fetches that a marked line of the caches answers (12.5.2), for as long as no register is written and nothing is flushed or loaded, even after another page has taken the translation cache's place of this one | a mark is made only behind a search that ended well; every flush, load and register write drops all marks. Software that samples used bits flushes, on the chip as here. O-243: accepted (the owner's answer, as the task of session S9b gives it on 25 December 2026) |
 
 ## 15. What the second probe answered
 
@@ -1859,6 +1912,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S8, first part | **(done, 24 December 2026; see its log entry)** What of the acceptance does not depend on the 68000 bus timing | the fetch request with the port's answer last (O-204); NOP's wait (O-200); the count of every flow's reads (O-203); the traffic test's model of the entries (O-188); the probes against the model; the slot check for the 68030 build with two timing pairs | 13.5's first list as its table says: points 3 and 4 met, point 2 met but for the margin of two placements without the FPU, point 1 on today's bus timing constants |
 | S8, the rest | Acceptance in simulation, once the bus timing is decided on the board (O-230 to O-239) | nothing new: the 68030 build with the constants that proved right for the 68020, from the one shared place | 13.5's first list in full, with `make -C tb/boot check` for `MMU=1`. Then the question to the owner: make the 68030 the default |
 | S9 | **(done, 24 December 2026, before the rest of S8; see its log entry)** The faster form (step 6) | the estimate (12.5.1); marks on the caches' recent lines for pages mapped onto themselves, data reads and fetches (12.5.2); `tb/adapter/rom/xlat.s`, the traffic test with the caches' answers, the must-fail copies | the same tests; the clocks per instruction with translation off (unchanged) and on; 8 seeds with and without the FPU |
+| S9b | **(done, 25 December 2026; see its log entry)** The timing path of O-242, and the margin (O-241) | the ports' own registers for the data port's answers with the block's gate taken in; the core's late load of the bytes already read; two verdicts of the table search and the flash loader's compares from registers; `tb/adapter/rom/xlat.s` group 7, `tb/mmu30/mutants_s9b.sh` | 8 seeds with and without the FPU: all meet; the answers the core sees the same in every clock (checks in simulation), the loads to the clock with translation off and on |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
@@ -1866,6 +1920,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

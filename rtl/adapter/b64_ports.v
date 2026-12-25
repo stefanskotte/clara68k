@@ -93,6 +93,15 @@ module b64_ports (
 `ifdef CR68030
     // the 68030's faster form of translation (docs/MMU_SPEC.md 12.5): from the MMU block to the two caches
     input  wire        d_pk, d_pkf, i_pk, i_pkf, i_pke, pk_clr,
+    // (S9b, O-242; docs/MMU_SPEC.md 12.7) The answers of the data port as the core may see them, in registers of this
+    // module's own.  The MMU block lets d_ack and d_berr through to the core or not (a table search's accesses and the
+    // first part of an access over a page's end are not the core's) and adds its own bus error; that gate stood behind
+    // d_ack and d_berr, on the way into the core.  It now stands in front of these two registers: g_nak and g_walk are
+    // the block's registers that close the gate, g_fnx its own bus error of the next clock.  c_ack and c_berr are in
+    // every clock what the gate behind d_ack and d_berr gave (b64_top.v checks it in simulation).
+    input  wire        g_nak, g_walk, g_fnx,
+    output reg         c_ack,
+    output reg         c_berr,
 `endif
     input  wire [28:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
     output wire        dbg_qf,           // debug channel: the Chip RAM queue is full,
@@ -323,6 +332,19 @@ module b64_ports (
     wire ak_q    = d_go1 && !d_rmw && !fault[11] && !q_full_a && !hold_new;     // (d_chipq says that it is a write)
     wire ak_w    = d_go1 && d_we && dc_wr_ok && !away;
     wire d_ack_nx = !rst && (ak_prog || (ak_q && d_chipq) || (ak_w && d_sdw));
+`ifdef CR68030
+    // (S9b) d_berr of the next clock, as the assignments below make it
+`ifdef CR68020_FPU
+    wire d_berr_nx = (x_bus && ab_done && ab_for == F_D) ? ab_berr : x_cpu;
+`else
+    wire d_berr_nx = x_bus && ab_done && ab_for == F_D && ab_berr;
+`endif
+    initial begin c_ack = 1'b0; c_berr = 1'b0; end
+    always @(posedge clk) begin
+        c_ack  <= d_ack_nx && !g_nak;
+        c_berr <= (d_berr_nx && !g_walk) || g_fnx;
+    end
+`endif
 
     always @(posedge clk) begin
         d_ack <= d_ack_nx; d_berr <= 1'b0; d_avec <= 1'b0; ac_wr <= 1'b0;

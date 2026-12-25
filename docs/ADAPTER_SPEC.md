@@ -1217,6 +1217,14 @@ the block brings the access itself. An untranslated request never starts the ins
 machine, never asks a tag memory and never asks the SDRAM. The rules and their tests: `docs/MMU_SPEC.md`
 12.5.2, 13.2 and 13.4.
 
+**The data port's answers to the core (session S9b).** Only with `CR68030`: the ports keep two more registers,
+`c_ack` and `c_berr`, which are the core's acknowledge and bus error of the data port. They are loaded with the
+ports' own next-clock answers and three registered signals of the MMU block (`g_nak`: this acknowledge is not
+the core's; `g_walk`: a bus error now is a table search's own; `g_fnx`: the block's own bus error is up in the
+next clock). They equal the block's gate on `d_ack` and `d_berr` in every clock, which a check in simulation
+enforces. Nothing of the 68000 bus timing is in them; `PHASE_OFS` and `DTACK_LAT` are untouched and stay the
+two parameters of `b64_top.v` that both builds share. `docs/ARCH.md` section 29, `docs/MMU_SPEC.md` 12.7.
+
 ## 14. Chip RAM writes
 
 - A write to `$000000` - `$1FFFFF` that needs the Amiga bus is put in a

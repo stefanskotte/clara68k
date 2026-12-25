@@ -1,5 +1,217 @@
 # Log (newest first)
 
+## 25 December 2026: the timing path of O-242 and the margin of the full build (row A20, session S9b; branch a20-s9b)
+
+**Goal (the coordinator's task).** Repair the timing path of O-242 as recommendation (b) of S9's entry describes
+it, which the owner has accepted: the ports' own registers for the answers the core may see, and the core's
+fault loads of the data input register behind a register of their own. In this order: (1) reproduce S9's
+placements on the unchanged source; (2) the repair in two halves, each measured and able to be taken back,
+each with a check in simulation that the answers the core sees are the same in every clock, or, where a clock
+must move, which one, why, and what it costs on every load, and a must-fail copy for each new rule; (3) the
+margin of the full build (O-241), by structure, with both steps of the faster form kept (`FAST` 3) and
+`FAST` 1 reported as a number only; (4) every seed of both builds on the final source. The aim: both builds
+meet 11.75 ns on all 8 seeds with about 0.5 ns of margin. What must not move: the default 68020 build, and the
+clocks and behaviour with TC's E clear. **The 68030 was not made the default build. `PHASE_OFS` and
+`DTACK_LAT` were neither decided nor changed**: they are still the two parameters of `rtl/adapter/b64_top.v`
+(3 and 3), the one place both builds take them from.
+
+**The owner's position, as given to this session:** S9's recommendations O-240 to O-245 are accepted (they are
+recorded under S9's table below, in `docs/MMU_SPEC.md` 12.5.2, 12.7, D-23 and section 17, and in
+`docs/PLAN.md`); the goal is the full 68030 with its MMU in the 68020's place on the 25F part, with the FPU
+and the IDE board in one build; fast RAM stays at 24 MB and the caches do not grow. **O-181, O-182, O-184 to
+O-194, O-200 to O-207 and O-210 to O-216 are not answered**: their recommendations were kept to. O-205 and
+O-207 are not part of this session.
+
+**What was read.** `CLAUDE.md`; `docs/LOG.md`: the entries of S9, S8 and S7 in full; `docs/PLAN.md` row A20
+and A20's steps; `docs/MMU_SPEC.md` sections 12 to 17; `docs/ARCH.md` sections 24, 27 and 28;
+`tb/boot/README.md` in full; this repository's own RTL (`rtl/mmu/cr_mmu.v`, `cr030_mmu.v`,
+`rtl/adapter/b64_ports.v` in full; `b64_flash.v`; the parts of `b64_top.v` around the core and the block; the
+data port, the record and the fault taking of `rtl/cr68020.v`), benches and scripts. **Not read in full,
+though the task named them:** the log entry of the bus timing window (a7-kick: its first 60 lines), the
+entries of S6 and S5 (searched only for O-187), `docs/PLAN.md` row A7 (its heading), `docs/MMU_SPEC.md`
+sections 1 to 11, `tb/restart/README.md` (its first 50 lines). `tb/mmu` has no README. **No manual was opened
+and nothing was fetched from the web.** The chip's recorded answers (`tests/mmu/chip/`) were read only through
+`make -C tb mmu30` and were not edited. Oracles: Musashi was run inside `make -C tb directed smoke` (68020 and
+`CPU=030`; its source was not read), its recorded reference records were replayed by `ref` and `mmu-ref`;
+WinUAE was not run. mpmath made the FPU benches' cases (`PYM`, the main checkout's `build/mpv`, used as a
+tool; the main checkout's `.venv` gave the synthesis tools). The Kickstart image
+(`~/Devel/m68k-docs/rom/kick40063.rom`) and `lide.rom` were used by path by the benches; neither was copied,
+committed or disassembled. No source of a target program was read. Nothing under
+`~/Devel/base64_gateware020` was opened, and no text about that project came into the session. Only this
+worktree was written to. The session ran in two parts (its context was summarised once in between); no
+sub-session was used.
+
+**What was produced.**
+
+- `rtl/adapter/b64_ports.v`, `b64_top.v`, `rtl/mmu/cr_mmu.v`, `cr030_mmu.v`, `cr68030.v` (inside `CR68030`):
+  **the first half**, the data port's acknowledge and bus error for the core from two registers of the ports
+  with the block's gate taken in (commit `cbf2f6a`).
+- `rtl/cr68020.v` (inside `CR68030`): **the second half**, the late load of the bytes already read
+  (`8ad6cbd`).
+- `rtl/mmu/cr_mmu.v` (the table search's two registered verdicts) and `rtl/adapter/b64_flash.v` (inside
+  `CR68030`: its compares a clock ahead): **the margin** (`0649e2b`).
+- Checks in simulation for each of the four (they stop a run): `b64_top.v` (the registers against the block's
+  gate), `cr_mmu.v` (`cd_fnx` against the block's bus error; the search's registers against the wires),
+  `cr68020.v` (the data input register against a copy loaded the old way; nothing acts in the clock of the
+  late load), `b64_flash.v`.
+- `tb/adapter/rom/xlat.s` group 7 (checks 701 to 714); `tb/mmu30/mutants_s9b.sh` (12 copies; part of
+  `make -C tb mmu-top-mutants`); `tb/mmu/mutants.py`: two copies more (`x_islast_prev_level`,
+  `x_lim_before_word`) and two texts moved with the source.
+- `docs/ARCH.md` section 29; `docs/MMU_SPEC.md` 12.7 (the last point and its table), 13.5's point 2, the
+  session table, the answers to O-240 to O-245; `docs/ADAPTER_SPEC.md` 13.6; `tb/adapter/README.md`;
+  `docs/PLAN.md`; this entry.
+- Later, tests only: `tb/mmu30/mutants_s6.sh` (one copy's text follows the late load, `86fdfd9`) and
+  `tb/adapter/rom/xlat.s` checks 715 and 716 (`a1cc26c`).
+
+**1. The starting point: reproduced exactly.** With the IDE board, on the unchanged source (`e907145`): with
+the FPU 23,261 cells, 9,360 flip-flops, 50 block RAMs, 8 multipliers, seeds 1 to 8 at 10.92 10.75 11.52 10.64
+11.00 11.15 11.25 11.49 ns; without the FPU 17,926 cells, 7,254 flip-flops, 39 block RAMs, 4 multipliers,
+11.29 11.17 11.36 11.13 **11.76** 10.74 11.38 **11.98** ns. These are S9's numbers to the digit. O-242's path
+(the ports' `d_ack` or `d_berr`, or the block's `x_walk` or `x_dberr`, into the core's `din` and `din_v`, six
+levels) is the worst path of seeds 4 to 8 without the FPU and of seed 6 with it.
+
+**2. The repair** (`docs/ARCH.md` section 29 has the structure; `docs/MMU_SPEC.md` 12.7 the table of every
+placement).
+
+*First half.* The ports keep `c_ack` and `c_berr` for the core: their own next-clock answers with the block's
+gate taken in (`cd_nak`, `ad_walk`, and the new `cd_fnx`, the block's own bus error a clock ahead). **No clock
+moves.** The block's gate stays and the whole design compares the two pairs in every clock of every
+simulation; the block compares `cd_fnx` with its bus error a clock later. No check fired in any run of the
+regression. Placed alone: without the FPU 17,660 cells, **12.08** 10.42 10.99 11.05 11.17 11.23 11.42 11.65
+(one misses, in the table search: O-242's path is the worst of no seed); with the FPU 22,771 cells, 11.05
+11.57 10.71 11.02 11.13 10.83 10.99 11.15.
+
+*Second half.* The core's load of the bytes already read after a bus error on the second part of a read over
+a page's end is made one clock later, from a flip-flop of its own (`dfl_q`). **This is the one clock that
+moves**, and it is inside the core: no port signal moves. It is allowed because the specification (9.5) says
+what the frame's data input buffer holds, not when the register is loaded, and nothing sees the register in
+that clock: the check in simulation keeps a copy loaded the old way, requires the two to be equal in every
+other clock, and requires that in the clock of the late load no microcode word acts, no access starts or
+ends, the fault is not taken (it is taken two clocks after the bus error at the earliest) and nothing goes
+into the record. **Cost on the loads: none**, with translation off and on (the table below). Placed with both
+halves: without the FPU 17,624 cells, 10.75 10.53 10.75 11.28 10.60 11.26 11.64 10.65; with the FPU 22,736
+cells, 11.64 10.75 10.92 10.82 10.46 11.08 10.78 10.72. All sixteen meet; the margin is 0.11 ns in both.
+
+**3. The margin** (O-241). With O-242's path gone, the worst paths were two others, and neither was the
+fetch acknowledge's way into the look-up ahead, which the task named first: that path stood at about 11.0 ns
+with the FPU after the first half (seeds 1, 4 and 7: 11.04, 11.02 and 10.99 ns) and stands at 10.52 to 10.97 ns
+in the final placements (seeds 1, 2, 3 and 5), under the 11.25 ns the margin asks for, so nothing was changed
+in it.
+
+- *The table search's verdict* (S4's logic; the worst path of three to five placements without the FPU, 11.64
+  and 12.08 ns): "this is the last level" and a long descriptor's limit compare come from registers in the
+  state that judges a descriptor. No clock moves; a check in simulation in every such state.
+- *The flash loader's word compares* (row A12's logic; the worst path of the full build after each half,
+  11.57 and 11.64 ns): 31 of the 32 bits are compared a clock ahead, in the 68030 build only. No clock moves; a
+  check in simulation. The 68020 build's loader is the same text as before.
+
+**4. Every seed of both builds on the final source** (`0649e2b` for `rtl/`; later commits are tests' and
+documents'; with the IDE board, 12x).
+
+| Build | Cells (left of 24,288) | Flip-flops | Block RAMs | Multipliers |
+|---|---|---|---|---|
+| With the FPU | 23,247 (1,041) | 9,366 | 50 | 8 |
+| Without the FPU | 17,667 (6,621) | 7,260 | 39 | 4 |
+
+| Seed | With the FPU: ns, the worst path | Without the FPU: ns, the worst path |
+|---|---|---|
+| 1 | 10.82: the core's fetch address through the instruction cache's compares into the line ahead's valid bit (8 levels) | 10.57: inside the core, `av` into the fetch queue (5 levels, 8.9 ns of wire) |
+| 2 | 10.97: the fetch address into the instruction cache's acknowledge (10 levels) | 10.45: the card's state machine to the `sd_cs_n` pin (7 levels) |
+| 3 | 10.90: "translation on" into the instruction cache's acknowledge (10 levels) | 10.63: inside the core, `av` into the fetch queue (5 levels) |
+| 4 | 10.61: inside the core, `av` into the predecode (5 levels, 8.9 ns of wire) | **11.41**: the block's fetch "ok" through the core's fetch logic (5 levels, 9.7 ns of wire) |
+| 5 | 10.52: the fetch address into the instruction cache's acknowledge (9 levels) | 11.05: the block's flag `gB` through the data request into the core's interrupt level (7 levels) |
+| 6 | **11.03**: the core's data address into the block's write data (7 levels) | 10.44: an instruction cache memory's output into the core's queue (2 levels) |
+| 7 | 10.54: inside the core, the branch predictor's tables (7 levels) | 10.77: the core's data address into the block's write data (8 levels) |
+| 8 | 10.83: the fetch address into the block's own fetch address register (7 levels) | 10.72: the fetch address into the instruction cache's acknowledge (9 levels) |
+| | **all meet; worst 11.03, margin 0.72 ns** | **all meet; worst 11.41, margin 0.34 ns** |
+
+The full build has the margin of the rule. The build without the FPU meets on all eight with 0.34 ns: seven
+placements are at 11.05 ns or better and one is at 11.41 ns, on the block's registered "ok" for the fetch
+answer into the core (question O-250). `build/a20/a20_s9b3_fpu` and `a20_s9b3_nofpu` hold the two netlists
+and all reports and logs, kept for the coordinator.
+
+**`FAST` 1 on the final source, as a number only:** without the FPU 17,644 cells, 11.31 11.03 10.59 10.90
+11.47 10.75 10.72 10.16 (all meet); with the FPU 22,936 cells, 10.81 **12.01 11.88 12.35** 11.42 11.67
+**12.00 11.85**: **five of eight miss.** Seven of the eight worst paths there are the root pointer's limit
+compare in the search's first state (`W_ROOT`: 19 to 24 levels as the mapper built it in that netlist), a path
+of S4's logic that the faster form does not touch. **It is this session's margin step that exposed it there:**
+the same `FAST` 1 build from the source with both halves and without the search's two registers (`8ad6cbd`)
+placed at 11.14 11.09 10.96 10.83 11.00 10.78 10.64 10.52 ns with the FPU (22,948 cells), all meeting. The
+registers took the search's verdict out of the worst paths of the build that is built (`FAST` 3: five of eight
+placements without the FPU after the first half) and left the root's compare, which they do not serve, slower
+in this other netlist. **One remedy was tried on a copy of the source and thrown away:** the root's compare
+made a clock ahead as well, on the index on its way into its register (no clock moves; the block's vectors and
+traffic passed with a check). Its own path, the index shifter and then the compare, is 19 to 23 levels:
+without the FPU 17,038 cells, 11.68 11.35 11.20 11.23 11.57 11.35 10.87 11.54; with the FPU 22,579 cells,
+11.46 11.64 11.75 10.95 11.02 **11.79** 11.22 **11.94** (two miss). The committed source is the one without it
+(question O-251).
+
+**The clocks of the five loads** (timed pass; bench c, compiler, copy, OS, FP), before (S9's source, built
+from `e907145` in `build/base`) and after:
+
+| | Before | After |
+|---|---|---|
+| The 68020 build | 32,659 86,708 33,851 129,940 60,413 | the same |
+| The 68030 build, translation off | 32,659 86,708 33,851 129,940 60,413 | the same, to the clock |
+| The 68030 build, every page mapped onto itself | 37,913 96,743 39,952 138,850 61,214 | the same, to the clock |
+
+**The boot bench for the 68030 build** (`tb/boot`, the pairs as build settings, the defaults untouched;
+`gary=56`): the slot check passes with 2/2 and with 1/3 (73,236 cycles of 4 clocks of 7M, none
+longer; 5,766 chip bus reads, none taken after the slot) and fails with 3/3 as it must (64,758 cycles of 5
+clocks, all 5,746 reads late). Kickstart 3.1 (40.63), 400 million clocks, with 2/2 and with 1/3: exec 40.10 at
+$00200810, AttnFlags $0007, 8 libraries, 7 devices, the same three tasks waiting, LastAlert empty, 6,954,952
+cycles of 4 clocks and none longer, none of 35,550 chip bus reads taken after the slot, no checker message.
+All of these are S9's and S8's numbers. (`make -C tb/boot check` was not run for the default 3/3: it fails
+there, as the task says.)
+
+**The regression on the final source** (`0649e2b` for `rtl/`, whose files are, by checksum, the ones the final placements were made from; two later commits change tests only: `86fdfd9`, one text of `mutants_s6.sh`, and `a1cc26c`, checks 715 and 716 of `xlat.s`. The runs that use either were made again after it, as the table says; no check in simulation fired in any passing run).
+
+| | |
+|---|---|
+| The 68020 build | **Not moved.** `sh tb/pp020.sh 06ec6c2`: its source as the preprocessor gives it is the base's text (35 comparisons) and its four ROM files are the same bytes. `make -C tb ref`: 33,936 of 33,936. `opmap`: 0 differences. `directed`, `smoke`: equal to Musashi. `fpu-int`: 0 differences of 131,072. `fpu`: 984,550 values, all as the model says. `restart`: equals `expect.txt` (1,488 lines). `adapter`: 238 of 238. `ide`: 27 of 27. `ide-mutants`: 20 of 20 fault bits, 2 of 2 by the count of clocks, and 10 of 10 runs. `a7`: 15 of 15 and 76 of 76. The five loads: above. Its timing was not placed again: nothing it is built from changed |
+| TC's E clear (the 68030 build) | The five loads to the clock. `CPU=030 ref`: 33,935 of 33,936 (the one is the word that is line F for a 68030). `CPU=030 opmap`: 0 differences. `directed`, `smoke`: equal. `mmu-rx`: passes (the 68020 fails the program, as it must). `MMU=1 adapter`: 244 of 244, run twice: with the test ROM before its checks 715 and 716, and again with them (in a directory of its own, `AD=adapter030x`). `MMU=1 ide`: 27 of 27. `MMU=1 a7`: 15 of 15 and 76 of 76 |
+| Translating | `make -C tb mmu`: PASS (767 blocks, 38,236 steps at six settings; four traffic runs, and six with the caches' answers). `mmu-ref`: all nine runs pass. `mmu30`: the directed programs pass; the first probe 539 cases, 505 the same as the chip and 34 explained; the second 233 cases, 182 the same and 51 explained; against the model 1,227 the same, none differs (S9's numbers). `MMU=1 IDENT=1 adapter`: 244 of 244, run twice (before and with checks 715 and 716). `MMU=1 IDENT=1 ide`: 27 of 27. The five loads: above |
+| The restart sweep as a 68030 | `RT_CPU=030 sh tb/restart/run.sh`: equals `expect030.txt` (1,488 lines) |
+| The FPU as a 68030 | `make -C tb fpu30`: 981,058 values, all as the model says |
+| Kickstart 3.1 on the core | `make -C tb kick CPU=030 KMMU=1`: AttnFlags `$0007` from clock 8,781,824 on; with `KFPU=1`: `$8037` (S9's numbers) |
+| The checks | `make -C tb ucode-reads`: passes. `make -C tools/mmu check`: passes |
+| Must-fail builds | `tb/restart/mutants030.sh`: all 27 noticed. `make -C tb mmu-top-mutants` (after `make -C tb MMU=1 IDENT=1 adapter`, `MMU=1 IDENT=1 ide` and `sh tb/mmu30/build.sh`), **run three times as a whole**: the first run stopped at `mutants_s6.sh`, whose copy `pdata_lost` named the text of the load this session moved (the script was put right); the second noticed 65 of 66: **`port_berr_any_owner` of this session's script survived** (no run had a fetch ending in a bus error while a read of the data port waited for the bus; checks 715 and 716 of `xlat.s` were written for it); the third, on the final tests: **all 66 noticed** (the top level's 5, `mutants_fl.sh` 5, `mutants_s6.sh` 6, `mutants_s7.sh` 17, `mutants_s8.sh` 7, `mutants_s9.sh` 14, `mutants_s9b.sh` 12). `python3 tb/mmu/mutants.py`: 139 copies, 0 not noticed. `make -C tools/mmu mutants`: 85 rules, 80 noticed by the chip's cases, 5 only by the vectors, 0 by nothing. `ide-mutants`: above. `fpu-broken`: the first half (`tb/fpu/broken.sh`) notices all its builds; the second half (`broken_core.sh`) does not notice the five that S9's entry names ("F-24: FMOVECR from offset $40 on, on the programs", "BSUN trap", "pending cleared by the report", "SNAN before OPERR", "F-6: FPIAR stays for a command that does not exist") and reports three more as not built because their text is not found ("divider's result unharmed", "a state frame's NaN untouched", "a state frame's infinity"); the three texts are as absent or present in the base commit's files as in this one's, and neither `rtl/cr_fpu.v` nor `tb/fpu` changed in this session. Not this session's (O-207). **Lint** (Verilator `--lint-only -Wall`, the core as a 68030 with and without the FPU, and the whole design with the FPU and the IDE board): against the base commit two more unconnected pins (the core's wrapper leaves the block's two new outputs open) and three or five more initialised registers, no other class and no other number |
+
+**What was not done.**
+
+- **The margin without the FPU is 0.34 ns, not about 0.5** (one placement of eight). By the task's rule what is
+  sound was kept and this is reported (O-250).
+- Nothing was changed in the fetch acknowledge's way into the look-up ahead: after the repair it was not what
+  limited the margin.
+- The root pointer's limit compare (O-251) was found late, by the `FAST` 1 trial. The one remedy that keeps
+  every clock and costs few cells was tried and was worse (above); the others are a change the owner has to
+  allow or cost about a hundred cells, and `FAST` 3 is the build.
+- The documents named above as not read through.
+- No placement of the 68020 build (nothing of it changed: `tb/pp020.sh`), no bitstream, nothing for a board.
+
+**The machine.** At most six heavy jobs was the rule and was kept in the steady state; for a few minutes
+it was seven or eight (a regression group was started while a trial's last four placements ran, and the make
+files' own `-j 8` in `tb/a7/a7.mk`, `tb/fpu/run.sh` and inside `mmu-rx` overlapped with running jobs). The
+make files' `-j 8` was otherwise avoided with an uncommitted copy of `tb/Makefile` at `-j 2`, deleted at the
+end. The long runs were detached; three jobs of the harness that only waited for them ran into its time
+limit, and no run was lost by that. One run of a must-fail script was stopped by me, by its process numbers,
+to run the whole target again from its start. `make -C tb ref` and `opmap` for the 68020 and for `CPU=030`
+(and `mmu-ref`) ran one after the other.
+
+**Disk.** Trial trees' netlists were deleted when their reports were kept; `build/` was at most about 12 GB
+(under the 15 GB allowed). Kept for the coordinator: `build/a20/a20_s9b3_fpu` and `a20_s9b3_nofpu` (netlist,
+all eight reports and logs each), and the reports of the earlier steps (`a20_s9b0_*`, `a20_s9b1_*`,
+`a20_s9b2_*`) and of the trials (`build/fast1`, `build/fast1b`, `build/root1`) without their netlists.
+
+**Questions for the owner** (O-181, O-182, O-184 to O-194, O-200 to O-207 and O-210 to O-216 stay open with
+their recommendations).
+
+| | Question | Recommendation |
+|---|---|---|
+| O-250 | **Without the FPU the margin is 0.34 ns** (all eight placements meet; seven are at 11.05 ns or better, one at 11.41 ns). That one is the block's registered "ok" for the fetch answer through the core's fetch logic, five levels and 9.7 ns of wire: S8's path, from the other side. The remedy of this session's first half does not carry over as it is: the gate would have to sit in front of the instruction cache's acknowledge register, and the block's "ok" of the next clock depends on that acknowledge. Is 0.34 ns enough for the build that is not to become the default? | **Yes, take it as met with the margin recorded.** The full build, which is the one that becomes the default, has 0.72 ns. If the 0.5 ns is wanted for both, the work is in the block's fetch side (its "ok" as a function of the state a clock ahead), a session of its own with S8's kind of check |
+| O-251 | **With `FAST` 1 and the FPU five of eight placements of the final source miss** (up to 12.35 ns) on the root pointer's limit compare in the search's first state, which is in every build. With `FAST` 3, the setting that is built, it is the worst path of none of the 16 final placements. The session's own registers in the search exposed it in the `FAST` 1 netlist (without them that build meets with 0.61 ns), and making the root's compare a clock ahead on the index's way into its register placed worse and was thrown away. Should the root's compare be shortened before the board? | **Yes, as a small step of its own, and not by keeping `FAST` 1 as the way back until then** (the way back from step B is now the commit before the search's registers, or the remedy). Two forms: (a) one more clock at the start of every table search (a state between loading the index and judging the root): a few cells, but it moves every search by a clock, so it needs the owner's word and the loads and the chip's times (group Z) measured again; (b) the root's index made a clock sooner by a shifter of its own from the logical address: no clock moves, about a hundred cells by estimate. I recommend (b) if the cells are there when it is done, measured on 8 seeds with `FAST` 1 and 3 |
+| O-252 | **The flash loader's compares were changed for the 68030 build only** (`ifdef CR68030`), so that the 68020 build with the IDE board, which the tester's files are built from, keeps its text. The 68020's loader has the same slow path. Use the new form in both when the 68020's IDE build is next placed? | **Yes, at that time**, with the IDE bench's runs; it changes no clock |
+
 ## 24 December 2026: the faster form of translation (row A20, session S9 of MMU_SPEC.md section 16, run before the rest of S8; branch a20-s9)
 
 **Goal (the coordinator's task).** Session S9 of `docs/MMU_SPEC.md` section 16, the faster form of address
@@ -215,6 +427,13 @@ open with their recommendations; O-216 was looked at in item 4 and can be closed
 | O-243 | **A mark can outlive the translation cache's entry it came from** (D-23): reads and fetches of a marked line are answered without a new search until a register is written or something is flushed or loaded. A used bit that software clears in the tables without a flush is then not set again by them. Accepted? | **Yes.** The chip promises no more (an entry stays as long as it likes), and software that samples used bits flushes |
 | O-244 | **Writes, and data accesses through a transparent translation register, keep the simple form's clocks.** Form L (the block's last two pages in flip-flops, an access to them after 1 clock) would shorten both: 80 to 120 cells by estimate, on the block's data side. Build it? | **Not before the board has run the simple and the faster form**: with 0.23 ns of margin nothing should be added to the data port's paths until O-242's path is repaired |
 | O-245 | **A change to S4's table search was made in this session** to get its limit compare out of three wide registers' paths (they are loaded whatever the verdict is). No behaviour changes and every test of the block passes, but it is logic outside the faster form. Accepted? | **Yes.** Without it four of eight placements of the full build miss |
+
+**The owner's answers to O-240 to O-245** (added by session S9b on 25 December 2026, from its task: "S9's
+recommendations O-240 to O-245 are accepted"). O-240: pages that are not mapped onto themselves keep the simple
+form's clocks for the first board test. O-241: both steps of the faster form stay (`FAST` 3); the margin was
+worked on in S9b. O-242: recommendation (b), the small session for the path itself; it is session S9b, the
+entry above this one. O-243: a mark may outlive its entry (D-23). O-244: form L ("the last pages") is not built
+now. O-245: the change to the table search stays.
 
 ## 24 December 2026: acceptance in simulation, first part: what does not depend on the bus timing (row A20, session S8 of MMU_SPEC.md section 16; branch a20-s8)
 
