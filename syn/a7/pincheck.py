@@ -10,6 +10,8 @@ import json, re, sys
 name, cfg = sys.argv[1:3]
 LPF = sys.argv[3] if len(sys.argv) > 3 else 'syn/adapter/base64_revc.lpf'      # a19: the IDE build's own table
 raw = cfg.endswith('unpacked.config')
+# the files of syn/carol/build.sh (carol68k_*) are the IDE build of row A19 under the name that is handed over: its rules
+A19 = ('a19_1', 'carol68k_')
 DB = '/opt/homebrew/share/trellis/database/ECP5/LFE5U-25F/iodb.json'
 balls = json.load(open(DB))['packages']['CABGA256']
 pad2ball = {(v['row'], v['col'], v['pio']): b for b, v in balls.items()}
@@ -79,12 +81,12 @@ for p, d in sorted(want.items()):
     if d == 'BIDIR' and raw and u & {'BIDIR', 'OUTPUT'}: continue
     # a19: an output without a pull resistor on a bottom pad (flash_mosi, T8) has the bits the unpacker
     # prints as BIDIR_LVCMOS18; the router's own file, checked first, says OUTPUT_LVCMOS33
-    if d == 'OUTPUT' and raw and name.startswith('a19_1') and u == {'BIDIR'}: continue
+    if d == 'OUTPUT' and raw and name.startswith(A19) and u == {'BIDIR'}: continue
     if u != {d}: bad.append('%s (ball %s): %s in the bitstream, %s wanted' % (p, b, used.get(b), d))
 for b, d in sorted(used.items()):
     if port_of.get(b) not in want: bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), d))
 
-own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e', 'a19_1')) else ())
+own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e') + A19) else ())
 module = lambda p: p.startswith(own) or p in ('uart_tx', 'clk_25m')
 driven = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d != {'INPUT'} and not module(p))
 inputs = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d == {'INPUT'} and not module(p))
@@ -101,8 +103,8 @@ if name.startswith(('a7_1', 'a7_2')):
         bad.append('an address, data or strobe pin is driven')
 if name.startswith('a7_2') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x']):
     bad.append('step 2 uses other carrier pins than the switches, BG and the clock')
-ide = name.startswith('a19_1')                           # the IDE build: the SD socket in SPI mode and the configuration flash
-if name.startswith(('a7_3', 'a10_1', 'a16_1', 'a19_1')):  # everything the board's table has, but for the 25 MHz oscillator and the SD socket
+ide = name.startswith(A19)                          # the IDE build: the SD socket in SPI mode and the configuration flash
+if name.startswith(('a7_3', 'a10_1', 'a16_1') + A19):  # everything the board's table has, but for the 25 MHz oscillator and the SD socket
     left = sorted(p for p in table if p not in want and (ide or not p.startswith('sd_')) and p != 'clk_25m')
     if left: bad.append('not in the design: %s' % ' '.join(left))
     sw = [p for p in want if p.startswith('cbt_oe')]
