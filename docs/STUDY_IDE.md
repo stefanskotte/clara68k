@@ -449,6 +449,15 @@ iCELink drive like a `.bit` is the bench test 0c; the log asks the owner whether
 
 ## 8. What the disassembly settled: the interface the hardware must meet
 
+**Corrected on 26 December 2026** (session I1; the board's first run, `docs/LOG.md` of that day). The first
+reading of the loader took the word it tests for the serial number. **It is the boot vector**: the word at
+offset 26 of the ConfigDev record, `er_InitDiagVec` in Commodore's public layout (the serial number is the
+long word at offset 22). With our boot vector `$0008` the loader reads the driver at **even** addresses, and
+the "static address rule" of the first version of this section could not serve it: the board showed the
+loader's failure screen at every reset. The boot image was disassembled again for the correction (the same
+way, into `build/`, not kept), and the statements below are the corrected ones. The driver's set-up of a
+board with our numbers was read again too: it reaches "two channels" without any access to the board.
+
 **How it was done.** `lide.rom` Release-40.12 was split by a throw-away script into its boot image (the 2,000
 nibble bytes at file offset 4, 1,000 bytes) and the driver (an AmigaDOS load file of one code hunk, 24,676
 bytes of code and 127 relocations, at file offset 4,096). Both were disassembled with `m68k-elf-objdump` into
@@ -468,16 +477,20 @@ lide.device's source was not read, and neither was RIPPLE's.
   manufacturer's board it rewrites the autoconfig numbers; not for ours.
 - **The resident** (cold start, version 1, priority 0) is initialised by the system after that. Its init
   routine is **the loader**:
-  - it takes the **low word of the serial number**: if it is 1 or `$0100`, the ROM is read at **odd**
-    addresses, otherwise at even ones; the word's upper four bits, times `$1000`, are added to every ROM
+  - it takes the **boot vector** (the word at offset 26 of the ConfigDev record whose address the
+    configuration routine noted): if it is 1 or `$0100`, the ROM is read at **odd** addresses, otherwise at
+    **even** ones (ours is `$0008`: even); the word's upper four bits, times `$1000`, are added to every ROM
     offset (zero for us);
   - **only if the board is 128 KB**: it reads four bytes at `$1FFF8`; unless they are `LIDE` it tries to load
     a second program (the CD file system) from `$10000`; for product 9 of the same manufacturer it also
     switches ROM banks through a register at `$8000`. **None of this happens with 64 KB**;
   - it loads **an AmigaDOS load file from board offset `$2000`**, one byte from every second address
-    (`$2001`, `$2003`, ... with serial number 1): it allocates the hunks, copies, relocates, links them as a
+    (`$2000`, `$2002`, ... with our boot vector; `$2001`, `$2003`, ... with a vector of 1 or `$0100`): it
+    allocates the hunks, copies, relocates, links them as a
     segment list, looks through the code for a resident structure and hands it to exec's `InitResident`. A
-    failure flashes the screen's background and returns;
+    failure flashes the screen's background and returns: it writes `$0F0C` and `$0000` in turn to the
+    background colour register, 33 times 65,536 times, which is the purple and black stripes the board of 26
+    December 2026 showed;
   - it uses `AllocMem`, `FreeMem` and `InitResident`, nothing else, and **writes nothing to the board**.
 - **The boot routine** (called later, at boot time) looks up the resident `dos.library` and calls its init:
   the usual hand-over to AmigaDOS.
@@ -488,21 +501,23 @@ lide.device's source was not read, and neither was RIPPLE's.
 
 ### 8.2 The three unknowns of section 1.7
 
-**1. How the ROM and the registers share the addresses.** As far as this ROM goes, **by the kind of access**:
+**1. How the ROM and the registers share the addresses.** As far as this ROM goes, **by time**: the ROM's
+readers have finished before the driver's first access, and the driver's first access is a write:
 
 | Who | Reads | How |
 |---|---|---|
 | expansion.library | the boot image, offsets `$0008` to `$0FA6` | bytes at even addresses, the upper nibble used |
-| The loader | the driver, offsets `$2001` to `$E527` | **bytes at odd addresses** (serial number 1) |
+| The loader | the driver, offsets `$2000` to `$E526` | **bytes at even addresses** (boot vector `$0008`), 2,048 of them inside `$2000` to `$2FFF` |
 | The driver | the registers, `$1000` to `$1FFF` and `$2000` to `$2FFF` | bytes at **even** addresses; words and long words for the data register; long word reads of the status register as a delay |
 
 The loader has finished before the driver touches a register, and it never writes. The driver never reads the
-ROM. So a board that gives **the ROM to every byte read at an odd address, and the registers to everything
-else inside `$1000` to `$2FFF`**, satisfies both with no switch. That is the rule of `docs/IDE_SPEC.md`
-section 2, and `tb/ide/lide_run.c` runs the loader and the driver's routines on it. What RIPPLE's CPLD really
-does was not found out and need not be: with another serial number the loader would read at even addresses
-from `$2000` on, where the second channel's registers are, and a real switch would be needed; we choose the
-number.
+ROM, and the first thing it does to a channel is write the device register. The loader's bytes and the
+second channel's registers are the same accesses (a byte read at an even address inside `$2000` to `$2FFF`),
+so **a switch is needed: the ROM at every address from RESET until the first write to a register, the
+registers after it**. That is the rule of `docs/IDE_SPEC.md` section 2 (revision 6), with the reasons for it,
+and `tb/ide/lide_run.c` runs the loader and the driver's routines on it. What RIPPLE's CPLD really does was
+not read. (The first version of this paragraph claimed that the kind of access was enough, with the ROM at
+odd bytes only. That served a loader that reads at odd addresses, which ours does not.)
 
 **2. Whether the driver checks the autoconfig numbers.** It does not look for its board by them, but it
 **reads them in three places**:
@@ -510,7 +525,7 @@ number.
 - manufacturer 5194 with **product 7: two channels, taken without a probe**. Every other board is probed: the
   driver compares the status register with the byte at `$2C00` four times, 250 ms apart, and takes one channel
   if they always agree (which is what a control block's alternate status would give);
-- the loader's use of the **serial number** and of the **board's size**, above;
+- the loader's use of the **boot vector** and of the **board's size**, above (the serial number is not used);
 - two other manufacturers' numbers and product 9, which are not ours.
 
 So with RIPPLE's numbers there is **no control block at all**: the second channel's command block is at
@@ -573,7 +588,8 @@ itself; retry a failed command (not seen in the code read).
 
 ### 8.3 What follows for the hardware
 
-- The static address rule, serial number 1, 64 KB: no ROM switch.
+- A ROM switch: the ROM everywhere from RESET until the first write to a register (corrected on 26 December
+  2026; the first version said "the static address rule, serial number 1, 64 KB: no ROM switch"). 64 KB.
 - No control block. The second channel reads `$FF`.
 - **With BSY set, DRQ, ERR and DF must read 0.**
 - **Status changes in the clock of the access that causes them.**

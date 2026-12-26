@@ -5,7 +5,8 @@
  *
  *   1. autoconfig, as the system does it: the adapter's three boards in their order; the third must show
  *      RIPPLE's numbers, and gets $EA0000;
- *   2. the board's addresses: the ROM's first and last bytes, the byte in both halves, the second channel;
+ *   2. the board's addresses: the ROM's first and last bytes, the byte in both halves; before the first write to a
+ *      register the ROM is at the registers' addresses too (specification 2, since 26 December 2026);
  *   3. expansion.library's part: the boot image read by nibbles at the boot vector, its configuration routine,
  *      its resident's init routine (lide.rom's loader), which reads the driver from the board, relocates it
  *      and hands its resident to InitResident;
@@ -16,8 +17,9 @@
  *      in its status after the write): by hand, the status must be $71 and the error $04 when BSY ends, and
  *      the next command clears them; then the driver's own write over that sector: what the task file
  *      shows afterwards is checked, what the driver's routine returns is printed and not judged;
- *   5. the RESET instruction inside a read of several blocks: every board is offered again, the disk shows
- *      its signature, and a read and a write by hand work.
+ *   5. the RESET instruction inside a read of several blocks: every board is offered again, the ROM is at every
+ *      address again until a register is written, the disk shows its signature, and a read and a write by hand
+ *      work.
  *
  * There is no Amiga system here: exec is four stand-ins (AllocMem, FreeMem, DoIO for the timer, which waits
  * about as long as it is asked to, and InitResident, which only notes the resident).  The driver's task, its
@@ -205,6 +207,12 @@ __attribute__((section(".text.entry"))) int run(void)
     for (i = 0; i < sizeof cfgdev; i++) cfgdev[i] = 0;
     for (i = 0; i < sizeof task; i++) task[i] = 0;
     for (i = 0; i < sizeof timer; i++) timer[i] = 0;
+#ifdef CACHE_ON
+    /* a measurement's variant (session I1, docs/LOG.md of 26 December 2026): the caches on, as Kickstart has them.
+     * The program as the run list builds it leaves CACR at 0, so every instruction is fetched from the SDRAM. */
+    __asm__ volatile("movel #0x0101,%%d0\n\tmovec %%d0,%%cacr" : : : "d0");
+    puts_("(the caches are on)\n");
+#endif
     puts_("IDE board, case "); putdec(CASE); puts_("\n");
     autoconfig(100);
 #if CASE == 2
@@ -214,23 +222,24 @@ __attribute__((section(".text.entry"))) int run(void)
     /* 2. the board's addresses */
     EQ(RB(BOARD + 1), 'L', 200); EQ(RB(BOARD + 3), 'I', 201); EQ(RB(BOARD + 5), 'V', 202); EQ(RB(BOARD + 7), '2', 203);
     EQ(RB(BOARD + 0xFFF9), 'L', 204); EQ(RB(BOARD + 0xFFFB), 'I', 205); EQ(RB(BOARD + 0xFFFD), 'D', 206); EQ(RB(BOARD + 0xFFFF), 'E', 207);
+    /* Nothing has been written to a register since RESET, so the ROM is at every address, the registers' too
+       (specification 2): lide.rom's loader will read the driver at even addresses from $2000 on. */
     for (a = 0; a < 0x10000; a += 0x1C4) {
         u32 b0, b1;
-        if (a >= 0x1000 && a < 0x3000) continue;
         b0 = RB(BOARD + a + 1); b1 = RB(BOARD + a + 3);
         EQ(RB(BOARD + a), b0, 210); EQ(RW(BOARD + a), b0 * 0x101, 211);
         EQ(RL(BOARD + a), (b0 * 0x1010000ul) | (b1 * 0x101), 212);
+        if (a >= 0x1000 && a < 0x3000) continue;                 /* (a write there would be the first write to a register) */
         RW(BOARD + a) = 0x1234; EQ(RB(BOARD + a), b0, 213);      /* the ROM cannot be written */
     }
-    EQ(RB(BOARD + 0x2000), 0xFF, 214); EQ(RL(BOARD + 0x2E00), 0xFFFFFFFFul, 215);   /* the second channel is empty */
-    CK(wait_ready(), 216);
-    s = RB(REG(7));
-    puts_("  the board's addresses good; status $"); puthex(s, 2); puts_("\n");
-#if CASE == 0
-    EQ(s, 0x50, 217); EQ(RL(REG(7)), 0x50FF50FFul, 218);
-#else
-    EQ(s, 0xFF, 217);
-#endif
+    /* (In lide.rom the bytes that lie at the task file's addresses are all $FF, as an empty bus is; the driver's
+       load file begins at $2000 with 0, 0, 3, $F3.  So ROMAT, the fourth of them at an even address, tells the ROM
+       from the second channel's $FF, and the status register tells it from a disk in case 0.) */
+#define ROMAT (BOARD + 0x2006)
+    EQ(RB(ROMAT + 1), 0xF3, 214); EQ(RB(ROMAT), 0xF3, 215); EQ(RB(REG(7)), 0xFF, 216);
+    RB(REG(6) + 1) = 0xE0; RW(BOARD + 0x0FFE) = 0xE0E0;          /* a byte at an odd address and a write to the ROM end nothing */
+    EQ(RB(ROMAT), 0xF3, 217);
+    puts_("  the board's addresses good; the ROM at every address before the first write to a register\n");
 
     /* 3. expansion.library's part: the boot image, by nibbles, from the boot vector; exec's stand-ins */
     for (a = EXEC - 0x402; a < EXEC; a += 6) { RW(a) = 0x4EB9; RL(a + 2) = (u32)t_bad; }
@@ -267,6 +276,7 @@ __attribute__((section(".text.entry"))) int run(void)
     code = resident - 4;
     puts_("  the loader ran; it loaded \""); { u32 id = RL(resident + 18); for (i = 0; i < 60 && RB(id + i) >= 32; i++) putch((char)RB(id + i)); }
     puts_("\", "); putdec(heap - HEAP); puts_(" bytes of memory asked for\n");
+    EQ(RB(ROMAT), 0xF3, 309);                                    /* the loader wrote nothing: still the ROM there */
 
     /* 4. the driver's set-up of the drives, in the order of its task: channel 1, drive 0 and drive 1; channel 2 */
     u0 = new_unit(0, 0, (u32)task + 52); u1 = new_unit(1, 1, (u32)task + 52);
@@ -290,6 +300,19 @@ __attribute__((section(".text.entry"))) int run(void)
       for (i = 0; i < 2; i++) { args[0] = new_unit(2, (int)i, (u32)task + 53); args[1] = BOARD + 0x2000; EQ(call(code + DRV_INIT_UNIT, 2, args, 0, 0, 0, 0) & 0xff, 0, 409); }
       EQ(waits, w0, 410); }
     puts_("  second channel: nothing, no wait\n");
+    /* the driver's first write to a register has put the registers in the ROM's place */
+    EQ(RB(BOARD + 0x2000), 0xFF, 411); EQ(RL(BOARD + 0x2E00), 0xFFFFFFFFul, 412);   /* the second channel is empty */
+    EQ(RB(ROMAT), 0xFF, 417);
+    RB(REG(6)) = 0xE0;
+    CK(wait_ready(), 413);
+    s = RB(REG(7));
+    puts_("  the registers are there after the driver's first write; status $"); puthex(s, 2); puts_("\n");
+#if CASE == 0
+    EQ(s, 0x50, 414); EQ(RL(REG(7)), 0x50FF50FFul, 415);
+#else
+    EQ(s, 0xFF, 414);
+#endif
+    EQ(RB(ROMAT + 1), 0xF3, 416);                                /* a byte at an odd address is still the ROM's */
 #if CASE == 0
     rw_round(u0, 0, 500);
     args[0] = u0; args[1] = 1; call(code + DRV_METHOD, 2, args, 0, 0, 0, 0);
@@ -328,6 +351,8 @@ __attribute__((section(".text.entry"))) int run(void)
     CK(wait_ready(), 604); EQ(RB(REG(7)), 0x58, 605);            /* the second block waits */
     do_reset();
     autoconfig(620);
+    EQ(RB(REG(7)), 0xFF, 638); EQ(RB(ROMAT), 0xF3, 639);         /* RESET: the ROM is at every address again */
+    RB(BOARD + 0x2C00) = 0xE0;                                   /* a write to the second channel's device register: the registers, unchanged */
     CK(wait_ready(), 640);
     EQ(RB(REG(7)), 0x50, 641); EQ(RB(REG(2)), 1, 642); EQ(RB(REG(3)), 1, 643); EQ(RB(REG(1)), 1, 644);    /* the signature */
     RB(REG(6)) = 0xE0; RB(REG(2)) = 1; RB(REG(3)) = 60; RB(REG(4)) = 0; RB(REG(5)) = 0; RB(REG(7)) = 0x20;

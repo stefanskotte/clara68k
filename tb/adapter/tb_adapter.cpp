@@ -634,7 +634,7 @@ int main(int argc, char **argv) {
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
         want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "13C4" : "83E5");
 #ifdef TB_IDE
-#define B_REV "5"
+#define B_REV "6"
 #else
 #define B_REV "1"
 #endif

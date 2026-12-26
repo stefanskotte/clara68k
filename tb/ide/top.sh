@@ -42,7 +42,10 @@ if [ "$1" = mutants ]; then
   # fault2: bit 18 the board is offered without the ROM's marks, 19 one half of each word of the ROM,
   # 1 the data bytes swapped, 16 the card's busy time not waited for, 20 the card's status not read after a
   # write, 21 what it says not looked at, 22 an error reported after every write, 23 the board's inputs not
-  # behind registers (an access is answered a clock sooner, which the bench's count of clocks must notice)
+  # behind registers (an access is answered a clock sooner, which the bench's count of clocks must notice);
+  # the ROM until the first write to a register (specification 2): 25 it is never shown at the registers'
+  # addresses (the board as it was until 26 December 2026: lide.rom's loader finds no driver), 26 a write does
+  # not end it, 27 RESET does not bring it back
   go; run m18 tb_adapter_ideflt ide_2.bin fault2=262144 &
   if [ $have = 1 ]; then
     go; run m19 tb_adapter_ideflt ide_1.bin lide=$LIDE fault2=524288 &
@@ -52,12 +55,15 @@ if [ "$1" = mutants ]; then
     go; run m21 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=2097152 max=400e6 &
     go; run m22 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=4194304 max=400e6 &
     go; run m23 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=8388608 max=400e6 &
+    go; run m25 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=33554432 max=400e6 &
+    go; run m26 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=67108864 max=400e6 &
+    go; run m27 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=134217728 max=400e6 &
     go; run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
     go; run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
   fi
   wait
   k=0; t=0
-  for n in m18 m19 m1 m16 m20 m21 m22 m23; do
+  for n in m18 m19 m1 m16 m20 m21 m22 m23 m25 m26 m27; do
     [ -f $O/$n.rc ] || continue
     t=$((t + 1))
     if [ "$(cat $O/$n.rc)" != 0 ]; then k=$((k + 1)); echo "fault bit ${n#m}: found ($(grep -m1 -E '^FAIL|CHECK' $O/$n.err $O/$n.out | cut -d: -f2- | cut -c1-90))"; else echo "fault bit ${n#m}: MISSED"; fi

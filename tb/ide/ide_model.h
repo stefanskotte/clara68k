@@ -62,10 +62,13 @@ struct ide_model {
     uint64_t cur;              /* the block's first sector */
     int mult;                  /* 0: SET MULTIPLE MODE not done */
     int late;                  /* a sector of this write was taken by the card and failed afterwards */
+    int rom_all;               /* 1 from RESET until the first write to a register (a byte at an even address, a word
+                                  or a long word inside $1000-$2FFF): every read of the 64 KB gives the ROM */
 
     /* counters, as the debug channel will have them */
     unsigned cmds[256], aborted[256];
     unsigned long rom_reads, reg_reads, reg_writes, data_words, odd_access;
+    unsigned long rom_even;    /* ROM reads at the registers' addresses, while rom_all was set */
 };
 
 void ide_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors); /* power-up; disk NULL: no card */

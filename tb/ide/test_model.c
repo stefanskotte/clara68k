@@ -32,6 +32,11 @@ static uint32_t rnd(void) { rnd_s = rnd_s * 1664525u + 1013904223u; return rnd_s
 static uint8_t rb(int r) { return (uint8_t)ide_read(&M, REG(r), 1); }
 static void wb(int r, uint8_t v) { ide_write(&M, REG(r), 1, v); }
 
+/* The RESET line, as a host that wants the registers afterwards uses it: after RESET every read gives the ROM
+   until the first write to a register (specification 2), so a byte is written to the second channel's device
+   register, which holds nothing: the registers are there again and none of them has changed. */
+static void reset_line(void) { ide_reset(&M); ide_write(&M, 0x2C00, 1, 0xE0); }
+
 static int wait_idle(void)              /* BSY gone, within a bound */
 {
     int i;
@@ -155,13 +160,44 @@ int main(int argc, char **argv)
             EQ(ide_read(&M, o, 2), rom[o >> 1] * 0x101u, "a word of the ROM has the byte in both halves");
             ide_write(&M, o, 2, 0x1234);
             EQ(ide_read(&M, o, 1), rom[o >> 1], "the ROM cannot be written");
-        } else if (o >= 0x2000) {
-            EQ(ide_read(&M, o, 1), 0xff, "the second channel is empty");
-            EQ(ide_read(&M, o, 4), 0xffffffffu, "the second channel is empty, long word");
+        } else {
+            /* after RESET, before anything was written: the ROM is at the registers' addresses too */
+            EQ(ide_read(&M, o, 1), rom[o >> 1], "after RESET a byte at an even address of the registers is the ROM's");
+            EQ(ide_read(&M, o, 2), rom[o >> 1] * 0x101u, "after RESET a word at the registers' addresses is the ROM's");
+            EQ(ide_read(&M, o, 4), rom[o >> 1] * 0x1010000u | rom[(o >> 1) + 1] * 0x101u, "after RESET a long word at the registers' addresses is the ROM's");
         }
     }
     EQ(M.reg_reads, 0, "no register was touched by reading the ROM");
     EQ(M.odd_access, 0, "no misaligned access was made");
+
+    group = "the ROM until the first write to a register";
+    /* what does not end it: reads; a write to the ROM's own addresses; a byte written at an odd address */
+    ide_write(&M, 0x0FFE, 2, 0xE0E0); ide_write(&M, 0x3000, 2, 0xE0E0); ide_write(&M, 0xFFFC, 4, 0xE0E0E0E0u);
+    ide_write(&M, REG(6) + 1, 1, 0xE0); ide_write(&M, 0x2C01, 1, 0xE0);
+    EQ(ide_read(&M, REG(7), 1), rom[REG(7) >> 1], "still the ROM at the status register's address");
+    EQ(ide_read(&M, 0x2000, 2), rom[0x1000] * 0x101u, "still the ROM at the second channel's addresses");
+    CK(rom[REG(7) >> 1] != 0x50 && rom[REG(6) >> 1] != 0xE0 && rom[0x1000] != 0xff, "(the test ROM's bytes there are not what a register would show)");
+    /* what ends it: the driver's first access, a byte written to the device register; the write itself is taken */
+    wb(6, 0xE0);
+    EQ(rb(7), 0x50, "after the first write to a register the status register is there");
+    EQ(rb(6), 0xE0, "and the write was taken: the device register reads back");
+    EQ(ide_read(&M, 0x2000, 1), 0xff, "the second channel is empty");
+    EQ(ide_read(&M, 0x2E00, 4), 0xffffffffu, "the second channel is empty, long word");
+    for (o = 0x1001; o < 0x3000; o += 0x1c6) EQ(ide_read(&M, o, 1), rom[o >> 1], "a byte at an odd address is still the ROM's");
+    EQ(ide_read(&M, 0x0FFE, 2), rom[0x7FF] * 0x101u, "the ROM below the registers is still there");
+    EQ(ide_read(&M, 0x3000, 4), rom[0x1800] * 0x1010000u | rom[0x1801] * 0x101u, "the ROM above them too");
+    /* the RESET line brings the ROM back; a write to the second channel ends it as well, and changes no register */
+    ide_reset(&M);
+    EQ(ide_read(&M, REG(7), 1), rom[REG(7) >> 1], "RESET: the ROM again at the status register's address");
+    EQ(ide_read(&M, 0x2C00, 2), rom[0x1600] * 0x101u, "RESET: the ROM again at the second channel's addresses");
+    EQ(ide_read(&M, REG(0), 4), rom[0x800] * 0x1010000u | rom[0x801] * 0x101u, "RESET: the ROM again at the data register's address");
+    ide_write(&M, 0x2C00, 1, 0xF0);
+    EQ(rb(7), 0x50, "a write to the second channel's device register shows the registers");
+    EQ(rb(6), 0, "and writes none of them");
+    ide_reset(&M);
+    ide_write(&M, REG(2), 2, 0x2A00);
+    EQ(rb(2), 0x2A, "a word written to a register ends it too, and is taken");
+    reset_line();
 
     group = "after reset";
     EQ(rb(7), 0x50, "status"); EQ(rb(1), 0x01, "error"); EQ(rb(2), 0x01, "count"); EQ(rb(3), 0x01, "LBA low");
@@ -253,7 +289,7 @@ int main(int argc, char **argv)
     s = xfer(1, 0, 1, 96, 5, a, 0); EQ(s, 0x50, "and the write after that is good"); memcpy(copy + 96 * 512, a, 5 * 512);
     setup28(90, 8, 0xC5); wait_idle(); block_out(a, 4, 0); CK(wait_idle(), "BSY ends");
     EQ(rb(7), 0x58, "the second block is asked for: no error is shown yet");
-    ide_reset(&M); EQ(rb(7), 0x50, "RESET drops the command and its error");
+    reset_line(); EQ(rb(7), 0x50, "RESET drops the command and its error");
     memcpy(copy + 91 * 512, a + 512, 3 * 512);
     s = xfer(1, 0, 0, 60, 2, a, 0); EQ(s, 0x50, "a write after the RESET is good"); memcpy(copy + 60 * 512, a, 2 * 512);
     CK(memcmp(disk, copy, sizeof disk) == 0, "the card after these writes");
@@ -265,15 +301,15 @@ int main(int argc, char **argv)
     wb(7, 0xEC); EQ(rb(7), 0x01, "drive 1: a command changes nothing"); EQ(rb(5), 0, "drive 1: no ATAPI signature");
     EQ(ide_read(&M, REG(0), 2), 0, "drive 1: no data");
     wb(6, 0xE0); EQ(rb(7), 0x50, "drive 0 again");
-    setup28(9, 1, 0x30); EQ(rb(7), 0x58, "a write waits for data"); ide_reset(&M);
+    setup28(9, 1, 0x30); EQ(rb(7), 0x58, "a write waits for data"); reset_line();
     EQ(rb(7), 0x50, "RESET ends a command"); EQ(rb(3), 1, "the signature"); EQ(M.mult, 0, "the block size is forgotten");
     CK(memcmp(disk + 9 * 512, copy + 9 * 512, 512) == 0, "nothing was written");
     /* RESET inside a command of several blocks: the card's stream is open then, and must be closed */
-    setup28(20, 3, 0x20); wait_idle(); block_in(a, 1, 0); ide_reset(&M);
+    setup28(20, 3, 0x20); wait_idle(); block_in(a, 1, 0); reset_line();
     EQ(rb(7), 0x50, "RESET inside a read of several blocks");
     s = xfer(0, 0, 0, 30, 2, a, 0); EQ(s, 0x50, "a read after it"); CK(memcmp(a, copy + 30 * 512, 1024) == 0, "its data");
     for (i = 0; i < 1024; i++) b[i] = (uint8_t)rnd();
-    setup28(40, 3, 0x30); wait_idle(); block_out(b, 1, 0); wait_idle(); ide_reset(&M);
+    setup28(40, 3, 0x30); wait_idle(); block_out(b, 1, 0); wait_idle(); reset_line();
     EQ(rb(7), 0x50, "RESET inside a write of several blocks");
     CK(memcmp(disk + 40 * 512, b, 512) == 0, "the block before it is on the card");
     CK(memcmp(disk + 41 * 512, copy + 41 * 512, 512) == 0, "the next one is not");

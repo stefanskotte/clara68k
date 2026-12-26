@@ -39,6 +39,14 @@ Nothing else changes: not what an access answers, not the disk, not the card's s
 an access") says what was built and why, section 11 what checks it, section 12 the size, the timing and the
 speed.
 
+**Revision 6, 26 December 2026** (session I1, after the board's first run): **the board did not boot by
+itself.** The loader in the ROM's boot image reads the driver at **even** addresses, not at odd ones as
+revisions 1 to 5 of this text said, and the board answered `$FF` there. The cause was a wrong reading of the
+disassembly (which field of the board's record the loader looks at), carried into both benches. Corrected:
+section 1 (which number decides odd or even), section 2 (the rule now has one state: the ROM at every
+address from RESET until the first write to a register), section 11 (the checks that were wrong, and the new
+ones). `docs/STUDY_IDE.md` section 8 has the corrected reading.
+
 ## 1. The board in the autoconfig chain
 
 | | Board 3: IDE |
@@ -54,7 +62,14 @@ These are RIPPLE's numbers (the owner, 21 December 2026: "use ripple autoconfig 
 64 KB in place of the 128 KB of the emulator's RIPPLE. Three of them matter to the ROM [L]:
 
 - **Manufacturer 5194 with product 7** makes the driver take two channels without probing for the second.
-- **Serial number 1** makes the loader read the ROM's bytes at **odd** addresses.
+- **The boot vector `$0008`** makes the loader read the ROM's bytes at **even** addresses. The loader looks
+  at the word at offset 26 of the board's `ConfigDev` record, which is the boot vector (`er_InitDiagVec` of
+  Commodore's public `ExpansionRom` layout: the record's node is 14 bytes, its flags and a pad 2, and the
+  sixteen bytes of the board's autoconfig data follow from offset 16; the serial number is the long word at
+  22 and the boot vector the word at 26). The value 1 or `$0100` there means "odd addresses"; every other
+  value, `$0008` too, means "even addresses". **The serial number plays no part.** Revisions 1 to 5 of this
+  text said that the serial number 1 selected odd addresses: that was wrong, and the board of 26 December
+  2026 showed it (section 11).
 - **64 KB**: with 128 KB the loader looks for a second ROM bank at `$10000`; with 64 KB it does not.
 
 The board is offered after boards 1 and 2 (`docs/ADAPTER_SPEC.md` section 9), and **only when the ROM was
@@ -64,22 +79,65 @@ answers the data port only, is never cached, and never appears on the Amiga's bu
 
 ## 2. The 64 KB
 
-One rule decides whether an access is the ROM's or a register's, and it has no state [L, M]:
+Whether an access is the ROM's or a register's is decided by the address, the size, and **one bit of state,
+"the ROM is everywhere"** (`rom_all` in the RTL and the model) [L, M]:
 
-| Offset | A byte at an odd address | A byte at an even address, a word, a long word |
-|---|---|---|
-| `$0000` - `$0FFF` | ROM | ROM |
-| `$1000` - `$1FFF` | ROM | **The disk's task file** (section 3) |
-| `$2000` - `$2FFF` | ROM | **The second channel: nothing there.** Reads give `$FF` in every byte, writes do nothing |
-| `$3000` - `$FFFF` | ROM | ROM |
+| Offset | A byte at an odd address | A byte at an even address, a word, a long word: **read while the ROM is everywhere** | The same, **written, or read after the first write to a register** |
+|---|---|---|---|
+| `$0000` - `$0FFF` | ROM | ROM | ROM |
+| `$1000` - `$1FFF` | ROM | ROM | **The disk's task file** (section 3) |
+| `$2000` - `$2FFF` | ROM | ROM | **The second channel: nothing there.** Reads give `$FF` in every byte, writes do nothing |
+| `$3000` - `$FFFF` | ROM | ROM | ROM |
+
+**The state "the ROM is everywhere"** (revision 6):
+
+- It is **set** at power-up and by the Amiga's RESET line (the same reset that puts the board back to "not
+  configured"; the RESET instruction drives that line too).
+- It is **cleared** by the first **write to a register**: a byte at an even address, a word or a long word,
+  written inside `$1000` - `$2FFF` (either channel). That write is taken as a write to the register like any
+  other; it is not lost. Nothing else clears it: no read, no write to an address of the ROM, no write of a
+  byte at an odd address, and not the board's being configured.
+- While it is set, a **read** anywhere in the 64 KB gives the ROM, and the registers cannot be read. Writes
+  are decided by the table's last column in both states.
+
+**Why a state, and why this one** (the choice asked for on 26 December 2026):
+
+- The loader reads the driver at even addresses from `$2000` on, which passes through the second channel's
+  addresses (2,048 bytes of the driver lie there, measured), and the driver later needs `$FF` at the same
+  addresses to find no second channel's drive. The same read, of the same address and size, must answer
+  differently before and after: no rule without state can do it.
+- **Another boot vector does not help.** A vector of 1 or `$0100` would make the loader read at odd
+  addresses, which the old rule served; but the vector is also where Kickstart looks for the boot image's
+  header inside the board, and `lide.rom` (which stays unchanged) has it at file offset 4, board offset 8.
+  The ROM would have to be shown shifted or changed for it, and a wrong step there fails on Kickstart 1.3
+  and 2 as on 3.1.
+- It is what the ROM's own code expects of a board with these numbers: the driver's set-up of such a board
+  makes no probe and no access before its first write to the device register (`$E0` to offset `$1C00`), and
+  from then on reads registers. The coordinator reports that the driver's source says the same in a comment
+  (first access to the drive's select register turns the ROM off); this session did not read that source and
+  has it from the disassembly only.
+- **RESET** must set it again, because Kickstart and the loader read the ROM again after every reset; a board
+  that kept "registers" over a reset would fail at the second start exactly as revision 5 failed at the
+  first. Fault bit 27 is that fault.
+- **The 68030's caches** need nothing: the board answers the data port only and is never cached (section 1),
+  so a read after the switch is a new read. The loader's copy of the driver lies in RAM.
+- **A driver started by hand** (loaded from a floppy and bound to the board, as on 26 December 2026) writes
+  the device register before it reads any register, like the driver from the ROM: the state is cleared by
+  its first access. Kickstart's own use is unchanged: its nibble read of the boot image, offsets `$0008` to
+  `$0FA6`, never came near the registers.
+- **What changes for other programs:** a program that reads a register of the task file after a reset without
+  having written one sees the ROM's byte, not the register. In `lide.rom` the bytes shown at the task file's
+  addresses are all `$FF` (file offsets `$0800` to `$0FFF` are empty), so such a program sees an empty bus
+  until it writes. The benches' own programs write `$E0` to the device register first.
+- **"No card"** is unchanged: after the first write the task file answers as section 3 says for no card.
+- **Kickstart 1.3 and 2** are not made worse: what they read before the loader runs is what they read before.
 
 - **The ROM**: the byte at board offset `o` is the file's byte `o >> 1`, at even and at odd `o` alike. A word
   of the ROM so has the same byte in both halves. Kickstart reads the boot image by nibbles at even addresses
-  from offset 8; the loader reads the driver at odd addresses from `$2001` to `$E527`; nothing else reads it.
-  Writes to the ROM do nothing.
-- **Why this is enough**: every access the driver makes to a register is a byte at an even address, a word or
-  a long word; every access the loader makes to the ROM inside `$1000` - `$2FFF` is a byte at an odd address
-  (25,236 of them, measured). No switch from ROM to registers is needed and none exists.
+  from offset 8; the loader reads the driver at **even** addresses from `$2000` to `$E526` (25,236 bytes,
+  measured; 2,048 of them inside `$2000` - `$2FFF`); nothing else reads it. Writes to the ROM do nothing.
+- **The odd bytes stay the ROM's in both states**: a board whose boot vector says "odd" would be served, and
+  every access the driver makes to a register is a byte at an even address, a word or a long word.
 - A word or long word at an odd address is not made by the ROM's code. The model splits it into bytes and
   counts it (`odd_access`); the RTL must acknowledge it and need not match the model.
 - A **long word** access is two word accesses, at `o` and at `o + 2`, the first in the upper half. For the data
