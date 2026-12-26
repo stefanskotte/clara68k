@@ -2,7 +2,7 @@
 # The slot test of tb/boot (README.md, "The Amiga's answer in step with 7M"), from the repository root:
 #   sh tb/boot/check.sh DIR
 # DIR/tb_boot is the design's default, DIR_o3l3/tb_boot the build with PHASE_OFS 3 and DTACK_LAT 3 (the default
-# until 24 December 2026), DIR/slot.bin the small ROM (rom/slot.s).  The Amiga's DTACK comes 56 ns after the
+# until 26 December 2026; the default is 1 and 3 since), DIR/slot.bin the small ROM (rom/slot.s).  The Amiga's DTACK comes 56 ns after the
 # rising edge that begins S4, which a 68000 takes (up to 60.5 ns), and chip bus read data is there only in the
 # processor's slot.  The default must run the ROM with every cycle in 4 clocks of 7M and no read lost; the
 # build with 3 and 3 must fail the same run.

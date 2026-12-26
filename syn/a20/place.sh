@@ -19,7 +19,7 @@ one() {
   rm -f "$O/report_$s.json"
   nice timeout "$TLIMIT" yowasp-nextpnr-ecp5 --25k --package CABGA256 --speed 6 --json "$O/net.json" --lpf "$O/pins.lpf" --freq 85.13 \
     --seed "$s" $PNR_OPT --report "$O/report_$s.json" > "$O/nextpnr_$s.log" 2>&1 || echo "$1 seed $s failed: $(grep -m1 ERROR "$O/nextpnr_$s.log")"
-  [ -n "$DETAIL" ] && [ -s "$O/report_$s.json" ]
+  [ -z "$DETAIL" ] || [ -s "$O/report_$s.json" ]     # (S8b: without DETAIL this line failed every seed and stopped the script before seeds_all.txt)
 }
 export -f one
 for a in "$@"; do for s in $(list "${a#*:}"); do echo "${a%%:*} $s"; done; done | xargs -P "$JOBS" -L 1 bash -c 'one $0 $1'

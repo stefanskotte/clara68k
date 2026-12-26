@@ -2498,7 +2498,12 @@ replay's value put into the data paths (`dout`, the value given to `din`, XSTAT,
   went past a remembered entry of its own (`rkeep`) with a wrong guess has the flush (`pflush`) and the fault
   (`flt_r`) in one clock: the flag stayed up through the fault's flow, whose writes and vector read were then
   not made, and S7's loop over the frame never counted to its end. In the 68030 build the flush's branch
-  clears it too. The 68020 build is as it was (question O-205).
+  clears it too. The 68020 build was left as it was in S7 (question O-205) **and has the same line since
+  26 December 2026** (session S8, second part): the line is no longer inside `CR68030`. Its test is
+  `tests/directed/aej.s` in `make -C tb directed` (five cases: JMP at both word positions, more rounds, JSR,
+  and the plain case without the jump memory), which never ended on the 68020 before and equals its
+  hand-written log on both processors now. No clock of the 68020 moves: the flag is only cleared earlier in
+  a clock in which a fault is taken.
 
 ### 26.9 What the record made dead
 

@@ -18,9 +18,18 @@ for p in 0 1 2 3 4 5 6 7 8 9 10 11; do
   echo "phase_${p}_random_waits phase=$p waits=3 seed=$((p + 2))" >> $L
 done
 # DTACK from early enough for a cycle without waits (4 clocks of 7M) up to late, in 10 ns steps
-for d in 60 100 110 120 130 140 150 160 170 180 190 200 210 220 230 240 250 260 270 280 300 320 340; do
+# (Since the 12x default pair is PHASE_OFS 1 with DTACK_LAT 3, a 68000's own limit lies at 170 ns after AS on this
+# model's delays: up to 169.9 ns the cycle has 4 clocks of 7M, from 171 ns on it has 5, for the adapter and for a
+# 68000.  165 and 175 ns stand on its two sides.  Between 170.0 and 170.9 ns the adapter still takes a DTACK
+# that is up to 0.7 ns late for a 68000's 10 ns of set-up: the pair's look is that much laxer than the data
+# sheet's number.  The run at 170.5 ns shows that the checker sees it; it is a known property of the pair and no
+# fault of the run (docs/ADAPTER_SPEC.md 4.4, question O-320).  DTACK_LAT 2 is laxer by a whole system clock more:
+# its run at 176 ns must fail too, which is why 1 and 2 is not the default.)
+for d in 60 100 110 120 130 140 150 160 165 175 180 190 200 210 220 230 240 250 260 270 280 300 320 340; do
   echo "dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d" >> $L
 done
+echo "!dtack_170.5ns_taken_0.5ns_later_than_a_68000_takes_it phase=2 dtack=170.5 data=276 seed=170 expect=fail max=3000000" >> $L
+echo "!variant_dtack_lat_2_takes_a_dtack_6ns_late_for_a_68000 phase=8 dtack=176 data=282 seed=176 bin=lat2 id=12C4 expect=fail max=3000000" >> $L
 echo "dtack_60ns_random_waits phase=7 dtack=60 data=160 waits=5 seed=77" >> $L
 echo "two_wait_clocks_always phase=3 wbase=2" >> $L
 echo "7M_pin_seen_a_clock_later phase=4 buf7=10" >> $L
@@ -28,7 +37,8 @@ echo "7M_skew_plus_2ns phase=9 skew=2 waits=2" >> $L
 echo "7M_skew_minus_2ns phase=10 skew=-2 waits=2" >> $L
 echo "!data_valid_too_late_for_a_68000 phase=1 dtack=100 data=420 expect=fail max=3000000" >> $L
 echo "!outputs_70ns_late phase=2 tco=70 expect=fail max=3000000" >> $L
-echo "@grid_one_clock_early phase=0 expect=fail max=3000000" >> $L
+# (the build with PHASE_OFS 4: three system clocks early since the 12x default is 1; one early when it was 3)
+echo "@grid_three_clocks_early phase=0 expect=fail max=3000000" >> $L
 # interrupts: the three IPL lines change up to 120 ns apart; slow lines
 echo "ipl_lines_60ns_apart phase=5 iplskew=60 waits=1 seed=5" >> $L
 echo "ipl_lines_120ns_apart phase=2 iplskew=120 seed=9" >> $L
@@ -56,9 +66,9 @@ echo "sdram_loop_delay_4ns phase=5 sdd=4 waits=2 seed=22" >> $L
 echo "sdram_loop_delay_6ns phase=8 sdd=6 brrand=20 seed=23" >> $L
 echo "sdram_slow_access_time_6ns_delay_0 phase=1 tac=6.0 seed=24" >> $L
 echo "!sdram_loop_delay_7ns phase=3 sdd=7 expect=any max=9000000" >> $L
-echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25 id=33E4" >> $L
-echo "+rising_edge_capture_loop_delay_6ns phase=6 sdd=6 waits=2 seed=26 id=33E4" >> $L
-echo "+rising_edge_capture_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=27 id=33E4" >> $L
+echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25 id=13E4" >> $L
+echo "+rising_edge_capture_loop_delay_6ns phase=6 sdd=6 waits=2 seed=26 id=13E4" >> $L
+echo "+rising_edge_capture_loop_delay_9ns phase=9 sdd=9 brrand=20 seed=27 id=13E4" >> $L
 echo "+!rising_edge_capture_loop_delay_2ns phase=2 sdd=2 expect=any max=9000000" >> $L
 # rules of the SDRAM broken (the model objects), and of the write buffer (the test ROM notices)
 echo "%sdram_precharge_time_one_clock phase=0 fault=256 expect=fail" >> $L
@@ -66,7 +76,10 @@ echo "%sdram_refresh_at_half_the_rate phase=0 fault=512 expect=fail" >> $L
 # (S7) Whether the test ROM meets this fault depends on where its cases fall against the SDRAM's refresh and the
 # write buffer: under translation (make MMU=1 IDENT=1) S6's build met it at 5 of 8 phases tried and S7's, whose
 # bus fault frames are 56 word writes longer in this ROM, at 4 of 8, phase 0 no longer among them.
-case $A in *id) ph=1 ;; *) ph=0 ;; esac
+# (S8b, 26 December 2026) With the bus timing default 1 and 3 the cases fall elsewhere again: under translation
+# the ROM meets it at 10 of the 12 phases, and phase 1, which this line had for that build since S7, is one of
+# the two where it does not (1 and 7).  Phase 0 meets it in both builds.
+ph=0
 echo "%sdram_reads_overtake_buffered_writes phase=$ph fault=1024 expect=romfail" >> $L
 # A3's two: Chip RAM writes not queued (the bench's stopwatch objects), fast RAM stops while
 # another master has the bus (the test ROM notices)
@@ -111,28 +124,37 @@ for r in map_change_not_signalled_to_the_instruction_cache load_bit_not_cleared_
   echo "%rom_$r phase=0 fault=$f expect=romfail" >> $L
   echo "~%$r n=3000000 seed=5 fault=$f expect=fail" >> $L
 done
-# The variants of the board's step 3 (docs/PLAN.md, A7): the same ROM, text and checks.  "bin=x" is
-# the build tb_adapter_x.  PHASE_OFS 4 is right only where 7M is seen a system clock later
+# The neighbours of the 12x default pair (PHASE_OFS 1, DTACK_LAT 3 since 26 December 2026; docs/ADAPTER_SPEC.md
+# 4.4): the same ROM, text and checks.  "bin=x" is the build tb_adapter_x.  PHASE_OFS 0 and 2 are the grid one
+# system clock later and earlier; DTACK_LAT 2 and 4 the look at DTACK one clock later and earlier (2 is the
+# other form of the look, CAP_NOW in b64_bus.v).  PHASE_OFS 4 is right only where 7M is seen later, and
+# PHASE_OFS 0 is wrong where 7M is seen 26 ns later: the two must-fail builds, one at each end
+echo "variant_phase_ofs_0 phase=7 bin=ofs0 id=03C4" >> $L
+echo "variant_phase_ofs_0_random_waits phase=1 waits=3 seed=34 brrand=20 bin=ofs0 id=03C4" >> $L
+echo "!variant_phase_ofs_0_7M_seen_26ns_later phase=5 buf7=26 bin=ofs0 id=03C4 expect=fail max=3000000" >> $L
 echo "variant_phase_ofs_2 phase=2 bin=ofs2 id=23C4" >> $L
 echo "variant_phase_ofs_2_random_waits phase=9 waits=3 seed=31 brrand=20 bin=ofs2 id=23C4" >> $L
 echo "variant_phase_ofs_4_7M_seen_a_clock_later phase=8 buf7=16 bin=ofs id=43C4" >> $L
 echo "variant_phase_ofs_4_later_random_waits phase=3 buf7=16 waits=3 seed=32 brrand=20 bin=ofs id=43C4" >> $L
 for v in 2 4; do
-  echo "variant_dtack_lat_$v phase=4 bin=lat$v id=3${v}C4" >> $L
-  echo "variant_dtack_lat_${v}_random_waits phase=11 waits=3 seed=33 brrand=20 bin=lat$v id=3${v}C4" >> $L
-  for d in 100 130 160 190 220 250 280; do echo "variant_dtack_lat_${v}_dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d bin=lat$v id=3${v}C4" >> $L; done
+  echo "variant_dtack_lat_$v phase=4 bin=lat$v id=1${v}C4" >> $L
+  echo "variant_dtack_lat_${v}_random_waits phase=11 waits=3 seed=33 brrand=20 bin=lat$v id=1${v}C4" >> $L
+  for d in 100 130 160 190 220 250 280; do echo "variant_dtack_lat_${v}_dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d bin=lat$v id=1${v}C4" >> $L; done
 done
 # the build without boards: the ROM's text is right up to autoconfig, which then finds nothing
 echo "plain_up_to_autoconfig phase=1 plain=1 bin=plain text=plain expect=romfail" >> $L
-echo "plain_no_boards phase=6 plain=1 bin=plain rom=dbg sel=7 id=33D4" >> $L
+echo "plain_no_boards phase=6 plain=1 bin=plain rom=dbg sel=7 id=13D4" >> $L
 # the debug channel (dbg_check.h): every run that must pass compares its counts and its traces with the
 # model's record.  Here: commands while the ROM runs, and the small ROM (rom/dbg.s), a run for each reason
 echo "debug_commands phase=5 waits=3 cmds=1" >> $L
 # the build's number: `id` with the version of the lines (2: last digit 4 at 12x, 5 at 14x) and the item `b`
 # (revision, and 1 with the FPU): the bench must object to version 1's number and to the other build's `b`
-echo "!debug_id_of_version_1 phase=0 id=33C1 expect=dbg" >> $L
+echo "!debug_id_of_version_1 phase=0 id=13C1 expect=dbg" >> $L
 echo "!debug_item_b_of_the_build_with_the_fpu phase=0 b=11 expect=dbg" >> $L
 echo "!debug_item_b_of_the_build_without_the_fpu phase=3 b=10 bin=fpu expect=dbg" >> $L
+# ... and to the other processor's `b` (its second digit has 2 more for the 68030)
+case $A in *030*) echo "!debug_item_b_of_the_68020_build phase=6 b=10 expect=dbg" >> $L ;;
+           *)     echo "!debug_item_b_of_the_68030_build phase=6 b=12 expect=dbg" >> $L ;; esac
 echo "debug_double_bus_fault phase=0 bin=wd rom=dbg sel=1 trig=H" >> $L
 echo "debug_cycle_without_answer phase=3 bin=wd rom=dbg sel=2 trig=S" >> $L
 echo "debug_no_cycles phase=6 bin=wd rom=dbg sel=3 trig=W" >> $L
@@ -146,8 +168,8 @@ echo "rom_link phase=0 rom=link link=1" >> $L
 echo "rom_link_random_waits phase=5 waits=3 seed=41 rom=link link=1" >> $L
 echo "rom_link_second_master phase=9 waits=1 brrand=20 seed=42 rom=link link=1" >> $L
 echo "rom_link_dtack_60ns phase=7 dtack=60 data=160 rom=link link=1" >> $L
-echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=32C4" >> $L
-echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=34C4" >> $L
+echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=12C4" >> $L
+echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=14C4" >> $L
 echo "%rom_link_one_read_of_the_rom_run_twice phase=0 fault=67108864 rom=link link=1 expect=fail" >> $L
 echo "%rom_link_a_data_cache_over_the_rom phase=0 fault=134217728 rom=link link=1 expect=fail" >> $L
 # 14x (b64_clk.v, the bench is the PLL): the phases of 7M with and without random waits, the new clock's

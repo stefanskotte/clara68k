@@ -14,11 +14,21 @@ late)
     [ -s build/ref/all.t68 ] || for f in tests/ref/random-*.t68.gz; do python3 tb/select.py all $f; done > build/ref/all.t68 2>/dev/null
     bad=0; n=0
     for L in 3 8 20 40; do for w in 0 3; do s=1; while [ $s -le ${SEEDS:-5} ]; do
+        if [ "$CPU" = 030 ]; then
+            # (S8b) the core as a 68030: the one kind of record that a 68030 answers differently from the 68020's
+            # reference (a word $F000 to $F03F in user state: vector 8 for 11) is allowed, and no other
+            # (tb/mmu_rx/ref030.py -late); `explained` counts the runs in which it was met
+            out=$("$B/tb_ref" build/ref/all.t68 -L $L -s $s -w $w -X -f 4) || {
+                echo "$out" > build/ref/late030.out
+                if python3 tb/mmu_rx/ref030.py -late build/ref/all.t68 build/ref/late030.out > build/ref/late030.chk; then explained=$((explained+1))
+                else bad=$((bad+1)); echo "L=$L waits=$w salt=$s:"; cat build/ref/late030.chk; echo "$out" | grep -v "^failing groups" | cut -c1-400; fi; }
+        else
         out=$("$B/tb_ref" build/ref/all.t68 -L $L -s $s -w $w -X -f 4) || { bad=$((bad+1)); echo "L=$L waits=$w salt=$s:"; echo "$out" | grep -v "^failing groups" | cut -c1-400; }
+        fi
         n=$((n+1)); last=$out; s=$((s+1))
     done; done; done
     echo "$last" | grep "^late interrupts"
-    echo "late interrupts: $n runs, $bad with a failure"
+    echo "late interrupts: $n runs, $bad with a failure${explained:+; in $explained runs the one record that a 68030 answers with vector 8 where the reference of the 68020 has 11, and nothing else}"
     [ $bad = 0 ]
     ;;
 irqt)

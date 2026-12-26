@@ -9,6 +9,7 @@
 set -e -o pipefail
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 N=$1; shift; SEEDS=${*:-1 2 3 4}
+echo "== a7/build.sh $N: a processor in this file is the 68020 (the files of row A7's steps are 68020 files; the 68030 is built by syn/a19/build.sh and syn/a20/build.sh, syn/cpu.sh)"
 O=build/a7/$N; mkdir -p "$O"
 MT="rtl/cr68020.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/a7/a7_memtest.v rtl/a7/a7_0_sdram.v"
 PAR=""

@@ -23,6 +23,9 @@ ifdef MMU
 ARTL  := rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v $(ARTL)
 XDEF  += +define+CR68030
 endif
+# Which processor a run of this bench has is said in its first line (as tb/Makefile does): without MMU=1 it is the
+# 68020, also now that the 68030 is the build scripts' default (README.md)
+$(info == tb/boot: the processor under test is $(if $(MMU),the 68030 with its MMU block (MMU=1),the 68020 (without MMU=1; the 68030 is MMU=1)))
 
 .PHONY: all run check
 .DEFAULT_GOAL := all

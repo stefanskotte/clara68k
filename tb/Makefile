@@ -17,6 +17,23 @@ XDEF ?=
 # CPU=030: the same benches for the core as a 68030 (docs/MMU_SPEC.md section 16, session S3: CR68030, with the
 # registers-only MMU stub inside), built in build/tb030; `make CPU=030 ref opmap directed smoke`, and `make mmu-rx`
 CPU  ?= 020
+# Which processor a command tests is printed by every run of make in this directory.  Since 26 December 2026 the
+# 68030 with its MMU is the design's default build (syn/cpu.sh, docs/MMU_SPEC.md 13.5); the test commands have
+# kept their meaning, so that a command line of before tests what it tested (README.md has the table):
+#   nothing, or CPU=020   the 68020: the core alone, and the whole design
+#   CPU=030               the 68030's core alone, with the MMU's registers as a stub (ref, opmap, directed, smoke, kick)
+#   MMU=1                 the 68030 with its MMU block in the whole design (adapter, prof, ide, a7); IDENT=1 with it
+#   mmu, mmu-ref, mmu30, mmu-rx, mmu-top-mutants and fpu30 are the 68030's whatever is given
+ifneq ($(filter-out 020 030,$(CPU)),)
+$(error CPU=$(CPU): the processor is 020 or 030)
+endif
+ifneq ($(and $(MMU),$(filter 020,$(CPU)),$(filter command% environment%,$(origin CPU))),)
+$(error CPU=020 with MMU=1: MMU=1 is the 68030 with its MMU block; leave one of the two out)
+endif
+P_020 := the 68020 (CPU=020 or nothing given)
+P_030 := the core of the 68030 alone (CPU=030)
+P_MMU := the 68030 with its MMU block (MMU=1$(if $(IDENT), IDENT=1))
+$(info == tb: the processor under test is $(if $(MMU),$(P_MMU),$(if $(filter 030,$(CPU)),$(P_030),$(P_020))); the targets mmu mmu-ref mmu30 mmu-rx mmu-top-mutants and fpu30 are the 68030's in any case)
 BD   := build/tb
 CSRC := rtl/cr68020.v
 ifeq ($(CPU),030)
@@ -84,7 +101,7 @@ $(D)/%.bin: $(ROOT)/tests/directed/%.s
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
 	m68k-elf-objcopy -O binary $(D)/$*.elf $@
 
-directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
+directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin $(D)/aej.bin
 	$(MAKE) -C $(ROOT)/tools/oracle ../../build/oracle/musashi_prog
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 0 | grep -v '^#' > $(D)/berr.core
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 3 | grep -v '^#' > $(D)/berr.core3
@@ -109,6 +126,10 @@ directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
 	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 3 | grep -v '^#' > $(D)/pred.core3
 	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 12 | grep -v '^#' > $(D)/pred.core12
 	diff $(D)/pred.musashi $(D)/pred.core && diff $(D)/pred.musashi $(D)/pred.core3 && diff $(D)/pred.musashi $(D)/pred.core12 && echo "directed pred: equal to Musashi ($$(wc -l < $(D)/pred.core) lines), without wait states and with 0 to 3 and 0 to 12"
+	# an address error in the clock of a wrong guess's flush (O-205, docs/ARCH.md 26.8): the frame is written and the
+	# vector read, for the 68020 and the 68030 alike (tests/directed/aej.s, its log written by hand)
+	cd $(ROOT) && for w in 0 3 12; do $(B)/tb_core $(D)/aej.bin -x $$w | grep -v '^#' > $(D)/aej.core$$w; diff $(ROOT)/tests/directed/aej.exp $(D)/aej.core$$w || exit 1; done
+	@echo "directed aej: equal to the hand-written log ($$(wc -l < $(D)/aej.core0) lines), without wait states and with 0 to 3 and 0 to 12"
 
 # WinUAE cputest data (tests/WINUAE.md): make wuae SET=BASIC [WAITS=3]; the data is outside the repository
 SET ?= BASIC
@@ -186,7 +207,7 @@ $(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h ada
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj -o ../tb_adapter >/dev/null
 
-# the same top level with the grid's phase constant one clock early: the bus checker must object
+# the same top level with the grid's phase constant three clocks early (4; the 12x default is 1): the bus checker must object
 $(A)/tb_adapter_ofs: $(A)/tb_adapter
 	mkdir -p $(A)/obj_ofs
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
@@ -205,9 +226,9 @@ $(A)/tb_adapter_re: $(A)/tb_adapter
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_re -o ../tb_adapter_re >/dev/null
 
-# the variants of step 3 on the board (docs/PLAN.md, A7), the build without boards, and one whose
-# debug channel has a short watchdog, for the small ROM (rom/dbg.s)
-VARS  := ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
+# the neighbours of the 12x default pair of PHASE_OFS and DTACK_LAT (1 and 3; adapter/run.sh says why these), the
+# build without boards, and one whose debug channel has a short watchdog, for the small ROM (rom/dbg.s)
+VARS  := ofs0:-GPHASE_OFS=0 ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
 VBIN  := $(foreach v,$(VARS),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	mkdir -p $(A)/obj_$*
@@ -395,7 +416,7 @@ restart:
 #   make irqt   compiled programs under requests at random clocks whose handler only counts
 .PHONY: late irqt
 late: $(B)/tb_ref
-	B=$(B) ROOT=$(ROOT) sh irqt/run.sh late
+	B=$(B) ROOT=$(ROOT) CPU=$(CPU) sh irqt/run.sh late
 irqt: $(B)/tb_core
 	B=$(B) ROOT=$(ROOT) sh irqt/run.sh irqt
 

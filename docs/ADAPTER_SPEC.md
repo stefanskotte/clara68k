@@ -151,10 +151,13 @@ Two pad names differ between the KiCad symbol and Lattice's pin list
   states it): `PHASE_OFS` is the value the grid counter shows in the clock
   in which the sampled edge is seen. With the delays of the Amiga model
   (session A2: 6 ns for the 7M buffer, outputs at the socket 8 ns after
-  the clock) the value is 3, and that is the default. How the reference's
-  2 maps onto this definition has not been derived; the owner's board
-  settles the value (session A7). The regression has a run with the grid
-  one clock early, which the bus checker must reject, and it does.
+  the clock) the value was taken as 3, and that was the default until
+  26 December 2026. **The boards settled it otherwise: the 12x default is
+  1** (with `DTACK_LAT` 3; section 4.4 says why and what was measured).
+  How the reference's 2 maps onto this definition has not been derived.
+  The regression has a run with the grid three clocks early (4), which
+  the bus checker must reject, and it does; and one with the grid a clock
+  late (0) on a 7M that is seen 26 ns later, which it rejects too.
 - The 7M sample is taken on the falling edge of the system clock and
   then passes two flip-flops. 7M's edges are locked close to a rising
   system clock edge, and sampling there would sit on the edge. (The
@@ -182,6 +185,7 @@ not change: it has no PLL.
 | Clock source | ball L1 | PLL, oscillator at 595.9 MHz | PLL, oscillator at 681.0 MHz |
 | Grid steps per 7M clock, per half | 12, 6 | 14, 7 | 16, 8 |
 | `DTACK_LAT` | 3 (35 ns before the end of S4) | 3 (30 ns) | 3 (26 ns), not simulated |
+| `PHASE_OFS` | 1 (3 until 26 December 2026; section 4.4) | 8, with `REF_STEP` 4 and `OFS12` 3: unchanged, not tried on a board | open |
 | SDRAM CAS latency | 2 | 3 (below) | 3 |
 | SDRAM refresh every | 640 clocks, 7.52 µs | 746 clocks, 7.51 µs | 853 clocks, 7.52 µs |
 | SDRAM capture edge, first choice | falling | rising | open |
@@ -363,7 +367,8 @@ If none of DTACK, BERR and VPA is seen at the end of S4, the adapter
 waits one whole 7M clock and looks again, without limit. The Amiga uses
 this to hold the processor while the display hardware uses the chip bus:
 its DTACK simply comes later, and the cycle ends in step with the chip
-bus. The adapter needs no knowledge of the chip bus slots.
+bus. The adapter needs no knowledge of the chip bus slots, but it must
+end a cycle in the 7M clock in which a 68000 would end it (section 4.4).
 
 There is no time-out in the first plan: a 68000 has none, and the A500
 answers every address. (A time-out that ends the cycle with a bus error
@@ -390,6 +395,73 @@ is 25 ns stricter than the 68000's 10 ns set-up time. In the regression,
 a DTACK that a 68000 would have seen in time is never recognised a clock
 late over the timings tried (60 to 340 ns after AS). At 14x (section 3.1) 3
 system clocks are 30 ns, 20 ns stricter than the 68000.
+
+**Corrected on 24 and 26 December 2026, after step 3 on two real
+machines** (`docs/LOG.md` of those days, `tb/boot/README.md`). The
+sentence above that a stricter look costs a clock and "never a wrong
+result" does not hold on a board. What decides is the sum of the two
+constants: lowering `PHASE_OFS` by one moves the whole cycle, and with it
+the look at DTACK, one system clock later against 7M, exactly as lowering
+`DTACK_LAT` by one moves the look alone.
+
+| `PHASE_OFS` / `DTACK_LAT` | Sum | On a tester's A500+ class machine (Kickstart 3.2.2) | On the owner's A500 (PAL, Kickstart 3.1, 512 KB Chip RAM) | In simulation: DTACK taken in a 68000's clock up to (a 68000: 60.5 ns after the rising edge that begins S4) |
+|---|---|---|---|---|
+| 4/3, 3/4 | 7 | do not boot | not run | 24 ns |
+| 3/3 (the default until 26 December 2026) | 6 | does not boot | not run | 36 ns (37.7 exactly) |
+| 3/2 | 5 | boots | boots to Kickstart | 48 ns |
+| 2/3 | 5 | boots | not run | 48 ns |
+| 2/2 | 4 | not run | 3 of 3 cold starts | 60 ns |
+| **1/3 (the default)** | 4 | not run | 10 of 10 cold starts and 12 of 12 resets without a disk (judged by the picture); floppy boots, Workbench 3.1 runs, fast RAM tests clean | 60 ns |
+| 1/2 | 3 | not run | not run | 70 ns or more: laxer than a 68000 (the bus checker objects from 62 ns) |
+
+(The boards' results were measured by the coordinator and the owner on 24
+to 26 December 2026 with files built from commit 2247d61; the simulation's
+column is `tb/boot` with its model of the hypothesis, `gary=`.) The cause
+the simulation shows, which no board has confirmed by a measurement of its
+DTACK: the Amiga's DTACK is in step with 7M and falls later than the old
+look but in time for a 68000; a cycle that misses it is one 7M clock longer
+than a 68000's, and read data from the chip bus is on the bus only in the
+processor's slot. So the rule is: **the adapter must take DTACK in the same
+7M clock as a 68000, for any DTACK a 68000 takes, and not later than a
+68000 would.**
+
+**The 12x default is `PHASE_OFS` 1 with `DTACK_LAT` 3 since 26 December
+2026**, set in one place (the defaults in `rtl/adapter/b64_top.v`) for
+every 12x build: the 68020 and the 68030, with and without the FPU and the
+IDE board. `syn/busdef.sh` fails when a build script or a bench sets
+another pair without being on its list. Why this pair of the two with the
+sum 4: on the bench's delays its outputs lie 32 ns from the early edge of
+a 68000's window and 27 ns from the late one (2/2: 21 and 38 ns), the
+look stays registered (`DTACK_LAT` 2 is the other form of the look,
+`CAP_NOW` in `b64_bus.v`, and cost about 540 lookup tables in the build
+with the FPU), and it is the pair with the most starts on a board. Both
+pairs meet 12x in the full builds (`docs/LOG.md`, 25 and 26 December
+2026). **One property of the pair to know:** on the bench's
+delays (7M's buffer 6 ns, inputs 2.5 ns, outputs 8 ns) it takes a DTACK
+up to 0.7 ns later than the 10 ns of set-up that a 68000's data sheet
+asks for (61.2 ns against 60.5 ns after the rising edge that begins S4),
+where 3/3 was 22.8 ns stricter. The bus checker objects to a DTACK that
+falls in those 0.7 ns, and the regression has that run as one that must
+fail (`dtack_170.5ns_...`); 2/2 has the same look. It is less than the
+delays themselves are known to, and an Amiga's DTACK is made in step with
+7M for a 68000 to take, not at its limit (question O-320). The regression's runs with DTACK "60 to 340 ns after AS" did not
+see the fault, because their DTACK is counted from AS and their data stays
+on the bus; `make -C tb/boot check` is the test that does (its must-fail
+build is 3/3). The neighbours the regression builds beside the default
+are 0/3 and 2/3, 1/2 and 1/4, and the two must-fail builds 4/3 on the
+bench's 7M and 0/3 on a 7M seen 26 ns later (`tb/adapter/run.sh`).
+
+**Files built with 3/3 must not go to a board.** That is every bitstream
+and flash image built before 26 December 2026 except the step 3 variants
+named for another pair (`a7_3_ofs2_*`, `a7_3_lat2_*`, the three of
+`a7_window`): the files of rows A10, A16, A19 and A20 and step 3's
+`a7_3_full_*` among them. A file says its pair in the first two digits of
+its debug `id` (15.1): `33..` is the old pair, `13..` the default.
+
+The pair above 12x (`PHASE_OFS` 8, `DTACK_LAT` 3, `OFS12` 3 at 14x) is
+unchanged and has not been on a board; its look is 30 ns before the edge,
+so by the rule above it is likely too early as well (O-233 of the log
+entry of 24 December 2026).
 
 The reference gateware's test bench models the Amiga with DTACK 294 ns
 after AS and read data valid 400 ns after AS, numbers its author marks
@@ -1308,7 +1380,7 @@ The `S` line:
 |---|---|
 | `t` | seconds since configuration (decimal, 4 digits) |
 | `id` | the build: `PHASE_OFS`, `DTACK_LAT`, then a digit of `IPL_SETTLE` x 4 + 2 if the SDRAM edge is rising + 1 if the build is the plain one, then the debug channel's version and the speed (version 2: 4 at 12x, 5 at 14x, 6 at 16x; version 1: 1, 2, 3; below) |
-| `b` | (version 2 only) the build, two digits: the design's revision, then 1 if the core has the FPU and 0 if not (below) |
+| `b` | (version 2 only) the build, two digits: the design's revision, then the processor: 0 the 68020, 1 the 68020 with the FPU, 2 the 68030 with its MMU, 3 the 68030 with MMU and FPU (below) |
 | `lock`, `slip` | the grid follows 7M now; it has slipped at some time |
 | `run`, `halt` | the core is out of reset; it has halted (double bus fault) |
 | `rst hlt br bgk cfg` | the levels of the pins RESET, HALT, BR, BGACK, CFGIN |
@@ -1422,7 +1494,7 @@ line and in the heading: `id=33C1` is version 1. Since session A9 it says the
 speed too: 1, 2 and 3 are version 1 of the lines at 12x, 14x and 16x (a reader
 needs that for every number counted in system clocks); the default 14x build is
 `id=83E2`. `REF_STEP` (3.1) has no digit of its own, `PHASE_OFS` tells it. **Version 2**
-of the lines has 4, 5 and 6 at 12x, 14x and 16x: the default builds are `id=33C4` and `id=83E5`.
+of the lines has 4, 5 and 6 at 12x, 14x and 16x: the default builds are `id=13C4` (12x; `id=33C4` until 26 December 2026, the pair that must not go to a board, 4.4) and `id=83E5`.
 The first three digits mean what they meant. The bitstreams built before 20 December 2026 (the
 files of A7's steps 1 to 3 and of step 4, `a10_1_*`) print version 1 and are read by version 1's
 tables, as before. The version after 2 takes 7 to 9. A `C` or trace line has no
@@ -1439,7 +1511,7 @@ bitstreams with the same settings can be told apart on the serial line.
 | Digit | Meaning |
 |---|---|
 | first | the design's revision, `DBG_REV` in `b64_top.v`. It is raised by hand, there and in the list below, each time bitstreams of changed RTL are built for the board |
-| second | options of the build: 1 if the core has the FPU (`CR68020_FPU`), 0 if not; 2, 4 and 8 are free |
+| second | options of the build: 1 if the core has the FPU (`CR68020_FPU`); 2 if the processor is the 68030 with its MMU (`CR68030`; since 26 December 2026). So 0 and 1 are the 68020 without and with the FPU, 2 and 3 the 68030 without and with it; 4 and 8 are free. No file handed over before 26 December 2026 is a 68030, so every `b` seen so far has 0 or 1 here |
 
 | Revision | The design |
 |---|---|
@@ -1462,8 +1534,8 @@ bitstreams with the same settings can be told apart on the serial line.
 
 The bench of the build with the board checks `b=2x` and these items at the end of every run.
 
-The bench checks `id` and `b` of every run's status line, and three runs that must fail show that it objects to
-version 1's number and to the other build's `b`.
+The bench checks `id` and `b` of every run's status line, and four runs that must fail show that it objects to
+version 1's number, to the other build's `b` and to the other processor's `b`.
 
 ## 16. Decisions
 

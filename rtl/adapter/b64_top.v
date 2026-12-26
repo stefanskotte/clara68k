@@ -23,11 +23,17 @@ module b64_top #(
     parameter integer MUL = 12,
     parameter integer PWRUP_BIT = (MUL == 12) ? 25 : 26,    // power-up hold, 394 ms: 2^25 clocks at 12x;
     parameter integer PWRUP_FROM = (PWRUP_BIT == 26) ? 67108864 - 2796202 * MUL : 0,   // above it from here to 2^26
-    parameter [3:0]   PHASE_OFS = (MUL == 12) ? 4'd3 : 4'd8,   // b64_grid.v; above 12x it belongs to REF_STEP
+    // PHASE_OFS and DTACK_LAT at 12x: 1 and 3 since 26 December 2026 (docs/ADAPTER_SPEC.md 4.4; docs/LOG.md of that
+    // day and of 24 December).  With 3 and 3, the pair until then, a DTACK that a 68000 still takes was missed on
+    // real A500s; 1 and 3 takes it in the 68000's clock, was run on the owner's board, and costs no cells (the look
+    // stays registered).  This is the one place for every 12x build: the 68020 and the 68030, with and without the
+    // FPU and the IDE board; syn/busdef.sh checks that no build script or bench sets another pair unlisted.
+    // Above 12x nothing has changed (8 and 3, not tried on a board).
+    parameter [3:0]   PHASE_OFS = (MUL == 12) ? 4'd1 : 4'd8,   // b64_grid.v; above 12x it belongs to REF_STEP
     parameter [3:0]   OFS12 = 4'd3,      // ... of the 12x grid in front of the PLL (b64_clk.v)
     parameter integer REF_STEP = 4,      // b64_clk.v: where the new clock stands against 7M
     parameter integer LOCK_BIT = 16,     // b64_clk.v
-    parameter [3:0]   DTACK_LAT = 4'd3,
+    parameter [3:0]   DTACK_LAT = 4'd3,   // b64_bus.v, b64_grid.v; with PHASE_OFS (above)
     parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
     parameter integer SD_INIT = 1425 * MUL,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
     parameter integer SD_REF = (160 * MUL) / 3,   // ... between two refreshes (7.52 us)
@@ -504,7 +510,8 @@ module b64_top #(
 
     // ------------------------------------------------------- debug channel
     // It only looks: its one output is the serial pin (specification section 15.1).
-    // The item `b` (version 2 of the lines): first digit DBG_REV, the design's revision; second digit 1 with the FPU.
+    // The item `b` (version 2 of the lines): first digit DBG_REV, the design's revision; second digit 1 with the FPU,
+    // and 2 more for the 68030 (below).
     // DBG_REV is raised here, by hand, each time bitstreams of changed RTL are built for the board
     // (the list is in specification 15.1).  1: the timing round of 20 December 2026.
     // 2: the IDE board (a build with B64_IDE), 21 December 2026; the builds without it stay 1.
@@ -521,10 +528,17 @@ module b64_top #(
 `else
     localparam       DBG_FPU = 1'b0;
 `endif
+    // (26 December 2026) the second digit also says which processor the build has: 2 is added for the 68030 with its
+    // MMU (CR68030), so 0 and 1 are the 68020 without and with the FPU, 2 and 3 the 68030 without and with it.
+`ifdef CR68030
+    localparam       DBG_030 = 1'b1;
+`else
+    localparam       DBG_030 = 1'b0;
+`endif
     generate if (DEBUG) begin : g_dbg
         (* keep_hierarchy *) b64_dbg #(
             .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, (MUL == 12) ? 4'd4 : (MUL == 14) ? 4'd5 : 4'd6}),
-            .BUILD({DBG_REV, 3'd0, DBG_FPU}),
+            .BUILD({DBG_REV, 2'd0, DBG_030, DBG_FPU}),
             .BAUD(DBG_BAUD), .SEC(DBG_SEC), .REF(SD_REF), .WD(DBG_WD)) u_dbg (
             .clk(clk), .tick_r(tick_r), .beg(dbg_beg), .cap(dbg_cap), .fin(dbg_fin), .how(dbg_how),
             .a(dbg_a), .we(ab_we), .uds_n(dbg_uds_n), .lds_n(dbg_lds_n), .fc(ab_fc), .d(dbg_d), .ipl(ipl), .own(own),
