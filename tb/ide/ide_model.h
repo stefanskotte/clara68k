@@ -23,6 +23,8 @@
 #define IDE_E_ABRT 0x04
 
 #define IDE_BOARD_SIZE 0x10000u
+#define IDE_SERIAL     1u              /* the board's autoconfig numbers that the ROM's code looks at (specification 1) */
+#define IDE_DIAGVEC    8u
 #define IDE_ROM_SIZE   0x8000u
 #define IDE_BUF_WORDS  1024            /* one block RAM: four sectors */
 

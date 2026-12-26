@@ -53,11 +53,31 @@
 //     node=HEX      at the end: the name of the exec node at this address
 //     iack=0        interrupt acknowledges are answered with VPA, as in the adapter's bench (default 1: as an A500
 //                   does, with DTACK and the vector number from the ROM's last words; boot_model.h)
+// Only in a build with the IDE board (make IDE=1: B64_IDE in the design, TB_IDE here; docs/IDE_SPEC.md; session I1):
+//     lide=FILE     lide.rom in the flash model at $100000 (tb/ide/flash_model.h); flashimg=FILE: a whole flash image
+//     card=FILE     an SD card in the socket (tb/ide/sdcard_model.h) that holds this file: 512 bytes a sector
+//     cardkind=K    0 a card that counts in blocks, 1 in bytes, 2 of the first version;  cardslow=N;  spid=N: the
+//                   flash's and the card's data arrive N clocks late (default 1)
+//     cardout=FILE  at the end: what the card holds then
+//     idelog=FILE   every access to the board, one line each (equal ones that follow each other as one line with a
+//                   count): the clock, the address, the size, read or written, the data
+//     idestop=N     stop N clocks after the first sector written to the card (default 0: run to max=)
+//     fault2=N      (only in a build with FLT=1: B64_FAULTS) the board's fault bits, tb/ide/README.md; 33554432 (bit
+//                   25) is the board as it was on 26 December 2026, the must-fail case of tb/ide/kick.sh
+// With the board the end's report has: the boards of expansion.library's list (the public ConfigDev: flags, the
+// autoconfig bytes, the address, the driver), its mount list (the public BootNode and DeviceNode: the name, the
+// handler's task, the device and unit of the start-up message), the accesses to the board, the card's sectors read
+// and written, and how often the background colour was the purple of the driver ROM's failure screen.
 #include "Vb64_top.h"
 #include "Vb64_top___024root.h"
 #include "verilated.h"
 #include "boot_model.h"
 #include "sdram_model.h"
+#ifdef TB_IDE
+#include "../ide/flash_model.h"
+#include "../ide/sdcard_model.h"
+#include <cstring>
+#endif
 #include <deque>
 #include <map>
 #include <vector>
@@ -162,6 +182,24 @@ static void structures() {
         printf("  the node at $%08X: type %u, name \"%s\"; as a task: state %u, SPReg $%08X, SPLower $%08X, SPUpper $%08X, TrapCode $%08X\n", node_at, mem8(node_at + 8),
                str(mem(node_at + 10, 4)).c_str(), mem8(node_at + 15), mem(node_at + 54, 4), mem(node_at + 58, 4), mem(node_at + 62, 4), mem(node_at + 50, 4));
     list("tasks ready", e + 0x196, true); list("tasks waiting", e + 0x1A4, true);
+    // expansion.library's lists (libraries/expansionbase.h, configvars.h, configregs.h, romboot_base.h, dos/filehandler.h):
+    // the boards at the base + 60, the mount list at + 74
+    uint32_t xb = 0;
+    for (uint32_t n = mem(e + 0x17A, 4); n && !(n & 1) && mapped(n) && mem(n, 4); n = mem(n, 4)) if (str(mem(n + 10, 4)) == "expansion.library") xb = n;
+    if (!xb) { printf("  no expansion.library\n"); return; }
+    printf("  the boards (ConfigDev):\n");
+    { int k = 0; for (uint32_t n = mem(xb + 60, 4); n && !(n & 1) && mapped(n) && mem(n, 4) && k < 16; n = mem(n, 4), k++)
+        printf("    $%08X flags $%02X  type $%02X product %u er_Flags $%02X manufacturer %u serial $%08X boot vector $%04X  at $%08X size $%X  driver $%08X\n", n, mem8(n + 14),
+               mem8(n + 16), mem8(n + 17), mem8(n + 18), mem(n + 20, 2), mem(n + 22, 4), mem(n + 26, 2), mem(n + 32, 4), mem(n + 36, 4), mem(n + 44, 4)); }
+    printf("  the mount list (BootNode):\n");
+    { int k = 0; for (uint32_t n = mem(xb + 74, 4); n && !(n & 1) && mapped(n) && mem(n, 4) && k < 16; n = mem(n, 4), k++) {
+        uint32_t dn = mem(n + 16, 4);
+        auto bstr = [&](uint32_t b) { std::string r; b <<= 2; if (!b || !mapped(b)) return std::string("?"); int l = mem8(b); for (int i = 1; i <= l && i < 40; i++) r += (char)mem8(b + i); return r; };
+        if (!dn || !mapped(dn)) { printf("    $%08X: no device node\n", n); continue; }
+        uint32_t su = mem(dn + 28, 4) << 2;
+        printf("    \"%s\" priority %d type %u: the handler's task $%08X", bstr(mem(dn + 40, 4)).c_str(), (int8_t)mem8(n + 9), mem8(n + 8), mem(dn + 8, 4));
+        if (su > 0x400 && mapped(su)) printf(", on \"%s\" unit %u", bstr(mem(su + 4, 4)).c_str(), mem(su, 4));
+        printf("\n"); } }
 }
 
 int main(int argc, char **argv) {
@@ -219,6 +257,54 @@ int main(int argc, char **argv) {
     top->cpu_ipl_n = 7; top->cpu_dtack_n = 1; top->cpu_vpa_n = 1; top->cpu_berr_n = 1; top->cpu_reset_n = 0; top->cpu_halt_n = 0;
     top->eval();
     if (num("refph", 0)) R(u_sdram__DOT__ref_cnt) = (uint32_t)num("refph", 0);
+    long k = 0;
+#ifdef TB_IDE
+    SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem;
+    const int spid = (int)num("spid", 1);
+    std::deque<int> fl_q(spid, 1), cd_q(spid, 1);
+    auto slurp = [&](const std::string &fn) {
+        std::vector<uint8_t> d; FILE *f = fopen(fn.c_str(), "rb");
+        if (!f) { perror(fn.c_str()); exit(2); }
+        for (int c; (c = fgetc(f)) != EOF; ) d.push_back((uint8_t)c);
+        fclose(f); return d;
+    };
+    if (kv.count("flashimg")) { auto d = slurp(kv["flashimg"]); flash.put(0, d.data(), d.size()); }
+    if (kv.count("lide")) { auto d = slurp(kv["lide"]); flash.put(0x100000, d.data(), d.size()); }
+    if (kv.count("card")) card_mem = slurp(kv["card"]);
+    const uint64_t card_n = card_mem.size() / 512;
+    card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
+    { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
+    card.slow = (int)num("cardslow", 2);
+    // the card's sectors as they are read and written: runs of sectors that follow each other, with the clock
+    struct Run { long k; uint64_t a, b; int w; }; std::vector<Run> runs; long card_rd = 0, card_wr = 0, first_wr_k = -1;
+    card.io = [&](uint64_t lba, uint8_t *sct, int w) {
+        if (lba >= card_n) return 1;
+        if (w) { memcpy(&card_mem[lba * 512], sct, 512); card_wr++; if (first_wr_k < 0) first_wr_k = k; } else { memcpy(sct, &card_mem[lba * 512], 512); card_rd++; }
+        if (!runs.empty() && runs.back().w == w && runs.back().b + 1 == lba) runs.back().b = lba; else runs.push_back({k, lba, lba, w});
+        return 0;
+    };
+    top->flash_miso = 1; top->sd_d = 7;
+#ifdef B64_FAULTS
+    top->eval(); top->rootp->b64_top__DOT__tb_fault2 = (uint32_t)num("fault2", 0); top->eval();   // after the first evaluation, which runs the initial values
+#else
+    if (kv.count("fault2")) { fprintf(stderr, "fault2= needs the build with FLT=1 (B64_FAULTS)\n"); return 2; }
+#endif
+    // every access to the board
+    FILE *idelog = kv.count("idelog") ? fopen(kv["idelog"].c_str(), "w") : nullptr;
+    const long idestop = (long)num("idestop", 0);
+    struct Acc { long k0, k1; uint32_t a, d; int size; bool we; long n; } acc_cur = {0, 0, 0, 0, 0, false, 0};
+    long ide_t0 = -1, ide_n = 0, ide_nreg = 0, ide_first_w = -1, ide_first = -1, ide_rom_even = 0, ide_rom_odd = 0, n_purple = 0; uint32_t ide_a = 0, ide_wd = 0; int ide_sz = 0; bool ide_we = false;
+    int col_was = -1;
+    auto acc_flush = [&]() {
+        if (idelog && acc_cur.n) {
+            fprintf(idelog, "%10ld %8.3f ms  $%04X %s %s $%0*X", acc_cur.k0, acc_cur.k0 / 85130.0, acc_cur.a, acc_cur.size == 0 ? "b" : acc_cur.size == 1 ? "w" : acc_cur.size == 2 ? "l" : "3",
+                    acc_cur.we ? "W" : "R", acc_cur.size == 0 ? 2 : acc_cur.size == 1 ? 4 : 8, acc_cur.d);
+            if (acc_cur.n > 1) fprintf(idelog, "  x%ld until %ld (%.3f ms)", acc_cur.n, acc_cur.k1, (acc_cur.k1 - acc_cur.k0) / 85130.0);
+            fprintf(idelog, "\n");
+        }
+        acc_cur.n = 0;
+    };
+#endif
     m.power_up(read_pins(top));
 
     // ---- what the processor does
@@ -229,7 +315,7 @@ int main(int argc, char **argv) {
     const bool shadow = num("shadow", 0) != 0;
     long n_insn = 0, n_exc[256] = {0}, n_ex_other = 0, n_ex_bad = 0, stop_at = -1, halt_n = 0, n_iack = 0;
     bool vec_pend = false; int vec_no = 0; uint32_t vec_val = 0; long vec_k = 0;
-    uint32_t last_pc = 0; int boots_seen = 0; long k = 0, sdclk_bad = 0, n_resetinsn = 0; bool ro_was = false;
+    uint32_t last_pc = 0; int boots_seen = 0; long sdclk_bad = 0, n_resetinsn = 0; bool ro_was = false;
     long base_k = -1, fast_k = -1; uint32_t base_was = 0;
     std::string serial_line;
 
@@ -295,6 +381,28 @@ int main(int argc, char **argv) {
         top->cfgin_n = m.cfgin_n();
         top->sdram_dq = sd_dq(te);
         top->clk_12x = 1; top->eval();
+#ifdef TB_IDE
+        // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
+        flash.pins(top->flash_cs_n, R(u_mclk__DOT__mclk), top->flash_mosi, te + TCO);
+        card.pins(top->sd_cs_n, top->sd_clk, top->sd_cmd, te + TCO);
+        fl_q.push_back(flash.miso()); cd_q.push_back(card.miso());
+        top->flash_miso = fl_q.front(); fl_q.pop_front();
+        top->sd_d = 6 | cd_q.front(); cd_q.pop_front();
+        if (R(ctl_start) && R(ide_hit)) { ide_t0 = k; ide_a = R(d_addr) & 0xFFFF; ide_sz = R(d_size); ide_we = R(d_we); ide_wd = R(d_wdata); }
+        else if (R(ide_ld) && ide_t0 >= 0) {
+            uint32_t d = ide_we ? ide_wd : (uint32_t)R(u_ide__DOT__ld_data); d &= ide_sz == 0 ? 0xFFu : ide_sz == 1 ? 0xFFFFu : 0xFFFFFFFFu;
+            bool reg = ide_a >= 0x1000 && ide_a < 0x3000 && !(ide_sz == 0 && (ide_a & 1));
+            ide_n++; if (ide_first < 0) ide_first = ide_t0;
+            if (reg) ide_nreg++; else if (!ide_we) { if (ide_a & 1) ide_rom_odd++; else ide_rom_even++; }
+            if (reg && ide_we && ide_first_w < 0) { ide_first_w = ide_t0; printf("[clock %ld, %.4f s] IDE: the first write to a register of the board: $%04X, data $%X (the instruction at $%08X)\n", k, k / 85.13e6, ide_a, d, last_pc); }
+            if (acc_cur.n && acc_cur.a == ide_a && acc_cur.d == d && acc_cur.size == ide_sz && acc_cur.we == ide_we) { acc_cur.n++; acc_cur.k1 = ide_t0; }
+            else { acc_flush(); acc_cur = {ide_t0, ide_t0, ide_a, d, ide_sz, ide_we, 1}; }
+            ide_t0 = -1;
+        }
+        if (R(core_rst)) ide_t0 = -1;
+        if (m.color0 != col_was) { col_was = m.color0; if (m.color0 == 0xF0C) n_purple++; }
+        if (idestop && first_wr_k >= 0 && stop_at < 0) stop_at = first_wr_k + idestop;
+#endif
         if (top->sdram_clk != 0) sdclk_bad++;
         {
             SdPins q;
@@ -419,6 +527,19 @@ int main(int argc, char **argv) {
            n_len[0], n_len[1], n_len[2], n_len[3], m.n_slot_reads, n_lost);
     m.summary(stdout); sd.summary(stdout);
     if (!diag && !num("quiet", 0)) structures();
+#ifdef TB_IDE
+    acc_flush(); if (idelog) fclose(idelog);
+    printf("IDE: flash %ld commands, %ld bytes read, %ld rule(s) broken; the loader says %d; the board is %s at $%02X0000; card %s%s\n", flash.n_cmd, flash.n_bytes, flash.errors,
+           (int)R(fl_ok), R(ide_on) ? "configured" : "not configured", (int)R(ide_base), R(sdc_present) ? "there" : "not there", R(sdc_starting) ? " (starting)" : "");
+    printf("IDE: accesses to the board %ld (the first at clock %ld): %ld to the registers' addresses, the ROM read %ld times at even and %ld times at odd addresses; the first register written at clock %ld\n",
+           ide_n, ide_first, ide_nreg, ide_rom_even, ide_rom_odd, ide_first_w);
+    printf("IDE: the background colour became the failure screen's purple ($F0C) %ld times\n", n_purple);
+    printf("IDE: card: %ld commands, %ld sectors read, %ld written (the first write at clock %ld), status read %ld times (%ld with an error), %ld rule(s) broken\n",
+           card.n_cmd, card_rd, card_wr, first_wr_k, card.n_13, card.n_13bad, card.errors);
+    { int i = 0; for (auto &r : runs) { if (i++ >= 400) { printf("IDE:   ... %zu runs in all\n", runs.size()); break; }
+        printf("IDE:   clock %ld (%.3f s): sectors %llu to %llu %s\n", r.k, r.k / 85.13e6, (unsigned long long)r.a, (unsigned long long)r.b, r.w ? "written" : "read"); } }
+    if (kv.count("cardout")) { FILE *f = fopen(kv["cardout"].c_str(), "wb"); if (f) { fwrite(card_mem.data(), 1, card_mem.size(), f); fclose(f); } }
+#endif
     if (kv.count("dump")) {
         auto wr = [&](const char *ext, uint32_t a, uint32_t n) { FILE *f = fopen((kv["dump"] + ext).c_str(), "wb"); if (!f) return; for (uint32_t i = 0; i < n; i++) fputc(mem8(a + i), f); fclose(f); };
         wr(".chip", 0, m.chip_size);

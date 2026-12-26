@@ -136,7 +136,7 @@ SET ?= BASIC
 $(B)/tb_wuae: tb_wuae.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/tools/ucode/ucode.py
 	mkdir -p $(B)/wuae
 	cd $(ROOT) && python3 tools/ucode/ucode.py
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VFLAGS) --public-flat-rw -CFLAGS "-O2 -std=c++17" \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VFLAGS) --public-flat-rw -CFLAGS "-O2 -std=c++17" \
 	  rtl/cr68020.v tb/tb_wuae.cpp --Mdir build/tb/wuae -o ../tb_wuae >/dev/null
 
 .PHONY: wuae
@@ -148,7 +148,7 @@ DATA ?= $(HOME)/Devel/m68k-ref/cputest-data/68020
 $(B)/tb_wuae_fpu: tb_wuae.cpp $(ROOT)/rtl/cr68020.v $(ROOT)/rtl/cr_fpu.v $(ROOT)/tools/ucode/ucode.py
 	mkdir -p $(B)/wuae_fpu
 	cd $(ROOT) && python3 tools/ucode/ucode.py
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VFLAGS) +define+CR68020_FPU --public-flat-rw -CFLAGS "-O2 -std=c++17 -DFPU" \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VFLAGS) +define+CR68020_FPU --public-flat-rw -CFLAGS "-O2 -std=c++17 -DFPU" \
 	  rtl/cr68020.v rtl/cr_fpu.v tb/tb_wuae.cpp --Mdir build/tb/wuae_fpu -o ../tb_wuae_fpu >/dev/null
 .PHONY: wuae-fpu
 wuae-fpu: $(B)/tb_wuae_fpu
@@ -176,6 +176,8 @@ est: $(B)/tb_est
 # docs/MMU_SPEC.md); the scripts take the directory from ADIR
 # IDENT=1 (with MMU=1): the test ROMs switch an identity mapping on behind their first instructions
 # (adapter/rom/ident.s); a build directory of its own again
+# VJ: how many compilers a build of a bench may run at once (a shared machine: make VJ=2)
+VJ    ?= 8
 AD    := adapter$(if $(MMU),030)$(if $(IDENT),id)
 ROMAS := m68k-elf-as -m68020 $(if $(IDENT),--defsym IDENT=1) $(if $(IDENT32K),--defsym IDENT32K=1)
 export ADIR := build/$(AD)
@@ -204,26 +206,26 @@ $(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
 
 $(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj -o ../tb_adapter >/dev/null
 
 # the same top level with the grid's phase constant three clocks early (4; the 12x default is 1): the bus checker must object
 $(A)/tb_adapter_ofs: $(A)/tb_adapter
 	mkdir -p $(A)/obj_ofs
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) $(AGEN) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_ofs -o ../tb_adapter_ofs >/dev/null
 
 # the same top level with the bench's fault register (b64_top.v, B64_FAULTS): runs that break one
 # rule of the adapter each, which a check of the regression must notice
 $(A)/tb_adapter_flt: $(A)/tb_adapter
 	mkdir -p $(A)/obj_flt
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DB64_FAULTS" -DB64_FAULTS $(AGEN) --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-DB64_FAULTS" -DB64_FAULTS $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_flt -o ../tb_adapter_flt >/dev/null
 
 # the same top level with the SDRAM's read data taken at the rising edge (b64_sdram.v, RD_EDGE)
 $(A)/tb_adapter_re: $(A)/tb_adapter
 	mkdir -p $(A)/obj_re
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) $(AGEN) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_re -o ../tb_adapter_re >/dev/null
 
 # the neighbours of the 12x default pair of PHASE_OFS and DTACK_LAT (1 and 3; adapter/run.sh says why these), the
@@ -232,17 +234,17 @@ VARS  := ofs0:-GPHASE_OFS=0 ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_L
 VBIN  := $(foreach v,$(VARS),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	mkdir -p $(A)/obj_$*
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) $(patsubst $*:%,%,$(filter $*:%,$(VARS))) --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) $(AGEN) $(patsubst $*:%,%,$(filter $*:%,$(VARS))) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_$* -o ../tb_adapter_$* >/dev/null
 
 # the same top level with the FPU, for its small ROM (rom/fpu.s) and the test ROM, at 12x and 14x
 $(A)/tb_adapter_fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_fpu
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_FPU" +define+CR68020_FPU $(AGEN) --top-module b64_top $(ARTL) rtl/cr_fpu.v \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-DTB_FPU" +define+CR68020_FPU $(AGEN) --top-module b64_top $(ARTL) rtl/cr_fpu.v \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_fpu -o ../tb_adapter_fpu >/dev/null
 $(A)/tb_adapter_14fpu: $(A)/tb_adapter $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_14fpu
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) +define+CR68020_FPU -CFLAGS "-DMUL=14 -DTB_FPU" $(AGEN) -GMUL=14 -GLOCK_BIT=4 --top-module b64_top $(ARTL) rtl/cr_fpu.v \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) +define+CR68020_FPU -CFLAGS "-DMUL=14 -DTB_FPU" $(AGEN) -GMUL=14 -GLOCK_BIT=4 --top-module b64_top $(ARTL) rtl/cr_fpu.v \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_14fpu -o ../tb_adapter_14fpu >/dev/null
 
 # the same top level at 14x: the clock from the PLL (b64_clk.v), which the bench plays.  The variants:
@@ -252,20 +254,20 @@ V14B  := $(foreach v,$(V14),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 # (the Makefile too: a build whose parameters have changed must not be left over)
 $(V14B): $(A)/tb_adapter_%: $(A)/tb_adapter Makefile
 	mkdir -p $(A)/obj_$*
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DMUL=14" $(AGEN) -GMUL=14 -GLOCK_BIT=4 $(patsubst $*:%,%,$(filter $*:%,$(V14))) $(if $(filter 14ref3,$*),-GPHASE_OFS=7) $(if $(filter 14ref5,$*),-GPHASE_OFS=9) --top-module b64_top $(ARTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-DMUL=14" $(AGEN) -GMUL=14 -GLOCK_BIT=4 $(patsubst $*:%,%,$(filter $*:%,$(V14))) $(if $(filter 14ref3,$*),-GPHASE_OFS=7) $(if $(filter 14ref5,$*),-GPHASE_OFS=9) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_$* -o ../tb_adapter_$* >/dev/null
 
 # the caches without the core: random accesses at both ports against a plain memory model
 CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_ctl.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v tb/adapter/cache_rt.v
 $(A)/tb_cache_rt: adapter/tb_cache_rt.cpp adapter/sdram_model.h $(addprefix $(ROOT)/,$(CRTL)) $(ROOT)/fw/bootrom.hex
 	mkdir -p $(A)/obj_crt
-	cd $(ROOT) && verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING \
 	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt -o ../tb_cache_rt >/dev/null
 
 # ... with the memory of the 14x build: CAS latency 3, the period
 $(A)/tb_cache_rt14: $(A)/tb_cache_rt
 	mkdir -p $(A)/obj_crt14
-	cd $(ROOT) && verilator --cc --exe --build -j 8 -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -GSD_CL=3 -GSD_REF=746 \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -GSD_CL=3 -GSD_REF=746 \
 	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=14" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt14 -o ../tb_cache_rt14 >/dev/null
 
 $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
@@ -354,15 +356,15 @@ $(ROOT)/fw/dbgtext_ide.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@ ide
 $(A)/tb_adapter_ide: $(IDEP)
 	mkdir -p $(A)/obj_ide
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE" +define+B64_IDE $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-DTB_IDE" +define+B64_IDE $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_ide -o ../tb_adapter_ide >/dev/null
 $(A)/tb_adapter_ideflt: $(IDEP)
 	mkdir -p $(A)/obj_ideflt
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE -DB64_FAULTS" +define+B64_IDE -DB64_FAULTS $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-DTB_IDE -DB64_FAULTS" +define+B64_IDE -DB64_FAULTS $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_ideflt -o ../tb_adapter_ideflt >/dev/null
 $(A)/tb_adapter_idefpu: $(IDEP) $(ROOT)/rtl/cr_fpu.v
 	mkdir -p $(A)/obj_idefpu
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) -CFLAGS "-DTB_IDE -DTB_FPU" +define+B64_IDE +define+CR68020_FPU $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) rtl/cr_fpu.v \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-DTB_IDE -DTB_FPU" +define+B64_IDE +define+CR68020_FPU $(AGEN) $(IGEN) --top-module b64_top $(ARTL) $(IRTL) rtl/cr_fpu.v \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_idefpu -o ../tb_adapter_idefpu >/dev/null
 # the acceptance program (ide/fw/idetest.c) in its small ROM (adapter/rom/ide.s), one for each of its cases
 IGCC  := -m68020 -O2 -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pie -fno-tree-loop-distribute-patterns \
@@ -389,6 +391,12 @@ ide-mutants: $(IDEBIN)
 	$(MAKE) -C ide mutants
 	$(MAKE) -C ide rtl-mutants
 	cd $(ROOT) && sh tb/ide/top.sh mutants
+# Kickstart 3.1 on the whole design with the IDE board, lide.rom in the flash and a card with a bootable partition
+# (ide/kick.sh; session I1): always the 68030 with its MMU and the FPU.  About 45 minutes on one core.
+.PHONY: ide-kick
+ide-kick:
+	$(MAKE) -C boot MMU=1 FPU=1 IDE=1 VJ=$(VJ)
+	cd $(ROOT) && sh tb/ide/kick.sh
 
 fpu:
 	cd $(ROOT) && tb/fpu/run.sh 200000 1

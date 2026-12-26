@@ -210,14 +210,22 @@ int main(int argc, char **argv)
     for (a = EXEC - 0x400; a < EXEC; a += 2) wr(a, 2, 0x4e75);
     wr(4, 4, EXEC);
     wr(TASK + 40, 4, TIMER);
-    wr(CFGDEV + 16, 1, 0xD1); wr(CFGDEV + 17, 1, 7); wr(CFGDEV + 20, 2, 5194); wr(CFGDEV + 24, 4, 1); wr(CFGDEV + 28, 2, 8);
-    wr(CFGDEV + 32, 4, BOARD); wr(CFGDEV + 36, 4, IDE_BOARD_SIZE);
+    /* The ConfigDev, as Commodore's public layout has it (libraries/configvars.h, libraries/configregs.h): the node
+       (14 bytes), cd_Flags at 14 (2: nobody has claimed the board yet), then struct ExpansionRom at 16: er_Type 16,
+       er_Product 17, er_Flags 18, er_Manufacturer 20 (a word), er_SerialNumber 22 (a long word), er_InitDiagVec 26
+       (a word), four reserved bytes; cd_BoardAddr 32, cd_BoardSize 36, cd_SlotAddr 40, cd_SlotSize 42.  Until
+       26 December 2026 this bench had the serial number at 24 and the boot vector at 28, two bytes too far: the
+       word at 26, which the loader takes, was then 1 and not the boot vector (docs/LOG.md, session I1). */
+    wr(CFGDEV + 14, 1, 2);
+    wr(CFGDEV + 16, 1, 0xD1); wr(CFGDEV + 17, 1, 7); wr(CFGDEV + 18, 1, 0); wr(CFGDEV + 20, 2, 5194);
+    wr(CFGDEV + 22, 4, IDE_SERIAL); wr(CFGDEV + 26, 2, IDE_DIAGVEC);
+    wr(CFGDEV + 32, 4, BOARD); wr(CFGDEV + 36, 4, IDE_BOARD_SIZE); wr(CFGDEV + 40, 2, BOARD >> 16); wr(CFGDEV + 42, 2, 1);
     m68k_init(); m68k_set_cpu_type(M68K_CPU_TYPE_68020); m68k_set_instr_hook_callback(hook);
     wr(0, 4, STACK); m68k_pulse_reset();
 
     printf("lide.rom on the IDE board's model (a card of %u sectors)\n", SECT);
     /* 1. expansion.library's part: the boot image, by nibbles, from the boot vector */
-#define NIB(k) ((rd(BOARD + 8 + 4 * (k), 1) & 0xf0) | (rd(BOARD + 8 + 4 * (k) + 2, 1) >> 4))
+#define NIB(k) ((rd(BOARD + IDE_DIAGVEC + 4 * (k), 1) & 0xf0) | (rd(BOARD + IDE_DIAGVEC + 4 * (k) + 2, 1) >> 4))
     EQ(NIB(0), 0x10, "the boot image is read by nibbles and called at configuration time");
     size = (NIB(2) << 8) | NIB(3);
     EQ(size, 1000, "the boot image's size");

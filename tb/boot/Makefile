@@ -2,11 +2,15 @@
 #   make -C tb/boot                 build build/boot/tb_boot (the 68020, the build of step 3: no FPU, no IDE board)
 #   make -C tb/boot run             Kickstart 3.1 by its path, ARGS="key=value ..."
 #   MMU=1                           the 68030 with its MMU block (CR68030), in build/boot030
+#   FPU=1                           with the FPU (CR68020_FPU); IDE=1: with the IDE board (B64_IDE), the flash model and
+#                                   the SD card model of tb/ide (the bench's lide= card= ...); build/boot030fpuide
+#   FLT=1                           with the bench's fault register (B64_FAULTS; the bench's fault2=), build/...flt
+#   VJ=N                            compilers at once (default 4)
 #   MODEL=path/amiga_model.h        another model of the Amiga side (branch a7-cia's)
 #   SRC=path                        the design of another tree (the worktree of 2247d61); OUT=name: its build directory
 ROOT  := $(abspath ../..)
 SRC   ?= $(ROOT)
-OUT   ?= boot$(if $(MMU),030)
+OUT   ?= boot$(if $(MMU),030)$(if $(FPU),fpu)$(if $(IDE),ide)$(if $(FLT),flt)
 B     := $(ROOT)/build/$(OUT)
 MODEL ?= $(SRC)/tb/adapter/amiga_model.h
 KICK  ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
@@ -23,9 +27,26 @@ ifdef MMU
 ARTL  := rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v $(ARTL)
 XDEF  += +define+CR68030
 endif
+ifdef FPU
+ARTL  += rtl/cr_fpu.v
+XDEF  += +define+CR68020_FPU
+endif
+BDEP  :=
+BCF   :=
+ifdef IDE
+ARTL  += rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_flash.v
+XDEF  += +define+B64_IDE
+BCF   += -DTB_IDE
+BDEP  += $(ROOT)/tb/ide/flash_model.h $(ROOT)/tb/ide/sdcard_model.h
+endif
+ifdef FLT
+XDEF  += -DB64_FAULTS
+BCF   += -DB64_FAULTS
+endif
+VJ    ?= 4
 # Which processor a run of this bench has is said in its first line (as tb/Makefile does): without MMU=1 it is the
 # 68020, also now that the 68030 is the build scripts' default (README.md)
-$(info == tb/boot: the processor under test is $(if $(MMU),the 68030 with its MMU block (MMU=1),the 68020 (without MMU=1; the 68030 is MMU=1)))
+$(info == tb/boot: the processor under test is $(if $(MMU),the 68030 with its MMU block (MMU=1),the 68020 (without MMU=1; the 68030 is MMU=1))$(if $(FPU), with the FPU)$(if $(IDE), and the IDE board))
 
 .PHONY: all run check
 .DEFAULT_GOAL := all
@@ -70,9 +91,9 @@ $(B)/inc/amiga_model_boot.h: $(MODEL) Makefile
 	    -e 's/^    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) {/    virtual void as_fall(double t, const AdapterPins \&p, bool a_vis, bool rw) {/' \
 	    -e 's/^    uint16_t amiga_data(double t) {/    virtual uint16_t amiga_data(double t) {/' $(MODEL) > $@
 
-$(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(addprefix $(SRC)/,$(ARTL))
+$(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(addprefix $(SRC)/,$(ARTL)) $(BDEP)
 	mkdir -p $(B)/obj
-	cd $(SRC) && verilator --cc --exe --build -j 4 $(AVF) -CFLAGS "-O2 -std=c++17 $(XCF) -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
+	cd $(SRC) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-O2 -std=c++17 $(XCF) $(BCF) -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
 	  -GPWRUP_BIT=10 $(VPAR) --top-module b64_top $(ARTL) $(ROOT)/tb/boot/tb_boot.cpp --Mdir $(B)/obj -o ../tb_boot >/dev/null
 
 run: $(B)/tb_boot

@@ -59,6 +59,7 @@ extern u32 call68(u32 pc, long n, const u32 *args, const u32 *regs);
 
 static u32 heap = HEAP, resident = 0, waits = 0, wait_us = 0, code = 0;
 static u8 cfgdev[68], task[64], timer[48], units[4][136];
+static u8 er[16];                                    /* the IDE board's sixteen autoconfig bytes, as autoconfig() read them */
 
 static void putch(char c) { RW(0xDFF030ul) = 0x100 | (u8)c; }
 static void puts_(const char *s) { while (*s) putch(*s++); }
@@ -123,6 +124,7 @@ static void autoconfig(int n0)
     EQ(((u32)acr(0x10) << 8) | acr(0x14), 5194, n0 + 7);
     EQ(((u32)acr(0x18) << 24) | ((u32)acr(0x1C) << 16) | ((u32)acr(0x20) << 8) | acr(0x24), 1, n0 + 8);
     EQ(((u32)acr(0x28) << 8) | acr(0x2C), 8, n0 + 9);
+    { int i; for (i = 0; i < 16; i++) er[i] = acr(4ul * (u32)i); }   /* struct ExpansionRom, as expansion.library keeps it */
     EQ(RW(ACFG), 0xDFFF, n0 + 10);
     RB(ACFG + 0x48) = (u8)(BOARD >> 16);
     EQ(acr(0x00), 0xC1, n0 + 11);                                /* and the chain goes on to the next board */
@@ -196,7 +198,7 @@ static void rw_round(u32 u, int round, int n0)
 
 __attribute__((section(".text.entry"))) int run(void)
 {
-    u32 i, a, size, init, u0, u1, args[2], r;
+    u32 i, a, size, init, u0, u1, args[2], r, diagvec;
     u8 s;
 
     heap = HEAP; resident = 0; waits = 0; wait_us = 0; code = 0;     /* (nothing clears this program's memory before it runs) */
@@ -239,9 +241,18 @@ __attribute__((section(".text.entry"))) int run(void)
     RW(EXEC - 102) = 0x4EF9; RL(EXEC - 100) = (u32)t_initres;
     RL(4) = EXEC;
     RL((u32)task + 40) = (u32)timer;
-    RB((u32)cfgdev + 16) = 0xD1; RB((u32)cfgdev + 17) = 7; RW((u32)cfgdev + 20) = 5194; RL((u32)cfgdev + 24) = 1; RW((u32)cfgdev + 28) = 8;
-    RL((u32)cfgdev + 32) = BOARD; RL((u32)cfgdev + 36) = 0x10000;
-#define NIB(k) ((u8)((RB(BOARD + 8 + 4 * (k)) & 0xF0) | (RB(BOARD + 8 + 4 * (k) + 2) >> 4)))
+    /* The ConfigDev as Commodore's public layout has it (libraries/configvars.h, libraries/configregs.h): the
+       node, cd_Flags at 14 (2: nobody has claimed the board), struct ExpansionRom at 16 with the sixteen bytes read
+       from the board itself (er_Type 16, er_Product 17, er_Flags 18, er_Manufacturer 20, er_SerialNumber 22,
+       er_InitDiagVec 26), cd_BoardAddr 32, cd_BoardSize 36, cd_SlotAddr 40, cd_SlotSize 42.  Until 26 December
+       2026 this program wrote the serial number at 24 and the boot vector at 28, two bytes too far, so that the
+       word at 26, which lide.rom's loader takes, was 1 (docs/LOG.md, session I1). */
+    RB((u32)cfgdev + 14) = 2;
+    for (i = 0; i < 16; i++) RB((u32)cfgdev + 16 + i) = er[i];
+    EQ(RL((u32)cfgdev + 22), 1, 307); EQ(RW((u32)cfgdev + 26), 8, 308);
+    RL((u32)cfgdev + 32) = BOARD; RL((u32)cfgdev + 36) = 0x10000; RW((u32)cfgdev + 40) = (u16)(BOARD >> 16); RW((u32)cfgdev + 42) = 1;
+    diagvec = RW((u32)cfgdev + 26);
+#define NIB(k) ((u8)((RB(BOARD + diagvec + 4 * (k)) & 0xF0) | (RB(BOARD + diagvec + 4 * (k) + 2) >> 4)))
     EQ(NIB(0), 0x10, 300);                                       /* read by nibbles, called at configuration time */
     size = ((u32)NIB(2) << 8) | NIB(3);
     EQ(size, 1000, 301);
