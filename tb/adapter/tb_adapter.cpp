@@ -638,11 +638,21 @@ int main(int argc, char **argv) {
 #else
 #define B_REV "1"
 #endif
+        // (the second digit: 1 with the FPU, and 2 more for the 68030 with its MMU)
+#ifdef TB_MMU
 #ifdef TB_FPU
-        want("b", kv.count("b") ? kv["b"] : B_REV "1");
+#define B_CPU "3"
 #else
-        want("b", kv.count("b") ? kv["b"] : B_REV "0");
+#define B_CPU "2"
 #endif
+#else
+#ifdef TB_FPU
+#define B_CPU "1"
+#else
+#define B_CPU "0"
+#endif
+#endif
+        want("b", kv.count("b") ? kv["b"] : B_REV B_CPU);
 #ifdef TB_IDE
         {   // the IDE board's items at the end of the S line
             auto *q = top->rootp;

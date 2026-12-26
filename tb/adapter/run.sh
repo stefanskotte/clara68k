@@ -146,9 +146,12 @@ echo "plain_no_boards phase=6 plain=1 bin=plain rom=dbg sel=7 id=13D4" >> $L
 echo "debug_commands phase=5 waits=3 cmds=1" >> $L
 # the build's number: `id` with the version of the lines (2: last digit 4 at 12x, 5 at 14x) and the item `b`
 # (revision, and 1 with the FPU): the bench must object to version 1's number and to the other build's `b`
-echo "!debug_id_of_version_1 phase=0 id=33C1 expect=dbg" >> $L
+echo "!debug_id_of_version_1 phase=0 id=13C1 expect=dbg" >> $L
 echo "!debug_item_b_of_the_build_with_the_fpu phase=0 b=11 expect=dbg" >> $L
 echo "!debug_item_b_of_the_build_without_the_fpu phase=3 b=10 bin=fpu expect=dbg" >> $L
+# ... and to the other processor's `b` (its second digit has 2 more for the 68030)
+case $A in *030*) echo "!debug_item_b_of_the_68020_build phase=6 b=10 expect=dbg" >> $L ;;
+           *)     echo "!debug_item_b_of_the_68030_build phase=6 b=12 expect=dbg" >> $L ;; esac
 echo "debug_double_bus_fault phase=0 bin=wd rom=dbg sel=1 trig=H" >> $L
 echo "debug_cycle_without_answer phase=3 bin=wd rom=dbg sel=2 trig=S" >> $L
 echo "debug_no_cycles phase=6 bin=wd rom=dbg sel=3 trig=W" >> $L

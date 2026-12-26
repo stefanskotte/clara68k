@@ -17,6 +17,23 @@ XDEF ?=
 # CPU=030: the same benches for the core as a 68030 (docs/MMU_SPEC.md section 16, session S3: CR68030, with the
 # registers-only MMU stub inside), built in build/tb030; `make CPU=030 ref opmap directed smoke`, and `make mmu-rx`
 CPU  ?= 020
+# Which processor a command tests is printed by every run of make in this directory.  Since 26 December 2026 the
+# 68030 with its MMU is the design's default build (syn/cpu.sh, docs/MMU_SPEC.md 13.5); the test commands have
+# kept their meaning, so that a command line of before tests what it tested (README.md has the table):
+#   nothing, or CPU=020   the 68020: the core alone, and the whole design
+#   CPU=030               the 68030's core alone, with the MMU's registers as a stub (ref, opmap, directed, smoke, kick)
+#   MMU=1                 the 68030 with its MMU block in the whole design (adapter, prof, ide, a7); IDENT=1 with it
+#   mmu, mmu-ref, mmu30, mmu-rx, mmu-top-mutants and fpu30 are the 68030's whatever is given
+ifneq ($(filter-out 020 030,$(CPU)),)
+$(error CPU=$(CPU): the processor is 020 or 030)
+endif
+ifneq ($(and $(MMU),$(filter 020,$(CPU)),$(filter command% environment%,$(origin CPU))),)
+$(error CPU=020 with MMU=1: MMU=1 is the 68030 with its MMU block; leave one of the two out)
+endif
+P_020 := the 68020 (CPU=020 or nothing given)
+P_030 := the core of the 68030 alone (CPU=030)
+P_MMU := the 68030 with its MMU block (MMU=1$(if $(IDENT), IDENT=1))
+$(info == tb: the processor under test is $(if $(MMU),$(P_MMU),$(if $(filter 030,$(CPU)),$(P_030),$(P_020))); the targets mmu mmu-ref mmu30 mmu-rx mmu-top-mutants and fpu30 are the 68030's in any case)
 BD   := build/tb
 CSRC := rtl/cr68020.v
 ifeq ($(CPU),030)

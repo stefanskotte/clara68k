@@ -367,7 +367,8 @@ If none of DTACK, BERR and VPA is seen at the end of S4, the adapter
 waits one whole 7M clock and looks again, without limit. The Amiga uses
 this to hold the processor while the display hardware uses the chip bus:
 its DTACK simply comes later, and the cycle ends in step with the chip
-bus. The adapter needs no knowledge of the chip bus slots.
+bus. The adapter needs no knowledge of the chip bus slots, but it must
+end a cycle in the 7M clock in which a 68000 would end it (section 4.4).
 
 There is no time-out in the first plan: a 68000 has none, and the A500
 answers every address. (A time-out that ends the cycle with a bus error
@@ -1379,7 +1380,7 @@ The `S` line:
 |---|---|
 | `t` | seconds since configuration (decimal, 4 digits) |
 | `id` | the build: `PHASE_OFS`, `DTACK_LAT`, then a digit of `IPL_SETTLE` x 4 + 2 if the SDRAM edge is rising + 1 if the build is the plain one, then the debug channel's version and the speed (version 2: 4 at 12x, 5 at 14x, 6 at 16x; version 1: 1, 2, 3; below) |
-| `b` | (version 2 only) the build, two digits: the design's revision, then 1 if the core has the FPU and 0 if not (below) |
+| `b` | (version 2 only) the build, two digits: the design's revision, then the processor: 0 the 68020, 1 the 68020 with the FPU, 2 the 68030 with its MMU, 3 the 68030 with MMU and FPU (below) |
 | `lock`, `slip` | the grid follows 7M now; it has slipped at some time |
 | `run`, `halt` | the core is out of reset; it has halted (double bus fault) |
 | `rst hlt br bgk cfg` | the levels of the pins RESET, HALT, BR, BGACK, CFGIN |
@@ -1510,7 +1511,7 @@ bitstreams with the same settings can be told apart on the serial line.
 | Digit | Meaning |
 |---|---|
 | first | the design's revision, `DBG_REV` in `b64_top.v`. It is raised by hand, there and in the list below, each time bitstreams of changed RTL are built for the board |
-| second | options of the build: 1 if the core has the FPU (`CR68020_FPU`), 0 if not; 2, 4 and 8 are free |
+| second | options of the build: 1 if the core has the FPU (`CR68020_FPU`); 2 if the processor is the 68030 with its MMU (`CR68030`; since 26 December 2026). So 0 and 1 are the 68020 without and with the FPU, 2 and 3 the 68030 without and with it; 4 and 8 are free. No file handed over before 26 December 2026 is a 68030, so every `b` seen so far has 0 or 1 here |
 
 | Revision | The design |
 |---|---|
@@ -1533,8 +1534,8 @@ bitstreams with the same settings can be told apart on the serial line.
 
 The bench of the build with the board checks `b=2x` and these items at the end of every run.
 
-The bench checks `id` and `b` of every run's status line, and three runs that must fail show that it objects to
-version 1's number and to the other build's `b`.
+The bench checks `id` and `b` of every run's status line, and four runs that must fail show that it objects to
+version 1's number, to the other build's `b` and to the other processor's `b`.
 
 ## 16. Decisions
 
