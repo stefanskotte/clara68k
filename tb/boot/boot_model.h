@@ -46,7 +46,15 @@ public:
     double gary = -1, gjit = 0, slot = 60;                       // the answer in step with 7M (above); gary < 0: off
     long n_slot_lost = 0, n_slot_reads = 0;                      // chip bus reads whose data was taken after the slot; all of them
     double t_gone = 1e300, t_s6 = 0; bool slot_cyc = false, slot_bad = false;
+    // (session A7-guru) iack_rom: an interrupt acknowledge is answered as an A500 answers it.  Gary has no
+    // function code lines (Commodore's Gary specification: its inputs are A17 to A23, the strobes and the
+    // clocks), so the cycle at $FFFFFx is a read of the ROM to it: DTACK, no VPA, and the ROM's word on the bus.
+    // A Kickstart's last eight words are $0018 to $001F, so the vector number read is that of the autovector.
+    // iack_rom = false: the adapter bench's answer (VPA).
+    bool iack_rom = true;
+    long n_iack_rom = 0;
     void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) override {
+        if (iack_rom) iack_mode = 1;
         AmigaModel::as_fall(t, p, a_vis, rw);
         slot_cyc = false; t_gone = 1e300;
         if (gary < 0 || cyc_vpa || cyc_kind == K_NOANS) return;
@@ -115,7 +123,7 @@ public:
             enc(info, 1, hck); enc(lab, 4, hck);
             cs[0] = hck >> 24; cs[1] = hck >> 16; cs[2] = hck >> 8; cs[3] = hck; enc(cs, 1, dummy);
             const uint8_t *d = &adf[((size_t)tn * 11 + s) * 512];
-            { long keep = o; o += 16; enc(d, 128, dck); long end = o; o = keep;       // the data's checksum stands before the data
+            { long keep = o; o += 32; enc(d, 128, dck); long end = o; o = keep;       // the data's checksum (two MFM long words) stands before the data
               cs[0] = dck >> 24; cs[1] = dck >> 16; cs[2] = dck >> 8; cs[3] = dck; enc(cs, 1, dummy); o = end; }
         }
         trk.assign(TRK_BITS / 8, 0);
@@ -148,12 +156,13 @@ public:
         if (++fd_pos == TRK_BITS) { fd_pos = 0; n_fd_index++; cia_icr[1] |= 0x10; irq_update(t); }
         if (!fd_sel()) return;
         fd_sh = (uint16_t)(fd_sh << 1 | bit); fd_n++;
-        bool eq = fd_sh == dsksync;
-        if (eq) {
-            if (!fd_weq) { intreq |= 0x1000; irq_update(t); }
-            if (adkcon & 0x0400) { if (fd_dma) fd_store = true; fd_n = 0; }
-        } else if (fd_n >= 16) {
-            fd_n = 0;
+        bool eq = fd_sh == dsksync, word = false;
+        if (eq && !fd_weq) { intreq |= 0x1000; irq_update(t); }
+        // With word sync a match puts the word boundary behind it.  The match that starts the transfer is not
+        // stored; a later one (the second sync word of a sector, the sync words of the sectors behind) is.
+        if (eq && (adkcon & 0x0400)) { word = fd_store; if (fd_dma) fd_store = true; fd_n = 0; }
+        else if (fd_n >= 16) { fd_n = 0; word = true; }
+        if (word) {
             if (fd_dma && fd_store && (dmacon & 0x0210) == 0x0210) {
                 if (!(dsklen & 0x4000)) { uint32_t a = dskpt & chip_mask() & ~1u; chip[a] = fd_sh >> 8; chip[a + 1] = (uint8_t)fd_sh; n_fd_words++; }
                 dskpt += 2;
@@ -192,9 +201,16 @@ public:
     uint32_t xbase() const { return x_cfg ? (uint32_t)x_base << 16 : 0; }
 
     // called once per system clock: the beam.  A colour clock is 24 system clocks.
+    // irq_rand=N (session A7-guru, for rom/irqs.s): in one colour clock in N, at random, one of nine requests is
+    // raised: SOFT and DSKBLK (level 1), PORTS (2), VERTB and BLIT (3), AUD0 (4), RBF and DSKSYN (5), EXTER (6).
+    int irq_rand = 0; long n_irq_rand = 0;
     void beam(double t) {
         if (++h_cnt < 24) return;
         h_cnt = 0;
+        if (irq_rand && rnd() % (uint32_t)irq_rand == 0 && !in_reset()) {
+            static const uint16_t bit[9] = {0x0004, 0x0002, 0x0008, 0x0020, 0x0040, 0x0080, 0x0800, 0x1000, 0x2000};
+            intreq |= bit[rnd() % 9]; n_irq_rand++; irq_update(t);
+        }
         if (++beam_h < 227) return;
         beam_h = 0; tod[1] = (tod[1] + 1) & 0xFFFFFF;
         if (++beam_v == 313) {
@@ -248,7 +264,8 @@ public:
         case K_RAM: { uint32_t o = a & chip_mask(); return (chip[o] << 8) | chip[o + 1]; }
         case K_ROM: { uint32_t o = a & rom_mask; n_rom++; return (rom[o] << 8) | rom[o + 1]; }
         case K_CUSTOM: return custom_rd(a & 0x1FE);
-        case K_XCFG: case K_XBOARD: case K_IACK: return AmigaModel::read16(a);
+        case K_IACK: if (iack_rom) { uint32_t o = a & rom_mask; n_iack_rom++; return (rom[o] << 8) | rom[o + 1]; } return AmigaModel::read16(a);
+        case K_XCFG: case K_XBOARD: return AmigaModel::read16(a);
         case K_NOANS + 1: {                                          // the front board: 64 KB, manufacturer 2011, product $43
             static const uint8_t reg[16] = {0xC1, 0x43, 0x00, 0x00, 0x07, 0xDB};
             int o = (a >> 1) & 0x7F, r = o >> 1;

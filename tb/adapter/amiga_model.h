@@ -62,6 +62,10 @@ public:
     double t_dtack = 294.0;      // DTACK low after AS low
     double t_data = 400.0;       // read data valid after AS low
     double t_vpa = 60.0;         // VPA low after AS low
+    // iack500 (session A7-guru): an acknowledge that the test ROM leaves to the machine is answered as an A500
+    // answers it: Gary has no function code lines, so the cycle is a read of the ROM at $FFFFFx with DTACK, and a
+    // Kickstart's last eight words are $0018 to $001F: the autovector's number comes as a vector number.
+    bool iack500 = false; long n_iack500 = 0;
     int    wait_base = 0;        // extra clocks of 7M before DTACK and the data, every cycle
     int    wait_rand = 0;        // ... plus 0..wait_rand at random
     double t_ipl = 100.0;        // the IPL lines follow a change of the requests after this time ...
@@ -568,7 +572,8 @@ private:
             if ((p.a & 0xFFFFF0) != 0xFFFFF0) err(t, "interrupt acknowledge: A23-A4 are not all high");
             if (!rw) err(t, "interrupt acknowledge: R/W is low");
             if (lvl != ipl_goal) err(t, "interrupt acknowledge for level %d while the lines ask for level %d", lvl, ipl_goal);
-            if (iack_mode == 0) { cyc_vpa = true; n_avec++; }
+            if (iack_mode == 0 && iack500) n_iack500++;      // (answered below as a read of the ROM's last words)
+            else if (iack_mode == 0) { cyc_vpa = true; n_avec++; }
             else if (iack_mode == 2) { cyc_berr = true; n_spur++; }
         } else if (cyc_kind == K_CIA) { cyc_vpa = true; n_cia++; }
         else if (cyc_kind == K_BERR) { cyc_berr = true; n_berr++; }
@@ -750,7 +755,8 @@ private:
             uint8_t v = r < 16 ? reg[r] : 0; if (r != 0) v = ~v;
             return (uint16_t)((((o & 1) ? v & 15 : v >> 4) << 12) | 0x0FFF); }
         case K_XBOARD: return (a & 0xFFFE) == 0 ? 0xB64A : (a & 0xFFFE) == 2 ? x_reg : 0;
-        case K_IACK: return (uint16_t)((rnd() << 8) | (iack_vector & 0xFF));
+        case K_IACK: if (iack_mode == 0 && iack500) return (uint16_t)(0x0018 + ((a >> 1) & 7));
+                     return (uint16_t)((rnd() << 8) | (iack_vector & 0xFF));
         default: return (on_cycle && a >= 0xE00000 && a < 0xE80000) ? link_n++ : (uint16_t)rnd();
         }
     }

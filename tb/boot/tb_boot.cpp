@@ -34,7 +34,10 @@
 //     diag=1        the ROM is not a Kickstart (DiagROM): the serial port's text is the result
 //     df0=FILE      a disk image (901,120 bytes) in drive 0, write protected (boot_model.h);  fdbit=N: system clocks a
 //                   bit cell (default 170: 2 us);  fdpos=N: where the disk stands at the start, in bit cells
+//     irqrand=N     in one colour clock in N a request is raised at random (boot_model.h; for rom/irqs.s)
 //     node=HEX      at the end: the name of the exec node at this address
+//     iack=0        interrupt acknowledges are answered with VPA, as in the adapter's bench (default 1: as an A500
+//                   does, with DTACK and the vector number from the ROM's last words; boot_model.h)
 #include "Vb64_top.h"
 #include "Vb64_top___024root.h"
 #include "verilated.h"
@@ -182,6 +185,7 @@ int main(int argc, char **argv) {
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     if (kv.count("df0") && !m.load_adf(kv["df0"].c_str())) { fprintf(stderr, "%s: not a disk image of 901,120 bytes\n", kv["df0"].c_str()); return 2; }
     if (kv.count("node")) node_at = (uint32_t)strtoul(kv["node"].c_str(), 0, 16);
+    m.iack_rom = num("iack", 1) != 0; m.irq_rand = (int)num("irqrand", 0);
     m.fd_bit = (int)num("fdbit", 170); m.fd_pos = (long)num("fdpos", 0) % BootAmiga::TRK_BITS;
     const double P = m.period7 / 12;
     std::deque<std::pair<double, SdPins>> sd_edges;

@@ -11,6 +11,17 @@
 //   -v      print every clock of the records that are run (use with -o)
 //   -o NAME run only records whose name contains NAME
 //   -f N    print details of the first N failures (default 12)
+//   -L N    late interrupt (session A7-guru, tests/irqt/README.md): a request is raised at a random clock 0 to N
+//           after the record's registers are loaded and stays until it is acknowledged.  The processor must take it
+//           before the instruction (nothing changed; the frame holds the record's PC and SR) or after it (the
+//           record's result; the frame holds the next PC and the final SR), with the format word of its vector,
+//           the handler's SR and one acknowledge of the right level.  Records with an interrupt or an exception of
+//           their own, with trace or with the M bit are left out; a request that comes after the instruction has
+//           ended (the next one ran) is counted as "came too late" and compares nothing.  Not with -DTB_MMU.
+//   -X      with -L: also the records that end in an exception of their own or have a trace bit (the request is
+//           taken before the instruction or after the exception's frame), and the records with an interrupt that
+//           is accepted (a second request of a higher level arrives while the first is processed)
+//   -s N    with -L: a number that changes the clocks and levels chosen
 // Exit status 0 when every record passes.
 // With -DTB_MMU the bench is built on rtl/mmu/cr68030.v, the core as a 68030 with its MMU block (session S5 of
 // docs/MMU_SPEC.md), and the records run under a translation:
@@ -180,14 +191,17 @@ static uint32_t get_state(Vcr68020 *top, int i, uint32_t next_pc) {
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
-    if (argc < 2) { fprintf(stderr, "usage: tb_ref records.t68 [-w N] [-k] [-v] [-o NAME] [-f N] [-c]\n"); return 2; }
-    int waits = 0, show = 12; bool skip_k = false, verbose = false, classify = false; const char *only = 0;
+    if (argc < 2) { fprintf(stderr, "usage: tb_ref records.t68 [-w N] [-k] [-v] [-o NAME] [-f N] [-c] [-L N [-X] [-s N]]\n"); return 2; }
+    int waits = 0, show = 12, late_n = 0; bool late_x = false; uint32_t late_salt = 0; long n_lb = 0, n_la = 0, n_lmiss = 0, n_lskip = 0; bool skip_k = false, verbose = false, classify = false; const char *only = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "-w") && i + 1 < argc) waits = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-k")) skip_k = true;
         else if (!strcmp(argv[i], "-v")) verbose = true;
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) only = argv[++i];
         else if (!strcmp(argv[i], "-f") && i + 1 < argc) show = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-L") && i + 1 < argc) late_n = atoi(argv[++i]);     // late interrupt: at a random clock 0..N of the instruction
+        else if (!strcmp(argv[i], "-X")) late_x = true;       // ... also the records that end in an exception of their own
+        else if (!strcmp(argv[i], "-s") && i + 1 < argc) late_salt = strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "-c")) classify = true;     // print what each record did, compare nothing
 #ifdef TB_MMU
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) m_mode = atoi(argv[++i]);
@@ -218,6 +232,21 @@ int main(int argc, char **argv) {
         }
         for (auto &m : r.mem) for (size_t b = 0; b < m.second.size(); b++) g_init[m.first + b] = m.second[b];
         rng_state = r.seed | 1;
+        // ---- late interrupt mode (-L N): the record has no interrupt and no exception of its own; a request is
+        // raised at a random clock of the instruction and stays until it is acknowledged.  The processor must take
+        // it before the instruction (nothing changed, the frame holds the record's PC and SR) or after it (the
+        // record's result, the frame holds the next PC and the final SR).
+        bool late = false, l_nest = false; int l_a1 = 0, l_lvl = 0, l_at = 0, l_clk = 0, l_before = -1; bool l_ack = false, l_vecrd = false;
+        uint32_t l_pcs[4] = {0, 0, 0, 0}; const uint32_t L_HND = 0x7A5A0000u;
+        if (late_n) {
+            uint32_t fsr = r.regs[18]; { auto it = r.fin.find(18); if (it != r.fin.end()) fsr = it->second; }
+            bool ia = r.irq == 7 || r.irq > (int)((r.regs[18] >> 8) & 7);
+            if ((r.irq && (!late_x || !ia || r.irq == 7)) || (r.exc != -1 && !late_x) || r.stopped || r.reset || ((r.regs[18] | fsr) & (late_x ? 0x1000 : 0xD000))) { n_lskip++; continue; }
+            late = true; rng_state = (r.seed ^ (late_salt * 0x9E3779B9u)) | 1; rnd(); rnd();
+            int mi = (r.regs[18] >> 8) & 7, mf = (fsr >> 8) & 7, mx = mi > mf ? mi : mf;
+            l_lvl = (mx >= 6 || (rnd() & 3) == 0) ? 7 : mx + 1 + (int)(rnd() % (uint32_t)(7 - mx));
+            l_at = (int)(rnd() % (uint32_t)(late_n + 1)); l_nest = r.irq != 0;
+        }
 
         // reset; the two reads of the reset sequence get the stack pointer and the record's PC
         bool i_act = false; uint32_t i_cur = 0; int i_left = 0;
@@ -265,9 +294,15 @@ int main(int argc, char **argv) {
             bool dack = d_act && d_left == 0 && top->d_req;
             top->d_ack = dack;
             // interrupt acknowledge (CPU space): answer with the autovector request
-            bool iackc = dack && top->d_fc == 7 && irq_acc && !top->d_we && (top->d_addr >> 4) == 0x0FFFFFFFu;
+            bool iackc = dack && top->d_fc == 7 && (irq_acc || late) && !top->d_we && (top->d_addr >> 4) == 0x0FFFFFFFu;
             top->d_avec = iackc;
-            if (iackc && (top->d_size != 0 || top->d_addr != 0xFFFFFFF1u + 2 * r.irq)) bad_iack = true;
+            bool l_first = l_nest && iackc && !l_a1 && !l_ack && top->d_addr == 0xFFFFFFF1u + 2 * r.irq;
+            if (l_first) l_a1++;
+            else if (iackc && (top->d_size != 0 || top->d_addr != 0xFFFFFFF1u + 2 * (late ? l_lvl : r.irq))) bad_iack = true;
+            if (iackc && late && !l_first) l_ack = true;
+            bool l_vr = late && l_ack && dack && loaded && !top->d_we && top->d_fc == 5 && top->d_size == 2 &&
+                        top->d_addr == get_reg(top, 18) + 4 * (uint32_t)(24 + l_lvl) && (int)R(vec) == 24 + l_lvl;
+            if (l_vr && !l_vecrd) { l_vecrd = true; l_before = insns; }
 #ifdef TB_MMU
             // the access on the physical port: a table's own, or the program's at the logical address `dla`
             bool walk = top->d_walk;
@@ -323,13 +358,14 @@ int main(int argc, char **argv) {
 #endif
                 else top->d_rdata = rd(top->d_addr, sz) | (sz == 4 ? 0 : sz == 3 ? 0xAB000000u : sz == 2 ? 0xABCD0000u : 0xABCDEF00u);
             } else top->d_rdata = 0xDEADBEEF;
+            if (l_vr) top->d_rdata = L_HND;
 #ifdef TB_MMU
             if (dack && top->d_we && walk) for (int i = 0; i < sz; i++) g_tbl[top->d_addr + i] = top->d_wdata >> (8 * (sz - 1 - i));
             else if (dack && top->d_we && xl) for (int i = 0; i < sz; i++) g_mem[p2l(top->d_addr + i)] = top->d_wdata >> (8 * (sz - 1 - i));
             else
 #endif
             if (dack && top->d_we) wr(top->d_addr, sz, top->d_wdata);
-            top->ipl = loaded ? r.irq : 0;
+            top->ipl = !loaded ? 0 : late ? ((l_clk++ >= l_at && !l_ack) ? l_lvl : (l_nest && !l_a1 && !l_ack) ? r.irq : 0) : r.irq;
             top->clk = 0; top->eval();
 #ifdef TB_MMU
             bool cack = CP(c_d_ack);       // the core's access is answered in this clock (looked at before the edge)
@@ -382,7 +418,9 @@ int main(int argc, char **argv) {
             if (top->dbg_insn) {
                 insns++;
                 if (insns == 1) first_pc = top->dbg_pc;
-                if (insns == (irq_acc ? 1 : 2)) {
+                if (late && insns <= 4) l_pcs[insns - 1] = top->dbg_pc;
+                if (late && !l_vecrd && insns >= 4) { done = true; }
+                if (late ? l_vecrd : insns == (irq_acc ? 1 : 2)) {
                     next_pc = top->dbg_pc; done = true;
 #ifdef TB_MMU
                     // The registers as they are now; a write that the instruction started and the block has not
@@ -420,10 +458,41 @@ int main(int argc, char **argv) {
         // compare
         std::string why;
         char buf[256];
+        int l_case = 0; uint32_t l_got[25]; bool l_missed = false;      // 1: taken before the instruction, 2: after it
+        if (late && !timeout) {
+            if (!l_vecrd) l_missed = true;
+            else {
+                uint32_t sp = get_reg(top, 16), fsr = rd(sp, 2), fpc = rd(sp + 2, 4), ffmt = rd(sp + 6, 2);
+                if (l_before == 0 && fpc == r.pc) l_case = 1;
+                // (the bench's instruction mark does not rise for an instruction that the request displaces: one mark before
+                // the vector's read is the record's instruction, a second one is the instruction behind it, which ran)
+                else if (l_nest) { auto it = r.fin.find(19); if (l_before == 0 && it != r.fin.end() && fpc == it->second) l_case = 2; else if (l_before >= 1) l_missed = true; }
+                else if (l_before == 1) l_case = 2;                         // (the next PC is compared below)
+                else if (l_before >= 2) l_missed = true;                    // the request came after the instruction: the next one ran
+                if (!l_missed) {
+                    if (!l_case) { snprintf(buf, sizeof buf, " late: frame PC %08x after %d instruction starts (record PC %08x)", fpc, l_before, r.pc); why += buf; l_case = 2; }
+                    if (ffmt != (uint32_t)(24 + l_lvl) * 4) { snprintf(buf, sizeof buf, " late: format word %04x", ffmt); why += buf; }
+                    uint32_t live = R(sr_now), want = (fsr & 0x00FF) | 0x2000 | (l_lvl << 8);
+                    if (live != want) { snprintf(buf, sizeof buf, " late: SR in the handler %04x (frame %04x)", live, fsr); why += buf; }
+                    if (l_nest && l_a1 != (l_case == 2 ? 1 : 0)) { snprintf(buf, sizeof buf, " late: %d acknowledges of the first level", l_a1); why += buf; }
+                    if (next_pc != L_HND) { snprintf(buf, sizeof buf, " late: handler PC %08x", next_pc); why += buf; }
+                    if ((first_vec != 24 + l_lvl && !(l_case == 2 && r.exc != -1)) || last_vec != 24 + l_lvl) { snprintf(buf, sizeof buf, " late: vectors %d %d", first_vec, last_vec); why += buf; }
+                    for (int i = 0; i < 25; i++) l_got[i] = get_state(top, i, fpc);
+                    l_got[18] = fsr; l_got[16] = sp + 8;
+                    std::unordered_map<uint32_t, uint8_t> ew;
+                    if (l_case == 2) for (auto &w : r.writes) for (size_t b = 0; b < w.second.size(); b++) ew[w.first + b] = 1;
+                    bool ovl = false; for (uint32_t a = sp; a != sp + 8; a++) if (ew.count(a)) ovl = true;
+                    if (ovl) { n_lmiss++; continue; }                        // (the frame lies on bytes the instruction wrote)
+                    for (uint32_t a = sp; a != sp + 8; a++) g_mem.erase(a);
+                    if (l_case == 1) n_lb++; else n_la++;
+                }
+            }
+            if (l_missed) { n_lmiss++; continue; }
+        }
         if (timeout) why += " timeout";
         else {
-            if (!irq_acc && first_pc != r.pc) { snprintf(buf, sizeof buf, " start-pc=%08x", first_pc); why += buf; }
-            if (last_vec != r.exc) { snprintf(buf, sizeof buf, " exception=%d(exp %d)", last_vec, r.exc); why += buf; }
+            if (!irq_acc && !late && first_pc != r.pc) { snprintf(buf, sizeof buf, " start-pc=%08x", first_pc); why += buf; }
+            if (!late && last_vec != r.exc) { snprintf(buf, sizeof buf, " exception=%d(exp %d)", last_vec, r.exc); why += buf; }
             if (stopped != r.stopped) why += stopped ? " stopped" : " not-stopped";
             if (bad_iack) why += " bad-interrupt-acknowledge";
             // an instruction with a PC-relative operand that takes no exception: its reads are
@@ -471,21 +540,21 @@ int main(int argc, char **argv) {
                 }
                 if (!ok) fcwhy = " bit-field-accesses";
             }
-            why += fcwhy;
+            if (!late) why += fcwhy;
             for (int i = 0; i < 25; i++) {
-                uint32_t exp = r.regs[i]; auto it = r.fin.find(i); if (it != r.fin.end()) exp = it->second;
+                uint32_t exp = r.regs[i]; auto it = r.fin.find(i); if (it != r.fin.end() && l_case != 1) exp = it->second;
 #ifdef TB_MMU
                 uint32_t got = snapped && i != 19 ? snap[i] : get_state(top, i, next_pc);
 #else
-                uint32_t got = get_state(top, i, next_pc);
+                uint32_t got = late ? l_got[i] : get_state(top, i, next_pc);
 #endif
                 uint32_t mask = 0xFFFFFFFFu;
-                if (i == 18) mask = 0xFFFF & ~r.undef;
+                if (i == 18) mask = 0xFFFF & ~(l_case == 1 ? 0 : r.undef);
                 if (i == 23) mask = 3;
                 if ((exp ^ got) & mask) { snprintf(buf, sizeof buf, " %s=%0*x(exp %0*x)", RN[i], i == 18 ? 4 : 8, got, i == 18 ? 4 : 8, exp); why += buf; }
             }
             std::unordered_map<uint32_t, uint8_t> expw;
-            for (auto &w : r.writes) for (size_t b = 0; b < w.second.size(); b++) expw[w.first + b] = w.second[b];
+            if (l_case != 1) for (auto &w : r.writes) for (size_t b = 0; b < w.second.size(); b++) expw[w.first + b] = w.second[b];
             int shown = 0;
             for (auto &e : expw) {
                 uint8_t got = rd8(e.first), exp = e.second;
@@ -498,6 +567,7 @@ int main(int argc, char **argv) {
                 if (shown++ < 4) { snprintf(buf, sizeof buf, " [%08x]=%02x(exp unchanged %02x)", m.first, m.second, init8(m.first)); why += buf; }
             }
             if (r.reset != reset_seen) why += " reset-output";
+            if (late && bad_iack) why += " bad-interrupt-acknowledge";
         }
         std::string g = r.name.substr(0, r.name.find_first_of(":#"));
         size_t plus = g.find('+'); if (plus != std::string::npos) g = g.substr(plus + 1);
@@ -515,6 +585,7 @@ int main(int argc, char **argv) {
         printf(" %s(%d/%d)", g.first.c_str(), g.second.second, g.second.first);
     }
     if (gf) printf("\n");
+    if (late_n) printf("late interrupts (0..%d clocks, salt %u): taken before the instruction %ld, after it %ld; came too late %ld; records not used %ld\n", late_n, late_salt, n_lb, n_la, n_lmiss, n_lskip);
     printf("records run %ld, passed %ld, failed %ld (K records: %ld run, %ld failed); %d of %zu instruction groups fail; %.1f clocks per record; waits 0-%d\n",
            n_run, n_run - n_fail, n_fail, n_k, n_kfail, gf, groups.size(), n_run ? (double)clocks / n_run : 0.0, waits);
 #ifdef TB_MMU

@@ -390,6 +390,15 @@ ucode-reads:
 restart:
 	sh restart/run.sh
 
+# Interrupts that arrive at any clock (session A7-guru; tests/irqt/README.md, tb/irqt/run.sh):
+#   make late   the reference records with a request raised at a random clock of the instruction
+#   make irqt   compiled programs under requests at random clocks whose handler only counts
+.PHONY: late irqt
+late: $(B)/tb_ref
+	B=$(B) ROOT=$(ROOT) sh irqt/run.sh late
+irqt: $(B)/tb_core
+	B=$(B) ROOT=$(ROOT) sh irqt/run.sh irqt
+
 # ---------------------------------------------------------------------------
 # The 68030 personality (docs/MMU_SPEC.md section 16, session S3):  make mmu-rx
 #   the chip's groups R and X (tests/mmu/chip, the first probe's recorded answers) and the bench's own group S as
