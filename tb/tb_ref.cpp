@@ -369,6 +369,8 @@ int main(int argc, char **argv) {
                     // when the block is idle, and is put here because the clearing after reset may still go on)
                     MB(tc) = G_TC[m_geo]; MB(crp) = 0x8000000240000000ull; MB(d_gate) = 0;
                     if (n_rec % 8) MB(m_st) = 0;        // (S_IDLE: the clearing is cut short)
+                    // (S9g) the block's register that says "idle, the gate closed, translating, no change" follows what was put
+                    MB(pd_a) = !(MB(m_st) & 32) && !MB(x_chg) && (MB(tc) >> 31);
                     m_on = true;
                 }
 #endif

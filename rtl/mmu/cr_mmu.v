@@ -443,7 +443,37 @@ module cr_mmu #(
     assign ci_ok    = iok;
     assign ci_flt   = x_iflt;
 
-    assign ad_req   = (cd_req && d_gate) || x_req || (x_try && v_go);
+    // (S9g) The request at the adapter's data port, and the leave for the data cache to answer by itself, are made of
+    // few registers each: both are on the way from the core's request into the data cache's state, which was the
+    // longest path of three placements of sixteen.
+    //   x_go: "the look-up has found the entry and it lets the access through" (x_try && v_go) as one register.  It is
+    //   loaded in S_DLOOK, the clock in which x_try is set, with the whole compare that gA, gB and gC make in parts
+    //   from the same registers (the memory's output register, wla, wfc, the write flags), so in S_DCHK it is the three
+    //   parts' AND; in every other clock x_try is low and so is x_go.
+    //   pd_a: "the block is idle, translating, its gate is closed and the translation has not just changed" as one
+    //   register: what the sequencer below does to m_st, d_gate and x_chg, written once more for this one question
+    //   (`pd_nx`; TC's E changes only with a command, which leaves S_IDLE, and with a reset).
+    // A check in simulation compares both with the old expressions in every clock.
+    reg         x_go = 1'b0, pd_a = 1'b0;
+    reg         pd_nx;
+    always @* case (m_st)
+        S_IDLE:  pd_nx = cd_req ? (d_gate && (ad_ack || ad_berr)) : k_req ? !k_rdy : !(i_st == I_WANT && i_same);
+        S_DLOOK: pd_nx = F_D && ad_ack && !d_gate;
+        S_DOWN:  pd_nx = (ad_ack || ad_berr) && !(!ad_berr && split && !p2) && !d_gate;
+        S_DFLT:  pd_nx = !d_gate;
+        S_KDONE: pd_nx = !d_gate && !chg;
+        S_CLR:   pd_nx = clr_cnt == 9'd511 && !clr_k && !d_gate;
+        W_FIN:   pd_nx = src == SRC_I && !d_gate;
+        S_DRD, S_D2, S_DCHK, S_K1, S_K1B, S_K2, S_K3, W_INIT, W_IS, W_PRE, W_ROOT, W_ADDR, W_RD0, W_A1, W_RD1, W_DESC, W_WB:
+                 pd_nx = 1'b0;
+        default: pd_nx = !d_gate;                                           // (no state: the sequencer goes to S_IDLE)
+    endcase
+    always @(posedge clk) begin
+        x_go <= !rst && m_st == S_DLOOK && !(F_D && ad_ack)
+                && q_v && q_tag[14:3] == wla[31:20] && eq_p && eq_f && !q_b && !q_wpw && !(wr_w && !q_m);
+        pd_a <= !rst && tc_e && pd_nx;
+    end
+    assign ad_req   = (cd_req && d_gate) || x_req || x_go;
     assign ad_addr  = {x_ownr ? x_addr[31:8] : cd_addr[31:8], x_lowr ? x_addr[7:0] : cd_addr[7:0]};
     assign ad_we    = x_walk ? x_we : cd_we;
     assign ad_size  = x_ownr ? x_size : cd_size;
@@ -481,6 +511,12 @@ module cr_mmu #(
                  rsx, rs_pl[46:32], wla, t_is, t_a);
         $stop;
     end
+    // (S9g; in simulation only) the two registers on the data request's way are the old expressions in every clock
+    always @(posedge clk) if (x_go !== (x_try && v_go) || pd_a !== (m_idle && !d_gate && tc_e && !x_chg)) begin
+        $display("cr_mmu: x_go (%b) is not x_try && v_go (%b), or pd_a (%b) is not idle, gate closed, E and no change (%b)",
+                 x_go, x_try && v_go, pd_a, m_idle && !d_gate && tc_e && !x_chg);
+        $stop;
+    end
     // (in simulation only: every bench stops in the clock in which the block's own bus error is not what cd_fnx said
     // in the clock before)
     reg         fnx_q = 1'b0;
@@ -504,7 +540,7 @@ module cr_mmu #(
     //   - fetches: not from the second clock of a write of the core to its acknowledge (the write may still be inside
     //     the block, where the instruction cache does not see it: 12.3, the order of a write and a later fetch), and
     //     not from the clock after a command is taken to the clock of x_chg.
-    assign pd_req   = F_D && d_new && !cd_we && !cd_rmw && (cd_fc[1] ^ cd_fc[0]) && !x_chg;
+    assign pd_req   = F_D && pd_a && cd_req && !cd_we && !cd_rmw && (cd_fc[1] ^ cd_fc[0]);
     assign pi_en    = F_I && tc_e && i_st == I_IDLE && !cw_q && !nopk && !x_chg;
     assign pi_req   = pi_en && ci_req;
     // (S9f, O-280, repair b) A mark belongs to the address space of the translation it came from.  The block's own
