@@ -1494,7 +1494,7 @@ line and in the heading: `id=33C1` is version 1. Since session A9 it says the
 speed too: 1, 2 and 3 are version 1 of the lines at 12x, 14x and 16x (a reader
 needs that for every number counted in system clocks); the default 14x build is
 `id=83E2`. `REF_STEP` (3.1) has no digit of its own, `PHASE_OFS` tells it. **Version 2**
-of the lines has 4, 5 and 6 at 12x, 14x and 16x: the default builds are `id=33C4` and `id=83E5`.
+of the lines has 4, 5 and 6 at 12x, 14x and 16x: the default builds are `id=13C4` (12x; `id=33C4` until 26 December 2026, the pair that must not go to a board, 4.4) and `id=83E5`.
 The first three digits mean what they meant. The bitstreams built before 20 December 2026 (the
 files of A7's steps 1 to 3 and of step 4, `a10_1_*`) print version 1 and are read by version 1's
 tables, as before. The version after 2 takes 7 to 9. A `C` or trace line has no

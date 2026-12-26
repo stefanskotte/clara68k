@@ -73,6 +73,11 @@ may influence this one.
     a bitstream is built (O-42). **Until the 68030 has passed its
     simulation acceptance (`docs/MMU_SPEC.md`) the 68020 stays the
     default build, and the files the tester has are not touched.**
+    **It passed on 26 December 2026** (session S8, second part;
+    `docs/MMU_SPEC.md` 13.5, `docs/LOG.md` of that day): since then the
+    build scripts build the 68030 with its MMU, and the 68020 is built
+    with `CPU=020` (`syn/cpu.sh`, `README.md`). The test commands kept
+    their meaning. The files the tester has are still not touched.
   - All earlier answers stand (O-37 to O-49): the translation cache is
     512 entries in block RAM; the caches stay physical and always
     coherent; the simple form of translation first, measured, then the

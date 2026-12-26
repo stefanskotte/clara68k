@@ -27,6 +27,10 @@ rm -f "$D/lide_slot.bin" "$D/COPYING"          # (of this script's first form)
 for N in a19_1_fpu_fall a19_1_fpu_rise a19_1_nofpu_fall a19_1_nofpu_rise; do
   O=build/a19/$N
   [ -f "$O/$N.bit" ] && [ -f "$O/${N}_flash.bin" ] && grep -q '^pins ok' "$O/pins.txt" || { echo "$N is not built (with LIDE=)"; exit 1; }
+  # (26 December 2026) The README this script writes describes the 68020's files (b=50, b=51).  The 68030 with its
+  # MMU is the build scripts' default since then (syn/cpu.sh), and its hand-over folder is session S10's to write:
+  # until this script is revised there it hands over 68020 builds only, and says so instead of mislabelling a file.
+  [ "$(cat "$O/cpu.txt" 2>/dev/null)" = 020 ] || { echo "$N was not built with CPU=020 (build/a19/$N/cpu.txt): this script's README describes the 68020's files; the 68030's hand-over is not written yet"; exit 1; }
   P="$D/$N"; mkdir -p "$P"
   cp "$O/$N.bit" "$P/"
   cp "$O/${N}_flash.bin" "$P/${N}_flash.bit"
@@ -36,7 +40,7 @@ for N in a19_1_fpu_fall a19_1_fpu_rise a19_1_nofpu_fall a19_1_nofpu_rise; do
   cp "$GPL2" "$P/COPYING"
   cp "$SRC" "$P/lide.device-Release-40.12.tar.gz"
   case $N in *_fpu_*) F="with the FPU"; G="without the FPU"; B=51; OTHER=${N/_fpu_/_nofpu_} ;; *) F="without the FPU"; G="with the FPU"; B=50; OTHER=${N/_nofpu_/_fpu_} ;; esac
-  case $N in *_fall) E="falling"; ID=33C4 ;; *) E="rising"; ID=33E4 ;; esac
+  case $N in *_fall) E="falling"; ID=13C4 ;; *) E="rising"; ID=13E4 ;; esac    # the bus timing pair 1 and 3 (26 December 2026)
   S=$(tail -1 "$O/seeds.txt" | sed 's/.*seed //; s/ .*//')
   BEST=$(grep "^seed $S:" "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/')
   WORST=$(grep '^seed' "$O/seeds.txt" | sed 's/.*IO_IN \([0-9.]*\) ns.*/\1/' | sort -n | tail -1)

@@ -9,11 +9,12 @@
 set -e -o pipefail
 export PATH="$PWD/.venv/bin:/opt/homebrew/bin:$PATH"
 N=$1; shift; SEEDS=${*:-1 2 3 4 5 6 7 8}
+. syn/cpu.sh        # CPU=020 for the 68020; the 68030 with its MMU is the default since 26 December 2026
 O=build/a10/$N; mkdir -p "$O"
-SRC="rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
+SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v"
 case $N in
-  a10_1_fpu_*)   DEF="-DCR68020_FPU"; SRC="$SRC rtl/cr_fpu.v" ;;
-  a10_1_nofpu_*) DEF="" ;;
+  a10_1_fpu_*)   DEF="$CPUDEF -DCR68020_FPU"; SRC="$SRC rtl/cr_fpu.v" ;;
+  a10_1_nofpu_*) DEF="$CPUDEF" ;;
   *) echo "unknown bitstream $N"; exit 1 ;;
 esac
 case $N in *_rise) E=1 ;; *_fall) E=0 ;; *) echo "unknown bitstream $N"; exit 1 ;; esac
