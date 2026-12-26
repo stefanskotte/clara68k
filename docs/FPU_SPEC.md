@@ -1,4 +1,4 @@
-# Specification: the FPU, as a 68882
+# Carol68k: specification: the FPU, as a 68882
 
 Session A10, part 1 (16 December 2026), row A10 of `docs/PLAN.md`. It says
 **what** software must see: an MC68882 beside an MC68020. How it could be built,

@@ -1,4 +1,4 @@
-# Plan: sessions and status
+# Carol68k: plan: sessions and status
 
 Each session does one row, marks it done here, and logs it in `LOG.md`.
 The spec (S1) is written before any design. Designers work from the spec

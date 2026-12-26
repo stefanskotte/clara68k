@@ -1,4 +1,4 @@
-# Pipelining study (18 December 2026)
+# Carol68k: pipelining study (18 December 2026)
 
 A study with measurements, on the branch `pipe-study`. When it was written nothing of it was built into the core: the owner
 decides what is built (section 0 has the decisions, section 9 what was built since). The owner's goal, in his words: "the important end for me is running an 68020

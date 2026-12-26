@@ -1,4 +1,4 @@
-# Log (newest first)
+# Carol68k: log (newest first)
 
 ## 26 December 2026: the bus timing default is 1 and 3; the 68030 with its MMU passes its acceptance in simulation and is the default build; O-205 repaired for the 68020 (row A20, session S8, second part; branch a20-s8b)
 

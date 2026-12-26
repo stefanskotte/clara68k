@@ -1,4 +1,4 @@
-# The IDE board: specification (row A12)
+# Carol68k: the IDE board: specification (row A12)
 
 21 December 2026. Written before any RTL, as what the RTL of row A12 is written from and checked against.
 **The RTL was built on the same day** (the owner: "just build the ide support please.", which set aside

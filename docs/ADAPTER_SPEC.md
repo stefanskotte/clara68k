@@ -1,4 +1,4 @@
-# The adapter: specification
+# Carol68k: the adapter: specification
 
 Session A1, 15 December 2026. This document says what the adapter must
 do: the board it runs on, the 68000 bus it must drive for the Amiga, the

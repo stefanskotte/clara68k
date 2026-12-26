@@ -1,4 +1,4 @@
-# Study: a deeper FPU pipeline, a faster FPU clock, overlap and two pipelines (row A17)
+# Carol68k: study: a deeper FPU pipeline, a faster FPU clock, overlap and two pipelines (row A17)
 
 21 December 2026. Documents only: nothing in `rtl/` or `tb/` is changed by this study.
 
