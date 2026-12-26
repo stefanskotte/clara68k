@@ -1,0 +1,9 @@
+# the cases of the first probe on the owner's board whose frame has RB, or RC and RB (D-24)
+S046d read
+S048d read
+S056d read
+S057d read
+A60
+A62
+F13
+F49

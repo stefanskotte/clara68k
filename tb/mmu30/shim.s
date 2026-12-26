@@ -244,4 +244,6 @@ tab:    .word   -30
         .bss
 heap:   .long   0
 nexth:  .long   0
-eclk:   .long   0
+        .ifdef  WHOLE                   | (only there: the plain build's image must stay as it was, the
+eclk:   .long   0                       | comparison with the chip's file counts the image's addresses)
+        .endif

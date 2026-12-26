@@ -1,5 +1,5 @@
 | tb/mmu30/lf.s: a data fault that is taken while the words behind the instruction are still on their way
-| (session T1, 26 December 2026; docs/MMU_SPEC.md 9.2 and section 14, D-23).
+| (session T1, 26 December 2026; docs/MMU_SPEC.md 9.2 and section 14, D-24).
 |
 | What a board showed first: the 68030 build's frame of a data fault has the rerun bits RB, or RC and RB, set
 | when the queue does not hold the words behind the instruction at the moment the fault is taken.  That happens

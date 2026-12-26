@@ -357,9 +357,14 @@ EOF
      The explained ones are where this design is built differently on
      purpose (its translation cache has 512 entries, the chip's 22; bits
      that the manual leaves undefined; and the like: explained_s8.txt and
-     explained2_s8.txt name each).  compare.py HAS NOT MET A FILE FROM A
-     BOARD YET: if it says FAIL, or will not run, that is a reason to send
-     the files, not a verdict.
+     explained2_s8.txt name each).  compare.py has met the files of ONE
+     board (the owner's A500, 26 December 2026): both passed.  On a board
+     it also prints a line "rerun bits of words still on their way ..."
+     with a few case names (eight and three on that board): in those the
+     fault came before the next instruction words had arrived from memory,
+     which the manual allows and a program cannot tell; which cases they
+     are depends on where the probe was loaded.  If compare.py says FAIL,
+     or will not run, that is a reason to send the files, not a verdict.
      Report: both floppy images as they are after the runs (simplest), and
      what compare.py printed.  If a probe stops or the machine hangs: the
      LAST case name on the screen (a photo), then send the image anyway.
