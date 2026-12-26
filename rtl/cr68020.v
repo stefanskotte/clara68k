@@ -2597,12 +2597,11 @@ module cr68020 #(
                 aej <= r0[0] & ~exf;
                 rpc <= spc;             // the stream words were taken in the operand clock
             end
-`ifdef CR68030
             // (S7) the address error of an odd target can arrive in the clock of a wrong guess's flush (the jump
-            // went past a remembered entry of its own, `rkeep`): its flow makes bus cycles too.  As a 68020 the
-            // flag stays up to the vector's jump and the frame is not written (question O-205).
+            // went past a remembered entry of its own, `rkeep`): its flow makes bus cycles too.  Without this
+            // line the flag stays up to the vector's jump and the frame is not written.  It was the 68030's
+            // alone until 26 December 2026; since then the 68020 has it too (question O-205).
             if (flt_r) aej <= 1'b0;
-`endif
             spc <= qtg[31:1]; spn <= ~qtg[2:1]; fpc <= qtg[31:2]; fskip <= qtg[1]; pc0 <= qtg[0];
             sl_r <= qtg[2:1]; wsl_r <= qtg[2];
             rv <= 4'd0; ird_v <= 1'b0; freq <= ~qtg[0]; farm <= 1'b0; fen <= ~qtg[0];

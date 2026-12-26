@@ -900,7 +900,9 @@ by running it again from its start with its finished accesses answered from the 
   to the vector's jump: the frame's writes and the vector's read were not made. S6's flow of a fixed length hid
   it; S7's loop over the frame did not end, which is how it was found (`make -C tb CPU=030 opmap`, 2,018 words
   from `$4EFB` on). In the 68030 build the fault clears the flag in the flush's clock too. **The 68020 build has
-  the same fault and is not changed here** (its source must not move in this session): question O-205.
+  the same fault and is not changed here** (its source must not move in this session): question O-205. **Repaired
+  for the 68020 on 26 December 2026** (S8, second part) with the same line; `tests/directed/aej.s` holds it for
+  both processors.
 - **A read through −(A7) in supervisor state that faults** (found with the FPU's fault programs run as a 68030).
   The frame is stacked from the address register as it was before the instruction, so its last three long words
   lie where the operand is. The 68020 build's frame flow does not write those long words, and such a read of up

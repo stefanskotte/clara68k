@@ -84,7 +84,7 @@ $(D)/%.bin: $(ROOT)/tests/directed/%.s
 	m68k-elf-ld -T $(ROOT)/bench/bench_c.ld $(D)/$*.o -o $(D)/$*.elf
 	m68k-elf-objcopy -O binary $(D)/$*.elf $@
 
-directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
+directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin $(D)/aej.bin
 	$(MAKE) -C $(ROOT)/tools/oracle ../../build/oracle/musashi_prog
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 0 | grep -v '^#' > $(D)/berr.core
 	cd $(ROOT) && $(B)/tb_core $(D)/berr.bin -x 3 | grep -v '^#' > $(D)/berr.core3
@@ -109,6 +109,10 @@ directed: $(B)/tb_core $(D)/exc.bin $(D)/exc2.bin $(D)/berr.bin $(D)/pred.bin
 	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 3 | grep -v '^#' > $(D)/pred.core3
 	cd $(ROOT) && $(B)/tb_core $(D)/pred.bin -x 12 | grep -v '^#' > $(D)/pred.core12
 	diff $(D)/pred.musashi $(D)/pred.core && diff $(D)/pred.musashi $(D)/pred.core3 && diff $(D)/pred.musashi $(D)/pred.core12 && echo "directed pred: equal to Musashi ($$(wc -l < $(D)/pred.core) lines), without wait states and with 0 to 3 and 0 to 12"
+	# an address error in the clock of a wrong guess's flush (O-205, docs/ARCH.md 26.8): the frame is written and the
+	# vector read, for the 68020 and the 68030 alike (tests/directed/aej.s, its log written by hand)
+	cd $(ROOT) && for w in 0 3 12; do $(B)/tb_core $(D)/aej.bin -x $$w | grep -v '^#' > $(D)/aej.core$$w; diff $(ROOT)/tests/directed/aej.exp $(D)/aej.core$$w || exit 1; done
+	@echo "directed aej: equal to the hand-written log ($$(wc -l < $(D)/aej.core0) lines), without wait states and with 0 to 3 and 0 to 12"
 
 # WinUAE cputest data (tests/WINUAE.md): make wuae SET=BASIC [WAITS=3]; the data is outside the repository
 SET ?= BASIC
