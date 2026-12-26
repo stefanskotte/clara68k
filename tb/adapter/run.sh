@@ -76,7 +76,10 @@ echo "%sdram_refresh_at_half_the_rate phase=0 fault=512 expect=fail" >> $L
 # (S7) Whether the test ROM meets this fault depends on where its cases fall against the SDRAM's refresh and the
 # write buffer: under translation (make MMU=1 IDENT=1) S6's build met it at 5 of 8 phases tried and S7's, whose
 # bus fault frames are 56 word writes longer in this ROM, at 4 of 8, phase 0 no longer among them.
-case $A in *id) ph=1 ;; *) ph=0 ;; esac
+# (S8b, 26 December 2026) With the bus timing default 1 and 3 the cases fall elsewhere again: under translation
+# the ROM meets it at 10 of the 12 phases, and phase 1, which this line had for that build since S7, is one of
+# the two where it does not (1 and 7).  Phase 0 meets it in both builds.
+ph=0
 echo "%sdram_reads_overtake_buffered_writes phase=$ph fault=1024 expect=romfail" >> $L
 # A3's two: Chip RAM writes not queued (the bench's stopwatch objects), fast RAM stops while
 # another master has the bus (the test ROM notices)

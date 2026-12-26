@@ -416,7 +416,7 @@ restart:
 #   make irqt   compiled programs under requests at random clocks whose handler only counts
 .PHONY: late irqt
 late: $(B)/tb_ref
-	B=$(B) ROOT=$(ROOT) sh irqt/run.sh late
+	B=$(B) ROOT=$(ROOT) CPU=$(CPU) sh irqt/run.sh late
 irqt: $(B)/tb_core
 	B=$(B) ROOT=$(ROOT) sh irqt/run.sh irqt
 
