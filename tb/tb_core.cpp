@@ -12,6 +12,12 @@
 // is not zero, the bench checks that both ports stay quiet, counts the halt in $08000307,
 // clears $08000304-6 and resets the core, which runs the program again from the start.
 // run() is called `passes` times (default 1); the last pass is timed.
+// Transparent interrupts (session A7-guru, tests/irqt/README.md), for a program that is not a directed test:
+//   TB_IRQT=N        requests of random levels 1 to 7 at random clocks (N to 2N clocks after the last acknowledge);
+//                    the vectors of all seven levels lead to a handler that counts in $08000320 and returns.  The
+//                    program starts with the mask at 0 and must end with the result it has without them.
+//   TB_IRQT_USER=1   ... and runs in user state (the frames go to a supervisor stack of their own at $0800F000)
+//   TB_SEED=N        another sequence of clocks and levels;  TB_WAITS=N: random waits on both ports
 #include "Vcr68020.h"
 #include "verilated.h"
 #include <cstdio>
@@ -45,7 +51,9 @@ static bool fault_hit(int dev, uint32_t a, int n, bool write = false) {
 static const uint32_t BANK = 0x08000314u, WIN = 0x08034000u;
 static bool win_alt = false;
 static bool alt_of(uint8_t b, bool sup) { return (b ^ ((b >> 1) & (sup ? 1 : 0))) & 1; }
+static int irqt = 0; static const uint32_t IH = 0x08000190u;
 static uint8_t rd8(uint32_t a) {
+    if (irqt && a >= 0x64 && a < 0x80) return (uint8_t)(IH >> (8 * (3 - (a & 3))));
     if (a - WIN < 0x100 && win_alt) a += 0x100;
     if (a < low_end) return low[a];
     if (a - BASE < SIZE) return mem[a - BASE];
@@ -64,7 +72,8 @@ int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     if (argc < 2) { fprintf(stderr, "usage: tb_core image.bin [passes] [-t]\n"); return 2; }
     bool prog = argc > 2 && !strcmp(argv[2], "-x");
-    int waits = prog && argc > 3 ? atoi(argv[3]) : 0;
+    int waits = prog && argc > 3 ? atoi(argv[3]) : getenv("TB_WAITS") ? atoi(getenv("TB_WAITS")) : 0;
+    irqt = getenv("TB_IRQT") ? atoi(getenv("TB_IRQT")) : 0; int irqt_cd = 100, irqt_lv = 0; long n_irqt = 0; uint32_t irqt_rng = getenv("TB_SEED") ? strtoul(getenv("TB_SEED"), 0, 0) | 1 : 4711;
     int passes = prog ? 0 : argc > 2 ? atoi(argv[2]) : 1;
     bool trace = (argc > 3 && !strcmp(argv[3], "-t")) || getenv("TB_TRACE");
     uint32_t rng = 12345; int idle_clocks = 0, resets = 0, reset_len = 0, d_wait = 0, i_wait = 0;
@@ -82,6 +91,13 @@ int main(int argc, char **argv) {
     // reset: SSP = STACK, PC = the lea in the stub
     low[0] = STACK >> 24; low[1] = STACK >> 16; low[2] = STACK >> 8; low[3] = STACK;
     uint32_t pc0 = STOP + 6;
+    if (irqt) {
+        static const uint8_t sup[] = {0x46,0xFC,0x20,0x00, 0x4E,0xF9,0x08,0x00,0x01,0x06};
+        static const uint8_t usr[] = {0x4F,0xF9,0x08,0x00,0xF0,0x00, 0x46,0xFC,0x00,0x00, 0x4E,0xF9,0x08,0x00,0x01,0x06};
+        static const uint8_t hnd[] = {0x52,0xB9,0x08,0x00,0x03,0x20, 0x4E,0x73};
+        if (getenv("TB_IRQT_USER")) memcpy(mem + 0x170, usr, sizeof usr); else memcpy(mem + 0x170, sup, sizeof sup);
+        memcpy(mem + 0x190, hnd, sizeof hnd); pc0 = BASE + 0x170;
+    }
     low[4] = pc0 >> 24; low[5] = pc0 >> 16; low[6] = pc0 >> 8; low[7] = pc0;
 
     Vcr68020 *top = new Vcr68020;
@@ -143,13 +159,18 @@ int main(int argc, char **argv) {
             if (mode == 0) top->d_avec = 1;
             else if (mode == 1) top->d_rdata = 0xFFFFFF00u | mem[DEV + 2 - BASE];
             else { top->d_ack = 0; top->d_berr = 1; }
+            if (irqt) { mem[DEV - BASE] = 0; irqt_lv = 0; n_irqt++; }
         }
         // DEV + 16 set: level 1 at random, 1,300 to 2,000 clocks after the handler has taken the last one away
         if (prog && mem[0x310] && !mem[0x300] && --irq_cd <= 0) {
             irq_rng ^= irq_rng << 13; irq_rng ^= irq_rng >> 17; irq_rng ^= irq_rng << 5;
             irq_cd = 1300 + irq_rng % 700; mem[0x300] = 1;
         }
-        top->ipl = prog ? (mem[DEV - BASE] & 7) : 0;
+        if (irqt && cyc > 30 && !irqt_lv && --irqt_cd <= 0) {
+            irqt_rng ^= irqt_rng << 13; irqt_rng ^= irqt_rng >> 17; irqt_rng ^= irqt_rng << 5;
+            irqt_lv = 1 + irqt_rng % 7; mem[DEV - BASE] = irqt_lv; mem[DEV + 1 - BASE] = 0; irqt_cd = irqt + (irqt_rng >> 8) % irqt;
+        }
+        top->ipl = (prog || irqt) ? (mem[DEV - BASE] & 7) : 0;
         if (dack && top->d_we && !cpu_space && !dfault) {
             wr(top->d_addr, sz, top->d_wdata);
             if (top->d_addr == MAGIC) {
@@ -218,6 +239,7 @@ int main(int argc, char **argv) {
     }
     // the timed span runs from the first instruction of run() to the instruction at STOP
     uint64_t clocks = last_insn_cyc - t_start;
+    if (irqt) printf("interrupts taken %ld, counted by the handler %u%s\n", n_irqt, rd(0x08000320u, 4), bad_iack ? "; BAD INTERRUPT ACKNOWLEDGE CYCLE" : "");
     printf("result d0=%08x instructions=%llu clocks=%llu cpi=%.3f\n", result,
            (unsigned long long)n_insn, (unsigned long long)clocks, n_insn ? (double)clocks / n_insn : 0.0);
     if (getenv("TB_HIST"))

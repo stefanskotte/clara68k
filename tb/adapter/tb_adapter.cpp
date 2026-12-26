@@ -20,6 +20,8 @@
 //     ipl=ns        the IPL lines follow the requests after this time  (default 100)
 //     iplskew=ns    ... plus 0..iplskew at random, each line for itself (default 0)
 //     iplfix=1      the skew is fixed: line 0 first, line 1 iplskew/2 later, line 2 iplskew later
+//     iack500=1     interrupt acknowledges are answered as an A500 answers them: DTACK and the vector number
+//                   $18 + level from the ROM's last words, no VPA (amiga_model.h)
 //     brrand=N      a second bus master asks for the bus at random, about every 2N clocks of 7M (default 0: only when the ROM says)
 //     brearly=1     that master is faulty: it takes the bus without waiting for BG
 //     fault=N       (only in the build with B64_FAULTS) break a rule of the adapter:
@@ -149,6 +151,7 @@ int main(int argc, char **argv) {
     TCO = num("tco", 8.0);
     m.t_ipl = num("ipl", 100); m.ipl_skew = (int)num("iplskew", 0); m.ipl_fix = num("iplfix", 0) != 0;
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
+    m.iack500 = num("iack500", 0) != 0;
     m.init((uint32_t)num("seed", 1));
     SdramModel sd; sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
     const double sdd = num("sdd", MUL == 12 ? 0 : 4);

@@ -17,6 +17,8 @@ ARTL  := rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables --public-flat-rw
 VPAR  ?=
 XDEF  ?=
+# XCF: flags for the bench's own compile (-DOLD_Z2 with SRC= a tree of commit 2247d61, whose file list is given as ARTL=)
+XCF   ?=
 ifdef MMU
 ARTL  := rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v $(ARTL)
 XDEF  += +define+CR68030
@@ -29,6 +31,20 @@ $(B)/slot.bin: rom/slot.s
 	mkdir -p $(B)
 	m68k-elf-as -m68020 rom/slot.s -o $(B)/slot.o
 	m68k-elf-ld -Ttext 0xF80000 --oformat binary $(B)/slot.o -o $@
+$(B)/irqs.bin: rom/irqs.s
+	mkdir -p $(B)
+	m68k-elf-as -m68020 rom/irqs.s -o $(B)/irqs.o
+	m68k-elf-ld -Ttext 0xF80000 --oformat binary $(B)/irqs.o -o $@
+$(B)/ae.bin: rom/ae.s
+	mkdir -p $(B)
+	m68k-elf-as -m68020 rom/ae.s -o $(B)/ae.o
+	m68k-elf-ld -Ttext 0xF80000 --oformat binary $(B)/ae.o -o $@
+# fdcheck: the floppy model by itself (fd_check.cpp): every track of an image through the model's disk DMA and a
+# decoder of its own.  ADF=path of a disk image of 901,120 bytes (none is in the repository).
+.PHONY: fdcheck
+fdcheck: $(B)/inc/amiga_model_boot.h
+	c++ -std=c++17 -O2 -w -I$(B)/inc -I$(SRC)/tb/adapter fd_check.cpp -o $(B)/fd_check
+	$(B)/fd_check $(ADF)
 check: $(B)/tb_boot $(B)/slot.bin
 	$(MAKE) OUT=$(OUT)_o3l3 VPAR="-GPHASE_OFS=3 -GDTACK_LAT=3"
 	cd $(ROOT) && sh tb/boot/check.sh build/$(OUT)
@@ -53,7 +69,7 @@ $(B)/inc/amiga_model_boot.h: $(MODEL) Makefile
 
 $(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(addprefix $(SRC)/,$(ARTL))
 	mkdir -p $(B)/obj
-	cd $(SRC) && verilator --cc --exe --build -j 4 $(AVF) -CFLAGS "-O2 -std=c++17 -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
+	cd $(SRC) && verilator --cc --exe --build -j 4 $(AVF) -CFLAGS "-O2 -std=c++17 $(XCF) -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
 	  -GPWRUP_BIT=10 $(VPAR) --top-module b64_top $(ARTL) $(ROOT)/tb/boot/tb_boot.cpp --Mdir $(B)/obj -o ../tb_boot >/dev/null
 
 run: $(B)/tb_boot

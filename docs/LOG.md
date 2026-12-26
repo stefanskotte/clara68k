@@ -1,5 +1,196 @@
 # Log (newest first)
 
+## 26 December 2026: the alert while an A500 starts from a floppy is Kickstart's own, about CIA A's time-of-day counter (row A7, session A7-guru; branch a7-guru)
+
+**Goal (the coordinator's task).** Find why the 68020 build sometimes shows "Software Failure" with task
+`$00203290` while an A500 starts from a floppy, reproduce it in simulation if possible, and repair it.
+
+**Result in short.** The alert is **not a fault of the processor or of the adapter that simulation can
+show, and nothing in `rtl/` was changed.** It is a call of exec's `Alert()` made by Kickstart 3.1's own
+start-up code, which measures the power supply's tick with CIA A: when the time-of-day counter of CIA A does
+not count, that code calls `Alert()` with the counter's low byte as the number, in the task that runs the
+start-up (`$00203290`). **Simulation reproduces exactly the board's record (alert number 0, task
+`$00203290`) when the counter gets no tick; with the counter counting, 12 simulated starts from the floppy
+are clean.** On the tester's board the coordinator's test program found that CIA A's counter loses any value
+within a few E clocks while CIA B's is right. So the most likely cause is a faulty CIA A on that board. **It
+is not proven:** the control with a real 68000, or with the two 8520s swapped, has not been done.
+
+**The board's facts, as reported by the coordinator (25 and 26 December 2026; messages, no logs seen
+here).** A500 PAL, 512 KB Chip RAM, ECS Agnus 8372, OCS Denise, Kickstart 3.1 (40.63), nothing on the
+expansion connector, 24 MB of fast RAM from the module; DF0 is a floppy emulator with a write-protected image
+of xsysinfo-0.12.0. The board had a short that was repaired on 25 December; everything here is after the
+repair. Files `a7_3_o1l3_rise` (`PHASE_OFS` 1, `DTACK_LAT` 3) and `a7_3_o2l2_rise` (2 and 2), both from
+commit 2247d61: the 68020, no FPU, 12x, SDRAM data at the rising edge. Without a disk, o1l3 reached the
+insert-disk picture in 10 of 10 cold starts and 12 of 12 resets (only the picture was looked at). With the
+disk o1l3 showed the alert in 2 of 10 starts and o2l2 in 1 of 3; the same alert came with Amiga Test Kit
+1.21. The notes say "Error 8000 0000, Task 00203290"; the coordinator later found that the number may be a
+misread "0000 0000" and is checking. Another 68020-class design in the same module started 21 of 21 (nothing
+else about it was looked for). xSysInfo shows a supply frequency of 25, 50 or 60 on this board, with the
+other design 50 and 60. Fast RAM tests were clean (Test Kit's four patterns over 24.5 MB; MBRTest-2).
+In the course of the session the coordinator withdrew three of its own readings: that the machine reboots
+by itself, that software and hardware resets differ, and that a boot block which clears the caches hides
+the fault. What stands, from a catcher installed through CoolCapture: **the entry was exec's `Alert()`, not a
+vector**; D7 = 0, D0 = 0, D1 = 5, D2 = `$1801`, A0 = A1 = `$BFE001`, A6 = `$00200810`, A7 = `$0020324C`,
+CACR = 1, ThisTask = `$00203290`; return address `$00FBC25A`, in a routine called from just before
+`$00FBC156`; in the WinUAE port `Alert(0)` from that task shows the picture, times out and the start goes on,
+and the next program sees LastAlert = `$FFFFFFFF`, task. The coordinator's test program on the board
+(interrupts off, three starts): 200 tick intervals of 14,202 to 14,218 E clocks (the ticks are regular), but
+CIA A's counter goes 00, 01 and is 00 again about 6 E clocks later; `$123456` written reads back `$002002`,
+`$000056`, `$000002`; `$5A5A5A` or `$A5A5A5` written reads `$000000` after 7, 9, 34, 281, 2,760 and 27,506
+E clocks; eight reads of the low byte after writing `$5A` give "5A 00 00 00 00 00 00 00" and "0A 0A 00 ...";
+CIA B with the same code keeps every value and counts; 5,000 writes and reads of CIA A's timer B latch, 0
+wrong. Limits the coordinator named: the idle test also reads CIA B's timer A around the wait, and the
+control with the real 68000 is open. DiagROM's good counters of 24 December were another tester's machine
+and are no before-and-after for this board.
+
+**What the simulation shows about that code (observed bus cycles only; Kickstart was not disassembled and
+none of it is in the repository).** `tb_boot` with `pctrace=FBC100-FBC340` on the tester's source (2247d61,
+1 and 3), at 4.11 s of the start, 35 ms long:
+1. CIA A: control register B read, then `$00`; counter high, middle, low = 0; control B = `$08`; timer B low
+   and high = `$FF`.
+2. A loop reads timer B's high byte and the counter's low byte in turn until the low byte is 1 (15.4 ms).
+3. Control B = `$19` (timer B from `$FFFF` again, one shot).
+4. A second loop, the same two reads, until the low byte is 2: 20.0 ms later, timer B at `$C880`: 14,207 E
+   clocks for one tick, which is 50 Hz.
+5. Control B = `$08`, timer B read; later the alarm and the counter are set and timer B started again.
+
+With the ticks changed in the model (`todrate=`, in thousandths of a tick per frame, so intervals are whole
+frames) and with single writes lost (`ciadrop=`, the counter stopping between a write of its upper bytes and
+the write of its low byte, `todstrict=1`), each as one of several runs split from one start (`fork=`):
+
+| the fault | what Kickstart did | LastAlert in ExecBase |
+|---|---|---|
+| none (50 Hz) | goes on | `$FFFFFFFF` |
+| ticks 40 ms apart, 60 or 80 ms apart | goes on | `$FFFFFFFF` |
+| ticks 80 or 100 ms apart | first tick seen, the second not within the limit: calls `Alert()` | `$00000001`, `$00203290` |
+| ticks 120 or 140 ms apart | no tick in the first loop: calls `Alert()` | **`$00000000`, `$00203290`** |
+| no ticks | the same | **`$00000000`, `$00203290`** |
+| the write of the counter's low byte lost (counter stopped, low byte `$CD`) | the same | `$000000CD`, `$00203290` |
+| one write lost: the high byte, the middle byte, the first, second, third or fourth write of control B, timer B's low or high byte | goes on | `$FFFFFFFF` |
+
+The call leaves the routine through exec's jump table at `$002007A4` (the place of `Alert`), about 92 ms
+after the routine began. So the number is the counter's low byte at the moment the wait ran out, and the
+limit is timer B's high byte reaching about `$18` (59,000 E clocks, 83 ms); the board's D2 = `$1801` reads
+the same way. A counter that shows 1 for a few E clocks after each tick and then 0 again, as the board's
+does, is seen by the loop most of the time (it reads every 8 E clocks or so) and missed sometimes: that
+fits an alert in roughly one start of ten. Of nine single lost writes, only the loss of the counter's low
+byte (which leaves the counter stopped) gives an alert; a single lost write is therefore not a likely
+cause, a counter that does not hold its value is.
+
+**Why it is most likely not the design.** The counter counts the TICK pin of CIA A, which the FPGA does not
+drive; E only scales the number. Read in `rtl/adapter/b64_bus.v` of 2247d61: between cycles AS, the strobes
+and VMA are high, R/W is high, the data pins are not driven and the address pins hold the last cycle's
+address; VMA goes low only inside a cycle answered with VPA; nothing differs between CIA A (A12) and CIA B
+(A13). A program that runs from fast RAM with interrupts off makes no bus cycle at all, and the board's
+counter loses its value then too. **What simulation cannot exclude:** electrical effects on the board, and
+the end of a CIA cycle in 2247d61 (AS and the strobes go at the very edge at which E falls; branch
+`a7-cia-2247` holds them longer, `VPA_HOLD`, and is in neither the tester's two files nor this branch). It
+concerns both CIAs alike and the board's timer B test was right 5,000 times, so it is not the first suspect.
+
+**The task's five steps.**
+1. **Repairs since 2247d61 that touch the 68020 build** (a read-only agent over `git log 2247d61..HEAD --
+   rtl tools/ucode`, 82 commits): none repairs a fault that the 68020 build had at 2247d61. Not in the
+   tester's files: the bus timing default (branch a7-kick-default), `VPA_HOLD` (branch a7-cia), O-205 (the
+   predictor, which 2247d61 does not have). Thirteen commits described as changing speed or timing only were
+   not verified line by line.
+2. **What a start from a floppy adds, what the design assumes, what holds it.**
+   - Interrupts of more levels and at any moment: the core acts on a level seen twice running and hides it
+     during writes to the interrupt registers and CIA accesses. Held by the new tests below (late
+     interrupts on every reference record; programs under random interrupts), by `rom/irqs.s` on the whole
+     design (3,313 acknowledges on today's source, 3,908 on 2247d61, both pass) and by the floppy boots.
+   - Interrupt acknowledge as an A500 answers it (a ROM read with DTACK): was untested before; now the
+     default of `tb/boot` and an option of `tb/adapter` (`iack500=1`: status 0, 16 acknowledges).
+   - Chip RAM written by another master (disk DMA) and read by the processor: Chip RAM is not cached in this
+     design, so nothing can be stale; the floppy boots hold it (the system reads what DMA wrote).
+   - Code loaded and then run, cache staleness: `shadow=1` (new) compared every fetch and data read of the
+     SDRAM with what the core had written, through exec's start, the disk phase and the start of DOS:
+     9 runs, 16,303 to 16,593 long words each, 0 stale fetches, 0 stale data reads.
+   - Long waits for DTACK: `waits=2` in 2 of the split runs that finished, clean. Not swept further.
+   - CIA timing: the E cycle itself is as in step 3's files; see `VPA_HOLD` above. The model's 8520 has no
+     electrical limits on this branch (the strict model is on branch a7-cia).
+   - STOP, task switches and 68020 frames: `rom/irqs.s`, `rom/ae.s` (an address error's frame is `$B00C` in
+     six cases on both sources), the boots. An external reset in the middle of a cycle: read (the SDRAM
+     controller has no reset and finishes a burst or its write buffer; the caches are cleared after the
+     reset; the reset outlasts it); **not tested by a run** once the board's facts pointed elsewhere.
+3. **Reproduction.** `tb/boot` got a floppy drive and Paula's disk controller, and runs Kickstart 3.1 from
+   the disk image on the tester's source with 1 and 3. Chosen over `tb/kick` because it has the whole design
+   with its bus timing, and over directed random tests alone because the fault's place was unknown; the
+   random tests were added beside it. 12 starts from the floppy ran clean with a counting counter (5 single
+   runs to 6.9 s or further, 7 runs split just before the first disk read with the disk at different
+   places of its turn). The alert itself is reproduced by the model's counter not counting (table above).
+4. **No repair**: there is no fault of the design to repair, so no must-fail copy, no cost, no placement.
+   The 68030 build shares nothing here. Other faulty behaviour found and repaired, in the bench only: the
+   floppy model of commit d68208a (two faults, `fd_check.cpp` proves the repaired one: 480 reads, 0 faults).
+5. **Test files for the board: none is needed from this session.** What would decide, in this order, and
+   none of it is a bitstream: (a) the coordinator's CIA test disk with the real 68000 in the socket, or with
+   the two 8520s swapped (then the fault moves to CIA B's counter if the chip is bad); (b) if the counter
+   also fails with the real 68000: the board (the chip, its TICK pin); if it is right with the 68000 and
+   wrong with both FPGA designs: the module's side of the socket; if wrong only with this design: the file
+   of branch `a7-cia-2247` with 1 and 3 (not built here) and then the strict CIA model against a scope
+   trace. **The serial dump of the last 512 bus cycles would decide nothing here**: the alert is a call, not
+   a crash, and the cycles before it are the loop's CIA reads.
+
+**Excluded, and by what.** A wrong exception or frame of the core as the alert's cause: the entry was
+`Alert()` (the board), and exec's entry for vectors 2 and 3 takes its number from the frame (`$B008` gives
+2, `$A00C` 3: black box in the WinUAE port). An interrupt acknowledge that reads vector number 0: injected
+(`iackat=`), gives alert `$80000006` in another task, not this one. Stale caches in that phase: `shadow=1`.
+An interrupt arriving at any clock of one instruction, of an exception's processing or of another
+interrupt's: `make -C tb late`. Programs disturbed by interrupts: `make -C tb irqt`.
+
+**New tests (all pass on this branch's source, which has the RTL of its base unchanged).**
+- `make -C tb late` (`tb_ref -L N [-X] [-s N]`): a request raised at a random clock of a reference record's
+  instruction, held until acknowledged: taken before the instruction with nothing changed, or after it with
+  the record's result, and nothing between. 40 runs (ranges 3, 8, 20, 40; waits 0 and 3; 5 salts), 0
+  failures; the last: before 1,883, after 9,725, too late 4,830, not used 17,498. During the session: 320
+  runs on 2247d61 and 320 on today's source (with and without `-X`, 20 salts), 0 failures.
+- `make -C tb irqt` (`tb_core`, `TB_IRQT`): compiled programs under requests of random levels at random
+  clocks with a handler that only counts; the result must equal the run without them. During the session:
+  mix and bench c, 180 runs each on 2247d61 and on today's source (720), 0 wrong. **The gap was changed**: a
+  gap of 40 clocks starves the program by design (the handler with its entry and RTE takes about 85 clocks,
+  so every request arrives inside the one before); gaps are now 50 to 333 clocks times (1 + waits).
+- `tb/boot`: `df0=`, `fdcheck`, `shadow=`, `fork=`, `stopae=`, `pctrace=`, `pchit=`, `todrate=`,
+  `toddrop=`, `todstrict=`, `ciadrop=`, `iackat=` (README).
+- Regressions on this source: `make -C tb` all, smoke (d0 `aee0267a`), directed (equal to Musashi), ref
+  (33,936 of 33,936), opmap (131,072 words, 0 differences), late (40 runs, 0 failures), irqt (900 runs
+  over five programs, 5,264,741 interrupts, 0 failures). `tb/boot` built again from the final bench files:
+  the slot ROM with 1 and 3 gives the numbers of 24 December (PASS, 73,236 cycles of 4 clocks, 5,766 chip
+  bus reads, none late); `make -C tb/boot check` **fails on the default pair (3 and 3), as it has since
+  commit 8a61bc9 says it does** (64,758 cycles of 5 clocks): the default is not this session's to move.
+  **Not run**: restart, the adapter benches, the a7 bench, kick, and the 68030's four, because no RTL
+  changed (the task asks for them when it has) and the machine was loaded. The adapter bench's model got
+  one option earlier in the session (`iack500`, default off; run then with status 0).
+
+**What was read and used.** `CLAUDE.md`; `docs/PLAN.md`, the head of `docs/LOG.md`; this repository's own
+RTL and benches of today and of 2247d61 (a checkout under `build/`), `fw/bootrom.s`; the log entry of branch
+a7-cia. The disk image and the ROM by path, SHA-256 as the task gives them; the disk's boot block was
+compared as data (it is the standard short one: its last non-zero byte is byte 92) and nothing on the disk
+was disassembled. The owner's WinUAE port as a black box through its gdb server (`tb/boot/uae_ref.py`):
+clean starts from the disk, the vector table read as data, forced program counters and frame words to see
+which alert exec records. The Kickstart ROM's last 32 bytes were looked at as data (the autovector
+numbers). On paper, the bytes of the low vector table were decoded as 68020 instructions to predict what a
+jump to address 0 does (confirmed by the injected acknowledge). Web: the Gary specification fetched earlier
+in the session for the acknowledge cycle (one later fetch failed: host not found) and one search for it.
+No Motorola manual page was needed. Oracles: Musashi through the standard targets. **No forbidden source**:
+nothing under `~/Devel/base64_gateware020/` was opened, no 68k core was read or searched for, and nothing
+about the other design in the tester's module was looked for. Messages from the coordinator's session are
+recorded above as messages. Three messages were sent back to that session with interim facts; nobody else
+was contacted.
+
+**Not done.** No bitstream, no placement, no change of `rtl/`, `rtl/mmu/` or `syn/`. The external reset in
+the middle of a cycle was not run as a test. The long single boot into xSysInfo's own start was stopped
+when the fault's place became known (two earlier runs reached the program's own illegal-instruction probe
+at 6.9 s and 8.2 s without incident).
+
+**Questions.**
+- **O-310** Is CIA A of the tester's board faulty? Recommendation: the control the coordinator names (the
+  test disk with the real 68000, or the 8520s swapped) before any design work; no file from us is needed.
+- **O-311** Should the next files for testers carry `VPA_HOLD` (branch a7-cia-2247)? Recommendation: yes,
+  as margin, once O-310 is answered, so that the two are not mixed up.
+- **O-312** Should `late` and `irqt` join the list of tests that every change of the core runs?
+  Recommendation: yes (`late` takes about ten minutes on a loaded machine, `irqt` about as long).
+- **O-313** Should the model's 8520 get the counter's stop and latch rules for good (`todstrict` as the
+  default)? Recommendation: yes, in the session that merges branch a7-cia's strict model.
+
 ## 25 December 2026: a timing round by structure on the 68030 build: the data port's request and the data cache's leave from registers (row A20, session S9g; branch a20-s9g)
 
 **Goal (the coordinator's task).** A timing round on the 68030 build, by structure, before its first
