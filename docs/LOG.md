@@ -1,4 +1,307 @@
-# Log (newest first)
+# Carol68k: log (newest first)
+
+## 26 December 2026: the first Carol68k bitstreams of the 68030 with its MMU and the FPU for a board, and their hand-over folder (row A20, session S10; branch a20-s10)
+
+**Goal (the coordinator's task).** In this order, each its own commit: (1) first the one file the owner is
+waiting for, `carol68k_030_fpu_rise`: the whole design with the 68030, its MMU, the FPU and the IDE board,
+`FAST` 3, 12x, the bus timing pair 1 and 3, the SDRAM's read data at the rising edge; eight seeds, a placement
+with at least 0.5 ns of margin, the pin check, the build id (`b=53`) and what the existing step does to prove a
+bitstream; (2) built the same way `carol68k_030_fpu_fall`, and as the comparison on the same bench
+`carol68k_020_fpu_rise` and `carol68k_020_fpu_fall`; no file without the FPU; (3) the hand-over folder, by a
+script, into `build/handover/carol68k_1/` of this worktree, each file's folder a complete package, with a
+README that says honestly what has run on a board and gives one order of tests; (4) the name Carol68k in
+`README.md` and the documents' titles, and `syn/a19/deliver.sh`'s refusal pointing to the new script. **No
+change of the RTL.** Not in this session: branch a7-cia (O-311, O-313), what the CACR bits do, O-321's
+register, MapROM, the caches' sizes, the fast RAM's 24 MB.
+
+**The owner's decisions behind the session, as the task gives them (24 and 26 December 2026).** The core's
+name is **Carol68k**; builds are called "Carol68k 030" and "Carol68k 020"; the tagline is "A clean-room
+68020/68030 core for the Amiga". It goes into `README.md`, the documentation's titles and the names of the
+files handed over; module, file and signal names in the source stay as they are. And: build the 68030 with
+MMU and FPU to the end, for the owner's own board first.
+
+**The questions O-320 to O-326 are not answered.** The work went by their recommendations: O-320 (the 0.7
+ns at DTACK) accepted as it is; O-321: no file without the FPU was built, and the script refuses one; O-322
+and O-323: the test commands and the older scripts are untouched; O-324: the coordinator adds the notes to
+the old folders himself (the task; this session read `a19_ide/DO_NOT_LOAD.txt` there and changed nothing);
+O-325: this session wrote the 68030's hand-over text; O-326: `CLAUDE.md` was not touched.
+
+**Facts from the boards, recorded here as the task gives them: "measured by the coordinator and the owner,
+25 and 26 December 2026".**
+
+- The owner's Base64 Rev C in an A500 (PAL), Kickstart 3.1, 512 KB of Chip RAM. Steps 1 (pins) and 2 (SDRAM,
+  both the rising and the falling edge) of A7 passed there. Of step 3 the files with the rising edge were
+  run; with the pair 1 and 3: 10 of 10 cold starts, 12 of 12 resets, floppy boots, Workbench 3.1, and
+  xSysInfo with 32,946 Dhrystones, 18.75 MIPS and 2.04, 26.19 and 2.71 MB/s on its memory lines (a 68020
+  build without the IDE board). **No 68030 build, no FPU build and no IDE build of this core has run on any
+  board.**
+- Files load onto the module by copying the `.bit` to its iCELink USB drive. The module must be out of the
+  Amiga for that: never both supplies at once.
+- Now and then an alert `8000 0000` with task `00203290` appears at the start. That A500's CIA A
+  time-of-day counter is faulty (the same with a real 68000); the owner is replacing the chip. That it
+  causes the alert is likely, not proven. The README tells the tester to note such an alert and when it came.
+
+**The result in one paragraph.** The four files are built and proved, and their folder is written; **nothing
+has run on a board.** `carol68k_030_fpu_rise`: seed 7 of eight, worst path 10.41 ns of 11.75 (1.34 ns of
+margin), 23,521 cells (767 left of 24,288), 121 pins checked in the bitstream, `id=13E4 b=53` read from the
+synthesis' own log; `build/handover/FIRST_READY.txt` was written as soon as it was checked.
+`carol68k_030_fpu_fall`: seed 8, 10.29 ns, 23,722 cells (566 left). `carol68k_020_fpu_rise`: seed 5, 9.62 ns,
+19,161 cells. `carol68k_020_fpu_fall`: seed 4, 9.63 ns, 19,204 cells. **All 32 placements meet 11.75 ns**;
+the slowest is 11.24 ns (the 68030, rising edge, seed 5), 0.51 ns to spare. Both `_fall` netlists are byte for
+byte those measured as `a20_s8b_fpu` and `a20_s8b020_fpu`, with the same cells and the same eight worst
+paths. `rtl/`, `tb/` and `tests/` are byte for byte commit `420844d`'s. The folder
+`build/handover/carol68k_1/` holds four complete packages (20 MB, 63 files). A wrong processor, a wrong bus
+timing pair, a wrong edge, a changed bitstream: each is refused, in 16 of 16 must-fail cases. Questions
+O-330 to O-335.
+
+**What was read (provenance).** `CLAUDE.md` in full. `docs/LOG.md`: the entry of a20-s8b in full (with O-320
+to O-326) and the head of a7-guru's. `docs/PLAN.md`: rows A7, A19 and A20, "A20, step by step" and "Step 4".
+`docs/MMU_SPEC.md` 13.5, 16 and 17. `docs/ADAPTER_SPEC.md`: the autoconfig boards' table and the debug line's
+items. `syn/cpu.sh`, `syn/busdef.sh`, `syn/synth.sh`, `syn/a19/build.sh`, `syn/a19/deliver.sh`,
+`syn/a20/build.sh`, `syn/a20/place.sh`, `syn/a7/build.sh` (its head), `syn/a7/pick.py`, `syn/a7/pincheck.py`,
+`tools/ide/mkflash.py` (its head), `tb/ide/top.sh`, `tb/mmu30/run.sh`, `tb/mmu30/cmp_chip.py`, the two
+explained lists' heads, `tools/mmu/README.md`, `tests/mmu/chip/README.md` and the heads of the chip's result
+files, `tools/mmu/probe2/Makefile`, `tools/fpu/check/main.c` (the lines that print the processor), and the
+parameter list and the debug items of `rtl/adapter/b64_top.v`. **Outside the worktree, read only:**
+`~/Devel/cr-030s8b/build/a20` (the final source's netlists' SHA-256, its Yosys logs' parameter lines, its
+summaries of the seeds, to compare with); under `~/Devel/cleanroom-68020-bitstreams/` this project's own
+earlier texts and files (`a10_1_main/fpucheck/README.txt`, `a15_probe/README.txt`, `a20_probe2/README.txt`,
+`aibb65/README.txt`, `a19_ide/DO_NOT_LOAD.txt`, the list of each folder) and, copied from there by SHA-256
+into the hand-over folder, the project's own floppy images and programs (`fpucheck.adf`, `fpucheck`,
+`mmuprobe.adf`, `mmuprobe`, `mmuprobe2.adf`, `mmuprobe2`) and the licence's text (`a7/a7_0c_flash/COPYING`).
+Nothing there was changed. **No manual was opened and no page of one was read; nothing was fetched from the
+web; no search was made.** **Nothing forbidden was opened:** no other HDL 68k core, nothing under
+`~/Devel/base64_gateware020/`, no other accelerator's gateware, no source of a target program, of
+lide.device or of AIBB. `lide.rom` was taken by path by `tools/ide/mkflash.py` and by the IDE bench, its
+SHA-256 checked each time; it was not copied into the repository and not disassembled. The source archive of
+Release-40.12 was copied as a file into the hand-over folder, its SHA-256 checked; **it was not extracted,
+listed or read.** No Kickstart image was used by any run of this session. **Oracles:** none was run for a
+comparison of its own; `make -C tb mmu30` uses the reference model and the chip's recorded answers
+(`tests/mmu/chip/`, read, never edited). Musashi's and WinUAE's sources were not read. The work was done in
+this session's own worktree (`~/Devel/cr-030s10`); the main checkout was used only for the tools in its
+`.venv`.
+
+**What was produced (the commits of branch `a20-s10`, on top of `420844d`).** `eeff36d` item 1:
+`syn/carol/build.sh`, `syn/carol/idcheck.py`, and `syn/a7/pincheck.py` taking the new names. `39e31f1` item
+3: `syn/carol/deliver.sh`, `syn/carol/mustfail.sh` (with its line in `syn/busdef.sh`),
+`tools/mmu/board_compare.py`. `af4d85d` item 4: `README.md`, the titles of the documents under `docs/`,
+`syn/a19/deliver.sh`'s refusal. `5e4bfdb` the README's text after it was read in full. `52cef5f` the comparison
+program corrected (section 2, its last point). Then `docs/PLAN.md`, `docs/MMU_SPEC.md` (section 16's row of
+S10, section 17) and this entry. The folder was written by the scripts of `52cef5f`. **Outside the repository, in the worktree's gitignored `build/`:**
+`build/carol/NAME/` (four builds, everything kept: netlist, Yosys log, the eight reports, logs and placed
+designs, the bitstream, the flash image, `result.txt`), `build/handover/FIRST_READY.txt` and
+`build/handover/carol68k_1/`. No bitstream is in the repository. Nothing was copied to a USB drive.
+
+### 1. The build script, and what proves a file (items 1 and 2)
+
+- **`syn/carol/build.sh NAME [seeds]`** builds one file under the name that is handed over. It is the build
+  of `syn/a19/build.sh` (the same sources, defines, pin table, mapper settings and place-and-route options)
+  with these differences:
+  - **The name decides.** `carol68k_030_...` is the 68030 with its MMU, `carol68k_020_...` the 68020;
+    `_rise` and `_fall` the SDRAM's read edge. The processor goes through the one shared rule (`syn/cpu.sh`,
+    which runs `syn/busdef.sh`): the script sets `CPU` from the name and sources it; nothing of the rule is
+    copied. A `CPU=` from outside that says otherwise is refused, and so is any `PAR`, `TOPPAR`, `FAST` or
+    `BUSDEF_OK`: a file for a board has the default pair, `FAST` 3 and nothing else. A name without the FPU
+    is refused with a pointer to O-321.
+  - **`syn/carol/idcheck.py`** reads from Yosys' own log of the synthesis what was built: the two
+    parameters of `b64_dbg` that the debug channel prints as `id=` and `b=`, `PHASE_OFS`, `DTACK_LAT` and
+    `MUL` as they reached `b64_grid`, the read edge as it reached `b64_sdram`, and which modules are in the
+    design (`cr030_mmu`, `cr_mmu`, `cr_fpu`, `b64_ide`). It compares them with the name and with the pair
+    that `syn/busdef.sh` expects (read from that file, not repeated). Its line and the netlist's SHA-256 go
+    to `id.txt`; `place` and `pack` run the check again and refuse a netlist that is not the checked one.
+  - **The margin.** The placement with the shortest worst path is packed only if it has 0.5 ns to spare of
+    11.75 ns (`MARGIN`); otherwise nothing is packed and the script fails.
+  - Every placement runs with `nice` and a time limit; `result.txt` holds the seed, the worst path, the
+    cells and the SHA-256 of the bitstream and of the flash image; the flash image is always made.
+- **The build id.** `DBG_REV` in `rtl/adapter/b64_top.v` stays 5 (the RTL is not changed), so the 68030
+  with the FPU says `b=53` and the 68020 with the FPU `b=51`; the first two digits of `id` say the pair
+  (`13`), the third the edge (`E` rising, `C` falling).
+- **The pins.** `syn/a7/pincheck.py` knew the IDE build's rules by the name `a19_1`; it now applies them to
+  `carol68k_` too (one tuple). Each file: 121 pins used (52 of the module, 69 of the carrier), none of the
+  carrier's unused, `pins ok`, checked in the router's file and in the unpacked bitstream.
+
+**The four files** (LFE5U-25F, speed 6, 85.13 MHz = 11.75 ns, seeds 1 to 8; `syn/synth.sh`'s mapper
+settings and `--placer-heap-timingweight 30`, as every build since A9 and A16):
+
+| File | `id`, `b` | Seed | Worst (ns) | Margin | Seeds 1 to 8 (ns) | Cells (left) | Flip-flops, block RAMs, DSPs | SHA-256 of the `.bit` | SHA-256 of the flash image |
+|---|---|---|---|---|---|---|---|---|---|
+| `carol68k_030_fpu_rise` | `13E4`, `53` | 7 | 10.41 | 1.34 | 10.86 10.57 10.75 10.54 **11.24** 10.80 10.41 10.90 | 23,521 (767) | 9,367, 50, 8 | `b20c4a57a857824f16362fe0f538ab348113015cdd60f0e5d25c4a0f902da2cf` | `6de04bb01605ba75cbef8d1ff1d262d43a96c9df4f4475e785cedda0ace785b8` |
+| `carol68k_030_fpu_fall` | `13C4`, `53` | 8 | 10.29 | 1.46 | 10.43 11.14 10.32 10.66 10.72 10.48 10.99 10.29 | 23,722 (566) | 9,383, 50, 8 | `ca6749a27d386b2506b105ca5b0b741dcc9e3fa7885ad19d8b56a3972bc0e127` | `742d874d8d22fb55ca9fd1c6e2507cb2b1c3b60b046c6b05d5beb72ec847435f` |
+| `carol68k_020_fpu_rise` | `13E4`, `51` | 5 | 9.62 | 2.13 | 11.05 10.71 10.95 9.97 9.62 10.40 10.72 10.54 | 19,161 (5,127) | 8,056, 48, 8 | `3738ef5cad4bf0d309531be093e504d2fcf9047746ab47123271c2bd1c3302f3` | `a64cbdef58b2fad423239675727e9daa1b55387b0b8bca9ea28480aaec447d6a` |
+| `carol68k_020_fpu_fall` | `13C4`, `51` | 4 | 9.63 | 2.12 | 9.90 10.31 10.24 9.63 10.10 9.93 10.35 10.71 | 19,204 (5,084) | 8,072, 48, 8 | `f0a21c084fd4e27e45dc664b589a280fbbb331181cf6f471d949c996cdef0666` | `1b9f93f6dd756fe6a3976c5ff424757eef23c2c49894266eab46add23f01a71b` |
+
+- **No placement of 32 misses.** Margin over the eight: 0.51 ns (68030, rising), 0.61 ns (68030, falling),
+  0.70 ns (68020, rising), 1.04 ns (68020, falling). The files themselves have 1.34 ns or more.
+- **The synthesis against a20-s8b's cells.** `carol68k_030_fpu_fall`'s `net.json` has the SHA-256 of
+  `a20_s8b_fpu`'s (`95ca76e2...`) and `carol68k_020_fpu_fall`'s that of `a20_s8b020_fpu`'s (`d27d4a03...`):
+  the same netlists byte for byte, so the same 23,722 and 19,204 cells, and the same eight worst paths to
+  the hundredth of a nanosecond as that log's table (they are the same placements made again). The `_rise`
+  netlists differ from them in the one parameter (`SD_RD_EDGE`): 201 cells fewer for the 68030 and 43 fewer
+  for the 68020.
+- **The worst paths of the files.** 68030 rising, seed 7: in the core, from the flag `cc_n` through 17
+  levels to the register `xq` (2.2 ns of logic, 8.2 ns of wire). 68030 falling, seed 8: from the MMU block's
+  `x_ownr` to `ide_gone` in `b64_zorro`. 68020 rising: `sr_m` to `rb_ic` in the core. 68020 falling: inside
+  the multiplier. The slowest placement of all (68030 rising, seed 5, 11.24 ns) was not looked into: it is
+  not a file.
+- `commit.txt` of each build says `420844d` with `syn/carol/` not yet committed: the scripts were committed
+  as they were when the builds ran (`eeff36d`), and nothing of them changed afterwards but `deliver.sh`,
+  which builds nothing.
+
+### 2. The hand-over folder (item 3)
+
+`syn/carol/deliver.sh [DEST]` writes `build/handover/carol68k_1/` (inside the worktree; it sends nothing):
+
+    carol68k_1/README.txt, SHA256SUMS.txt
+    carol68k_1/carol68k_030_fpu_rise/       (and _fall, and the two of the 68020)
+        NAME.bit                            the bitstream alone
+        NAME_flash.bit, NAME_flash.bin      the bitstream with lide.rom behind it at $100000 (the same bytes)
+        lide_slot_100000.bin                the 64 KB for $100000 alone
+        LIDE_NOTICE.txt, COPYING, lide.device-Release-40.12.tar.gz    (the archive unopened, by SHA-256)
+        fpucheck/fpucheck.adf, fpucheck     the project's FPU check
+        mmuprobe/...                        only for the 68030: both probe disks and programs, check.py,
+                                            compare.py, cmp_chip.py, the two explained lists, chip/ (the real
+                                            chip's two result files)
+        README.txt
+
+- **Every file is proved again before a byte is copied** (`deliver.sh prove NAME`): the processor's file,
+  `idcheck.py` on the log again and its line against `id.txt`, the netlist's SHA-256, `pins ok`, the
+  placement's worst path from its report (at most 11.25 ns, and the number `result.txt` says), **the
+  bitstream packed again from the placement's file must be the same bytes**, the flash image must begin with
+  the bitstream and hold `lide.rom` of Release-40.12 at `$100000`. One file that fails and nothing is
+  written.
+- **The README of a file** (written for someone who has neither the owner nor the repository): what it is;
+  **what has run on a board and what has not**, first; the files; what is needed; how to load (Windows and
+  Mac; the module out of the Amiga, never both supplies); the plain `.bit` and the flash image; the LEDs;
+  the serial text (only with a lead whose 5 V wire is cut) with `id=` and `b=`; the alert that is probably
+  that A500's; then **one order of tests**, each with what is expected and what to report: (1) ten cold
+  starts and ten resets; (2) the serial line; (3) what ShowConfig and xSysInfo or SysInfo name (a 68030, an
+  MMU, a 68882; the boards; the memory; the benchmarks beside the board's 32,946 Dhrystones); (4)
+  `fpucheck`; (5) the two MMU probes and how their results are compared; (6) AIBB 6.5; (7) the IDE disk,
+  with the backup of the card first; (8) the MMU programs of `docs/MMU_SPEC.md` 13.5's second list
+  (`mmu.library` with MuScan, MuForce, MuGuardianAngel, the Mu tools, WHDLoad, the disk under
+  `mmu.library`). Then what was simulated and what was not, the build's numbers, the licence, and the
+  SHA-256 of every file. The 68020's README is the same text without the MMU's points (its `fpucheck`
+  line and its expected names are the 68020's).
+- **The plain `.bit` works without the flash image; what is then missing is the IDE board.** Checked for
+  the 68030 build in simulation by `make -C tb MMU=1 ide-top` on this source (section 4): with no ROM in the
+  flash model the board is not offered (the runs `a_no_rom` and `a_no_rom_card` pass), the adapter's test
+  ROM prints its expected text, and the five loads take the clocks of the build without the board, to the
+  clock. The README says so, and that Kickstart then sees the two boards 5194/13 and 5194/14 and
+  `ide=0:00` on the serial line.
+- **The disks are the project's own files as they ran on the real chip**, copied by SHA-256 from the
+  coordinator's folders (`fpucheck.adf` `4fc8675c...`, as `docs/PLAN.md` step 4 records it; `mmuprobe.adf`
+  `e41520f9...`; `mmuprobe2.adf` `e51bca7b...`). They were not built again: the probes' results are compared
+  with files that these very images wrote on the owner's A1200. They hold the project's programs and a
+  start-up script, nothing of Commodore's. **AIBB's disk is not in the folder** (O-331): the owner's copy
+  holds five libraries of Commodore's, added at the owner's wish, and its own README says not to pass it on;
+  the README names the archive on Aminet.
+- **How a probe's result from a board is compared: `tools/mmu/board_compare.py`** (in the folder:
+  `mmuprobe/compare.py`). The simulation compares the core's text with the chip's by
+  `tb/mmu30/cmp_chip.py` and the explained lists; that works because the bench gives the probe the memory
+  addresses of the chip's machine. A board gives its own. Both texts say where the program, its tables and
+  its pages were; the new program writes the board's text as the bench would have written it: every
+  address in the tables and pages goes to where the chip's machine had them, and every address after
+  `A1=$` or `dob=` in the probe's own image becomes its distance from the image's start; then it runs
+  `cmp_chip.py` with the bench's lists and options. Nothing else is changed, so a wrong move shows as a
+  case that differs. The image's start comes from the line `program at`: in the binary that ran on the chip
+  that line names an address `$610` (first probe) or 8 (second) bytes into the image, which the chip's file
+  and the bench's `-r` value give, and a board runs the same binary. **It has not met a file from a
+  board**, and the README says so. Its `--selftest` takes a result, rewrites it as two boards would have
+  written it (fast RAM at `$08000000` and at `$00200000`) and with the tables alone moved, and must get the
+  same line each time; a text whose line says other places than its addresses have must fail. Results in
+  section 4.
+- **Found on the way: the comparison program's first form was wrong, and the simulation's text showed
+  it.** It moved the image's addresses in the board's text up to the chip's machine's. On the chip's own
+  files, moved to a board's addresses and back, that passed; on the simulation's text it gave 454 the same
+  and 73 that differ where the bench has 505 and 34 explained. Two causes: the bench links the probe with
+  its own start-up code, so its `program at` lies 8 bytes elsewhere in the image than the real binary's (a
+  matter of the bench alone: `--image-base 0` is for its texts); and with the image at 0 small constants
+  (`dob=0000ABCD`) were taken for addresses. The form above moves the other way, as the bench does, and
+  gives the bench's own result. The first form was committed in `39e31f1` and replaced in `52cef5f`; no folder
+  was kept from it.
+
+### 3. The name (item 4)
+
+- `README.md`: the title is **Carol68k** with the tagline; a paragraph says what the builds are called,
+  where the name is, and what keeps its old name (modules, files and signals of the source, the older build
+  steps' names, the directory names on the owner's machine); a new section "The files for a board"; one
+  row in the table of the build scripts.
+- The titles of the 19 documents under `docs/` begin with "Carol68k:" (`docs/MMU_SPEC.md`: "Carol68k
+  030:"); where a title was the module's name it says so ("the core's architecture (module `cr68020`)").
+  Nothing else in them was renamed: the text of earlier sessions stays as it was written.
+- The files that are handed over are `carol68k_...`, their folder `carol68k_1`, the scripts `syn/carol/`.
+- `syn/a19/deliver.sh` still hands over a 68020 build under the old names and nothing else; its refusal of
+  any other build now names `syn/carol/build.sh` and `syn/carol/deliver.sh`. It was not run.
+- **Not renamed, and why:** `CLAUDE.md` (the owner's file; O-332). The programs on the floppy images print
+  "cleanroom-68020" in their first line: they are the images that ran on the chip and were not built again
+  (O-333). `tools/ide/mkflash.py`'s head and the notice it writes behind `lide.rom` are unchanged (the
+  notice does not name the project).
+
+### 4. The tests
+
+**The RTL and the benches are byte for byte commit `420844d`'s:** `git diff 420844d -- rtl tb tests` is
+empty at every commit of this branch (and `tools/` differs only by the new `tools/mmu/board_compare.py`).
+So, as the task says, only what shows that the build scripts are right was run, and three runs more that
+the README's statements rest on.
+
+| Test | Result |
+|---|---|
+| Both processors' synthesis against a20-s8b's cells | the `_fall` netlists are byte for byte `a20_s8b_fpu`'s and `a20_s8b020_fpu`'s (SHA-256); placed: 23,722 and 19,204 cells, as that log; the eight worst paths of each the same |
+| `syn/carol/idcheck.py` on the four logs | `id=13E4 b=53`, `13C4 b=53`, `13E4 b=51`, `13C4 b=51`; on a20-s8b's four logs it accepts the two with the FPU under the `_fall` names and refuses each under a wrong name (the edge, the processor, the FPU) |
+| `sh syn/busdef.sh`, `selftest` | pass; the three cases that must fail do (with `syn/carol/mustfail.sh` on its list) |
+| **`sh syn/carol/mustfail.sh`** (the must-fail of the task) | **16 of 16 cases refused**: `CPU=020` for a 68030 file and `CPU=030` for a 68020 file; a bus constant through `PAR`, and through `TOPPAR` with `BUSDEF_OK`; a name without the FPU (nothing written in any of the five); the 68020's whole build under the 68030's name, at `pack` and at the hand-over, by `cpu.txt`, and with `cpu.txt` and `id.txt` forged by the log (`b is 51, not 53; cr030_mmu is not in the design`); **the 68030 really synthesised with `DTACK_LAT` 2** under the right name, at `place` and at the hand-over (`id is 12E4, not 13E4; DTACK_LAT is 2, not 3`); the falling edge's build under the rising edge's name (`id is 13C4, not 13E4`); one bit of the bitstream changed with `result.txt` forged to its new sum (`not the bitstream of seed 7's placement`); a netlist with one byte added; a margin that no placement has (nothing packed); the hand-over script with one wrong file among its names (nothing written). The good file and a copy of it are proved first |
+| `make -C tb/boot check` (the 68020) | passes: the default takes a DTACK 56 ns after the rising edge of S4 in the clock a 68000 takes it; the build with 3 and 3 fails as it must (64,758 cycles of 5 clocks of 7M, all 5,746 chip bus reads after the slot) |
+| `make -C tb/boot MMU=1 check` | the same two lines for the 68030 build |
+| `make -C tb MMU=1 a7` | 15 of 15 and 76 of 76 runs pass |
+| `make -C tb MMU=1 ide-top` (for the README's statement about the plain `.bit`) | 27 of 27 runs of the whole design with the IDE board pass: the board absent (no ROM): the test ROM's text right and the clocks of the build without the board (32,659, 86,708, 33,851, 129,940, 60,413 on the five loads); `a_no_rom`, `a_no_rom_card`, `a_no_card`; with ROM and card 1,199 KB/s read and 980 KB/s written by the driver's routines |
+| `make -C tb mmu30` (for the README's numbers of the probes, and to try `board_compare.py` on the core's texts) | PASS: the directed programs; both probes to END with status 0; against the chip 539 cases (505 the same, 34 explained, 0 differ) and 233 (182, 51, 0); against the model 1,227 the same, 28 explained here, 1 by the model's list, 36 not asked, 34 timings, 0 differ, and the comparison fails with a rule of the model broken; `us_whole.sh` `FAST` 3 and 1, three runs each. The numbers of a20-s8b |
+| `tools/mmu/board_compare.py` | on the simulation's two texts (`--image-base 0`): the bench's own lines, 505 and 34 of 539, 182 and 51 of 233; `--selftest` on them and on the chip's two files: the same line with the text rewritten as two boards would have written it and with the tables alone moved, and both must-fail texts (tables, then the image, elsewhere than the file says) fail. Run again from inside the hand-over folder |
+| `syn/carol/deliver.sh` | proves the four files and writes the folder; `compare.py` and its selftest run from inside the folder; every README line was read |
+
+**Not run, because nothing they test changed:** `ref`, `opmap`, `directed`, `smoke`, `restart`, `late`,
+`irqt`, `mmu`, `mmu-ref`, `mmu-rx`, the adapter benches, the IDE bench's block parts and its mutants,
+`mmu-top-mutants`, the FPU benches, `prof`, Kickstart in simulation, WinUAE's cputest. The coordinator ran
+the whole regression on `420844d` before this session (the task).
+
+### 5. What was not done
+
+- **Nothing ran on a board**, and nothing was copied to a USB drive. The folder was written inside the
+  worktree only; nothing under `~/Devel/cleanroom-68020-bitstreams/` was written or changed.
+- **No file without the FPU** (O-321 first). No 68030 file without the IDE board.
+- **No gate-level simulation of a packed bitstream.** What a file is, is proved from the synthesis' log,
+  the netlist's sum and the placement packed again, not by running the bitstream.
+- The slowest placements were not analysed (they are not files). No timing work.
+- `fpucheck` was not run on the simulated 68030 by this session (`make -C tb fpu30` compared 981,058 values
+  on the 68030's core in a20-s8b; the 111 cases of `fpucheck` were simulated on the 68020's core on 19
+  December). The README's expected first line for the 68030 (`AttnFlags 8037 ... a 68030 and a 68882`) is
+  what Kickstart 3.1 set on the simulated core with the FPU in a20-s8b and what the program prints for those
+  bits; it says that the number depends on the Kickstart.
+- What ShowConfig, xSysInfo, SysInfo and AIBB print for this design is not known: the README says what they
+  should name, not their words.
+- Which way of loading puts `lide.rom` into the flash (a file longer than a bitstream on the iCELink drive,
+  or `icesprog`) is still not known; the README gives both ways, as the folder of row A19 did (O-334).
+- Branch a7-cia, the CACR bits, O-321's register, MapROM, the caches, the fast RAM: untouched, as the task
+  says. Nothing was merged or pushed, and nobody was contacted.
+
+### 6. The machine
+
+At most 8 heavy jobs at a time, all with `nice` and a time limit, every one waited for; nothing is left
+running. Four syntheses at once (about a minute), then 8 placements at a time: the first file's eight first
+(about 8 minutes), then the other three files' (about 7, 4 and 3 minutes). The tests ran one after the other in
+one stream. `build/` holds about 2.1 GB at the end. **Kept for the coordinator:** `build/carol/` (the four
+builds whole), `build/handover/FIRST_READY.txt`, `build/handover/carol68k_1/`, and the tests' outputs under
+`build/logs/`.
+
+### 7. Questions for the owner, each with a recommendation
+
+| | Question | Recommendation |
+|---|---|---|
+| O-330 | **The comparison of a probe's result from a board (`compare.py`) has never met a board's file.** It rests on the probe's own line of where its memory was, and on the assumption that nothing else in the answers depends on the addresses. The numbers the README expects (505 the same and 34 explained of 539; 182 and 51 of 233) are the simulation's, with the probe behind an operating system stand-in, not under Kickstart | **The owner's board is the first to run it, before the folder goes to the tester.** Send back both floppy images; if the comparison shows differences that come from the addresses or from Kickstart and not from the processor, the program and the README's numbers are corrected by a short session, and the board's two result files are kept as a second reference beside the chip's |
+| O-331 | **AIBB's disk is not in the hand-over folder.** The owner's `aibb65.adf` holds five libraries of Commodore's from a Workbench disk (added on 21 December at the owner's wish; its own README says "do not pass it on"), while `CLAUDE.md` says of that disk "nothing of Commodore's goes on it". The README of the new folder names the archive on Aminet and has the tester run AIBB from his own Workbench. Is that enough, or should a disk without the libraries be made for testers? | **Enough for now.** The owner uses his own disk on his board. If a tester should get a disk: `tools/aibb` makes one without the libraries (AIBB then runs from the tester's Workbench, which has them); and the sentence in `CLAUDE.md` or the owner's disk is brought in line, by the coordinator |
+| O-332 | **`CLAUDE.md` was not touched**, so the name Carol68k is not in it: its title is still "Clean-room 68020", and it does not record the decision of 24 December | **The coordinator adds the decision** (the name, the two builds' names, the tagline, what keeps its old name) to `CLAUDE.md` in the owner's words, and its title if the owner wants; no session edits that file on its own |
+| O-333 | **The programs on the floppy images still print "cleanroom-68020"** in their first line (`fpucheck 1, cleanroom-68020, ...`, `mmuprobe 2, cleanroom-68020, ...`): the images are the ones that ran on the real chips and were not built again. Rename and rebuild them? | **No, not now.** The probes' results are compared with what these very images wrote on the A1200, and a rebuilt probe moves its own addresses. Rename them when one is rebuilt for another reason; the READMEs call them this project's |
+| O-334 | **Two things about loading are still unknown** and the README gives both ways for each: whether the iCELink drive takes the flash image (1.1 MB, longer than a bitstream) and whether a later plain `.bit` wipes `lide.rom` at `$100000` (test `a7_0c_flash` of row A7 asks exactly this; this session has no record that it has run); and whether the serial text can be had at all while the module is in the Amiga (the lead with the 5 V wire cut, "not tested yet" in `docs/PLAN.md`) | **The owner says what his bench showed, or tries it with this folder:** the plain `.bit` first (points 1 to 6 need nothing else), then `carol68k_030_fpu_rise_flash.bit` and whether board 5194/7 appears. The README's serial points stay optional until the lead is known to work |
+| O-335 | **The files for the other edge and the 68020's files are in the same folder** as the one the owner waits for (four packages, 20 MB). Should the tester get all four, or the 68030's two only? | **All four**, as built: the 68020 file is the control that tells a fault of the 68030 or its MMU from a fault of the FPU, the disk or the board, and it costs the tester nothing to have it. The top README says where to start |
 
 ## 26 December 2026: the bus timing default is 1 and 3; the 68030 with its MMU passes its acceptance in simulation and is the default build; O-205 repaired for the 68020 (row A20, session S8, second part; branch a20-s8b)
 

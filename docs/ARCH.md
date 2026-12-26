@@ -1,4 +1,4 @@
-# cr68020 architecture
+# Carol68k: the core's architecture (module `cr68020`)
 
 Session S3. This document describes the organisation of the core as it is
 built in `rtl/cr68020.v`, why it has that shape, and what was measured.

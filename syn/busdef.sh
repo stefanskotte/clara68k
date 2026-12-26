@@ -14,7 +14,8 @@ WANT_OFS=1; WANT_LAT=3
 #   syn/a7/build.sh, syn/a7/window.sh   the board's step 3 variants and the window files, by name (commit 2247d61's pairs)
 #   tb/Makefile                         the regression's neighbours of the default and its must-fail builds
 #   tb/boot/Makefile                    the slot check's must-fail build (3 and 3)
-ALLOW="syn/a7/build.sh syn/a7/window.sh tb/Makefile tb/boot/Makefile syn/busdef.sh"
+#   syn/carol/mustfail.sh               the hand-over's must-fail synthesis (1 and 2 under a file's name, which must be refused)
+ALLOW="syn/a7/build.sh syn/a7/window.sh tb/Makefile tb/boot/Makefile syn/busdef.sh syn/carol/mustfail.sh"
 R=${ROOT:-.}
 bad=0
 ofs=$(sed -n "s/^ *parameter \[3:0\] *PHASE_OFS = (MUL == 12) ? 4'd\([0-9]*\) :.*/\1/p" $R/rtl/adapter/b64_top.v)

@@ -1,4 +1,4 @@
-# cr68020: final report
+# Carol68k: final report of phase 1, the core (module `cr68020`)
 
 Session S-final, 15 December 2026, brought up to date by the hardening
 session S-polish of the same day (timing margin, the 68020's address

@@ -1,8 +1,17 @@
-# cleanroom-68020
+# Carol68k
 
-A from-scratch 68020-compatible CPU core for the Lattice ECP5, written under a clean-room rule, with a
-68030 personality and MMU, a 68882 FPU, and the adapter that puts it into an Amiga 500 on a Base64 board:
-see `CLAUDE.md`. Licence: to be decided by the owner.
+**A clean-room 68020/68030 core for the Amiga.**
+
+Carol68k is a from-scratch 68020-compatible CPU core for the Lattice ECP5, written under a clean-room rule,
+with a 68030 personality and MMU, a 68882 FPU, and the adapter that puts it into an Amiga 500 on a Base64
+board: see `CLAUDE.md`. Licence: to be decided by the owner.
+
+The name (the owner's decision, 24 December 2026): the core is **Carol68k**. A build with the MC68030 and
+its MMU is called **Carol68k 030**, a build with the MC68020 **Carol68k 020**. The name is in this file, in
+the titles of the documents and in the names of the files that are handed over (`carol68k_030_fpu_rise.bit`
+and so on, `syn/carol/`). **Module, file and signal names in the source stay as they are** (`cr68020`,
+`cr_mmu`, `b64_top`, `CR68030` and so on), and so do the names of older build steps (`a7_*`, `a19_1_*`) and
+the directory names on the owner's machine (`cleanroom-68020`).
 
 Where things are written down: `docs/PLAN.md` (the sessions and their state), `docs/LOG.md` (the clean-room
 record, newest first), `docs/REPORT.md` and `docs/ARCH.md` (the core), `docs/ADAPTER_SPEC.md` (the adapter),
@@ -16,6 +25,7 @@ simulation (`docs/MMU_SPEC.md` 13.5). **The MC68020 is a build option**, and it 
 | | The 68030 with its MMU (the default) | The 68020 (the option) |
 |---|---|---|
 | A build script of the whole design (`syn/a19/build.sh`, `syn/a20/build.sh`, `syn/a16/build.sh`, `syn/a10/build.sh`) | nothing, or `CPU=030` | **`CPU=020`** |
+| The files for a board (`syn/carol/build.sh NAME`): the name decides, and a `CPU=` that says otherwise is refused | `carol68k_030_...` (Carol68k 030) | `carol68k_020_...` (Carol68k 020) |
 | In the source | the define `CR68030`, with `rtl/mmu/cr_mmu.v` and `rtl/mmu/cr030_mmu.v` | no define |
 | What the build script prints first | `the processor is the 68030 with its MMU ...` | `the processor is the 68020 ...` |
 | The debug channel on the serial port, item `b`, second digit (`docs/ADAPTER_SPEC.md` 15.1) | 2, or 3 with the FPU | 0, or 1 with the FPU |
@@ -39,6 +49,20 @@ processor under test in its first line.
 | `make -C tb/boot MMU=1 check`, `make -C tb/boot MMU=1 run` | the whole design with the 68030 and its MMU |
 
 `CPU=020` together with `MMU=1` is refused.
+
+## The files for a board
+
+`syn/carol/build.sh NAME` builds one bitstream that is handed over (`carol68k_030_fpu_rise`,
+`carol68k_030_fpu_fall`, `carol68k_020_fpu_rise`, `carol68k_020_fpu_fall`: the whole design at 12x with the
+IDE board and the FPU; `_rise` and `_fall` are the SDRAM's read edge). The name decides what is built, through
+`syn/cpu.sh` and `syn/busdef.sh`; nothing can be set from outside. `syn/carol/idcheck.py` reads from the
+synthesis' own log what was built (the debug channel's `id=` and `b=`, the bus timing pair, the edge, the
+modules) and compares it with the name. The placement that is packed must have 0.5 ns to spare of 11.75 ns.
+`syn/carol/deliver.sh` writes the hand-over folder (`build/handover/carol68k_1/`: each file's folder a
+complete package with its README) and proves every file again before it copies a byte;
+`sh syn/carol/mustfail.sh` shows that a wrong processor, a wrong bus timing pair, a wrong edge and a changed
+bitstream are each refused. `syn/a19/deliver.sh` wrote the older folder `a19_ide`; it still takes a 68020
+build of the old names and points to `syn/carol/` for everything else. No bitstream enters this repository.
 
 ## The bus timing
 

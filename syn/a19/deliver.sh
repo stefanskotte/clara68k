@@ -3,6 +3,8 @@
 # complete package (CLAUDE.md: "Every hand-over folder is a complete package"): the bitstream, the flash image
 # with lide.rom behind it, lide.rom's notice, its licence's text and its unopened source archive, and a
 # README.txt for a tester who has neither the owner nor this repository at hand.
+# (Since session S10 the files for a board are built by syn/carol/build.sh and handed over by
+# syn/carol/deliver.sh, under the name Carol68k; this script is kept for the 68020 files of row A19.)
 #   syn/a19/deliver.sh [DEST]      (default ~/Devel/cleanroom-68020-bitstreams/a19_ide)
 # Needs build/a19/NAME/ of all four names, built with LIDE= (so that NAME_flash.bin is there), and:
 #   LIDE=  lide.rom of Release-40.12 (default: the copy under ~/Devel/m68k-docs/ide/)
@@ -27,10 +29,12 @@ rm -f "$D/lide_slot.bin" "$D/COPYING"          # (of this script's first form)
 for N in a19_1_fpu_fall a19_1_fpu_rise a19_1_nofpu_fall a19_1_nofpu_rise; do
   O=build/a19/$N
   [ -f "$O/$N.bit" ] && [ -f "$O/${N}_flash.bin" ] && grep -q '^pins ok' "$O/pins.txt" || { echo "$N is not built (with LIDE=)"; exit 1; }
-  # (26 December 2026) The README this script writes describes the 68020's files (b=50, b=51).  The 68030 with its
-  # MMU is the build scripts' default since then (syn/cpu.sh), and its hand-over folder is session S10's to write:
-  # until this script is revised there it hands over 68020 builds only, and says so instead of mislabelling a file.
-  [ "$(cat "$O/cpu.txt" 2>/dev/null)" = 020 ] || { echo "$N was not built with CPU=020 (build/a19/$N/cpu.txt): this script's README describes the 68020's files; the 68030's hand-over is not written yet"; exit 1; }
+  # The README this script writes describes the 68020's files of row A19 (b=50, b=51) under their old names.
+  # Since session S10 (26 December 2026) the files for a board are Carol68k's: syn/carol/build.sh builds them
+  # (carol68k_030_*, carol68k_020_*) and syn/carol/deliver.sh hands them over, the 68030 with its MMU among them.
+  # This script still hands over a 68020 build of the old names and nothing else, and says where to go instead
+  # of mislabelling a file.
+  [ "$(cat "$O/cpu.txt" 2>/dev/null)" = 020 ] || { echo "$N was not built with CPU=020 (build/a19/$N/cpu.txt): this script's README describes the 68020's files of row A19 only.  The 68030 with its MMU is built for a board by syn/carol/build.sh (carol68k_030_fpu_rise, ...) and handed over by syn/carol/deliver.sh"; exit 1; }
   P="$D/$N"; mkdir -p "$P"
   cp "$O/$N.bit" "$P/"
   cp "$O/${N}_flash.bin" "$P/${N}_flash.bit"

@@ -1,4 +1,4 @@
-# Study: an IDE controller for lide.device (row A19)
+# Carol68k: study: an IDE controller for lide.device (row A19)
 
 21 December 2026. Documents only: no RTL, nothing built, nothing run on the board. The owner's words: "I'm curious
 if we can add ide controller to this somehow ?" and, on the driver, "preferably using lide.device by LIV2".
