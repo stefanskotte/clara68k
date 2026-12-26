@@ -572,6 +572,7 @@ int main(int argc, char **argv) {
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
     if (bc_end > 0 && prof_on) prof.report(stderr, argv[1], bc_end - bc_start);
     if (bc_end > 0) fprintf(stderr, "bench c from fast RAM%s: instructions=%ld clocks=%ld cpi=%.3f\n", cold ? ", caches emptied at its start" : "", bc_insn, bc_end - bc_start, (double)(bc_end - bc_start) / bc_insn);
+    if (bc_end > 0 && prof_on) fprintf(stderr, "  the load's result %02x%02x%02x%02x (the long word the ROM put at $100)\n", m.chip[0x100], m.chip[0x101], m.chip[0x102], m.chip[0x103]);
     if (bc_end > 0) fprintf(stderr, "  in that pass: instruction cache %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away; "
                             "data cache %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",
                             bc_ev[0], bc_ev[1], bc_ev[2], bc_ev[3], bc_ev[4], bc_ev[5], bc_ev[6], bc_ev[7], bc_ev[8], bc_ev[9]);
