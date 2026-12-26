@@ -2855,3 +2855,103 @@ own registered code, and a write makes no mark). The benches check it in every c
   supervisor, with `FAST` 3 and `FAST` 1; in `make -C tb mmu30`), its four must-fail copies (in
   `make -C tb mmu-top-mutants`), and the bench's check in every clock of every run of a 68030 build
   (`tb_adapter.cpp`, `mkchk`).
+
+## 32. State after A20's session S9g: the data port's request and the data cache's leave from registers
+
+A timing round by structure on the 68030 build (S9g's log entry). One change was kept. It is in
+`rtl/mmu/cr_mmu.v` and moves no clock.
+
+### 32.1 The path
+
+After S9f the longest path of three of sixteen placements of the build without the FPU ended at the
+enable of the data cache's state register. It began at the core's data request and went through the block
+twice before it reached the cache:
+
+- the block's leave for the data cache to answer a read by itself (`pd_req`, the cache's `d_pk`,
+  section 28) was the core's request, then "the block is idle, its gate is closed and it translates", then
+  "the translation has not just changed", with the function code and the kind of access, as lookup tables
+  one behind the other;
+- the request at the adapter's data port (`ad_req`) carried, beside the core's request, the verdict of a
+  look-up in the translation cache: three partial compares, registered, joined with the look-up's state
+  (`x_try && v_go`).
+
+In the placed design a lookup table of such a chain costs 1.2 to 1.6 ns, nearly all of it wire: the core,
+the block and the cache lie apart.
+
+### 32.2 Two registers
+
+- **`pd_a`**: "the block is idle, the gate is closed, E is set and no change was reported in this clock",
+  as one register. Its input (`pd_nx`) says for each state of the sequencer whether the next clock will be
+  such a clock: it is the sequencer's own rules for its state, the gate and the change flag, written once
+  more for this one question (a request that passes as it is opens the gate and closes it with the answer;
+  a request to be translated leaves the idle state; a command leaves it and comes back through the state
+  that reports the change; a search for the instruction port leaves it; a search's end comes back to it
+  only for the instruction port). TC's E changes only by a command, which leaves the idle state, and at
+  reset, so the E of this clock stands for the next. `pd_req` is now the register, the core's request and
+  the registered kind of the access: two inputs from the core and one register.
+- **`x_go`**: the look-up's verdict as one register. It is loaded in the clock in which the look-up's
+  state bit (`x_try`) is set, with the whole compare that the three parts make from the same registers (the
+  translation cache's output register, the address, the function code, the write flags). In the clock of
+  the verdict it is the three parts' AND; in every other clock it is low, as `x_try` is. `ad_req` takes it
+  in place of `x_try && v_go`. The three parts stay, for the sequencer's own decisions.
+
+Both are 68030 logic in the block's own file; the 68020 build has no line of it.
+
+### 32.3 Why no clock moves
+
+Each register is, in every clock, the expression it replaced. The source has a check for simulation that
+stops any bench in the first clock in which `x_go` is not `x_try && v_go`, or `pd_a` is not the old four
+terms (`m_idle && !d_gate && tc_e && !x_chg`). It is in every bench that has the block: the unit bench and
+its traffic, core and block, the whole design. The five loads take the same clocks before and after, line
+by line of the profile, with translation off and on.
+
+One bench puts a translation into the block's registers directly, in place of a PMOVE (`tb/tb_ref.cpp`
+with `TB_MMU`: TC, CRP, the gate, the state). It now sets `pd_a` with them. The check found this at once,
+which shows that it looks.
+
+### 32.4 What tests it
+
+- `tb/mmu/mutants.py`: nine copies with one term of the two registers broken (`p_go_`, `p_pda_`), each
+  noticed; five earlier copies whose text the change touched, brought to the new text. Two of them break a
+  rule that is now made in two places (the M bit's verdict; the request without the verdict): a copy can
+  change several texts since this session, so that those are noticed by the vectors and the traffic as
+  before and not only by the block's check.
+- `tb/mmu30/mutants_s9.sh` (in `make -C tb mmu-top-mutants`): three copies on the whole design. (`x_go`
+  without the M bit's verdict is noticed in the unit bench only: the whole design's program never writes
+  first to a page whose entry came from a read.)
+- One copy was written and taken off the list as no change at all: the gate's term in `pd_nx` for the
+  look-up's state, where the gate is always closed.
+
+### 32.5 What it gave, and what the mapper does with it
+
+The figures are in `docs/MMU_SPEC.md` section 12.7 and in the log. In short: sixteen placements of each
+`FAST` 3 build before and after; the worst went from 11.43 to 11.07 ns with the FPU and from 11.62 to
+11.06 ns without, and no placement of the 32 is left within 0.5 ns of the limit (before: 7).
+
+Two things about the mapper belong here, because the next timing round will meet them again:
+
+- It gives every hop between two lookup tables the same wire delay, and it lets every cone of logic grow
+  as deep as the deepest cone of its module wherever that saves cells. So a cone that the source writes
+  with three levels is built with six if the module has a six somewhere. A change of the source that takes
+  a level out of an expression does not by itself take a level out of the netlist; a register does, and so
+  does a cell written out by hand (`u_qne` in `b64_ports.v`).
+- Two netlists of the same logic differ by several hundred cells and by a level here and there (section
+  30's note). A change is therefore judged by all its placements together, and by which register the late
+  paths end at (`syn/a20/fam.py`), not by one seed or one cell count.
+- Telling the mapper that one net arrives late does not make what lies behind that net shallower. It was
+  tried on the fetch address into the instruction cache (a box with a delay in the net's way, in a copy of
+  the block's file, taken out again before place and route; not committed). The way behind it was already as
+  shallow as its form allows, so the delay only made it the module's longest way by the mapper's count, and
+  every other cone was then allowed to grow: about 1,000 lookup cells fewer and a level or more deeper nearly
+  everywhere. What makes the mapper build the top module shallower is its deepest cones made shallower (S9g's
+  log entry, section 6 and question O-300).
+
+### 32.6 What is left nearest the limit
+
+The instruction cache's hit: the fetch address (the core's register or the block's own, chosen by the
+block's state), compared with five lines of 28 bits, the lines' marks, the hit, and from it the acknowledge
+and three flags. Five levels at the least, with the core, the block and the cache apart. It is the latest
+family of the builds with the other bus timing pairs (one placement of 32 there has 0.39 ns). Compared a
+clock ahead, the block's own address would take the choice out of the clock of the hit, at the cost of a
+clock for each fetch that the block brings in the clock in which it loads the address; that is a question
+for the owner (O-301) and was not built.

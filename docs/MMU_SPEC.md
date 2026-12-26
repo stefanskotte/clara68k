@@ -1609,6 +1609,42 @@ itself, and the reads behind it are then the 68020's.
   of the shifter (the two plain shifts) placed at 10.55 to 11.09 ns on seven seeds of the full `FAST` 3 build
   and at **11.91 ns** on one (a path inside the core with 10.2 ns of wire, not the new logic), at 23,358
   cells; it is not the committed form.
+- **The data port's request and the data cache's leave from registers** (session S9g, 25 December 2026;
+  `docs/ARCH.md` section 32). After S9f (the repair of O-280, 12.5.2 rule 5) both `FAST` 3 builds met 11.75 ns
+  on 16 seeds each, but 7 of the 32 placements had less than 0.5 ns (the worst: 11.43 ns with the FPU, 11.62
+  without). Over the 32 placements the late end points fall into four families: the data cache's state
+  register from the core's data request through the block's leave (`pd_req`); the instruction cache's hit
+  from the fetch address through the block's choice and five 28-bit compares; and two inside the core (the
+  record's staging, and an enable from the sequencer's flags). The first was repaired: "the block is idle,
+  its gate closed, E set, no change" is one register (`pd_a`), loaded from the sequencer's own rules for the
+  next clock, and the verdict of a look-up at the data port is one register (`x_go`), loaded in the look-up's
+  clock with the whole compare. **No clock moves**: a check in simulation compares both with the old
+  expressions in every clock of every bench, and the five loads are the same to the clock, translation off
+  and on. The placements, with the IDE board, 12x:
+
+  | Build | Cells (left) | Flip-flops | Seeds (ns) | Worst | Margin |
+  |---|---|---|---|---|---|
+  | With the FPU, `FAST` 3, before (S9f's source), seeds 1 to 16 | 23,413 (875) | 9,382 | 10.54 10.52 10.73 10.69 10.40 11.12 11.43 10.31 11.21 11.38 10.77 10.48 11.16 11.09 10.60 10.86 | 11.43 | 0.32 |
+  | Without the FPU, `FAST` 3, before, seeds 1 to 16 | 17,589 | 7,276 | 11.50 10.47 10.72 11.26 11.62 11.20 11.01 10.66 10.70 10.65 11.49 11.01 11.25 10.70 10.92 10.70 | 11.62 | 0.13 |
+  | **With the FPU, `FAST` 3, final, seeds 1 to 16** | **23,331 (957)** | 9,383 | 11.02 10.93 10.81 11.05 10.19 10.57 10.58 10.90 10.52 10.69 10.61 10.94 10.03 10.33 11.07 11.04 | **11.07** | **0.68** |
+  | **Without the FPU, `FAST` 3, final, seeds 1 to 16** | **17,910 (6,378)** | 7,277 | 10.44 10.82 10.93 10.49 10.77 10.84 11.04 10.62 11.06 10.59 10.55 10.70 10.62 10.94 10.71 10.51 | **11.06** | **0.69** |
+  | With the FPU, `FAST` 1, final, seeds 1 to 8 | 23,560 (728) | 9,357 | 10.63 10.78 10.58 10.19 10.16 10.60 10.71 10.48 | 10.78 | 0.97 |
+  | Without the FPU, `FAST` 1, final, seeds 1 to 8 | 17,916 (6,372) | 7,251 | 10.90 10.66 10.76 11.10 10.63 10.51 10.53 10.61 | 11.10 | 0.65 |
+  | With the FPU, `FAST` 3, bus timing pair 1 and 3, seeds 1 to 8 | 23,728 (560) | 9,383 | 10.45 10.69 10.75 10.32 11.20 10.26 11.21 10.80 | 11.21 | 0.54 |
+  | Without the FPU, `FAST` 3, pair 1 and 3 | 17,826 (6,462) | 7,277 | 10.67 10.62 10.83 11.03 10.67 10.79 10.91 10.68 | 11.03 | 0.72 |
+  | With the FPU, `FAST` 3, pair 2 and 2 | 23,643 (645) | 9,379 | 10.57 10.29 10.72 10.66 11.21 10.67 10.53 10.89 | 11.21 | 0.54 |
+  | Without the FPU, `FAST` 3, pair 2 and 2 | 17,927 (6,361) | 7,273 | 11.04 10.97 10.80 11.36 10.78 10.96 10.66 10.89 | 11.36 | 0.39 |
+
+  Block RAMs 50 with the FPU and 39 without, multipliers 8 and 4, in every row. **All 80 placements of the
+  final source meet 11.75 ns; the two builds that are built have 0.68 ns of margin or more on 16 seeds each.**
+  The pairs are given to the synthesis as parameters (`TOPPAR` of `syn/a20/build.sh`); the source's default
+  stays 3 and 3. The one placement under 0.5 ns (pair 2 and 2 without the FPU, seed 4) ends in the instruction
+  cache's hit, the family that is left nearest the limit in every build: the fetch address, the block's choice
+  between the core's and its own, the compares with the five recent lines and their marks. It has no repair
+  that moves no clock (the block's own address compared a clock ahead would cost a clock on each fetch the
+  block brings in the clock it loads the address; question O-301 of S9g's log entry). The cell counts of two
+  netlists of the same logic differ by several hundred, as the point above says: the repair itself is two
+  registers and a few tens of lookup tables.
 
 ## 13. Verification and the acceptance list
 
@@ -1741,6 +1777,14 @@ in the RTL, as in the other benches.
   `tb/mmu/mutants.py` has four copies under this traffic (`pu_`: the repair taken out; "the same fetch"
   without the supervisor bit, which the random part alone now notices; SRE ignored; a look ahead not held at
   a change), 156 in all.
+
+- **S9g (25 December 2026): the two registers on the data request's way.** `rtl/mmu/cr_mmu.v` stops every
+  bench in the first clock in which `x_go` is not the look-up's verdict as it was made before or `pd_a` is not
+  "idle, the gate closed, E set and no change" (12.7's last point). Nine must-fail copies break one term each
+  (`p_go_`, `p_pda_` in `tb/mmu/mutants.py`); five earlier copies were brought to the new text, and a copy can
+  now change several texts, for a rule that the source makes in two places (the M bit's verdict, the request
+  without the verdict: both are noticed by the vectors as before). 164 copies, none unnoticed. A bench that
+  writes the block's state from outside must write `pd_a` with it (`tb/tb_ref.cpp` does).
 
 ### 13.3 The core
 
@@ -1918,6 +1962,7 @@ number):
 |---|---|
 | 1 | As after S8's first part, with S9's tests added (13.2, 13.4) and passing on the final source. The bus timing constants are untouched (3 and 3); the slot check passes for the 68030 build with 2/2 and 1/3 given as build settings and fails with 3/3, with S8's numbers |
 | 2 | **After S9c (25 December 2026; 12.7's last point): met with the margin in both builds.** With the FPU 23,447 cells (841 left), all eight placements at 10.53 to 11.09 ns: margin 0.66 ns. Without the FPU 17,612 cells, 10.60 to 11.20 ns: margin 0.55 ns. With `FAST` 1 (step A alone, the way back from step B) both builds meet on all eight too: 10.16 to 10.86 ns with the FPU, 10.40 to 10.99 ns without. (After S9b: 23,247 cells and 0.72 ns with the FPU, 17,667 cells and 0.34 ns without it, and five of eight placements of `FAST` 1 with the FPU missed, O-251.) (After S9: 23,261 cells and 0.23 ns with the FPU; without it two of eight placements missed, O-242.) |
+| 2 | **After S9g (25 December 2026; 12.7's last point), on 16 seeds a build: met with the margin in both builds.** With the FPU 23,331 cells (957 left), 10.03 to 11.07 ns: margin 0.68 ns. Without the FPU 17,910 cells, 10.44 to 11.06 ns: margin 0.69 ns. `FAST` 1 on 8 seeds: 10.16 to 10.78 ns with the FPU, 10.51 to 11.10 ns without. (After S9f, on 16 seeds: 0.32 and 0.13 ns.) The bus timing pairs 1 and 3 and 2 and 2, as build settings, meet on 8 seeds each with 0.39 ns or more |
 | 3 | Met: 32,659, 86,708, 33,851, 129,940 and 60,413 clocks, as before |
 | 4 | As after S8: both probes run to END and compare as before |
 
@@ -2050,6 +2095,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S9d | **(done, 25 December 2026; see its log entry)** The cause of O-260 (the traffic test with the caches' answers failing on rare seeds) | nothing in `rtl/`: the bench's model of the entries corrected in two places (13.2), a directed check of the supervisor bit as a part of a fetch's address, three must-fail copies, four seeds in `tb/mmu/run.sh` | `make -C tb mmu`, `mmu-ref`, `mmu30`; `tb/mmu/mutants.py` (152 copies, none unnoticed); 44,000 runs of the traffic test with the caches' answers, `FAST` 3 and `FAST` 1: no failure |
 | S9e | **(done, 25 December 2026; see its log entry)** O-272: a directed program for one page with different code for user and supervisor | nothing in `rtl/`: `tb/mmu30/us.s` with `us_model.py`, `mutants_us.sh` (6 of 6 noticed, three named as not noticed), `us_whole.sh`; an interrupt request device in `tb_p30` | core and block pass with `FAST` 3 and `FAST` 1 (9,216 cases at three wait settings) and are in `make -C tb mmu30`. **The whole design fails with `FAST` 3: a fault of the fetch marks (12.5.2 rule 5's note; O-280), not repaired**; it passes with `FAST` 1 and with either of two trial repairs of one line |
 | S9f | **(done, 25 December 2026; see its log entry)** The repair of O-280: a mark of the instruction cache belongs to the address space of its translation | one line of `rtl/mmu/cr_mmu.v` (12.5.2 rule 5; `docs/ARCH.md` section 31): the block's own request gives the leave to mark only while the core's supervisor bit is the bit it was looked up with (repair (b); (a) was built beside it, placed and taken back by the timing rule). The unit bench's traffic with a mapping that depends on the supervisor bit and the check of a mark's space (13.2); the same check in every clock of the whole design's bench, and `us.s` on the whole design in `make -C tb mmu30` with four must-fail copies and one named as not noticed (13.4). The data cache has no such fault (read, and checked in every clock) | before the repair every one of 100 seeds of the unit bench finds the fault, in about 10,000 clocks, in both directions; after it all pass. All 32 placements of four builds meet 11.75 ns, **with less margin than S9c's** (`FAST` 3: 0.32 ns with the FPU, 0.13 without; `FAST` 1: 0.33 and 0.61; the repair is on no worst path; O-290). The five loads to the clock, translation off and on |
+| S9g | **(done, 25 December 2026; see its log entry)** A timing round by structure, judged by 16 seeds a build (O-290) | two registers in `rtl/mmu/cr_mmu.v` for the data port's request and the data cache's leave (12.7's last point; `docs/ARCH.md` section 32), with a check in every clock and must-fail copies; `syn/a20/place.sh`, `fam.py`, `lev.py`; `syn/a20/build.sh` takes parameters of the top level | 16 seeds of both `FAST` 3 builds with 0.68 ns of margin or more; 8 seeds of `FAST` 1 and of the two bus timing pairs, all meeting; no clock moves (the check, the five loads to the clock) |
 | S10 | The board | bitstreams and a complete hand-over folder | the owner's runs of 13.5's second list |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
@@ -2057,6 +2103,6 @@ holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S9c: O-260 to O-262, in its log entry; answered by the owner on 25 December 2026 (O-252 waits). Session S9d: O-270 to O-272, in its log entry. They wait (25 December 2026); S9e went on by their recommendations. Session S9e: O-280 to O-283, in its log entry; O-280, O-281 and O-283 (with it O-270) were answered by the owner on 25 December 2026 (repair (b), with (a) beside it if the placements allow; yes; yes), and O-271 and O-282 wait (S9f went on by their recommendations). Session S9f: O-290 to O-292, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session S9g: O-300 to O-304, in its log entry (O-290's part about a timing session was answered by the owner on 25 December 2026; O-291, O-292, O-252, O-271 and O-282 wait). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S9c: O-260 to O-262, in its log entry; answered by the owner on 25 December 2026 (O-252 waits). Session S9d: O-270 to O-272, in its log entry. They wait (25 December 2026); S9e went on by their recommendations. Session S9e: O-280 to O-283, in its log entry; O-280, O-281 and O-283 (with it O-270) were answered by the owner on 25 December 2026 (repair (b), with (a) beside it if the placements allow; yes; yes), and O-271 and O-282 wait (S9f went on by their recommendations). Session S9f: O-290 to O-292, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

@@ -1,5 +1,308 @@
 # Log (newest first)
 
+## 25 December 2026: a timing round by structure on the 68030 build: the data port's request and the data cache's leave from registers (row A20, session S9g; branch a20-s9g)
+
+**Goal (the coordinator's task).** A timing round on the 68030 build, by structure, before its first
+bitstream. The aim: 12x (11.75 ns) with about 0.5 ns of margin or more on all 16 seeds of `FAST` 3, with the
+FPU and without it (IDE board, LFE5U-25F, speed 6); `FAST` 1 still meeting 12x on its seeds. In this order:
+(1) seeds 9 to 16 of `FAST` 3 with the FPU, and the list of path families that end within 0.5 ns of the limit
+over all seeds of both builds; (2) repairs by structure, one at a time, each kept only if its 16 seeds a build
+say it helps, with no clock moved (a check in simulation in every clock and a must-fail copy for each new
+rule); a repair that would move a clock is a question, not built; (3) cells: no more than about 250 spent;
+(4) on the final source, `FAST` 3 with and without the FPU with the bus timing pairs (`PHASE_OFS`,
+`DTACK_LAT`) 1 and 3 and 2 and 2, 8 seeds each, as parameters of the synthesis; the default (3, 3) is neither
+decided nor changed; (5) stop where a further change no longer helps. What must not move: the default 68020
+build, every clock of the 68030 with translation off and on, `FAST` 3 as the built setting, the caches' sizes,
+the default build. No bitstream and nothing for a board.
+
+**The owner's answers, as given to this session (25 December 2026), recorded here:**
+
+- **O-290, the part about a session: yes.** A timing session by structure before the first 68030 bitstream,
+  judged by 16 seeds a build. This is that session. S9f is merged.
+- **O-291 and O-292 are not answered.** The work went on by their recommendations: repair (a) of O-280 was
+  not tried again; the data cache's held leave (`pkfq`) would have been cleared only with another change to
+  `b64_dcache.v`, and that file was not changed.
+- **O-252, O-271 and O-282 are not answered either.** They wait as before.
+
+**The result in one paragraph.** One change was kept, in `rtl/mmu/cr_mmu.v`: the block's leave for the data
+cache to answer a read by itself and the verdict of a look-up at the adapter's data port each come from one
+register (`pd_a`, `x_go`), where each was a chain of lookup tables behind the core's request. **With it all
+32 placements of `FAST` 3 (16 with the FPU, 16 without) have 0.68 ns of margin or more: the worst is 11.07 ns
+with the FPU (before: 11.43) and 11.06 ns without (before: 11.62); before, 7 of the 32 were within 0.5 ns of
+the limit, now none is.** No clock moves: a check in simulation compares both registers with the old
+expressions in every clock of every bench, and the five loads take the same clocks as before, line by line
+of the profile, with translation off and on. `FAST` 1 on the final source meets 12x on all 8 seeds of both builds, with 0.97 ns of margin with the FPU and 0.65 ns without. The two bus timing pairs
+on the final source meet 12x on all 8 seeds of both builds; one placement of one of the four builds has less
+than 0.5 ns (2 and 2, without the FPU, seed 4: 11.36 ns). Cells: 23,331 with the FPU (957 left of 24,288;
+before 23,413) and 17,910 without (before 17,589); the change itself is two registers and a few tens of
+lookup tables, and the rest of both differences is the mapper's. **The family that is left nearest the limit is the
+instruction cache's hit from the fetch address** (section 5): it has no repair by structure that moves no
+clock, and it is where a later netlist will lose margin first. Questions O-300 to O-304.
+
+**Sources (the clean-room record).** No manual was opened and nothing was fetched from the web. Read in this
+repository: `CLAUDE.md`; `docs/LOG.md` (S9f's entry in full, S9c's and S9b's); `docs/ARCH.md` sections 28 to
+31; `docs/MMU_SPEC.md` 12 to 12.4, the end of 12.7, 16 and 17; `rtl/mmu/cr_mmu.v` in full,
+`rtl/mmu/cr030_mmu.v`, `rtl/adapter/b64_icache.v`, `rtl/adapter/b64_dcache.v` (its state machine and ports),
+`rtl/adapter/b64_ports.v` in full, the lines of `rtl/cr68020.v` that make `s_n` and stage the record, and
+the block's wiring in `b64_top.v`; `tb/mmu/mutants.py`, `build.sh`, `run.sh`; the heads and the lists of
+`tb/mmu30/*.sh`; `tb/Makefile` in parts; the lines of `tb/tb_ref.cpp` that put a translation into the block;
+`syn/synth.sh`, `syn/a20/build.sh`. Of the tools: nextpnr's reports (JSON, with
+`--detailed-timing-report`), the netlists Yosys wrote, and the names of the files in the Yosys
+installation's `share` directory; a mapper box with a delay (the `abc9_box` attribute and a `specify`
+block) was written from general knowledge of Yosys for a trial (section 6) and is not in the repository.
+Oracles: Musashi was run by `make -C tb CPU=030 directed` and `smoke` as before; its source was not read. No
+other HDL of a 68000-family processor was opened, no source of a target program, and nothing under
+`~/Devel/base64_gateware020`: **I listed the names in `~/Devel` once (that directory's name among them) and
+opened nothing under it.** The process list of the shared machine showed other work's command lines (an
+emulator's co-simulation of another project); nothing of it was read or used. The chip's recorded answers
+were compared with by `mmu30` and not edited.
+
+### 1. The starting point: 32 placements of S9f's source, and where they end late
+
+The source at the start is S9f's (`git diff 9aef4a0 -- rtl syn/synth.sh` empty); both netlists came out
+byte for byte as S9f's. Seeds 9 to 16 of the full build were placed, as asked. **The other 24 were placed
+again as well**, with nextpnr's detailed report, because S9f's reports do not hold each end point's arrival
+time; their 24 figures are S9f's to the digit.
+
+| `FAST` 3, S9f's source | Cells (left) | Seeds 1 to 8 (ns) | Seeds 9 to 16 (ns) | Worst | Margin | Within 0.5 ns |
+|---|---|---|---|---|---|---|
+| With the FPU | 23,413 (875) | 10.54 10.52 10.73 10.69 10.40 11.12 **11.43** 10.31 | 11.21 **11.38** 10.77 10.48 11.16 11.09 10.60 10.86 | 11.43 | 0.32 | 2 of 16 |
+| Without the FPU | 17,589 | **11.50** 10.47 10.72 **11.26** **11.62** 11.20 11.01 10.66 | 10.70 10.65 **11.49** 11.01 **11.25** 10.70 10.92 10.70 | 11.62 | 0.13 | 5 of 16 |
+
+`syn/a20/fam.py` (new) reads every placement's report and the netlist and groups the end points that arrive
+late by the register they end at: on how many placements, the worst and the mean arrival, the number of
+lookup tables on the way, and from which registers the deepest ways come. A path here is about four fifths
+wire: a lookup table costs 0.24 ns and the hop to it 1 to 3 ns. The families within 0.5 ns of the limit:
+
+| | Ends at | Placements | Worst | Levels | From, through |
+|---|---|---|---|---|---|
+| F1 | the data cache's state register (its enable) | without the FPU: seeds 1, 11, 13 | 11.51 | 6 to 7 | the core's data request; the block's "idle, gate closed, translating", then "no change", the kind of access (`pd_req`); the ports' and the cache's "any request", the write buffer's room; 9.5 ns of wire |
+| F2 | the instruction cache's hit: its next-line flag, the flag that adds a line, the acknowledge, the look-up's start (`in_v`, `add_q`, `i_ack`, `nxv1`) | without the FPU: seeds 5 and 4; within 0.75 ns on five of the 32 | 11.62 | 6 | the core's fetch address and the block's own, the block's choice between them (a lookup table a bit; first hop 2.4 to 3.3 ns), five 28-bit compares with the recent lines, the marks, the hit; 9 ns of wire. Among the six latest end points of nearly every placement of both builds: the broadest family |
+| F3 | the core's record staging (`s_n`, its reset input) | with the FPU: seed 7 (and 11.12 on seed 6) | 11.43 | 6 | the stack pointer's choice inside the core (68030 logic) |
+| F4 | the core's `pvc` (its enable) | with the FPU: seed 10 | 11.38 | 5 | the core's sequencer flags (`av`, `ex`); 9.7 ns of wire |
+
+Behind them, each on one placement between 11.06 and 11.21 ns: the divider, the first queue word from the
+instruction cache's memory, the block's own fetch address, the reset block's counter, the block's `pos` and
+root index, the SD card's chip select.
+
+### 2. The repair that was kept: two registers of the block (commit `6d1cef1`)
+
+F1 first, as the one with a repair that is cheap and certain to move no clock. `docs/ARCH.md` section 32
+says what was built. In short:
+
+- **`pd_a`**: "the block is idle, its gate is closed, E is set, and the translation has not just changed" as
+  one register, loaded from the sequencer's own rules for the next clock. `pd_req` is the register, the
+  core's request and the kind of the access.
+- **`x_go`**: the look-up's verdict (`x_try && v_go`) as one register, loaded in the look-up's clock with the
+  whole compare; `ad_req` takes it.
+
+In the netlist the way into the data cache's state has 5 lookup tables where it had 7.
+
+| `FAST` 3, with the repair | Cells (left) | Flip-flops | Seeds 1 to 8 (ns) | Seeds 9 to 16 (ns) | Worst | Margin | Within 0.5 ns |
+|---|---|---|---|---|---|---|---|
+| **With the FPU** | **23,331 (957)** | 9,383 | 11.02 10.93 10.81 11.05 10.19 10.57 10.58 10.90 | 10.52 10.69 10.61 10.94 10.03 10.33 11.07 11.04 | **11.07** | **0.68** | 0 of 16 |
+| **Without the FPU** | **17,910 (6,378)** | 7,277 | 10.44 10.82 10.93 10.49 10.77 10.84 11.04 10.62 | 11.06 10.59 10.55 10.70 10.62 10.94 10.71 10.51 | **11.06** | **0.69** | 0 of 16 |
+
+Block RAMs 50 and 39, multipliers 8 and 4, as before. The mean of the 16 worst paths went from 10.83 to
+10.71 ns with the FPU and from 10.99 to 10.73 ns without. **F1 is gone from the list** (the data cache's
+state is among the late end points of no placement). What is latest now is spread over unrelated registers,
+none on more than two placements of 32: the instruction cache's state (11.04, F2's logic), the core's `pvc`
+and queue enables (10.93 to 11.06), `s_n` (11.07), the Zorro block's IDE flag (11.05), the flash loader's
+state (11.04), the block's `src` and `wrmw` from the core's supervisor bit (11.02, 10.98).
+
+**How much of this is the repair and how much the mapper?** Both. The repair took F1 out by structure. F2
+is not touched by it and still came out better without the FPU, where the mapper built the instruction
+cache's hit with 5 levels in this netlist and with 6 in S9f's. With the FPU it built 6 where S9f's had 5 to
+6, and that build's F2 end points still arrive earlier than before: the levels alone do not decide, the
+placement of the two netlists does. The cell counts say the same: +321 without the FPU and -82 with it, for
+two registers and a few tens of lookup tables of new logic (the flip-flop count is one higher in both). Two netlists of one source differ this
+much (`docs/MMU_SPEC.md` 12.7), so the 16 seeds are a fair measure of these two netlists and not a promise
+for the next change of the source. Section 4's builds show it: with another parameter of the top level, F2
+is again the latest family.
+
+### 3. No clock moves
+
+- **The check in every clock.** `rtl/mmu/cr_mmu.v` stops any simulation in the first clock in which `x_go`
+  is not `x_try && v_go` or `pd_a` is not `m_idle && !d_gate && tc_e && !x_chg`. It ran in every test of
+  section 7.
+- **It found a bench at once**: `tb/tb_ref.cpp` with `TB_MMU` puts a translation into the block's registers
+  directly, in place of a PMOVE (TC, CRP, the gate, the state). `pd_a` then held what it was before. The
+  bench now sets it with the others (commit `cd76f47`); this is a rule for any bench that writes the
+  block's state from outside.
+- **The five loads, to the clock** (`make -C tb MMU=1 prof`, `MMU=1 IDENT=1 prof`), before on a copy of the
+  starting commit and after on the final source:
+
+  | | bench c | cc | copy | os | fp |
+  |---|---|---|---|---|---|
+  | Translation off, before and after | 32,659 | 86,708 | 33,851 | 129,940 | 60,413 |
+  | Identity mapping, before and after | 37,913 | 96,743 | 39,952 | 138,850 | 61,214 |
+
+  Every line of the ten profiles is the same before and after.
+- `us.s` on the whole design takes the clocks it took in S9f in all six runs (`FAST` 3: 27,913,747,
+  47,191,238, 39,783,934; `FAST` 1: 29,447,779, 47,185,322, 41,060,506).
+- **Must-fail copies.** `tb/mmu/mutants.py`: nine new copies, each with one term of the two registers
+  broken (`p_go_without_m`, `p_go_other_function_code`, `p_go_after_cache_answer`, `p_pda_split_first_half`,
+  `p_pda_after_data_search`, `p_pda_command_waits`, `p_pda_fetch_search`, `p_pda_without_e`, and
+  `p_peek_at_change` in its new form), all noticed. Five earlier copies pointed at text the repair changed
+  (`m_second_search`, `x_try_verdict`, `p_peek_any_fc`, `p_peek_write`, `p_peek_at_change`) and were brought
+  to the new text. Two of them break a rule that is now made in two places; a copy can change several texts
+  since this session, so that the vectors and the traffic notice them as before and not only the block's
+  check (`m_second_search`: the vectors, 13 blocks; `x_try_verdict`: the vectors, 338 blocks, and the
+  traffic). A tenth copy (`p_pda_cache_answer_gate`) was not noticed and was taken off the list: the gate's
+  term in the look-up's state changes nothing, because the gate is always closed there.
+  `tb/mmu30/mutants_s9.sh`: three copies on the whole design (`blk_go_after_answer`, `blk_pda_after_search`,
+  `blk_pda_without_e`), all noticed, and `blk_peek_any_fc` brought to the new text. (`x_go` without the M
+  bit's verdict is not noticed on the whole design by `xlat.s` and is a copy of the unit bench only: section
+  7.)
+
+### 4. `FAST` 1 and the two bus timing pairs, on the final source
+
+All with the IDE board, 12x, seeds 1 to 8, by `syn/a20/build.sh` (`FAST=1`; `TOPPAR="PHASE_OFS 1 DTACK_LAT 3"`
+and `"PHASE_OFS 2 DTACK_LAT 2"`, which the script hands to the synthesis as parameters of `b64_top`; the
+source's default stays 3 and 3).
+
+| Build | Cells (left) | Flip-flops | Seeds 1 to 8 (ns) | Worst | Margin |
+|---|---|---|---|---|---|
+| `FAST` 3, pair 1 and 3, with the FPU | 23,728 (560) | 9,383 | 10.45 10.69 10.75 10.32 11.20 10.26 11.21 10.80 | 11.21 | 0.54 |
+| `FAST` 3, pair 1 and 3, without the FPU | 17,826 (6,462) | 7,277 | 10.67 10.62 10.83 11.03 10.67 10.79 10.91 10.68 | 11.03 | 0.72 |
+| `FAST` 3, pair 2 and 2, with the FPU | 23,643 (645) | 9,379 | 10.57 10.29 10.72 10.66 11.21 10.67 10.53 10.89 | 11.21 | 0.54 |
+| `FAST` 3, pair 2 and 2, without the FPU | 17,927 (6,361) | 7,273 | 11.04 10.97 10.80 **11.36** 10.78 10.96 10.66 10.89 | 11.36 | 0.39 |
+| `FAST` 1, with the FPU | 23,560 (728) | 9,357 | 10.63 10.78 10.58 10.19 10.16 10.60 10.71 10.48 | 10.78 | 0.97 |
+| `FAST` 1, without the FPU | 17,916 (6,372) | 7,251 | 10.90 10.66 10.76 11.10 10.63 10.51 10.53 10.61 | 11.10 | 0.65 |
+
+**No placement of either pair misses 12x.** One has less than 0.5 ns: pair 2 and 2 without the FPU, seed 4,
+11.36 ns. Its path is F2: the core's fetch address, the block's choice, the instruction cache's compares
+and marks, into the flag that adds a line to the recent ones (`add_q`); the next three end points of that
+placement are F2's as well (`nxv1` 11.27, `in_v` 11.23, `i_ack` 11.21). The latest paths of the other three
+builds: with pair 1 and 3 and the FPU, the core's supervisor bit through the block's "same fetch" compare
+into the block's address register's reset (11.21) and F2 into the acknowledge (11.20); with pair 2 and 2 and
+the FPU, F2 into `add_q` (11.21). What would repair it is F2's repair (section 5, O-301). The pairs' own
+logic (the bus block's counters) is on none of these paths, and the cell counts differ from the default
+pair's by the mapper's usual amount (+397 and -84 for 1 and 3; +312 and +17 for 2 and 2).
+
+**`FAST` 1 meets 12x on its 8 seeds in both builds, with the margin** (S9f: 0.33 and 0.61 ns). All six
+builds of this section have 50 block RAMs and 8 multipliers with the FPU, 39 and 4 without.
+
+### 5. What was not repaired, and why: F2, F3, F4
+
+**F2, the instruction cache's hit.** Its way is: the fetch address (the core's register, or the block's own
+register, chosen by the block's state), 28 bits compared with each of five lines, the marks, the hit, and
+from the hit the acknowledge and three flags. Written out by hand that is five levels of lookup tables at
+the least, with the choice as the first; the mapper builds five or six. Three forms were looked at:
+
+- *Two compares a line, one of the core's address and one of the block's, chosen after.* The same number of
+  levels (the choice moves from the front to the back) for about 100 more lookup tables. Not built.
+- *The block's own address compared a clock ahead* (both sides are registers), so that only the core's
+  address is compared in the clock of the hit. It takes a level out. But the block's address and its request
+  are loaded in the same clock in two cases (a fetch under transparent translation, and the fetch at a
+  search's end), and the registered compare would be a clock late for them: **it moves a clock**, so it was
+  not built. O-301.
+- *A copy of the core's fetch address register for the cache.* The register's own input is among the late
+  end points (up to 10.5 ns, on 17 of the 32 placements at the start), so a copy has no time to spare for a
+  longer way in, and where a copy is placed is the placer's choice. Not built.
+
+**F3 and F4** are inside the core, in logic that the 68030 build adds to it (`s_n`) or shares with the 68020
+(`pvc`'s enable from the sequencer's flags). Each was the worst path of one placement of 32 at the start and
+of one or two after the repair, at 10.9 to 11.07 ns. `pvc`'s enable is in a file the 68020 shares; a change
+there is a question (O-302) and was not made. `s_n` was looked at only as far as its source (the lines of
+`rtl/cr68020.v` that make it and stage the record); no repair was designed for it: a register in the
+record's staging would have to be shown not to move the record by a clock, and the path is at 0.68 ns.
+
+### 6. A trial that was thrown away: telling the mapper that a net is late
+
+The mapper (abc9) gives every hop between two lookup tables the same wire delay and lets every cone grow as
+deep as the module's deepest wherever that saves cells. It does not know that the fetch address arrives
+late. A trial told it so: a box with a delay (a cell that is a wire, with the delay in a `specify` block and
+the `abc9_box` attribute) in the fetch address's way, in a copy of the block's file made by the build
+script, taken out of the netlist again before place and route. Synthesised twice without the FPU and not
+placed:
+
+| | Lookup cells | The hit's levels from the fetch address | The top module's end points by depth |
+|---|---|---|---|
+| Without the hint (the final source) | 15,024 | 5 | 7: 19, 6: 754, 5: 723 |
+| The hint at 1.0 ns | 14,046 | 6 | 8: 252, 7: 358, 6: 580 |
+| The hint at 2.2 ns | 13,999 | 6 | 10: 73, 9: 204, 8: 145 |
+
+**It does the opposite of what was wanted.** The hinted way is already as shallow as its form allows, so
+the delay only makes it the longest way of the module by the mapper's count, and every other cone is then
+allowed to grow deeper: about 1,000 cells fewer, and deeper nearly everywhere. Nothing of it is committed.
+What it shows is worth keeping (O-300): **the mapper holds about 1,000 lookup cells that it would give back
+for one more level**, and, read the other way, the depth of every cone in the top module follows its
+deepest end points: 19 at 7 levels without the FPU (9 in the IDE block, 8 in the reset block, 2 in the
+ports), and about 115 at 7 with the FPU (the IDE block 37, the SD card block 36, the MMU block 29, the ports
+and the instruction cache the rest). The core is a module of its own for the mapper (7 levels at its deepest
+without the FPU, 9 with it).
+
+### 7. The tests on the final source
+
+The source in `rtl/` is commit `6d1cef1`'s from the repair on (`git diff 6d1cef1 -- rtl` is empty at the
+end); the netlists of section 2 were synthesised from exactly that text, so their placements belong to the
+committed source. The benches are the committed ones (`cd76f47` and later).
+
+| | |
+|---|---|
+| The 68020 build | **Not moved.** `sh tb/pp020.sh 2078f77`: its source as the preprocessor gives it is that commit's text (35 comparisons) and its four ROM files are the same bytes. `rtl/mmu/cr_mmu.v`, the one file of `rtl/` that changed, is in no 68020 build; the change to `tb/tb_ref.cpp` is inside `#ifdef TB_MMU` |
+| `make -C tb mmu` | PASS (the vectors at their settings, the traffic runs, those with the caches' answers and with `-p -u`, `FAST` 3 and `FAST` 1; 0 marks for another space), with the new check in every clock |
+| `python3 tb/mmu/mutants.py` | 164 copies, 0 not noticed |
+| `make -C tb mmu-ref` | all nine runs pass (33,935 of 33,936 each), after the bench's correction of section 3; before it the eight runs with a mapping stopped on the block's check |
+| `make -C tb mmu30` | PASS: the directed programs, both probes against the chip's files and the model (1,227 the same, none differs), and `us_whole.sh fast3 fast1` with the clocks of section 3 |
+| `sh tb/mmu30/mutants_us.sh` | 6 of 6 noticed |
+| `make -C tb CPU=030 ref`, `opmap`, `directed`, `smoke` | `ref`: 33,935 of 33,936 (the one is the word that is line F for a 68030). `opmap`: 0 differences of 131,072. `directed`: equal to Musashi and to the logs, with and without waits. `smoke`: equal to Musashi. (One after the other, after `mmu-ref`; none of the 68020's beside them. `ref` and `opmap` were run a second time after the change to `tb/tb_ref.cpp`, with the same result) |
+| `RT_CPU=030 sh tb/restart/run.sh` | equals `expect030.txt` (1,488 lines); both broken handlers noticed |
+| `make -C tb MMU=1 adapter` | 244 of 244, with the block's check and the marks' check on in every run |
+| `make -C tb MMU=1 IDENT=1 adapter` | 244 of 244, the same |
+| `make -C tb MMU=1 IDENT=1 ide` | PASS: the block benches' checks and 27 of 27 runs of the whole design with the IDE board (run because `mutants_s9b.sh` needs it for its two flash copies; no IDE logic was touched) |
+| `make -C tb mmu-top-mutants` (after the adapter benches, the IDE bench and `mmu30`) | PASS as a whole, in one run: 73 copies, all noticed (the top level's 5, `mutants_fl.sh` 5, `mutants_s6.sh` 6, `mutants_s7.sh` 17, `mutants_s8.sh` 7, `mutants_s9.sh` 17 with this session's three, `mutants_s9b.sh` 12 with its two flash copies, which were not skipped this time, and `us_whole.sh mutants` 4 of 4). **A first run stopped in `mutants_s9.sh` at 16 of 17**: a copy of mine (`x_go` without the M bit's verdict) is not noticed by that program, which never writes first to a page whose entry came from a read. It stays in `tb/mmu/mutants.py`, where it is noticed; on the whole design its place was given to `blk_go_after_answer`, and the whole step was run again from its start |
+| `make -C tb MMU=1 prof`, `MMU=1 IDENT=1 prof` | the five loads as in section 3 |
+
+`mutants_s8.sh` and `mutants_s9b.sh` ran inside `mmu-top-mutants` (after `sh tb/mmu30/build.sh`, which
+`mmu30` runs). `FAST` 1's tests are the `FAST` 1 parts of `make -C tb mmu` and `us_whole.sh fast1`.
+
+**What was not done.**
+
+- **F2, F3 and F4 are not repaired** (section 5). The aim is met on the two netlists that are built, not by
+  a margin that the next change of the source is sure to keep.
+- The FPU's 68030 benches (`fpu30`) were not run: neither the FPU nor its interface was touched. The IDE
+  bench was run only as far as `mmu-top-mutants` needs it (`MMU=1 IDENT=1 ide`).
+- The mapper hint was synthesised twice and not placed (section 6).
+- No cell was saved by a change of the source. The count with the FPU is 82 lower than before and that is
+  the mapper's doing, not mine.
+- Not asked for and not run: the 68020's own benches (`make ref` for the 68020 shares `build/ref`), `fpu`,
+  `kick`, `a7`, the boot benches, lint. No placement of the 68020 build, no bitstream, nothing for a board.
+- `O-292`'s term was not built (`b64_dcache.v` was not changed).
+
+**The machine.** Every job with `nice`; long runs detached and waited for; nothing was left running. At most
+six heavy jobs of mine at a time (three placements beside three test jobs for most of the session, six
+placements while no test ran), but for short overlaps while a bench was compiled. The session ran from the
+evening of 25 December into the night of the 26th. The machine was heavily loaded by other work for much of the session (load
+averages of 30 to 90), which I did not touch; placements took 5 to 15 minutes each. I stopped one process of
+my own by their numbers twice: the shell of a test chain, so that the second adapter bench could run beside
+the first and not after it (the run under it went on to its end: 244 of 244), and then that second bench
+itself after 36 of its 244 runs, to start it again four wide when the placements had ended (the result in the
+table is of the complete second run). `build/` was at most about 7 GB. Deleted when their
+figures were kept: the two hint netlists and the toy design of section 6, and the must-fail copies' objects. **Kept for the coordinator:** the
+netlists and all reports of the `FAST` 3 builds (`build/a20/a20_s9g0_*`: S9f's source, 16 seeds each;
+`a20_s9g1_*`: the final source, 16 seeds each; `a20_s9g1p13_*` and `a20_s9g1p22_*`: the two pairs, 8 seeds
+each) and of `FAST` 1 (`a20_s9g1f1_*`); the family lists in `build/logs/fam*.txt`.
+
+**New tools (`syn/a20`).** `place.sh NAME:seeds ...` places several synthesised builds through one pool of
+jobs, with a time limit for each placement. `fam.py DIR ...` lists the path families that end late over all
+seeds of the builds given. `lev.py DIR END [FROM ...]` counts the lookup tables on the way into a register
+in a netlist, for comparing two forms in a minute before sixteen placements are spent. `build.sh` takes
+`TOPPAR` (parameters of `b64_top`) and `PNR_MORE`.
+
+**Questions for the owner.** O-291, O-292, O-252, O-271 and O-282 wait (above).
+
+| | Question | Recommendation |
+|---|---|---|
+| O-300 | **The mapper's depth.** Every cone of the top module is built as deep as its deepest (7 levels: at 19 end points without the FPU, in the IDE block, the reset block and the ports; at about 115 with it, the SD card block and the MMU block among them), and the mapper holds about 1,000 lookup cells against one more level (section 6). A session could (a) take those 19 end points down a level, so that the mapper builds the whole top module with 6, or (b) let one more level in on purpose to win about 1,000 cells where cells are short. The files are shared with the 68020 build. Do either? | **Not now.** The aim is met. (a) is the next thing to try if a later change loses the margin, and it is a session of its own with the 68020 build measured beside it. (b) only if a later feature does not fit: it costs timing |
+| O-301 | **F2 by a clock.** The instruction cache's hit could lose a level if the block's own fetch address were compared with the recent lines a clock ahead. It would cost one clock on each fetch that the block brings to the adapter in the clock in which it loads the address: a fetch under transparent translation that the cache does not answer from a mark, and the fetch at a search's end; not the fetches the cache answers from a mark, and nothing with translation off. How many such fetches the loads have was not counted. Gain: the broadest late family one level shorter in the source (what the mapper makes of it would have to be placed to be known). Build it? | **No.** It moves a clock for programs that run code under TT0 or TT1 (the MMU libraries' own configuration can do that), and the aim is met without it. Ask again only if F2 misses on a build that is to be shipped |
+| O-302 | **A repair in a shared file.** The core's `pvc` enable (F4) and the queue enables beside it come from the sequencer's flags through five levels with 9 ns of wire, in `rtl/cr68020.v` outside `CR68030`. They are the worst path of one or two placements of 32, at 10.9 to 11.1 ns. A register on the way would also serve the 68020 build. Look at it? | **Not for the 68030 alone.** It is at 0.7 ns of margin. If the 68020 build has a timing round of its own, take it there, with that build's clocks shown unmoved |
+| O-303 | **The bus timing pairs** both close: 1 and 3 with 0.54 and 0.72 ns of margin, 2 and 2 with 0.54 and 0.39 ns (one placement of eight without the FPU under 0.5 ns, on F2, not on the pair's logic). The choice between them is the board's and the owner's; timing does not decide it. Anything more wanted before the choice? | **Nothing more from timing.** Whichever pair the board proves right is placed again on 16 seeds when it becomes the default, since each pair is another netlist |
+| O-304 | **Benches that write the block's state from outside** must now write `pd_a` too (section 3). One bench did and was corrected. Should the block instead take such a state through a port for benches? | **No.** The check stops the bench in the first clock, and the correction is one line; a port for benches would be logic to keep right for nothing |
+
+Still open from before: O-252, O-271, O-282, O-291 and O-292 (the work goes on by their recommendations).
+
 ## 25 December 2026: the repair of O-280: a mark of the instruction cache belongs to the address space of its translation (row A20, session S9f; branch a20-s9f)
 
 **Goal (the coordinator's task).** Repair the fault that S9e found in the faster form's fetch marks (O-280).
