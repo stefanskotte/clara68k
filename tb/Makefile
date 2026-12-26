@@ -186,7 +186,7 @@ $(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h ada
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj -o ../tb_adapter >/dev/null
 
-# the same top level with the grid's phase constant one clock early: the bus checker must object
+# the same top level with the grid's phase constant three clocks early (4; the 12x default is 1): the bus checker must object
 $(A)/tb_adapter_ofs: $(A)/tb_adapter
 	mkdir -p $(A)/obj_ofs
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GPHASE_OFS=4 --top-module b64_top $(ARTL) \
@@ -205,9 +205,9 @@ $(A)/tb_adapter_re: $(A)/tb_adapter
 	cd $(ROOT) && verilator --cc --exe --build -j 8 $(AVF) $(AGEN) -GSD_RD_EDGE=1 --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_re -o ../tb_adapter_re >/dev/null
 
-# the variants of step 3 on the board (docs/PLAN.md, A7), the build without boards, and one whose
-# debug channel has a short watchdog, for the small ROM (rom/dbg.s)
-VARS  := ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
+# the neighbours of the 12x default pair of PHASE_OFS and DTACK_LAT (1 and 3; adapter/run.sh says why these), the
+# build without boards, and one whose debug channel has a short watchdog, for the small ROM (rom/dbg.s)
+VARS  := ofs0:-GPHASE_OFS=0 ofs2:-GPHASE_OFS=2 lat2:-GDTACK_LAT=2 lat4:-GDTACK_LAT=4 plain:-GPLAIN=1 wd:-GDBG_WD=13
 VBIN  := $(foreach v,$(VARS),$(A)/tb_adapter_$(firstword $(subst :, ,$(v))))
 $(VBIN): $(A)/tb_adapter_%: $(A)/tb_adapter
 	mkdir -p $(A)/obj_$*

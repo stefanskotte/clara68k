@@ -33,8 +33,8 @@
 //     dbg=0         do not look at the debug channel at the end of the run (default 1)
 //     dbgtext=1     print what the debug channel sent
 //     cmds=1        send commands to the debug channel while the test ROM runs
-//     id=hhhh       the build's number the debug channel must show       (default 33C4; 83E5 at 14x)
-//     b=hh          ... and its item `b`                                 (default 10; 11 in a build with the FPU)
+//     id=hhhh       the build's number the debug channel must show       (default 13C4; 83E5 at 14x)
+//     b=hh          ... and its item `b`                                 (default 10; 11 with the FPU; 12 and 13 as a 68030)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
@@ -632,7 +632,7 @@ int main(int argc, char **argv) {
         wait([&] { return false; }, 25000);
         auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
-        want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "33C4" : "83E5");
+        want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "13C4" : "83E5");
 #ifdef TB_IDE
 #define B_REV "5"
 #else
