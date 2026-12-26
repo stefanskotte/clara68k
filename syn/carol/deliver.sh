@@ -453,7 +453,8 @@ SIMULATED, AND NOT
   probes run to their end in simulation with the numbers above)" ); the FPU
   against a model checked with a real 68882's answers; the whole design
   with a model of the Amiga's bus, and the first 4.7 seconds of Kickstart
-  3.1 on it, without the FPU (exec, its libraries and devices come up$( [ $B = 53 ] && echo ";
+  3.1 on it, in a build without the FPU and without the IDE board (exec,
+  its libraries and devices come up$( [ $B = 53 ] && echo ";
   exec finds a 68030" )); lide.rom's own loader and drive routines on this
   design with a model of the card (the board found, the ROM read, the drive
   identified, sectors read and written).
