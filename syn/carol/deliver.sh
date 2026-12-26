@@ -340,8 +340,10 @@ EOF
      Many lines saying "Different" or "Information" are normal.
      HOW THE RESULTS ARE COMPARED.  The same two disks ran on a real
      MC68030 (an A1200 with a 50 MHz 68030 card); its answers are in
-     mmuprobe/chip/.  Take the files off the floppy image (xdftool, part of
-     amitools: "pip install amitools"; "xdftool mmuprobe.adf unpack back"),
+     mmuprobe/chip/.  Take the files off the floppy image with xdftool
+     (part of amitools: "pip install amitools"):
+         mkdir back
+         xdftool mmuprobe.adf unpack back
      then:
          Mac:      python3 mmuprobe/compare.py back/MMUPROBE/run1/mmuprobe.txt
          Windows:  py mmuprobe\\compare.py back\\MMUPROBE\\run1\\mmuprobe.txt
@@ -450,21 +452,25 @@ SIMULATED, AND NOT
   instruction$( [ $B = 53 ] && echo "; the MMU against what the real chip answered (the two
   probes run to their end in simulation with the numbers above)" ); the FPU
   against a model checked with a real 68882's answers; the whole design
-  with a model of the Amiga's bus, and Kickstart 3.1 starting on it up to
-  its wait for a disk$( [ $B = 53 ] && echo " (exec finds a 68030)" ); lide.rom's own loader
-  and drive routines on this design with a model of the card (the board
-  found, the ROM read, the drive identified, sectors read and written).
-  NOT simulated: Workbench; any program named above other than the probes
-  and the 111 cases of fpucheck$( [ $B = 53 ] && echo "; the MMU libraries; WHDLoad" ); Kickstart
-  mounting a partition of the card; a real SD card; the FPU, the disk$( [ $B = 53 ] && echo "
-  and the MMU" || echo "" ) all in use at once under an operating system.
+  with a model of the Amiga's bus, and the first 4.7 seconds of Kickstart
+  3.1 on it, without the FPU (exec, its libraries and devices come up$( [ $B = 53 ] && echo ";
+  exec finds a 68030" )); lide.rom's own loader and drive routines on this
+  design with a model of the card (the board found, the ROM read, the drive
+  identified, sectors read and written).
+  NOT simulated: Workbench; any program named above$( [ $B = 53 ] && echo " other than the two
+  probes (fpucheck's 111 cases were simulated on the 68020's core); the MMU
+  libraries; WHDLoad" || echo " other than the 111
+  cases of fpucheck" ); Kickstart mounting a partition of the card; a real SD
+  card; the FPU$( [ $B = 53 ] && echo ", the disk and the MMU" || echo " and the disk" ) all in use at once under an operating
+  system.
 
-BUILT $DAY: the design's source is that of commit $RTL of the Carol68k
-project (the clean-room 68020/68030 core), the build scripts those of commit
-$C (syn/carol/build.sh $N, syn/carol/deliver.sh).
-The best of $NSEED placements: seed $S, worst path $BEST ns of 11.75 ns; the
-slowest of them $WORST ns; $ALL.
-$CELLS.
+BUILT $DAY
+  The design's source is that of commit $RTL of the Carol68k project,
+  the build scripts those of commit $C
+  (syn/carol/build.sh $N, syn/carol/deliver.sh).
+  The best of $NSEED placements: seed $S, worst path $BEST ns of 11.75 ns;
+  the slowest of them $WORST ns; $ALL.
+  Cells: $CELLS.
 
 LICENCE
   ${N}_flash.bit, ${N}_flash.bin and
