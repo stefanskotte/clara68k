@@ -187,3 +187,32 @@ and 5,766 chip bus reads with none taken late for both pairs, 64,758 cycles of 5
 with both pairs to exec 40.10 at $00200810, AttnFlags $0007, 8 libraries, 7 devices, the same three tasks
 waiting, 6,954,952 cycles of 4 clocks, none of 35,550 chip bus reads taken after the slot, no checker message.
 (Kickstart runs with translation off, where the 68030 build's clocks are the 68020's.)
+
+## The default is 1 and 3 (26 December 2026, row A20, session S8's second part)
+
+`PHASE_OFS` 1 and `DTACK_LAT` 3 are the 12x defaults in `rtl/adapter/b64_top.v` since this day, for the 68020
+and the 68030 build alike (`docs/ADAPTER_SPEC.md` 4.4 has the boards' results and the reason). So `make -C
+tb/boot check` passes on the source as it is, for both processors; until now it failed on the default, on
+purpose. Every run of this Makefile prints the processor under test in its first line: without `MMU=1` the
+68020, with it the 68030 with its MMU block.
+
+| | `make -C tb/boot check` (the 68020) | `make -C tb/boot MMU=1 check` (the 68030) |
+|---|---|---|
+| The default, DTACK 56 ns after S4's rising edge | passes: 73,236 cycles of 4 clocks of 7M, none longer; 5,766 chip bus reads, none taken after the slot; the ROM's `PASS 0008` on the serial port | the same numbers |
+| The must-fail build, 3 and 3 (`build/boot_o3l3`, `build/boot030_o3l3`) | fails, as it must: 64,758 cycles of 5 clocks, 5,746 chip bus reads, all taken after the slot | the same numbers |
+
+Kickstart 3.1 (40.63) on the whole design with the default, `make -C tb/boot [MMU=1] run ARGS="max=400000000
+gary=56"`, 400 million clocks (4.70 s of the machine's time):
+
+| | The 68020 | The 68030 with its MMU |
+|---|---|---|
+| exec | 40.10 at `$00200810` | the same |
+| `AttnFlags` | `$0003` | `$0007` |
+| Libraries, devices, tasks waiting | 8, 7, console.device, trackdisk.device and input.device | the same |
+| `LastAlert` | empty | empty |
+| Cycles answered with DTACK | 6,955,137 of 4 clocks of 7M, none longer | the same number |
+| Chip bus reads | 35,553, none taken after the slot's data had gone | the same |
+| The bus checker's messages | none | none |
+
+The two builds make the same bus cycles to the last one: Kickstart runs with translation off, where the
+68030's clocks are the 68020's.
