@@ -1,6 +1,6 @@
 // tb/mmu30/tb_p30.cpp: programs on the core as a 68030 with its MMU block (rtl/mmu/cr68030.v), without the adapter
 // (row A20, session S5 of docs/MMU_SPEC.md).
-//   tb_p30 image.bin [-w N] [-s SEED] [-o PREFIX] [-c CLOCKS] [-q]
+//   tb_p30 image.bin [-w N] [-s SEED] [-o PREFIX] [-c CLOCKS] [-q] [-l N [-la X]]
 // The image is loaded at address 0 and starts with the reset vectors.  Memory: RAM from 0 to $400000 and from
 // $78000000 to $78200000 (where the owner's A1200 has its fast RAM, tests/mmu/chip), both ports
 // answering in the clock after the request (the protocol of tb/tb_core.cpp), with 0 to N random wait clocks.
@@ -12,6 +12,12 @@
 // of clocks; the level is shown on `ipl` that many clocks after the write's acknowledge and stays until its
 // interrupt acknowledge cycle, which is answered with the autovector.  A level of 0 takes a request back.  Every
 // other CPU space cycle ends in a bus error, as before.
+// (T1) -l N: the instruction port behaves as behind an instruction cache with lines of 16 bytes (the whole design's:
+// rtl/adapter/b64_icache.v): a fetch from a line that is not held waits N clocks more (the line's fill) and the line
+// is then held; a data write into a line drops it.  -la X: the lines' boundaries lie X bytes lower (a line is
+// (address + X) / 16), so that a program's place in a line can be chosen without linking it again.  With it the
+// bench shows what a board showed first (docs/LOG.md, session T1): a data fault that is decided at once is taken
+// before the words behind the instruction have arrived, and its frame has the rerun bits of those words.
 #include "Vcr68030.h"
 #include "verilated.h"
 #include <cstdio>
@@ -19,6 +25,7 @@
 #include <cstring>
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 
 static const uint32_t SIZE = 0x400000u, DEV = 0x7F000000u, BASE2 = 0x78000000u, SIZE2 = 0x200000u;
 static uint8_t mem[SIZE], mem2[SIZE2];
@@ -32,12 +39,15 @@ int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     if (argc < 2) { fprintf(stderr, "usage: tb_p30 image.bin [-w N] [-s SEED] [-o PREFIX] [-c CLOCKS] [-q]\n"); return 2; }
     int waits = 0; uint32_t rng = 12345; std::string prefix = "build/p30/out"; uint64_t limit = 4000000000ull; bool quiet = false;
+    int lfill = 0; uint32_t lofs = 0; std::unordered_set<uint32_t> held; uint64_t n_fill = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "-w") && i + 1 < argc) waits = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) rng = atoi(argv[++i]) * 2654435761u + 1;
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) prefix = argv[++i];
         else if (!strcmp(argv[i], "-c") && i + 1 < argc) limit = strtoull(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "-q")) quiet = true;
+        else if (!strcmp(argv[i], "-l") && i + 1 < argc) lfill = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-la") && i + 1 < argc) lofs = strtoul(argv[++i], 0, 0);
     }
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
@@ -92,7 +102,7 @@ int main(int argc, char **argv) {
                     if (chan == 0 && !quiet) { fputc(top->d_wdata & 0xFF, stderr); }
                 } else if (a == DEV + 4) { status = top->d_wdata; ended = true; }
                 else if (a == DEV + 16) { irq_lvl = (top->d_wdata >> 24) & 7; irq_cd = (top->d_wdata & 0xFFFFFF) + 1; if (!irq_lvl) { irq_now = 0; irq_cd = 0; } }
-            } else wr(a, sz, top->d_wdata);
+            } else { wr(a, sz, top->d_wdata); if (lfill) { held.erase((a + lofs) >> 4); held.erase((a + lofs + sz - 1) >> 4); } }
         }
         top->clk = 0; top->eval();
         bool ireq_new = top->i_req && !(p_ireq && !iack_now);
@@ -103,15 +113,20 @@ int main(int argc, char **argv) {
             if (ireq_new) i_wait = rng % (waits + 1);
             if (dreq_new) d_wait = (rng >> 8) % (waits + 1);
         }
+        if (lfill && ireq_new) {
+            if (!waits) i_wait = 0;
+            uint32_t ln = (((uint32_t)top->i_addr << 2) + lofs) >> 4;
+            if (!held.count(ln)) { held.insert(ln); i_wait += lfill; n_fill++; }
+        }
         p_ireq = top->i_req; p_iaddr = (uint32_t)top->i_addr << 2; p_dpend = top->d_req && !dack;
         if (top->tr_on) tr_clocks++;
         top->clk = 1; top->eval();
         if (top->dbg_insn) n_insn++;
     }
     for (int i = 0; i < 4; i++) if (out[i]) fclose(out[i]);
-    fprintf(stderr, "tb_p30: %s, status %08x; %llu clocks (%llu with translation on), %llu instructions, %llu fetches, %llu data accesses (%llu of searches), %lu outside memory; waits 0-%d\n",
+    fprintf(stderr, "tb_p30: %s, status %08x; %llu clocks (%llu with translation on), %llu instructions, %llu fetches, %llu data accesses (%llu of searches), %lu outside memory; waits 0-%d; %llu line fills of %d clocks\n",
             ended ? "ended" : "DID NOT END", status, (unsigned long long)cyc, (unsigned long long)tr_clocks, (unsigned long long)n_insn,
-            (unsigned long long)n_fetch, (unsigned long long)n_data, (unsigned long long)n_walk, outside, waits);
+            (unsigned long long)n_fetch, (unsigned long long)n_data, (unsigned long long)n_walk, outside, waits, (unsigned long long)n_fill, lfill);
     delete top;
     return ended && status == 0 ? 0 : 1;
 }
