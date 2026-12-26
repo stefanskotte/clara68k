@@ -53,6 +53,7 @@ public:
     // iack_rom = false: the adapter bench's answer (VPA).
     bool iack_rom = true;
     long n_iack_rom = 0;
+    int iack_force = -1; long n_iack_forced = 0;   // >= 0: the next acknowledge reads this word, once
     void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) override {
         if (iack_rom) iack_mode = 1;
         AmigaModel::as_fall(t, p, a_vis, rw);
@@ -191,6 +192,8 @@ public:
     int beam_v = 0, beam_h = 0; bool lof = false;
     std::string serial;
     uint32_t tod[2] = {0, 0};
+    bool drop_armed = false; int drop_reg = 0, drop_n = 0; long n_dropped = 0;
+    int tod_rate = 1000, tod_drop = 0, tod_acc = 0; bool tod_stop = false, tod_strict = false; long n_tod_ticks = 0;
     bool f_cfg = false, f_shut = false; uint8_t f_base = 0;      // the board in front of the adapter
     bool cfgin_n() const { return front && !f_cfg && !f_shut; }
     bool overlay() const { return ovl(); }
@@ -214,7 +217,11 @@ public:
         if (++beam_h < 227) return;
         beam_h = 0; tod[1] = (tod[1] + 1) & 0xFFFFFF;
         if (++beam_v == 313) {
-            beam_v = 0; lof = !lof; tod[0] = (tod[0] + 1) & 0xFFFFFF; n_vbl++;
+            beam_v = 0; lof = !lof; n_vbl++;
+            // CIA A's time-of-day counter counts the power supply's ticks: tod_rate thousandths of a tick per frame
+            // (1000: 50 Hz; tb_boot's todrate=), each tick lost with a chance of tod_drop in 1000 (toddrop=)
+            for (tod_acc += tod_rate; tod_acc >= 1000; tod_acc -= 1000)
+                if (!tod_drop || (int)(rnd() % 1000) >= tod_drop) { if (!tod_stop) tod[0] = (tod[0] + 1) & 0xFFFFFF; n_tod_ticks++; }
             if (!in_reset()) { intreq |= 0x0020; irq_update(t); }
         }
     }
@@ -264,7 +271,9 @@ public:
         case K_RAM: { uint32_t o = a & chip_mask(); return (chip[o] << 8) | chip[o + 1]; }
         case K_ROM: { uint32_t o = a & rom_mask; n_rom++; return (rom[o] << 8) | rom[o + 1]; }
         case K_CUSTOM: return custom_rd(a & 0x1FE);
-        case K_IACK: if (iack_rom) { uint32_t o = a & rom_mask; n_iack_rom++; return (rom[o] << 8) | rom[o + 1]; } return AmigaModel::read16(a);
+        case K_IACK: if (iack_rom) { uint32_t o = a & rom_mask; n_iack_rom++;
+                         if (iack_force >= 0) { int v = iack_force; iack_force = -1; n_iack_forced++; return (uint16_t)v; }   // (a fault, tb_boot's iackval=)
+                         return (rom[o] << 8) | rom[o + 1]; } return AmigaModel::read16(a);
         case K_XCFG: case K_XBOARD: return AmigaModel::read16(a);
         case K_NOANS + 1: {                                          // the front board: 64 KB, manufacturer 2011, product $43
             static const uint8_t reg[16] = {0xC1, 0x43, 0x00, 0x00, 0x07, 0xDB};
@@ -321,7 +330,14 @@ public:
         return AmigaModel::cia_rd(n, reg);
     }
     void cia_wr(int n, int reg, uint8_t v) override {
-        if (reg >= 8 && reg <= 10) { int s = 8 * (reg - 8); tod[n] = (tod[n] & ~(0xFFu << s)) | ((uint32_t)v << s); return; }
+        // (a fault, tb_boot's ciadrop=REG,N: CIA A does not take the Nth write to this register once the fault is armed)
+        if (n == 0 && drop_armed && reg == drop_reg && --drop_n == 0) { drop_armed = false; n_dropped++; return; }
+        if (reg >= 8 && reg <= 10) {
+            int s = 8 * (reg - 8); tod[n] = (tod[n] & ~(0xFFu << s)) | ((uint32_t)v << s);
+            // (todstrict=1: as an 8520 does it, a write of the high or middle byte stops CIA A's counter until the low byte is written)
+            if (n == 0 && tod_strict) tod_stop = reg != 8;
+            return;
+        }
         AmigaModel::cia_wr(n, reg, v);
         if (n == 1 && (reg == 1 || reg == 3)) fd_ports(now);
     }

@@ -24,6 +24,21 @@
 //     exmax=N       print at most N exceptions in full (default 12);  ints=1: interrupts are printed too
 //     stopex=N      stop the run 2,000,000 clocks after the Nth exception that is neither an interrupt nor one a good
 //                   boot takes (privilege violation, line F)
+//     fork=N        at clock forkat= (default 385,000,000: just before the first read of a disk) the run splits into N
+//                   runs, one after the other, each with the disk at another place of its turn; output in OUT_i.txt (out=OUT)
+//     iackat=CLK    a fault: the first interrupt acknowledge after this clock reads the word iackval=HEX (default 0)
+//                   and not the ROM's; with fork=, run i has it at CLK + i * iackstep (default 13,000,077)
+//     pctrace=LO-HI while the instruction in progress began in this range (hex), print every cycle on the Amiga bus to
+//                   the 8520s ($BFxxxx; pctall=1: every cycle), with the clock and the clocks since the one before
+//     todrate=N     CIA A's time-of-day counter gets N thousandths of a tick per frame (1000: the 50 Hz of a PAL power
+//                   supply); toddrop=N: each tick is lost with a chance of N in 1000; todstrict=1: the counter stops
+//                   between a write of its high or middle byte and the write of its low byte
+//     pchit=HEX     say when an instruction begins at this address (the first 20 times)
+//     dropat=CLK ciadrop=REG.N[,REG.N...]  a fault: after clock CLK, CIA A does not take the Nth write to register REG
+//                   (hex); with fork=, run i takes the ith pair
+//     stopae=1      stop 3,000,000 clocks after a bus error or address error exception, and at a RESET instruction
+//     shadow=1      keep what the core writes to the SDRAM and compare every fetch and data read of it (a fetch that
+//                   differs more than 40 clocks after the last write to its long word is stale; with stopae=1 it stops)
 //     trace=A-B     print every instruction's address from clock A to clock B
 //     watch=ADDR    print every access of the core's data port to this long word
 //     prog=N        a progress line every 2^N clocks (default 25)
@@ -45,6 +60,10 @@
 #include "sdram_model.h"
 #include <deque>
 #include <map>
+#include <vector>
+#include <unordered_map>
+#include <unistd.h>
+#include <sys/wait.h>
 #include <string>
 
 static const double INS = 2.5;
@@ -173,7 +192,7 @@ int main(int argc, char **argv) {
     if (num("sdones", 0)) std::fill(sd.mem.begin(), sd.mem.end(), 0xFFFF);
     const double sdd = num("sdd", 0);
     const long max_clk = (long)num("max", 300e6);
-    const int exmax = (int)num("exmax", 12), stopex = (int)num("stopex", 0), prog = (int)num("prog", 25);
+    const int exmax = (int)num("exmax", 12), stopex = (int)num("stopex", 0), stopae = (int)num("stopae", 0), prog = (int)num("prog", 25);
     const bool ints = num("ints", 0) != 0, diag = num("diag", 0) != 0;
     long tr_a = -1, tr_b = -1;
     if (kv.count("trace")) { tr_a = strtol(kv["trace"].c_str(), 0, 0); size_t d = kv["trace"].find('-'); tr_b = d == std::string::npos ? tr_a + 100000 : strtol(kv["trace"].c_str() + d + 1, 0, 0); }
@@ -185,6 +204,7 @@ int main(int argc, char **argv) {
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     if (kv.count("df0") && !m.load_adf(kv["df0"].c_str())) { fprintf(stderr, "%s: not a disk image of 901,120 bytes\n", kv["df0"].c_str()); return 2; }
     if (kv.count("node")) node_at = (uint32_t)strtoul(kv["node"].c_str(), 0, 16);
+    m.tod_rate = (int)num("todrate", 1000); m.tod_drop = (int)num("toddrop", 0); m.tod_strict = num("todstrict", 0) != 0;
     m.iack_rom = num("iack", 1) != 0; m.irq_rand = (int)num("irqrand", 0);
     m.fd_bit = (int)num("fdbit", 170); m.fd_pos = (long)num("fdpos", 0) % BootAmiga::TRK_BITS;
     const double P = m.period7 / 12;
@@ -204,6 +224,9 @@ int main(int argc, char **argv) {
     // ---- what the processor does
     struct Insn { long k; uint32_t pc; };
     static Insn ring[64]; int ring_n = 0;
+    struct ShE { uint8_t b[4] = {0, 0, 0, 0}; uint8_t known = 0; long k = 0; };
+    std::unordered_map<uint32_t, ShE> sh; bool sh_ireq = false; uint32_t sh_ia = 0; long sh_stale = 0, sh_young = 0, sh_dbad = 0;
+    const bool shadow = num("shadow", 0) != 0;
     long n_insn = 0, n_exc[256] = {0}, n_ex_other = 0, n_ex_bad = 0, stop_at = -1, halt_n = 0, n_iack = 0;
     bool vec_pend = false; int vec_no = 0; uint32_t vec_val = 0; long vec_k = 0;
     uint32_t last_pc = 0; int boots_seen = 0; long k = 0, sdclk_bad = 0, n_resetinsn = 0; bool ro_was = false;
@@ -223,7 +246,41 @@ int main(int argc, char **argv) {
         printf("\n");
     };
 
+    long iack_at = (long)num("iackat", -1); const long iack_step = (long)num("iackstep", 13000077); const int iack_val = kv.count("iackval") ? (int)strtol(kv["iackval"].c_str(), 0, 16) : 0;
+    uint32_t pct_lo = 0, pct_hi = 0; bool pct_in = false, pct_all = num("pctall", 0) != 0; long pct_k = 0; auto pct_seen = m.log_n;
+    if (kv.count("pctrace")) { pct_lo = strtoul(kv["pctrace"].c_str(), 0, 16); size_t d = kv["pctrace"].find('-'); pct_hi = d == std::string::npos ? pct_lo + 0x200 : strtoul(kv["pctrace"].c_str() + d + 1, 0, 16); }
+    const uint32_t pchit = kv.count("pchit") ? strtoul(kv["pchit"].c_str(), 0, 16) : 0; long n_pchit = 0;
+    long drop_at = (long)num("dropat", -1);
+    std::vector<std::pair<int,int>> drops;       // ciadrop=REG.N,REG.N,...: with fork=, run i takes the ith pair
+    if (kv.count("ciadrop")) { const char *q = kv["ciadrop"].c_str(); while (*q) { char *e; int r = (int)strtol(q, &e, 16); int n = 1; if (*e == '.') n = (int)strtol(e + 1, &e, 10); drops.push_back({r, n}); q = *e ? e + 1 : e; } }
+    if (!drops.empty()) { m.drop_reg = drops[0].first; m.drop_n = drops[0].second; }
+    const int fork_n = (int)num("fork", 0); const long fork_at = (long)num("forkat", 385e6);
     for (; k < max_clk; k++) {
+        // fork=N forkat=CLK: at clock CLK the run splits into N runs, one after the other, each with the disk at a
+        // different place of its turn (the image of this process is copied; output goes to OUT_i.txt, OUT = out=)
+        if (k == drop_at) { m.drop_armed = true; printf("[clock %ld, %.4f s] fault armed: CIA A loses write %d to register $%X\n", k, k / 85.13e6, m.drop_n, m.drop_reg); }
+        if (k == iack_at) { m.iack_force = iack_val; printf("[clock %ld, %.4f s] fault: the next interrupt acknowledge reads $%04X\n", k, k / 85.13e6, iack_val); }
+        if (fork_n && k == fork_at) {
+            fflush(stdout); fflush(stderr); int i = 0; bool child = false;
+            for (; i < fork_n; i++) {
+                pid_t pid = fork();
+                if (pid == 0) { child = true; break; }
+                int st; waitpid(pid, &st, 0);
+            }
+            if (!child) return 0;
+            std::string o = kv.count("out") ? kv["out"] : std::string("fork");
+            if (!freopen((o + "_" + std::to_string(i) + ".txt").c_str(), "w", stdout)) return 1;
+            m.fd_pos = (m.fd_pos + (long)i * (BootAmiga::TRK_BITS / fork_n) + 1237L * i) % BootAmiga::TRK_BITS;
+            printf("[clock %ld] fork %d of %d: the disk now stands at bit cell %ld\n", k, i, fork_n, m.fd_pos);
+            if (kv.count("dump")) kv["dump"] += "_" + std::to_string(i);
+            if (iack_at >= 0) iack_at += (long)i * iack_step;
+            if (!drops.empty()) { auto d = drops[i % drops.size()]; m.drop_reg = d.first; m.drop_n = d.second; printf("[clock %ld] this run's lost write: number %d to CIA A's register $%X\n", k, d.second, d.first); }
+            if (kv.count("todlist")) {      // todlist=A,B,...: run i has todrate= the ith number
+                std::string l = kv["todlist"]; int j = 0; size_t q = 0;
+                while (j < i && (q = l.find(',', q)) != std::string::npos) { q++; j++; }
+                if (j == i && q != std::string::npos) { m.tod_rate = atoi(l.c_str() + q); printf("[clock %ld] this run's todrate is %d\n", k, m.tod_rate); }
+            }
+        }
         double te = k * P;
         for (auto &r : rsts) if (r.at == k) { m.pull_len = r.len; m.pull_with_halt = false; m.pull_at = te; printf("[clock %ld] the bench pulls RESET for %d clocks of 7M\n", k, r.len); }
         m.plain = m.cfgin_n();
@@ -244,6 +301,40 @@ int main(int argc, char **argv) {
             q.a = top->sdram_a; q.ba = top->sdram_ba; q.cs_n = top->sdram_cs_n; q.ras_n = top->sdram_ras_n; q.cas_n = top->sdram_cas_n;
             q.we_n = top->sdram_we_n; q.cke = top->sdram_cke; q.dqm = top->sdram_dqm; q.dq = top->sdram_dq__out; q.dq_en = top->sdram_dq__en;
             sd_edges.push_back({te + P / 2 + sdd, q});
+        }
+        // ---- shadow=1: what the core wrote to the SDRAM, kept here byte by byte, against what both ports read back
+        if (shadow) {
+            auto in_sd = [&](uint32_t a) { return (a >> 24) == 8 || (a >= 0x200000 && a < 0xA00000 && Z2MAP); };
+            if (R(i_ack) && sh_ireq && in_sd(sh_ia)) {
+                auto it = sh.find(sh_ia);
+                if (it != sh.end()) {
+                    uint32_t got = R(i_rdata); bool bad = false;
+                    for (int i = 0; i < 4; i++) if ((it->second.known >> i & 1) && it->second.b[i] != (uint8_t)(got >> (24 - 8 * i))) bad = true;
+                    if (bad) {
+                        long age = k - it->second.k;
+                        if (age > 40) sh_stale++; else sh_young++;
+                        if (sh_stale + sh_young <= 40 || (age > 40 && sh_stale <= 40))
+                            printf("[clock %ld, %.4f s] shadow: the fetch of $%08X got $%08X, the core's writes made it $%02X%02X%02X%02X (known %X), last write %ld clocks ago (the instruction at $%08X)\n",
+                                   k, k / 85.13e6, sh_ia, got, it->second.b[0], it->second.b[1], it->second.b[2], it->second.b[3], it->second.known, age, last_pc);
+                        if (age > 40 && stopae && stop_at < 0) stop_at = k + 200000;
+                    }
+                }
+            }
+            sh_ireq = R(i_req); sh_ia = (uint32_t)R(i_addr) << 2;
+            if (R(d_req) && R(d_ack) && R(d_fc) != 7 && in_sd(R(d_addr))) {
+                uint32_t a = R(d_addr); int n = R(d_size) == 0 ? 1 : R(d_size) == 1 ? 2 : R(d_size) == 3 ? 3 : 4;
+                uint32_t v = R(d_we) ? R(d_wdata) : R(d_rdata); bool bad = false;
+                for (int i = 0; i < n; i++) {
+                    uint8_t by = v >> (8 * (n - 1 - i)); auto &e = sh[(a + i) & ~3u]; int j = (a + i) & 3;
+                    if (R(d_we)) { e.b[j] = by; e.known |= 1 << j; e.k = k; }
+                    else if ((e.known >> j & 1) && e.b[j] != by) bad = true;
+                }
+                if (bad) {
+                    sh_dbad++;
+                    if (sh_dbad <= 40) printf("[clock %ld, %.4f s] shadow: the data read of $%08X (size code %d) got $%08X, not what the core wrote (the instruction at $%08X)\n", k, k / 85.13e6, a, (int)R(d_size), v, last_pc);
+                    if (stopae && stop_at < 0) stop_at = k + 200000;
+                }
+            }
         }
         // ---- the core's data port: vector reads, the watch
         if (R(d_req) && R(d_ack)) {
@@ -269,12 +360,25 @@ int main(int argc, char **argv) {
                         insns(16); cycles(12);
                     }
                     if (!irq && vec_no != 8 && vec_no != 11 && stopex && ++n_ex_bad == stopex) stop_at = k + 2000000;
+                    if (stopae && (vec_no == 2 || vec_no == 3) && stop_at < 0) stop_at = k + 3000000;
                 }
             }
+            if (pchit && pc == pchit && n_pchit++ < 20) printf("[clock %ld, %.4f s] pchit: an instruction begins at $%08X (the one before at $%08X)\n", k, k / 85.13e6, pc, last_pc);
             n_insn++; last_pc = pc; ring[ring_n++ & 63] = {k, pc};
             if (k >= tr_a && k <= tr_b) printf("%10ld  %08x\n", k, pc);
         }
-        if (R(reset_out) && !ro_was) { n_resetinsn++; printf("[clock %ld, %.4f s] the RESET instruction (at $%08X)\n", k, k / 85.13e6, last_pc); }
+        // pctrace=LO-HI (hex): while the instruction in progress began in this range, every cycle on the Amiga bus
+        if (pct_hi && m.log_n != pct_seen) {
+            bool in = last_pc >= pct_lo && last_pc <= pct_hi;
+            if (in && !m.log.empty()) {
+                auto &q = m.log.back();
+                if (!pct_in) printf("[clock %ld, %.4f s] pctrace: in\n", k, k / 85.13e6);
+                if ((q.a >> 16) == 0xBF || pct_all)
+                    printf("  %ld (+%ld) pc $%06X: %s $%06X %s%s $%04X %c, %d of 7M\n", k, k - pct_k, last_pc, q.we ? "W" : "R", q.a, q.uds ? "U" : "-", q.lds ? "L" : "-", q.d, q.how, q.n), pct_k = k;
+            } else if (!in && pct_in) printf("[clock %ld, %.4f s] pctrace: out (the instruction at $%08X)\n", k, k / 85.13e6, last_pc);
+            pct_in = in; pct_seen = m.log_n;
+        }
+        if (R(reset_out) && !ro_was) { n_resetinsn++; printf("[clock %ld, %.4f s] the RESET instruction (at $%08X)\n", k, k / 85.13e6, last_pc); if (stopae && stop_at < 0) { insns(48); cycles(48); stop_at = k + 1000; } }
         ro_was = R(reset_out);
         if (R(halted) && !R(core_rst)) { if (++halt_n == 100) { printf("[clock %ld] the processor has HALTED; the last instruction began at $%08X\n", k, last_pc); insns(24); cycles(24); stop_at = k + 1000; } } else halt_n = 0;
         m.pins(te + TCO, read_pins(top));
@@ -305,6 +409,7 @@ int main(int argc, char **argv) {
     printf("the last instruction began at $%08X; INTENA $%04X, INTREQ $%04X, DMACON $%04X, COLOR00 $%03X, BPLCON0 $%04X, COP1LC $%04X%04X; vertical blanks %ld\n",
            last_pc, m.ena(), m.req(), m.dmacon, m.color0, m.bplcon0, m.cop1h, m.cop1l, m.n_vbl);
     if (m.done) printf("the ROM ended the run with code %d (0: pass)\n", m.done_code);
+    if (shadow) printf("shadow: %zu long words written; fetches that differ: %ld stale, %ld within 40 clocks of a write; data reads that differ: %ld\n", sh.size(), sh_stale, sh_young, sh_dbad);
     printf("exceptions by vector:");
     for (int v = 0; v < 256; v++) if (n_exc[v]) printf(" %d:%ld", v, n_exc[v]);
     printf("; interrupt acknowledges %ld\n", n_iack);

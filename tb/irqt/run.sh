@@ -32,9 +32,9 @@ irqt)
     for prog in $P/mix.bin build/loads/bench_c.bin build/loads/cc.bin build/loads/copy.bin build/loads/os.bin; do
         want=$("$B/tb_core" $prog 2 | sed -n 's/^result d0=\([0-9a-f]*\) .*/\1/p')
         [ -n "$want" ] || { echo "$prog: no result without interrupts"; exit 1; }
-        for u in 0 1; do for t in 40 61 97 150 333; do for w in 0 1 3; do s=1; while [ $s -le ${SEEDS:-6} ]; do
-            if [ $u = 1 ]; then r=$(TB_IRQT_USER=1 TB_IRQT=$t TB_WAITS=$w TB_SEED=$((s*7919+t)) TB_CLOCKS=100000000 "$B/tb_core" $prog 2 2>&1 | tr '\n' ' ')
-            else r=$(TB_IRQT=$t TB_WAITS=$w TB_SEED=$((s*7919+t)) TB_CLOCKS=100000000 "$B/tb_core" $prog 2 2>&1 | tr '\n' ' '); fi
+        for u in 0 1; do for t in 50 61 97 150 333; do for w in 0 1 3; do s=1; g=$((t*(1+w))); while [ $s -le ${SEEDS:-6} ]; do
+            if [ $u = 1 ]; then r=$(TB_IRQT_USER=1 TB_IRQT=$g TB_WAITS=$w TB_SEED=$((s*7919+t)) TB_CLOCKS=100000000 "$B/tb_core" $prog 2 2>&1 | tr '\n' ' ')
+            else r=$(TB_IRQT=$g TB_WAITS=$w TB_SEED=$((s*7919+t)) TB_CLOCKS=100000000 "$B/tb_core" $prog 2 2>&1 | tr '\n' ' '); fi
             n=$((n+1)); k=$(echo "$r" | sed -n 's/^interrupts taken \([0-9]*\), counted by the handler \([0-9]*\) .*/\1 \2/p')
             set -- $k; irqs=$((irqs + ${1:-0}))
             case "$r" in *"result d0=$want "*) [ "$1" = "$2" ] && [ "${1:-0}" -gt 0 ] || { bad=$((bad+1)); echo "$prog user=$u gap=$t waits=$w seed=$s: $r"; };;

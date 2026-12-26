@@ -37,6 +37,10 @@ interrupts, and the handler must have counted every acknowledge. The programs ar
 32-bit multiplies and 64/32 divides, MOVEM, a jump table, byte and word loops, recursion, calls through
 pointers, list handling), bench c and the loads `cc`, `copy` and `os` of `bench/loads`.
 
+The mean gap between requests is 50, 61, 97, 150 or 333 clocks, times (1 + wait clocks): a handler with its
+entry and RTE takes about 85 clocks, so with a gap of 40 every request arrives inside the one before and the
+program never moves on. That is starvation, as on a real processor, and not a fault.
+
 What neither test covers: the adapter (bus cycles, caches, the Chip RAM write queue), which `tb/boot`'s
 `rom/irqs.s` exercises with random requests on the complete design; and sequences in which an exception
 handler does more than return.

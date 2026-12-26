@@ -36,10 +36,53 @@ Amiga's bus, and Kickstart's own delay loops take most of that.
 
 It has what `tb/kick` has (see that file's head) and the adapter bench's
 bus. It has no copper, no bitplanes, no blitter that blits, no audio, no
-disk, no keyboard. Display DMA takes no slots unless `waits=` is set (then
+keyboard (a disk since session A7-guru, below). Display DMA takes no slots unless `waits=` is set (then
 at random). So a boot shows that the design carries the system through
 exec's start, autoconfiguration, the boot ROM and the first libraries; it
 shows no picture.
+
+## The floppy, interrupts and the checks of session A7-guru (26 December 2026)
+
+Added to find the alert that a board showed while it started from a floppy (`docs/LOG.md`, session A7-guru).
+
+- **`df0=FILE`**: a disk image of 901,120 bytes in drive 0, write protected. The model (`boot_model.h`) has the
+  drive's lines on the two 8520s (select, motor, step, side, ready, track 0, change, the index pulse on CIA B's
+  FLAG), the tracks as MFM, Paula's disk DMA into Chip RAM with word sync, DSKSYN and DSKBLK. `fdbit=N` is the
+  length of a bit cell in system clocks (170), `fdpos=N` where the disk stands at the start. No image is in the
+  repository. `make -C tb/boot fdcheck ADF=path` reads every track through the model's DMA from three starting
+  places and decodes it with a decoder of its own (`fd_check.cpp`): 480 reads, no fault, is the expected end.
+- **Interrupt acknowledges are answered as an A500 answers them** (the default; `iack=0` gives the adapter
+  bench's VPA): Gary decodes the address only, so the cycle at `$FFFFFx` is a read of the ROM's last words with
+  DTACK, and those words hold the numbers of the autovectors.
+- **`irqrand=N`** with `rom/irqs.s`: two tasks, six levels, requests at random, switches from interrupts.
+  **`rom/ae.s`** prints the frame of an address error in six cases.
+- **`node=HEX`** prints the exec node at an address (whose task it is).
+- **`stopae=1`** stops the run three million clocks after a bus error or address error exception, and at a RESET
+  instruction (an alert ends in one).
+- **`shadow=1`** keeps every byte the core writes to the SDRAM and compares each fetch and each data read of
+  the SDRAM with it. A fetch that differs more than 40 clocks after the last write to its long word is a stale
+  instruction cache; a data read that differs is a stale data cache.
+- **`fork=N forkat=CLK out=NAME`**: at clock CLK (385,000,000 is just before Kickstart 3.1's first read of the
+  disk) the process copies itself N times, one copy after the other, each with the disk at another place of its
+  turn. Eight variations of the disk phase then cost one start of exec. Output in `NAME_i.txt`.
+- **`iackat=CLK iackval=HEX`**: a fault for experiments: the first interrupt acknowledge after CLK reads the
+  word HEX instead of the ROM's.
+- **`pctrace=LO-HI`** prints the instructions that begin in that range of addresses (`pctall=1`: every one,
+  not only the first of each address) and every CIA bus cycle made while such an instruction is in progress;
+  **`pchit=HEX`** reports when an instruction begins at that address. This is how the bus accesses of a piece
+  of ROM are seen without reading the ROM.
+- **CIA A's time-of-day counter** counts one tick per frame of the model. `todrate=N` changes that to N
+  thousandths of a tick per frame (1000 is the default; 0 is no ticks; the ticks stay on frame boundaries, so
+  this cannot make 60 Hz), `toddrop=N` leaves out every Nth tick, and `todstrict=1` stops the counter from a
+  write of its high or middle byte until its low byte is written, as an 8520 does. `todlist=A,B,...` gives
+  each copy of a `fork=` run its own `todrate`.
+- **`dropat=CLK ciadrop=REG.N[,REG.N...]`**: after CLK, CIA A loses the Nth write to register REG (hex); with
+  `fork=`, each copy takes one entry of the list. With a counter that gets no tick, or whose low byte is never
+  written under `todstrict=1`, Kickstart 3.1 calls `Alert()` from its start-up task (the log entry of
+  26 December 2026 has the table).
+- A build against the tester's source (commit 2247d61, checked out under `build/`): `SRC=`, `OUT=`,
+  `XCF=-DOLD_Z2`, `ARTL=` its file list, `VPAR="-GPHASE_OFS=1 -GDTACK_LAT=3"`; run it from that tree (the
+  microcode is loaded by relative path).
 
 ## The Amiga's answer in step with 7M (`gary=`, `slot=`)
 
