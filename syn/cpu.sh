@@ -1,5 +1,5 @@
 # syn/cpu.sh: which processor a build script builds.  Sourced by the scripts that build the whole design
-# (syn/a19/build.sh, syn/a20/build.sh), from the repository root:
+# (syn/a19/build.sh, syn/a20/build.sh, syn/a16/build.sh, syn/a10/build.sh), from the repository root:
 #   . syn/cpu.sh
 # It reads CPU from the environment and sets CPUDEF (the define), CPUSRC (the source files that go with it) and
 # CPUNAME, and prints one line that says which processor the build has, so that nobody builds the wrong one

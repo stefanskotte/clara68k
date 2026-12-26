@@ -1,5 +1,357 @@
 # Log (newest first)
 
+## 26 December 2026: the bus timing default is 1 and 3; the 68030 with its MMU passes its acceptance in simulation and is the default build; O-205 repaired for the 68020 (row A20, session S8, second part; branch a20-s8b)
+
+**Goal (the coordinator's task).** The second part of S8, in five steps, each its own commit: (1) the 12x
+default of the two bus timing constants becomes `PHASE_OFS` 1 and `DTACK_LAT` 3, with the regression's
+variants as the neighbours of that pair and must-fail builds that really fail; (2) the 68030 build with this
+pair through every bench of the whole design and a Kickstart in simulation, and the placements of the final
+source (the 68030 with the IDE board and `FAST` 3, with and without the FPU, 16 seeds each; the 68020 with the
+IDE board, with and without the FPU, 8 seeds each); (3) O-205, the 68020's lost frame of an address error,
+repaired as S7 repaired it for the 68030, with a test that fails before and passes after, and proof that
+nothing else of the 68020 moves; (4) the acceptance: `docs/MMU_SPEC.md` 13.5's first list in full on the
+final source; (5) only if every point passes: the 68030 with its MMU becomes the default of the build scripts
+and of what the documents call the default build, the 68020 stays a build option behind one documented
+switch with its tests in the regression, nobody can build the wrong one unnoticed, and `restart` (68020),
+`irqt` and `late` join the tests that every change of the core runs (O-312). Not in this session: branch
+a7-cia (`VPA_HOLD`, O-311, O-313), renaming, what the CACR bits do, MapROM, the caches' sizes, the fast RAM's
+24 MB, any bitstream and anything for a board (S10).
+
+**Facts from the boards, recorded here as the task gives them: "measured by the coordinator and the owner,
+25 and 26 December 2026".**
+
+- **The owner's own Base64 Rev C in an A500 (PAL), Kickstart 3.1, 512 KB of Chip RAM**, with files built from
+  commit 2247d61 (`PHASE_OFS` / `DTACK_LAT`): 3/2 boots to Kickstart; 2/2 starts in 3 of 3 cold starts; 1/3
+  starts in 10 of 10 cold starts and 12 of 12 resets without a disk, judged by the picture; floppy boots and
+  Workbench 3.1 run; the fast RAM tests clean on 1/3. 3/3 and 1/2 have not been run on this board.
+- **The other tester's board (an A500+ class machine, Kickstart 3.2.2):** 3/2 and 2/3 boot; 3/3, 3/4 and 4/3
+  do not. 1/3 and 2/2 have not been run there.
+- **O-310 is answered by a control.** The counter test (a pattern written to each CIA's time-of-day counter
+  and read back after waits of several lengths) run **with a real 68000 in the owner's A500** shows the same
+  fault as with this core: CIA A's counter reads 0 after every wait, CIA A's timer B is right in 5,000 of
+  5,000, CIA B's counter is right. So the fault is in that A500 and not in the core or the adapter; whether
+  it is the chip or the board around it is not known. That it explains the alert at the start remains the
+  inference of session A7-guru's simulation, not a proof.
+- **The choice of the pair is the coordinator's**, from these results and the margins the earlier sessions
+  measured in simulation (1/3: 32 and 27 ns; 2/2: 21 and 38 ns; 1/3 costs no cells): **`PHASE_OFS` 1 and
+  `DTACK_LAT` 3.** The owner's decisions behind the session: the timing that works on the boards goes into
+  the 68020 and the 68030 build alike (24 December 2026); the 68030 becomes the default build when the
+  acceptance passes, with the 68020 kept as a build option (23 December 2026).
+- **O-300 to O-309 and the other open questions are not answered.** The work went by their recommendations:
+  nothing was done about the mapper's depth (O-300), the instruction cache's hit (O-301), the core's `pvc`
+  enable (O-302) or a port for benches (O-304); O-303 is answered by the choice above. O-291, O-292, O-252,
+  O-271 and O-282 wait as before. O-312 is answered by the task: yes.
+
+**The result in one paragraph.** `PHASE_OFS` 1 and `DTACK_LAT` 3 are the 12x defaults in
+`rtl/adapter/b64_top.v`, the one place for every 12x build; above 12x nothing changed. **The 68030 with its
+MMU passes every point of 13.5's first list on the final source** (section 4), and **it is now the default of
+the build scripts** (`syn/cpu.sh`; `CPU=020` is the one switch for the 68020). **O-205 is repaired for the
+68020** by one line, with a directed test that never ends before the repair and passes after it; no clock of
+the 68020 moves. All 48 placements of the final source meet 11.75 ns. The 68030 with the FPU: 23,722 cells
+(566 left of 24,288), 0.61 ns of margin on 16 seeds. **The 68030 without the FPU: 17,840 cells, and two of
+its 16 placements have less than 0.5 ns of margin (0.12 and 0.48 ns); on the first eight the margin is 0.56
+ns.** The 68020 with the IDE board: 19,204 cells and 1.04 ns with the FPU, 13,431 cells and 1.23 ns without.
+Found on the way and reported: with 1 and 3 on the bench's delays the adapter takes a DTACK up to 0.7 ns
+later than a 68000's own set-up time allows (O-320); `make -C tb CPU=030 late` had never been run and stopped
+on the one record a 68030 answers differently from the reference (the bench corrected, section 6);
+`syn/a20/place.sh` ended with an error after its last placement (corrected). No bitstream was built and
+nothing was made for a board. Questions O-320 to O-326.
+
+**What was read (provenance).** `CLAUDE.md` in full. `docs/LOG.md`: the entries of A7-guru (with O-310 to
+O-313), a20-s9g, a20-s8 and a7-kick. `docs/PLAN.md`: rows A7 and A20 and "A20, step by step".
+`docs/MMU_SPEC.md` 13.1 to 13.5, 16 and 17. `docs/ADAPTER_SPEC.md` 3, 3.1, 4.3, 4.4 and 15.1. The diff of
+branch `a7-kick-default` against its base (this project's own work: `syn/busdef.sh` and the regression's
+variants were taken from it and changed for the new pair). This repository's own RTL, benches, scripts and
+READMEs. **No manual was opened and no page of one was read**; nothing was fetched from the web; no search
+was made. **Nothing forbidden was opened**: no other HDL 68k core, nothing under
+`~/Devel/base64_gateware020/`, no other accelerator's gateware, no source of a target program, of
+lide.device or of AIBB. **Oracles:** Musashi through the benches' own targets (`ref`, `opmap`, `directed`,
+`smoke`, `mmu-ref`, `late`), as a black box; its source was not read. WinUAE was not run. mpmath made the FPU
+benches' cases (the main checkout's `build/mpv`, used as a tool through a link in `build/`). The Kickstart
+image (`~/Devel/m68k-docs/rom/kick40063.rom`, SHA-256 checked by the benches) and `lide.rom` were used by
+path by the benches; neither was copied, committed or disassembled. The chip's recorded answers
+(`tests/mmu/chip/`) were read by the benches and not edited. The work was done in this session's own
+worktree (`~/Devel/cr-030s8b`); the main checkout was used only for the tools in its `.venv` and `build/mpv`.
+
+**What was produced (the commits of branch `a20-s8b`, on top of `7574144`).** `f06a8f0` step 1, the default
+pair with its regression and the specification. `4a7105e` step 3, O-205 with its test. `bd8fcaa` the
+processor's digit in the debug channel, `syn/cpu.sh` and `syn/a20/build.sh` with it, the printed processor of
+`tb/Makefile` (ahead of step 5, so that the placements belong to the final source). `898faed` three
+corrections of benches and scripts (section 6). `2ed9368` step 4, the acceptance's results in
+`docs/MMU_SPEC.md`. `9927987` step 5, the default build. Then this entry. The last change to `rtl/` is in
+`bd8fcaa`; the syntheses, the placements and every test of section 7 were made from it.
+
+### 1. The default: `PHASE_OFS` 1 and `DTACK_LAT` 3 (commit `f06a8f0`)
+
+- **The one place** is the parameter list of `rtl/adapter/b64_top.v`: `PHASE_OFS = (MUL == 12) ? 4'd1 : 4'd8`
+  and `DTACK_LAT = 4'd3`. Above 12x nothing changed (8 and 3 there, and `OFS12` stays 3). Only the sum of the two decides
+  where the adapter looks at DTACK: 6 (3 and 3) fails on both boards, 5 works, 4 is a 68000's own limit and
+  what both pairs 1/3 and 2/2 have. 1/3 costs no cells; `DTACK_LAT` 2 is another form of the capture
+  (`CAP_NOW` in `b64_bus.v`) that cost about 540 cells in the build with the FPU.
+- **Taken from branch `a7-kick-default`** (which proposed 2 and 2): `syn/busdef.sh`, changed for the new pair
+  and widened: it fails when a script under `syn/` or `tb/` sets one of the two constants without being on
+  its list (`syn/a7/build.sh` and `window.sh`, the two Makefiles of the benches, itself), and when `PAR` or
+  `TOPPAR` brings one in from outside without `BUSDEF_OK=1`. `sh syn/busdef.sh selftest` has three cases that
+  must fail and do. The branch's change of the default itself and its 2/2 variants were not taken.
+- **The regression's variants are the neighbours of the new pair**, one step each way in each constant:
+  0/3 and 2/3 (`ofs0`, `ofs2`), 1/2 and 1/4 (`lat2`, `lat4`), with the build numbers the debug channel then
+  says (`id=13C4` the default, `13E4` the rising SDRAM edge, `13D4` plain; `03C4`, `23C4`, `12C4`, `14C4`
+  the neighbours). The build with the grid a clock on for a 7M pin seen a clock later (`ofs`, 4 and 3,
+  `43C4`) stays as it was.
+- **The must-fail runs, and why each fails:**
+
+  | Run | Build | Fails because |
+  |---|---|---|
+  | `@grid_three_clocks_early` | the grid constant wrong by three clocks | the bus checker: E changes 137.2 ns after 7M's falling edge (0 to 55 allowed) |
+  | `!variant_phase_ofs_0_7M_seen_26ns_later` | 0/3, the 7M pin seen 26 ns later | the grid is then a clock late: E changes 66.7 ns after 7M's edge |
+  | `!dtack_170.5ns_taken_0.5ns_later_than_a_68000_takes_it` | the default | the checker: the cycle ended although DTACK came too late for a 68000 (see below, O-320) |
+  | `!variant_dtack_lat_2_takes_a_dtack_6ns_late_for_a_68000` | 1/2 | the same message, 6 ns behind the limit: sum 3 looks later than a 68000 |
+  | `make -C tb/boot check`: the build with 3 and 3 | 3/3 | every cycle takes 5 clocks of 7M (64,758), and all 5,746 chip bus reads are taken after the slot's data has gone |
+  | `!debug_item_b_of_the_68030_build` (68020 benches), `..._of_the_68020_build` (68030 benches) | the default | the bench reads the other processor's digit in the debug channel's item `b` and objects |
+
+- **A property of 1/3 that the regression found (O-320).** The old list had a run with DTACK 170 ns after
+  the cycle's start, which is exactly a 68000's limit on the bench's delays. With 1/3 the adapter still takes
+  it, and the bus checker objects: on the bench's delays the adapter's look lies 61.2 ns after the rising
+  edge that begins S4, where a 68000's set-up time ends at 60.5 ns. A sweep in steps of 0.5 ns: DTACK at
+  169.5 ns and earlier is taken by both and is clean, at 170.0 and 170.5 the adapter takes it and a 68000
+  would not have, from 171.0 on neither does. So the adapter is **0.7 ns laxer than a 68000** at this one
+  edge. It is not an RTL fault and nothing was changed for it: the list has runs at 165 and 175 ns in the
+  place of 170, and a must-fail run at 170.5 that holds the property. 2/2 has the same look (the same sum).
+  0.7 ns is below what the bench knows about the board's delays.
+- **`make -C tb/boot check` passes** for the 68020 and with `MMU=1`, each with its must-fail build:
+  the default answers 73,236 cycles in 4 clocks of 7M and none longer, takes none of 5,766 chip bus reads
+  after the slot, and the ROM prints `PASS 0008`. Until this commit the check failed on the default, on
+  purpose (`tb/boot/README.md` has the new section).
+- **The specification:** `docs/ADAPTER_SPEC.md` 3, 3.1, 4.3 and 4.4: the table of pairs on both boards and
+  in simulation, the rule (the sum), why 1/3, the 0.7 ns, the neighbours, and **"files built with 3 and 3
+  must not go to a board"**: every bitstream of rows A10, A16, A19 and A20 built before this commit, and the
+  `a7_3_full_*`, `lat4` and `ofs4` files. A file says its pair in the first two digits of the debug channel's
+  `id` (`33..` is the old pair, `13..` the new). The folders under `~/Devel/cleanroom-68020-bitstreams/` were
+  **not touched** by this session (they are outside the worktree and are the coordinator's): a note in each
+  of them is asked for as O-324.
+
+### 2. The 68030 with this pair, and the placements of the final source
+
+The benches of the whole design as a 68030 are in section 7's table: both adapter benches, the IDE bench
+with and without the identity mapping, `tb/a7`, and Kickstart 3.1.
+
+**Kickstart 3.1 (40.63) on the whole design** (`make -C tb/boot [MMU=1] run ARGS="max=400000000 gary=56"`,
+400 million clocks, 4.70 s of the machine's time), with the default pair:
+
+| | The 68030 with its MMU | The 68020 |
+|---|---|---|
+| exec | 40.10 at `$00200810` | the same |
+| `AttnFlags` | `$0007` | `$0003` |
+| Libraries, devices, tasks waiting | 8, 7; console.device, trackdisk.device, input.device | the same |
+| Cycles answered with DTACK | 6,955,137 in 4 clocks of 7M, none longer | the same number |
+| Chip bus reads | 35,553, none taken after the slot's data had gone | the same |
+| Bus checker messages, `LastAlert` | none; empty | none; empty |
+
+On the core alone (`make -C tb kick CPU=030 KMMU=1`): `AttnFlags` `$0007` from clock 8,781,824 on, the same
+libraries, devices and waiting tasks; with `KFPU=1` `$8037` from the same clock on. As in every session since
+S6.
+
+**The placements** (LFE5U-25F, speed 6, 85.13 MHz = 11.75 ns; the IDE board in every build; the netlists are
+those of commit `bd8fcaa`, whose `rtl/` is the final source's; `build/a20/a20_s8b_fpu`, `a20_s8b_nofpu`,
+`a20_s8b020_fpu`, `a20_s8b020_nofpu`, with `net.json` and every report kept):
+
+| Build | Cells (left of 24,288) | Flip-flops, block RAMs, DSPs | Seeds 1 to 8 (ns) | Seeds 9 to 16 (ns) | Worst | Margin | Under 0.5 ns |
+|---|---|---|---|---|---|---|---|
+| **68030, `FAST` 3, with the FPU** | **23,722 (566)** | 9,383, 50, 8 | 10.43 11.14 10.32 10.66 10.72 10.48 10.99 10.29 | 10.59 10.53 11.06 10.95 10.74 10.61 10.52 10.64 | 11.14 | **0.61** | 0 of 16 |
+| **68030, `FAST` 3, without the FPU** | **17,840 (6,448)** | 7,277, 39, 4 | 10.99 10.39 10.90 11.19 10.63 10.69 10.72 10.47 | 10.91 10.57 **11.63** 10.77 10.69 **11.27** 10.41 11.09 | 11.63 | **0.12** (0.56 on seeds 1 to 8) | 2 of 16 |
+| 68020 (`CPU=020`), with the FPU | 19,204 (5,084) | 8,072, 48, 8 | 9.90 10.31 10.24 9.63 10.10 9.93 10.35 10.71 | | 10.71 | 1.04 | 0 of 8 |
+| 68020 (`CPU=020`), without the FPU | 13,431 (10,857) | 5,970, 33, 4 | 10.52 10.39 10.17 9.64 10.41 10.23 9.78 10.09 | | 10.52 | 1.23 | 0 of 8 |
+
+**No placement misses 11.75 ns. Two have less than 0.5 ns of margin, both of the 68030 without the FPU**
+(reported, as the task says; question O-321):
+
+- **Seed 11, 11.63 ns:** inside the IDE board (`rtl/adapter/b64_ide.v`): from its command register through
+  six levels to the enable of its abort flag (`n_abrt`). 2.40 ns of logic and 9.23 ns of wire, of which 3.70
+  ns is the last net alone. It is not logic of this session, of the bus timing or of the 68030: the same
+  block is in the 68020 builds, where the worst placement has 1.04 ns. It is where the placer put that flag.
+- **Seed 14, 11.27 ns:** the instruction cache's hit from the core's fetch address (`in_v`), the family that
+  S9g named as the one left nearest the limit (its F2, O-301).
+
+With the FPU the cells went from S9g's 23,331 (its default, 3 and 3) and 23,728 (its 1 and 3 as a setting) to
+23,722; without it from 17,910 and 17,826 to 17,840. The processor digit in the debug channel is a constant.
+
+### 3. O-205: the 68020's lost frame of an address error (commit `4a7105e`)
+
+- **The fault.** A jump to an odd address sets a flag (`aej`) that makes the exception flow stack the frame
+  of an address error. When the fault and a flush of the fetch queue fall in one clock (a wrong guess, or the
+  queue going past an entry it had remembered), the flag was not cleared on the 68020, stayed up to the
+  vector's jump, and the frame was not written. S7 gave the 68030 the line that clears it
+  (`if (flt_r) aej <= 1'b0;` in the flush's branch), inside `CR68030`.
+- **The repair** is that line for both processors: the `ifdef` around it is gone. The preprocessor's text of
+  `rtl/cr68020.v` without `CR68030` differs from the session's base (commit `7574144`) in **exactly that one
+  line**; with `CR68030`, with and without the FPU and the IDE board, it is the same text as before (two sets
+  of defines compared). `git diff 7574144 -- rtl/` has two files: this line, and `b64_top.v`'s two defaults
+  and the processor digit.
+- **The test** is `tests/directed/aej.s` with a log written by hand (`aej.exp`, 28 lines), in `make -C tb
+  directed` for both processors: JMP (A0) to an odd address at both word positions of the long word, nine
+  rounds, JSR, and the plain case; the handler logs the fault address, the status word and the vector offset
+  of the frame, that the frame's first long word was written, and the stack pointer. **Before the repair the
+  68020 never ends it** (run on the tree before the change and on a build of the base commit with the same
+  test: "did not finish" without wait states and with 0 to 3); after it the log is the expected one without
+  wait states and with 0 to 3 and 0 to 12, on the 68020 and on the 68030.
+- **Nothing else of the 68020 moves:** `ref` 33,936 of 33,936; `opmap` 131,072 words, 0 differences;
+  `directed` equal (berr; exc 292 lines; exc2 58; pred 280; aej 28); `smoke` `d0=aee0267a`; `restart` equal
+  to `expect.txt` (1,488 lines); `late` 40 runs, `irqt` 900 runs, no failure; the adapter, IDE and a7 benches
+  (section 7); and **the five loads take 32,659, 86,708, 33,851, 129,940 and 60,413 clocks, as before, to
+  the clock**. It costs no clock and no timing: the 68020's placements are above.
+- `docs/ARCH.md` 26.8 and `docs/MMU_SPEC.md` 10.11 say it.
+
+### 4. The acceptance: `docs/MMU_SPEC.md` 13.5's first list, point by point, on the final source
+
+The table is in `docs/MMU_SPEC.md` 13.5 ("The first list in full, on the final source: passed"). In short:
+
+| Point | Result |
+|---|---|
+| 1. 13.1 to 13.4 with the must-fail checks | **Passed.** 13.1: the model's check of the vectors (767 blocks). 13.2: `make -C tb mmu` and 164 must-fail copies, none unnoticed. 13.3: the core's benches as a 68030 with the stub and with the block, both probes, the restart sweep with its 27 must-fail builds, `fpu30`. 13.4: both adapter benches (251 of 251 each), the IDE bench with and without the mapping (27 of 27 each), `tb/a7`, Kickstart 3.1 on the whole design and on the core, the slot check with its must-fail build, and 73 must-fail copies of the whole design, all noticed |
+| 2. Timing | **Met: no placement of 32 misses.** With the FPU 0.61 ns of margin on 16 seeds, 23,722 cells, 566 left. Without the FPU 0.56 ns on seeds 1 to 8, the list's eight; on the sixteen, two placements have 0.12 and 0.48 ns (section 2; O-321). The task of the session says that a margin under 0.5 ns is reported and is not a stop |
+| 3. The clocks with translation off | **Met:** 32,659, 86,708, 33,851, 129,940 and 60,413 clocks on the five loads in the 68030 build and in the 68020 build, both measured on this source |
+| 4. The second probe | **Met:** both probes run to END with status 0; no case differs from the chip's files beyond the explained ones (505 + 34 of 539; 182 + 51 of 233), none from the model (1,227 the same) |
+
+No point needed a repair of the design. Two benches were corrected (section 6, points 1 and 2).
+
+### 5. The 68030 with its MMU is the default build (step 5)
+
+Done because every point of section 4 passed.
+
+- **The build scripts.** `syn/cpu.sh` is the one place where a script that builds the whole design learns
+  its processor: `CPU=030` or nothing is the 68030 with its MMU (the define `CR68030` and the two files of
+  `rtl/mmu/`), **`CPU=020` is the one switch for the 68020**, any other value is refused. It prints one line
+  that names the processor and runs `syn/busdef.sh`. It is used by `syn/a20/build.sh` (since commit
+  `bd8fcaa`), `syn/a19/build.sh`, `syn/a16/build.sh` and `syn/a10/build.sh`. `syn/a19/build.sh` and
+  `syn/a20/build.sh` write the processor to `cpu.txt` beside the netlist, and `syn/a19/build.sh` refuses to
+  place or pack a netlist that was synthesised as the other processor. `syn/a7/build.sh` builds the files of
+  row A7's steps, which are 68020 files, and says so in its first line.
+- **Checked, synthesis only (no placement, no bitstream):** `STEP=synth syn/a19/build.sh a19_1_nofpu_fall`
+  gives, byte for byte, the netlist of the measured `a20_s8b_nofpu` (SHA-256 `09fd6c8c...`), and with
+  `CPU=020` that of `a20_s8b020_nofpu` (`9fd8c065...`); `STEP=place` with the other processor is refused;
+  `CPU=040` is refused. The file list and defines of `syn/a16/build.sh` (the same as `syn/a10/build.sh` up to
+  the synthesis) synthesise as a 68030 without the IDE board. **The 68030 without the IDE board has never
+  been placed**, and those two scripts were not run to their end, because they pack a bitstream.
+- **Nobody builds the wrong one unnoticed:** the script's first line; `cpu.txt`; and the debug channel's
+  item `b`, whose second digit is 0 or 1 for a 68020 (without and with the FPU) and 2 or 3 for a 68030
+  (`rtl/adapter/b64_top.v`, `docs/ADAPTER_SPEC.md` 15.1), with a must-fail run in each adapter bench that
+  shows the bench objects to the other processor's digit.
+- **`syn/a19/deliver.sh`** writes the README of a hand-over folder, and that text describes the 68020's
+  files. It now refuses a build that was not made with `CPU=020`, and its two `id` values are the new pair's
+  (`13C4`, `13E4`; they were `33C4` and `33E4`). The 68030's hand-over text is S10's to write (O-325). The
+  script was not run.
+- **The test commands keep their meaning** (O-322): `make -C tb X` and `make -C tb/boot check` without
+  anything are still the 68020, `CPU=030` the 68030's core with the stub, `MMU=1` the whole design with the
+  68030 and its MMU block. Every run of the two Makefiles prints the processor under test in its first line;
+  `CPU=020` with `MMU=1` is refused. A command line written before this session tests what it tested.
+- **`README.md`** (it had three lines): which processor a build has and the one switch; the table of test
+  commands and their processors; the bus timing in one place and that no file with 3 and 3 goes to a board;
+  **the list of tests that every change of the core runs**, with `restart` for the 68020 (`restart020`),
+  `late` and `irqt` in it (O-312), and the 68030's.
+- **The documents:** `docs/MMU_SPEC.md` (section 2's row of the build option, 13.5's results, 16, 17),
+  `docs/PLAN.md` (rows A7 and A20, step 5b, the window files' section), `docs/ADAPTER_SPEC.md` (the default
+  `id`), `tb/boot/README.md`. **`CLAUDE.md`** has one sentence added behind the owner's "until the 68030 has
+  passed its simulation acceptance the 68020 stays the default build": that it passed on this day and what
+  the default is now. Nothing else of that file was changed (O-326).
+
+### 6. Found on the way
+
+1. **`make -C tb CPU=030 late` had never been run** (session A7-guru ran `late` for the 68020 only). It
+   stopped in 21 of its 40 runs on one record, `line_f#1.17024`: a word of `$F000` to `$F03F` in user state,
+   which a 68030 answers with vector 8 where the 68020's reference has vector 11 (`docs/MMU_SPEC.md` section
+   3). `make -C tb CPU=030 ref` has allowed exactly these records since S3 (`tb/mmu_rx/ref030.py`); the late
+   bench did not know them. In the late bench the same difference shows as its consequences (the frame's
+   vector offset `$20` for `$2C`, and another handler's address). `ref030.py -late` allows a failing record
+   only if it is such a word in user state and its line shows that offset, and `tb/irqt/run.sh` uses it when
+   the processor is the 68030. Shown to refuse: the same line under another record's name, and another
+   difference under this record's name. After it: 40 runs, none with a failure, the record met in 21. **No
+   fault of the core.** `make -C tb CPU=030 irqt` passed as it was (900 runs, 5,264,741 interrupts).
+2. **The adapter bench under the identity mapping: one must-fail run did not fail**
+   (`%sdram_reads_overtake_buffered_writes`, 250 of 251). Whether the test ROM meets that fault depends on
+   where its cases fall against the SDRAM's refresh and the write buffer, as the list's comment has said
+   since S7, which chose phase 1 for that build. With the new bus timing the cases fall elsewhere: of the 12
+   phases, 10 meet it now (the ROM reports `FAIL 1443`, `1543`, `1901`, `1908`, `1A01` or `1A08`) and
+   phases 1 and 7 do not. The line now has phase 0 for both builds (the other builds had it already).
+   **The fault injection is the bench's, not a behaviour of the design.** The whole bench was run again
+   after the change of the list (section 7).
+3. **`syn/a20/place.sh` ended with an error after its last placement** when `DETAIL` was not set (the last
+   line of its function was false then), before it wrote `seeds_all.txt`. All 48 reports were there; the
+   summaries were made from them by the same program (`syn/a7/pick.py`). The line is corrected.
+4. **`make -C tb fpu30` needs `build/mpv`** (a Python with mpmath), which a fresh worktree does not have: the
+   first run compared nothing and failed. Run again with a link to the main checkout's `build/mpv`.
+
+### 7. The tests, on the final source
+
+The RTL has not changed since commit `bd8fcaa` (`git diff bd8fcaa -- rtl/` is empty): every result below,
+every netlist and every placement belongs to it. What changed after the runs started is named where it
+matters (two bench files, section 6). `ref`, `opmap`, `mmu-ref` and `late` of the two processors were run one
+after the other, never two at once.
+
+| Test | The 68020 | The 68030 |
+|---|---|---|
+| `make -C tb ref` | 33,936 of 33,936 | `CPU=030`: 33,935 of 33,936; the one is a word `$F000` to `$F03F` in user state (vector 8 for 11) |
+| `opmap` | 131,072 words, 0 differences | `CPU=030`: the same |
+| `directed` | equal to Musashi and to the logs (berr; exc 292 lines; exc2 58; pred 280; aej 28), with and without waits | `CPU=030`: the same |
+| `smoke` | `d0=aee0267a`, 405 clocks | `CPU=030`: the same |
+| `restart` | equals `expect.txt` (1,488 lines); both broken handlers noticed (191 wrong ends for 44, 397 for 1) | `RT_CPU=030`: equals `expect030.txt` (1,488 lines); broken handlers 313 for 58, 470 for 30; `mutants030.sh`: all 27 must-fail builds noticed |
+| `late` | 40 runs, 0 with a failure (the last: before 1,883, after 9,725, too late 4,830) | `CPU=030`: 40 runs, 0 with a failure; in 21 the one known record (section 6, point 1; run again after the bench's correction) |
+| `irqt` | 900 runs, 5,264,741 interrupts, 0 with a failure | `CPU=030`: the same numbers |
+| `make -C tb mmu` | | PASS (the vectors, the traffic runs with the caches' answers and with `-p -u`, `FAST` 3 and 1; 0 marks for another space) |
+| `python3 tb/mmu/mutants.py` | | 164 runs, 0 not noticed |
+| `make -C tools/mmu check` | | chip 581 blocks, directed 26, random 160: all as the model |
+| `make -C tb mmu-ref` | | all nine runs 33,935 of 33,936 |
+| `make -C tb mmu30` (`sh tb/mmu30/build.sh` first, inside it) | | PASS: c1, fl, gw, fr, rc at both wait settings; `us.s` against its model; both probes to END, status 0; against the chip 539 cases (505 the same, 34 explained) and 233 (182, 51), none differs; against the model 1,227 the same, 28 explained here, 1 by the model's list, 36 not asked, 34 timings, none differs, and the comparison fails with a rule of the model broken; `us_whole.sh` `FAST` 3 and 1, three runs each |
+| `sh tb/mmu30/mutants_us.sh` | | 6 of 6 noticed |
+| `make -C tb mmu-rx` | | 129 cases, 0 differ, without and with waits; 457 changed logs, none unnoticed; the core as a 68020 fails it, as it must |
+| `make -C tb ucode-reads` | | passed |
+| `make -C tb adapter` | 245 of 245 (the list in its final form, whole). An earlier whole run had 241 of 242: the run with DTACK at 170 ns, section 1 | `MMU=1`: 251 of 251. `MMU=1 IDENT=1`: 251 of 251; the first whole run had 250 of 251 (section 6, point 2) and the bench was run whole again after the list's change |
+| `make -C tb a7` | 15 of 15 and 76 of 76 | `MMU=1`: the same |
+| `make -C tb ide` | the block benches' checks and 27 of 27 runs of the whole design | `MMU=1` and `MMU=1 IDENT=1`: the same, 27 of 27 each |
+| `make -C tb ide-mutants` | all noticed: 14 of 14 copies by the model's tests, 2 of 2 and 20 of 20 fault bits on the RTL, 10 of 10 runs of the whole design with fault bits as they must be | |
+| `make -C tb mmu-top-mutants` (after the adapter benches, the IDE bench and `mmu30`) | | 73 copies, all noticed: the top level's 5, `mutants_fl.sh` 5, `mutants_s6.sh` 6, `mutants_s7.sh` 17, `mutants_s8.sh` 7, `mutants_s9.sh` 17, `mutants_s9b.sh` 12, `us_whole.sh mutants` 4 |
+| `make -C tb prof` | 32,659, 86,708, 33,851, 129,940, 60,413 clocks | `MMU=1`: the same five numbers. `MMU=1 IDENT=1`: 37,913, 96,743, 39,952, 138,850, 61,214 (16, 12, 18, 7 and 1.3 % more, as since S9) |
+| `make -C tb/boot check` | passes; the build with 3 and 3 fails as it must | `MMU=1`: the same |
+| Kickstart 3.1 on the whole design (`tb/boot`) | exec 40.10 at `$00200810`, `AttnFlags` `$0003` | `MMU=1`: the same with `$0007` (section 2) |
+| Kickstart 3.1 on the core (`make -C tb kick`) | not run | `CPU=030 KMMU=1`: `$0007`; with `KFPU=1`: `$8037` |
+| The FPU | `make -C tb fpu`: the unit 200,000 cases, 0 wrong; the core 984,550 values compared, all as the model. `make -C tb fpu-int`: 131,072 operation words, 0 differences | `make -C tb fpu30`: 981,058 values compared, all as the model (FMOD or FREM abandoned for an interrupt 20,184 times) |
+| `sh syn/busdef.sh`, `selftest` | pass; the three cases that must fail do | |
+| The 68020's source | the preprocessor's text differs from the base's in the one line of O-205 | the core's text with `CR68030` is the base's |
+
+### 8. What was not done
+
+- **No bitstream, no flash image, no hand-over folder, nothing for a board** (S10). No folder under
+  `~/Devel/cleanroom-68020-bitstreams/` was touched, so the older folders there still hold files built with
+  3 and 3 without a note (O-324).
+- Branch a7-cia (`VPA_HOLD`, O-311, O-313) was not looked at. No renaming. Nothing about what the CACR bits
+  do, MapROM, the caches' sizes or the fast RAM's size.
+- **The 68030 without the IDE board was not placed** (`syn/a16`, `syn/a10`: synthesis of their file list
+  only). `syn/a19/deliver.sh` was changed and not run.
+- `make -C tb wuae` and `wuae-fpu` (WinUAE's cputest) and `est` were not run: they are not in the task's
+  list, and no decode or micro-code changed. `make -C tb kick` was not run for the 68020 (the whole design's
+  Kickstart run was).
+- Nothing was merged or pushed, and nobody was contacted.
+
+### 9. The machine
+
+Up to 8 heavy jobs at a time, all started with `nice`, each stream detached with a time limit and waited
+for; nothing is left running. Four syntheses (about a minute each), 48 placements four at a time, and the
+benches in streams with their own build directories. `build/` reached 11 GB at its largest and holds about
+7 GB at the end: the must-fail copies' build directories were deleted when their results were in the logs. **Kept for the coordinator:**
+`build/a20/a20_s8b_fpu`, `a20_s8b_nofpu`, `a20_s8b020_fpu` and `a20_s8b020_nofpu` with `net.json`, every
+`report_N.json`, `nextpnr_N.log` and `seeds_all.txt`; the benches' outputs are under `build/logs/`.
+
+### 10. Questions for the owner, each with a recommendation
+
+| | Question | Recommendation |
+|---|---|---|
+| O-320 | **The adapter is 0.7 ns laxer than a 68000 at DTACK** with 1 and 3 (and with 2 and 2): on the bench's delays it still takes a DTACK that arrives up to 0.7 ns after a 68000's set-up time has ended (section 1). Accept it? | **Accept.** It is below what the bench knows of the board's delays, both boards run with this sum, and the next step earlier (sum 5) is 11.75 ns stricter than a 68000. A must-fail run holds the property so that it cannot grow unnoticed |
+| O-321 | **Two of the 16 placements of the 68030 without the FPU have less than 0.5 ns** (0.12 and 0.48 ns; none misses; 0.56 ns on the list's eight seeds; with the FPU 0.61 ns on 16). The nearer one is a path inside the IDE board (its command register to the enable of its abort flag, 9.2 ns of wire), not new logic. A session for it? | **A small one before S10 hands a file without the FPU to a tester, not a stop now:** a register for that enable in `rtl/adapter/b64_ide.v` if it moves no clock of the board (it is a status flag), judged by 16 seeds. Until then S10 chooses a placement with the margin, as the rule of O-81 allows |
+| O-322 | **The test commands kept their meaning:** `make -C tb X` without anything is still the 68020, though the build scripts now build the 68030. Every run prints its processor. Should the bare commands become the 68030's? | **No.** It would silently change what every command line in the documents and logs tests, and the 68030's benches have other names and other build directories; the printed line and the table in `README.md` are enough. If wanted later, it is a session of its own with the renaming |
+| O-323 | **`syn/a16/build.sh` and `syn/a10/build.sh` now build the 68030 too** unless `CPU=020` is given; the 68030 without the IDE board was synthesised with their file list and never placed. Keep them on the switch, or leave these two older steps' scripts as 68020 scripts? | **Keep the switch** (one rule for every script of the whole design); place the 68030 without the IDE board only if such a file is ever wanted |
+| O-324 | **The older hand-over folders** under `~/Devel/cleanroom-68020-bitstreams/` (rows A10, A16, A19, and `a7_3_full_*`, `lat4`, `ofs4`) hold files built with 3 and 3. This session did not touch them. A note in each, or their removal? | **The coordinator adds a note to each folder's README** ("built with the bus timing pair 3 and 3; does not boot; do not load") **or moves them aside**, before S10's folder goes out |
+| O-325 | **`syn/a19/deliver.sh` hands over 68020 builds only** now: its README text describes the 68020's files. S10 needs the 68030's text (what the tester should see: `b=52` or `53`, a 68030 with an MMU in SysInfo, the MMU tests of 13.5's second list) | **S10 writes it**, as part of the hand-over folder |
+| O-326 | **One sentence was added to `CLAUDE.md`** behind the owner's sentence about the default build: that the acceptance passed on 26 December 2026 and what the default is now. Is the wording right? | **The coordinator reads it and corrects it if not**; the rest of the file is untouched |
+
 ## 26 December 2026: the alert while an A500 starts from a floppy is Kickstart's own, about CIA A's time-of-day counter (row A7, session A7-guru; branch a7-guru)
 
 **Goal (the coordinator's task).** Find why the 68020 build sometimes shows "Software Failure" with task
