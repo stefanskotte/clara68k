@@ -300,7 +300,7 @@ prof: $(A)/tb_adapter $(A)/tb_adapter_fpu $(foreach l,$(PLOADS),$(A)/prof_$(l).b
 	@cd $(ROOT) && $(A)/tb_adapter_fpu $(A)/prof_fp.bin prof=1 2>&1 | grep -E '^PROF|bench c from'
 .PRECIOUS: $(ROOT)/build/loads/%.bin
 .PHONY: prof
-$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld adapter/rom/ident.s
+$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin $(A)/irqoff.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld adapter/rom/ident.s
 	mkdir -p $(A)
 	$(ROMAS) adapter/rom/$*.s -o $(A)/$*.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/$*.o -o $(A)/$*.elf
@@ -315,7 +315,7 @@ $(A)/xlat.bin: adapter/rom/xlat.s adapter/rom/rom.ld
 	m68k-elf-objcopy -O binary $(A)/xlat.elf $@
 
 .PHONY: adapter
-adapter: $(if $(MMU),$(A)/xlat.bin) $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adapter_fpu $(A)/tb_adapter_14fpu $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin
+adapter: $(if $(MMU),$(A)/xlat.bin) $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adapter_fpu $(A)/tb_adapter_14fpu $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin $(A)/irqoff.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
 

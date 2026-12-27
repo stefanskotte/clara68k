@@ -172,6 +172,18 @@ echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=1
 echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=14C4" >> $L
 echo "%rom_link_one_read_of_the_rom_run_twice phase=0 fault=67108864 rom=link link=1 expect=fail" >> $L
 echo "%rom_link_a_data_cache_over_the_rom phase=0 fault=134217728 rom=link link=1 expect=fail" >> $L
+# (session Q1) the interrupt just behind the write that disables it (rom/irqoff.s, irq_check.h, specification 6.1):
+# a request at every clock around the write, the write at each of 7M's twelve clocks, levels 1 to 6.  The first run
+# is the whole sweep (107,640 trials); sel=1 is a third of it.  The must-fail runs: the level not hidden during the
+# access, no settling time, the first clock of the access not hidden, and the rule as it was before session Q1
+echo "irq_behind_the_disabling_write phase=0 rom=irqoff irqoff=1 max=600000000" >> $L
+echo "irq_behind_the_disabling_write_lines_60ns_apart phase=7 iplskew=60 seed=51 rom=irqoff irqoff=1 sel=1 max=300000000" >> $L
+echo "irq_behind_the_disabling_write_lines_follow_after_280ns phase=4 ipl=280 iplskew=20 seed=52 rom=irqoff irqoff=1 sel=1 max=300000000" >> $L
+echo "irq_behind_the_disabling_write_random_waits_second_master phase=10 waits=2 brrand=20 seed=53 rom=irqoff irqoff=1 sel=1 max=400000000" >> $L
+echo "%irq_behind_the_disabling_write_level_not_hidden phase=0 fault=4 rom=irqoff irqoff=1 sel=1 expect=fail max=40000000" >> $L
+echo "%irq_behind_the_disabling_write_no_settling phase=0 fault=2 rom=irqoff irqoff=1 sel=1 expect=fail max=40000000" >> $L
+echo "%irq_behind_the_disabling_write_first_clock_not_hidden phase=0 fault=32768 rom=irqoff irqoff=1 sel=1 expect=fail max=300000000" >> $L
+echo "!irq_behind_the_disabling_write_by_the_rule_before_session_q1 phase=0 strict=1 rom=irqoff irqoff=1 sel=1 expect=fail max=40000000" >> $L
 # 14x (b64_clk.v, the bench is the PLL): the phases of 7M with and without random waits, the new clock's
 # place against the reference (pll=), DTACK, interrupts, another master, the SDRAM's loop delay, a start under
 # a running Amiga, the ROM link.  The bench also checks that the PLL's reference never moves against 7M

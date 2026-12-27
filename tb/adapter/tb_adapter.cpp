@@ -62,6 +62,11 @@
 //     spid=N        the flash's and the card's data arrive N system clocks late (default 1; 0 to 2 must work)
 //     fault2=N      (only with B64_FAULTS) the IDE board's fault bits, tb/ide/README.md
 //     from=ns to=ns print every change of the adapter's pins in this span
+//     strict=1      every interrupt acknowledge for a level the lines no longer ask for is an error, as before session
+//                   Q1 (irq_check.h's allowance is off): the must-fail run that shows what that rule objected to
+//     irqoff=1      the small ROM rom/irqoff.s (session Q1): for every trial of it, when the request reached the pins
+//                   and the core, when the core asked for the write that disables it, when it decided to take the
+//                   interrupt and when it acknowledged; a table at the end.  irqoff=2: a line for every trial
 //
 // Timing model: the system clock's edge k is at k * P at the FPGA's clock pin.
 // The FPGA's registers see their inputs INS = 2.5 ns later (the clock's way
@@ -99,6 +104,7 @@
 #include "sdram_model.h"
 #include "dbg_check.h"
 #include "link_check.h"
+#include "irq_check.h"
 #ifdef TB_IDE
 #include "../ide/flash_model.h"
 #include "../ide/sdcard_model.h"
@@ -221,6 +227,62 @@ int main(int argc, char **argv) {
     m.power_up(read_pins(top));
     long k = 0, hold_clk = -1, sdclk_bad = 0;
     bool blue = false;
+    // (session Q1) interrupts around the access that takes the request away: the rule of irq_check.h, in every run
+    IrqCheck chk;
+    m.iack_late_ok = [&](int l) { return chk.late_ok(l); };
+    m.on_iack = [&](int) { chk.iack(); };
+    if (num("strict", 0) != 0) m.iack_late_ok = nullptr;        // strict=1: the rule as it was before session Q1 (a must-fail run)
+    chk.on_bad = [&](long kt, int lvl) {
+        static char b[200];
+        snprintf(b, sizeof b, "the core decided to take an interrupt of level %d %ld clocks after it asked for an access that can take the request away, before that access's acknowledge (allowed: up to %d)", lvl, kt - chk.T, IrqCheck::W);
+        m.bench_err(T0 + kt * P, b);
+    };
+    // ... and the directed test's notes (irqoff=1)
+    const int irqoff = (int)num("irqoff", 0);
+    struct Trial { int desc = -1, n_take = 0, n_iack = 0, insn[4] = {0}; long acc0 = 0, accT = 0, late0 = 0, k_arm = -1, k_pin = -1, k_core = -1, k_T = -1, k_ack = -1, k_end = -1, k_take[4] = {0}, k_iack[4] = {0}; bool late[4] = {false}; } tr;
+    struct VStat { long nPre = 0, preMin = 0, n = 0, nA = 0, nB = 0, nC = 0, nOdd = 0, nBl[8] = {0}, dT[IrqCheck::W + 2] = {0}, nBend = 0, nBack = 0, late = 0, cBmin = 1e9, cBmax = -1e9, pBmin = 1e9, pBmax = -1e9, iBmin = 1e9, iBmax = -1e9,
+                   pAmax = -1e9, pCmin = 1e9, cAmax = -1e9, cCmin = 1e9, tAmin = 1e9, tAmax = -1e9; std::map<int, long> pc; std::map<int, std::pair<long, long>> cov; } vs[16];
+    if (irqoff) {
+        m.on_irqoff = [&](int reg, uint16_t v, double) {
+            if (reg == 0x66) { tr = Trial(); tr.desc = v; }
+            else if (reg == 0x60) { tr.k_arm = k; tr.acc0 = chk.n_acc; tr.late0 = m.n_iack_late; }
+            else if (reg == 0x64 && tr.k_arm >= 0 && !(tr.desc & 1)) {                  // a trial's end (bit 0 of the description: a warm-up)
+                VStat &s = vs[tr.desc >> 12]; int noff = v >> 12, non = (v >> 8) & 15, pcx = v & 0xFF;
+                long pr = tr.k_pin - tr.k_T, cr = tr.k_core - tr.k_T;
+                s.n++;
+                if (tr.n_take && tr.k_take[0] >= tr.k_T - 1) {                          // (not for a trial whose handler ran before the write: the write then comes behind the handler)
+                    auto &cv = s.cov[(int)(tr.k_T % 12)]; if (cv.first == 0 && cv.second == 0) cv = {pr, pr}; else { cv.first = std::min(cv.first, pr); cv.second = std::max(cv.second, pr); }
+                }
+                bool odd = non != 1 || noff > 1 || tr.n_take != noff + non || tr.n_iack != tr.n_take || tr.k_T < 0 || tr.k_pin < 0 || tr.k_end < 0;
+                if (odd) s.nOdd++;
+                else if (noff) {
+                    long d = tr.k_take[0] - tr.k_T;
+                    s.nB++; s.nBl[(tr.desc >> 8) & 7]++; if (d < 0) { s.nPre++; s.preMin = std::min(s.preMin, d); } else s.dT[d <= IrqCheck::W ? d : IrqCheck::W + 1]++; s.pc[pcx]++;
+                    if (tr.k_take[0] > tr.k_end) s.nBend++;
+                    if (tr.k_take[0] > tr.k_ack) s.nBack++;
+                    if (tr.late[0]) s.late++;
+                    s.cBmin = std::min(s.cBmin, cr); s.cBmax = std::max(s.cBmax, cr); s.pBmin = std::min(s.pBmin, pr); s.pBmax = std::max(s.pBmax, pr);
+                    s.iBmin = std::min(s.iBmin, tr.k_iack[0] - tr.k_end); s.iBmax = std::max(s.iBmax, tr.k_iack[0] - tr.k_end);
+                } else if (tr.k_take[0] < tr.k_T) {
+                    s.nA++; s.pAmax = std::max(s.pAmax, pr); s.cAmax = std::max(s.cAmax, cr);
+                    s.tAmin = std::min(s.tAmin, tr.k_take[0] - tr.k_T); s.tAmax = std::max(s.tAmax, tr.k_take[0] - tr.k_T);
+                } else { s.nC++; s.pCmin = std::min(s.pCmin, pr); s.cCmin = std::min(s.cCmin, cr); if (tr.k_take[0] <= tr.k_ack) s.nOdd++; }
+                if (irqoff > 1 || odd)
+                    fprintf(stderr, "trial %04x: %s  pins %+ld core %+ld (clocks from the core's request for the write, at clock %ld, phase %ld), acknowledged %+ld, its cycle's end %+ld; "
+                            "taken %d: %+ld (%d instructions behind) %+ld; acknowledges %d: %+ld%s %+ld; the program: %d behind the write (at word %d), %d with the request on\n",
+                            tr.desc, odd ? "ODD" : noff ? "B" : tr.k_take[0] < tr.k_T ? "A" : "C", pr, cr, tr.k_T, tr.k_T % 12, tr.k_ack - tr.k_T, tr.k_end - tr.k_T,
+                            tr.n_take, tr.k_take[0] - tr.k_T, tr.insn[0], tr.n_take > 1 ? tr.k_take[1] - tr.k_T : 0, tr.n_iack, tr.k_iack[0] - tr.k_T, tr.late[0] ? " (lines changed)" : "",
+                            tr.n_iack > 1 ? tr.k_iack[1] - tr.k_T : 0, noff, pcx, non);
+                tr.k_arm = -1;
+            }
+        };
+        chk.on_take = [&](long kt, int, long) { if (tr.k_arm >= 0 && tr.n_take < 4) { tr.k_take[tr.n_take] = kt; tr.insn[tr.n_take++] = tr.k_T >= 0 ? (int)chk.take_insn : -1; } };
+        m.on_end = [&](const AmigaModel::Cyc &q, double) {
+            if (tr.k_arm < 0) return;
+            if (q.fc == 7) { if (tr.n_iack < 4) { tr.late[tr.n_iack] = m.n_iack_late != tr.late0; tr.late0 = m.n_iack_late; tr.k_iack[tr.n_iack++] = k; } }
+            else if (tr.k_T >= 0 && tr.k_end < 0 && (q.how == 'V' || q.we) && IrqCheck::such(q.a, q.we)) tr.k_end = k;
+        };
+    }
 #if MUL != 12
     // the 12x clock, with the 7M pin, up to time t: half period j ends at j * P12 / 2 (even: a rising edge)
     const double pll = num("pll", 3.0);
@@ -365,6 +427,26 @@ int main(int argc, char **argv) {
             }
         }
         m.pins(te + TCO, read_pins(top));
+        {   // (session Q1) the rule of irq_check.h; the directed test's notes
+            auto *r = top->rootp;
+#ifdef TB_MMU
+            const bool c_req = r->b64_top__DOT__c_d_req, tr_on = r->b64_top__DOT__mmu_tr_on, walk = r->b64_top__DOT__d_walk;
+#else
+            const bool c_req = r->b64_top__DOT__d_req, tr_on = false, walk = false;
+#endif
+            chk.clock(k, c_req, tr_on, r->b64_top__DOT__d_req && !walk, r->b64_top__DOT__d_we, r->b64_top__DOT__d_addr, r->b64_top__DOT__d_ack || r->b64_top__DOT__d_berr,
+                      r->b64_top__DOT__core__DOT__evt_take && !r->b64_top__DOT__core__DOT__tp, r->b64_top__DOT__core__DOT__ilv_p, r->b64_top__DOT__core__DOT__dbg_insn);
+            if (tr.k_arm >= 0) {
+                if (tr.k_pin < 0 && top->cpu_ipl_n != 7) tr.k_pin = k;
+                if (tr.k_core < 0 && r->b64_top__DOT__ipl != 0) tr.k_core = k;
+                if (chk.n_acc > tr.acc0) {                       // (the disabling write: the first write to INTENA or to a CIA's mask)
+                    const uint32_t da = r->b64_top__DOT__d_addr;
+                    if (tr.k_T < 0 && r->b64_top__DOT__d_we && (da == 0xDFF09Au || da == 0xBFED01u || da == 0xBFDD00u)) { tr.k_T = chk.T; tr.accT = chk.n_acc; }
+                    tr.acc0 = chk.n_acc;
+                }
+                if (tr.k_T >= 0 && tr.k_ack < 0 && !chk.open && chk.n_acc == tr.accT) tr.k_ack = chk.k_ack;
+            }
+        }
         if (hold_clk < 0 && m.power_up_done()) hold_clk = k;
         {   // the write queue, for the summary
             auto *r = top->rootp;
@@ -587,6 +669,39 @@ int main(int argc, char **argv) {
                     "data %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",
             m.cev[0], m.cev[1], m.cev[2], m.cev[3], m.cev[4], m.cev[5], m.cev[6], m.cev[7], m.cev[8], m.cev[9]);
     m.errors += sd.errors;
+    // (session Q1) the interrupts of the run against the rule of irq_check.h
+    fprintf(stderr, "interrupts: %ld taken, %ld accesses that can take a request away; decided at the end of the instruction whose such access then followed: %ld, in such an access's first clocks: %ld (clock 0: %ld, 1: %ld, 2: %ld), later inside one: %ld; "
+                    "acknowledges that found the lines changed by that access: %ld\n",
+            chk.n_take, chk.n_acc, chk.n_pre, chk.n_win[0] + chk.n_win[1] + chk.n_win[2], chk.n_win[0], chk.n_win[1], chk.n_win[2], chk.n_bad, m.n_iack_late);
+    if (irqoff) {
+        static const char *const vn[] = {"0 exec's Disable (MOVE.W #,abs.L then ADDQ.B to memory)", "1 MOVE.W Dn,(An) then register instructions", "2 MOVE.W #,d16(An) then a read of INTREQR",
+                                         "3 MOVEM.W to INTENA, INTREQ, ADKCON", "4 a divide before the write, a multiply behind it", "5 CIA-A's mask register (MOVE.B #,abs.L)",
+                                         "6 CIA-B's mask register", "7 two Chip RAM writes (the queue) before MOVE.W Dn,(An)"};
+        long tot = 0, totB = 0, odd = 0, bend = 0;
+        for (int v = 0; v < 16; v++) {
+            VStat &q = vs[v]; if (!q.n) continue;
+            tot += q.n; totB += q.nB; odd += q.nOdd; bend += q.nBend;
+            fprintf(stderr, "irqoff %s: %ld trials\n", v < 8 ? vn[v] : "?", q.n);
+            fprintf(stderr, "  A taken before the write's instruction: %ld (request at the pins up to %+ld clocks from the core's request for the write, shown to the core up to %+ld; decided %+ld to %+ld)\n",
+                    q.nA, q.nA ? q.pAmax : 0, q.nA ? q.cAmax : 0, q.nA ? q.tAmin : 0, q.nA ? q.tAmax : 0);
+            fprintf(stderr, "  B taken behind the write, before the enabling write: %ld (levels 1-6: %ld %ld %ld %ld %ld %ld)\n", q.nB, q.nBl[1], q.nBl[2], q.nBl[3], q.nBl[4], q.nBl[5], q.nBl[6]);
+            if (q.nB) {
+                fprintf(stderr, "    request at the pins %+ld to %+ld, shown to the core %+ld to %+ld clocks from the core's request for the write\n", q.pBmin, q.pBmax, q.cBmin, q.cBmax);
+                fprintf(stderr, "    decided before the core asked for the write (at its instruction's end): %ld (the earliest %+ld), in clock 0: %ld, 1: %ld, 2: %ld, later: %ld; decided after the write's acknowledge: %ld, after its bus cycle's end: %ld\n", q.nPre, q.preMin, q.dT[0], q.dT[1], q.dT[2], q.dT[3], q.nBack, q.nBend);
+                fprintf(stderr, "    acknowledged %ld to %ld clocks after the write's bus cycle ended; the lines had changed at %ld of them\n", q.iBmin, q.iBmax, q.late);
+                fprintf(stderr, "    the return address, in words from the write's instruction:");
+                for (auto &e : q.pc) fprintf(stderr, " %d: %ld", e.first, e.second);
+                fprintf(stderr, "\n");
+            }
+            fprintf(stderr, "  C taken after the enabling write: %ld (request at the pins from %+ld, shown to the core from %+ld)\n", q.nC, q.nC ? q.pCmin : 0, q.nC ? q.cCmin : 0);
+            fprintf(stderr, "  odd: %ld.  The write's request at these places in 7M's twelve clocks, with the request's place at the pins from-to:", q.nOdd);
+            for (auto &e : q.cov) fprintf(stderr, " %d:%+ld..%+ld", e.first, e.second.first, e.second.second);
+            fprintf(stderr, "\n");
+        }
+        fprintf(stderr, "irqoff: %ld trials, %ld interrupts taken behind the disabling write (%ld of them decided after that write's bus cycle had ended), %ld odd trials\n", tot, totB, bend, odd);
+        if (odd || bend) { fprintf(stderr, "FAIL: the directed test has odd trials or a decision after the write's bus cycle\n"); bad = 1; }
+        if (!m.sel) for (int v = 0; v < 16; v++) if (vs[v].n && vs[v].cov.size() != 12) { fprintf(stderr, "FAIL: variant %d did not have its write at every one of 7M's twelve clocks (%zu)\n", v, vs[v].cov.size()); bad = 1; }
+    }
     fprintf(stderr, "phase %d, waits %d+0..%d, DTACK %.0f ns, data %.0f ns: %ld clocks; ", m.phase, m.wait_base, m.wait_rand, m.t_dtack, m.t_data, k);
     m.summary(stderr);
     if (kv.count("expect") && kv["expect"] == "romfail") {       // a rule only the program can see
