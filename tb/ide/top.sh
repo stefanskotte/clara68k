@@ -45,7 +45,9 @@ if [ "$1" = mutants ]; then
   # behind registers (an access is answered a clock sooner, which the bench's count of clocks must notice);
   # the ROM until the first write to a register (specification 2): 25 it is never shown at the registers'
   # addresses (the board as it was until 26 December 2026: lide.rom's loader finds no driver), 26 a write does
-  # not end it, 27 RESET does not bring it back
+  # not end it, 27 RESET does not bring it back; the held read of the status (specification 2, revision 7): 28 no
+  # read is held (the board until revision 6), 29 a hold has no end but BSY's, 30 a held read answers with the
+  # status of its first step, 31 every read of the task file is held while BSY is set
   go; run m18 tb_adapter_ideflt ide_2.bin fault2=262144 &
   if [ $have = 1 ]; then
     go; run m19 tb_adapter_ideflt ide_1.bin lide=$LIDE fault2=524288 &
@@ -58,12 +60,16 @@ if [ "$1" = mutants ]; then
     go; run m25 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=33554432 max=400e6 &
     go; run m26 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=67108864 max=400e6 &
     go; run m27 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=134217728 max=400e6 &
+    go; run m28 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 heldchk=1 fault2=268435456 max=400e6 &
+    go; run m29 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 heldchk=1 fault2=536870912 max=400e6 &
+    go; run m30 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 heldchk=1 fault2=1073741824 max=400e6 &
+    go; run m31 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 heldchk=1 fault2=2147483648 max=400e6 &
     go; run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
-    go; run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
+    go; run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 max=400e6 &
   fi
   wait
   k=0; t=0
-  for n in m18 m19 m1 m16 m20 m21 m22 m23 m25 m26 m27; do
+  for n in m18 m19 m1 m16 m20 m21 m22 m23 m25 m26 m27 m28 m29 m30 m31; do
     [ -f $O/$n.rc ] || continue
     t=$((t + 1))
     if [ "$(cat $O/$n.rc)" != 0 ]; then k=$((k + 1)); echo "fault bit ${n#m}: found ($(grep -m1 -E '^FAIL|CHECK' $O/$n.err $O/$n.out | cut -d: -f2- | cut -c1-90))"; else echo "fault bit ${n#m}: MISSED"; fi
@@ -95,9 +101,14 @@ wait
 if [ $have = 1 ]; then
   printf 'not a bitstream: the bench does not load it\n' > $O/fake.bit
   python3 -I tools/ide/mkflash.py --bit $O/fake.bit --rom "$LIDE" -o $O/flash.img > $O/mkflash.txt 2>&1 || { echo "FAIL: mkflash.py"; cat $O/mkflash.txt; exit 1; }
-  go; run a_card_blocks      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
-  go; run a_card_bytes_image tb_adapter_ide    ide_0.bin flashimg=$O/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 phase=5 waits=2 seed=3 max=400e6 &
-  go; run a_card_v1_fpu      tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 phase=9 seed=4 max=400e6 &
+  go; run a_card_blocks      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 max=400e6 &
+  go; run a_card_bytes_image tb_adapter_ide    ide_0.bin flashimg=$O/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 heldchk=1 phase=5 waits=2 seed=3 max=400e6 &
+  go; run a_card_v1_fpu      tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 heldchk=1 phase=9 seed=4 max=400e6 &
+  # (D1) cards that are slow as real ones are: before a block and busy after a written one; irregular; and a second
+  # bus master that asks for the bus at random, which must get it during held reads too
+  go; run a_card_slow        tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 cardfirst=2500 cardeach=40 cardbusy=600 max=900e6 &
+  go; run a_card_irregular   tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 cardfirst=600 cardbusy=200 cardirr=4,2500 seed=6 max=900e6 &
+  go; run a_card_busmaster   tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 heldbg=1 brrand=40 seed=8 max=600e6 &
   go; run a_no_card          tb_adapter_ide    ide_1.bin lide=$LIDE &
 fi
 go; run a_no_rom             tb_adapter_ide    ide_2.bin &
@@ -132,9 +143,9 @@ for l in bench_c cc copy os fp; do
     if [ $d = 1056288 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1056288 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1056288"; fi
   fi
 done
-for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_no_card a_no_rom a_no_rom_card; do
+for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_card_slow a_card_irregular a_card_busmaster a_no_card a_no_rom a_no_rom_card; do
   [ -f $O/$n.rc ] || continue
-  if [ "$(cat $O/$n.rc)" = 0 ] && grep -q '^PASS$' $O/$n.out; then res pass "$n: $(grep -E '^IDE: ' $O/$n.err | sed -e 's/^IDE: //' -e 's/ by the driver//' | tr '\n' ';' | cut -c1-160)"
+  if [ "$(cat $O/$n.rc)" = 0 ] && grep -q '^PASS$' $O/$n.out; then res pass "$n: $(grep -E '^IDE: ' $O/$n.err | sed -e 's/^IDE: //' -e 's/ by the driver//' | tr '\n' ';' | cut -c1-160) $(grep -m1 '^IDE board: reads of the status held' $O/$n.err | sed -e 's/^IDE board: //' | cut -c1-200)"
   else res FAIL "$n: $(grep -m1 -E '^FAIL' $O/$n.out $O/$n.err | cut -c1-120)"; fi
 done
 cat $O/results.txt
