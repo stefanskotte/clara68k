@@ -24,6 +24,8 @@ report that is changed for it."""
 import json, re, sys
 
 LATE = {16: 1.47, 20: 1.18, 22: 1.07}      # the late end of m7's window against the sampling edge, ns (3.2)
+M7 = re.compile(r'(^|\.)m7(\b|$)')           # m7 by its net's name, or by the flip-flop that drives it (b64_clk.v)
+M7D = re.compile(r'(^|\.)u_clk\.m7_TRELLIS_FF')
 D_MIN = 2.75
 CLK2Q = 0.52                               # a flip-flop's own delay as nextpnr has it, ns
 
@@ -70,7 +72,7 @@ def run(r, mul, memtest, out=print):
             if PAD.match(c): at_pad.append('%s.%s is driven by %s' % (c, port, drv))
             if IOL.match(c) and port == 'TXDATA0': tx.add(c)
             if IOL.match(c) and port == 'TSDATA0': ts.add(c)
-            if kind(ev) == '12x' and kind(e.get('event')) == 'sys': cross.append((d, n.get('net', ''), c, port, e.get('event', '')))
+            if kind(ev) == '12x' and kind(e.get('event')) == 'sys': cross.append((d, n.get('net', ''), c, port, e.get('event', ''), drv))
             if drv.endswith('$tr_io') and not PAD.match(drv) and kind(e.get('event')) != 'async': pins_in.append((d, drv, c, port))
             if c.endswith('$tr_io') and not PAD.match(c): pins_out.append((d, drv, c, port))
     ok = (len(tx), len(ts), len(inff)) == (36, 16, 16) and not at_pad; bad += not ok
@@ -79,13 +81,13 @@ def run(r, mul, memtest, out=print):
     for x in at_pad[:6]: out('     ' + x)
     # the crossing
     if not memtest:
-        m7 = [x for x in cross if re.search(r'(^|\.)m7(\b|$)', x[1])]
+        m7 = [x for x in cross if M7.search(x[1]) or M7D.search(x[5])]     # the net carries the name of the grid's port
         if not m7: out('MUST crossing m7: not found in the report  FAIL'); bad += 1
         lim = LATE[mul] + D_MIN
-        for d, net, c, port, ev in sorted(m7, reverse=True):
+        for d, net, c, port, ev, _ in sorted(m7, reverse=True):
             rr = d + CLK2Q; ok = rr < lim; bad += not ok
             out('MUST crossing m7: wire %.2f ns, r %.2f ns, below %.2f  %s  to %s.%s (%s)' % (d, rr, lim, 'ok' if ok else 'FAIL', c, port, ev))
-        for d, net, c, port, ev in sorted((x for x in cross if x not in m7), reverse=True)[:10]:
+        for d, net, c, port, ev, _ in sorted((x for x in cross if x not in m7), reverse=True)[:10]:
             out('crossing, a level through two flip-flops: %s, wire %.2f ns to %s.%s' % (net, d, c, port))
     elif cross: out('crossings in the memory test: %d (none expected)  FAIL' % len(cross)); bad += 1
     for k in sorted(seen):
@@ -129,7 +131,7 @@ if __name__ == '__main__':
             if IOL.match(nn['driver']) and nn.get('port') == 'INFF': nn['driver'] = nn['driver'][:-4]; nn['port'] = 'O'; return
     def slow_m7(r):
         for nn in r['detailed_net_timings']:
-            if re.search(r'(^|\.)m7(\b|$)', nn.get('net', '')):
+            if M7.search(nn.get('net', '')) or M7D.search(nn.get('driver', '')):
                 for e in nn['endpoints']:
                     if kind(e.get('event')) == 'sys': e['delay'] = [dly(e) + 4.0] * 2
     case('a 12x path of 8 ns more', slow12)

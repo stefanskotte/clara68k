@@ -53,9 +53,10 @@ $(FASTB): $(A)/tb_adapter_%: $(A)/tb_adapter $(addprefix $(ROOT)/,$(IRTL)) ide/f
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) +define+B64_FAST -CFLAGS "-DMUL=$(FM_$*)" $(FD_$*) $(AGEN) -GMUL=$(FM_$*) -GLOCK_BIT=4 $(FP_$*) --top-module b64_top $(ARTL) $(FS_$*) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_$* -o ../tb_adapter_$* >/dev/null
 
-# the caches with the SDRAM controller of each speed: latency 3, the waits and the refresh count of b64_top.v
-FC_16 := -GSD_REF=853  -GSD_TRP=3 -GSD_TRCD=3 -GSD_TRC=7  -GSD_TWRX=0
-FC_20 := -GSD_REF=1066 -GSD_TRP=3 -GSD_TRCD=3 -GSD_TRC=9  -GSD_TWRX=1
+# the caches with the SDRAM controller of each speed: latency 3, the waits and the refresh count of b64_top.v,
+# the rising read edge (the files' default at all three speeds)
+FC_16 := -GSD_REF=853  -GSD_TRP=3 -GSD_TRCD=3 -GSD_TRC=7  -GSD_TWRX=0 -GSD_RD_EDGE=1
+FC_20 := -GSD_REF=1066 -GSD_TRP=3 -GSD_TRCD=3 -GSD_TRC=9  -GSD_TWRX=1 -GSD_RD_EDGE=1
 FC_22 := -GSD_REF=1173 -GSD_TRP=3 -GSD_TRCD=3 -GSD_TRC=10 -GSD_TWRX=1 -GSD_RD_EDGE=1
 FC_22fall := $(filter-out -GSD_RD_EDGE=1,$(FC_22))
 FM_22fall := 22
