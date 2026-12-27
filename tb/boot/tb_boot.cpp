@@ -323,20 +323,6 @@ int main(int argc, char **argv) {
     uint32_t last_pc = 0; int boots_seen = 0; long sdclk_bad = 0, n_resetinsn = 0; bool ro_was = false;
     long base_k = -1, fast_k = -1; uint32_t base_was = 0;
     std::string serial_line;
-
-    auto cycles = [&](int n) {
-        int from = (int)m.log.size() > n ? (int)m.log.size() - n : 0;
-        for (int i = from; i < (int)m.log.size(); i++) {
-            auto &q = m.log[i];
-            fprintf(stdout, "      bus %s $%06X %s%s data $%04X fc %d %c, %d clocks of 7M, gap %d\n", q.we ? "write" : "read ", q.a, q.uds ? "U" : "-", q.lds ? "L" : "-", q.d, q.fc, q.how, q.n, q.g);
-        }
-    };
-    auto insns = [&](int n) {
-        printf("      the last instructions (clock, address):");
-        for (int i = n; i >= 1; i--) if (ring_n - i >= 0) { Insn &q = ring[(ring_n - i) & 63]; printf(" %ld:$%08X", q.k, q.pc); }
-        printf("\n");
-    };
-
     // (session Q1) interrupts around the access that takes the request away: the rule of irq_check.h
     IrqCheck chk; long late_seen = 0, late_print = -1, late_iack_k = 0; const long late_max = (long)num("late", 6);
     m.iack_late_ok = [&](int l) { return chk.late_ok(l); };
@@ -356,6 +342,20 @@ int main(int argc, char **argv) {
         snprintf(b, sizeof b, "the core decided to take an interrupt of level %d %ld clocks after it asked for an access that can take the request away, before that access's acknowledge (allowed: up to %d)", lvl, kt - chk.T, IrqCheck::W);
         m.bench_err(kt * P, b);
     };
+
+    auto cycles = [&](int n) {
+        int from = (int)m.log.size() > n ? (int)m.log.size() - n : 0;
+        for (int i = from; i < (int)m.log.size(); i++) {
+            auto &q = m.log[i];
+            fprintf(stdout, "      bus %s $%06X %s%s data $%04X fc %d %c, %d clocks of 7M, gap %d\n", q.we ? "write" : "read ", q.a, q.uds ? "U" : "-", q.lds ? "L" : "-", q.d, q.fc, q.how, q.n, q.g);
+        }
+    };
+    auto insns = [&](int n) {
+        printf("      the last instructions (clock, address):");
+        for (int i = n; i >= 1; i--) if (ring_n - i >= 0) { Insn &q = ring[(ring_n - i) & 63]; printf(" %ld:$%08X", q.k, q.pc); }
+        printf("\n");
+    };
+
     long iack_at = (long)num("iackat", -1); const long iack_step = (long)num("iackstep", 13000077); const int iack_val = kv.count("iackval") ? (int)strtol(kv["iackval"].c_str(), 0, 16) : 0;
     uint32_t pct_lo = 0, pct_hi = 0; bool pct_in = false, pct_all = num("pctall", 0) != 0; long pct_k = 0; auto pct_seen = m.log_n;
     if (kv.count("pctrace")) { pct_lo = strtoul(kv["pctrace"].c_str(), 0, 16); size_t d = kv["pctrace"].find('-'); pct_hi = d == std::string::npos ? pct_lo + 0x200 : strtoul(kv["pctrace"].c_str() + d + 1, 0, 16); }
@@ -513,6 +513,7 @@ int main(int argc, char **argv) {
         if (R(reset_out) && !ro_was) { n_resetinsn++; printf("[clock %ld, %.4f s] the RESET instruction (at $%08X)\n", k, k / 85.13e6, last_pc); if (stopae && stop_at < 0) { insns(48); cycles(48); stop_at = k + 1000; } }
         ro_was = R(reset_out);
         if (R(halted) && !R(core_rst)) { if (++halt_n == 100) { printf("[clock %ld] the processor has HALTED; the last instruction began at $%08X\n", k, last_pc); insns(24); cycles(24); stop_at = k + 1000; } } else halt_n = 0;
+        if (late_print >= 0 && m.log_n >= late_print) { printf("      the bus cycles around the acknowledge at clock %ld (the access, the acknowledge, what the handler did):\n", late_iack_k); cycles(18); late_print = -1; }
         {   // (session Q1) the rule of irq_check.h
 #ifdef TB_MMU
             const bool c_req = R(c_d_req), tr_on = R(mmu_tr_on), walk = R(d_walk);
@@ -522,7 +523,6 @@ int main(int argc, char **argv) {
             chk.clock(k, c_req, tr_on, R(d_req) && !walk, R(d_we), R(d_addr), R(d_ack) || R(d_berr), R(core__DOT__evt_take) && !R(core__DOT__tp), R(core__DOT__ilv_p), R(core__DOT__dbg_insn));
         }
         m.pins(te + TCO, read_pins(top));
-        if (late_print >= 0 && m.log_n >= late_print) { printf("      the bus cycles around the acknowledge at clock %ld (the access, the acknowledge, what the handler did):\n", late_iack_k); cycles(18); late_print = -1; }
         if (m.boots != boots_seen) { boots_seen = m.boots; printf("[clock %ld, %.4f s] the RESET line went high (%d)\n", k, k / 85.13e6, m.boots); }
         if (!m.serial.empty()) {
             for (char c : m.serial) { if (c == '\n') { printf("serial: %s\n", serial_line.c_str()); serial_line.clear(); } else serial_line += c; }
