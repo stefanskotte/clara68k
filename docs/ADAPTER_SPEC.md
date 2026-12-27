@@ -674,9 +674,12 @@ real processor does in the same place, and what is allowed.
 
 **What this design does** (measured by `tb/adapter/rom/irqoff.s`, both
 processors, and the 68030 with translation on; 143,520 trials each, of
-which 4,456 (4,236 with translation on) took the interrupt behind the
-disabling write, none of them later than said here; the tables are in
-`docs/LOG.md` of 27 December 2026). Let T be the
+which 4,848 (4,896 with translation on) took the interrupt behind the
+disabling write, none of them later than said here. These are the
+numbers of the tree with sessions M1 and P1 merged, on which the
+translation is faster (`docs/MMU_SPEC.md` 12.5.3); before that merge
+they were 4,456 and 4,236. The tables of both are in `docs/LOG.md` of
+27 December 2026). Let T be the
 first clock in which the core asks its data port for an access of the
 kind listed above (a write to INTENA or INTREQ, any CIA access); with
 the 68030's translation on it is the core's own request, in front of the

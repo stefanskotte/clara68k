@@ -60,6 +60,9 @@ cycle's end. The handler sorts each interrupt by its return address; the bench n
 request was on the pins, when the adapter showed it to the core, when the core decided (its `evt_take` with a
 pending interrupt), when the write's bus cycle ended and when the acknowledge came.
 
+(The numbers of this table and of the points under it are of the tree before main was merged, with the ROM's
+first stretches; the addition at the end of this entry has those of the merged tree.)
+
 | Form of the code | Level | Trials | Taken behind the disabling write: 68020, and 68030 with translation off | The same, 68030 with translation on | Return address, in words from the write's instruction |
 |---|---|---|---|---|---|
 | 0: exec's form of Disable() and Enable() (`MOVE.W #,abs.L`, then `ADDQ.B` to memory) | 1 to 6 | 57,600 | 2,376 (396 at each level) | 2,124 (354 at each level) | 4: right behind the MOVE |
@@ -295,6 +298,88 @@ continued or replaced later; twice a job of mine ran on while the load was above
 - **O-399. The translation-on build's whole regression (`MMU=1 IDENT=1 adapter`) was not run here,** only the
   directed test in it. *Recommendation: the next session that changes RTL (P1) runs it in full, as the
   sessions of row A20 did.*
+
+**Addition of 27 December 2026, after main (sessions M1 and P1) was merged into this branch** (the
+coordinator's task; the tree is the merge `78b2f83` with this addition's commit on top).
+
+*What the coordinator found.* On the merged tree the 68020's and the 68030's eight directed runs pass, and
+with translation on (`MMU=1 IDENT=1`) the full sweep fails on the test's own check of coverage: form 2 met
+only 10 of the 12 clocks of 7M (4,561 interrupts behind the write, 0 against the rule). The coordinator's
+reading: session P1's form L (`docs/MMU_SPEC.md` 12.5.3) changed the clocks of the code with translation on.
+
+*The reading checked: it holds.* The ROM of this entry (commit `fc304b1`) was run again on the merged tree's
+benches (the quarter sweep with the lines 60 ns apart). With translation off it runs clock for clock as
+before the merge: 73,569,988 clocks and 1,066 interrupts behind the write, both as before. With translation
+on it does not: 76,403,188 clocks (before the merge 77,155,396) and 1,110 interrupts (1,315). Main brought
+no other change of RTL than P1's (M1 changed none), and form L acts only on translated accesses.
+
+*Why the test was fragile, and the repair (the test program and the bench only; no RTL).* The core executes
+in steps of two clocks, so the register instructions that set the write's place against 7M reach six of the
+twelve clocks; the other six came only from fetch effects (where the sled is entered, what a multiply or a
+divide leaves the fetches), and those change whenever a session changes what a fetch or a translation costs.
+That had already failed twice in this session. Two things were found by measuring candidates in `build/`:
+- the first counted trial of a stretch can fall a clock or two beside all later ones (a warm-up effect), and
+  the coverage check counted a clock as met when one such trial reached it, so the earlier "all twelve" was
+  in places one stray trial per stretch;
+- **a rotate through X takes exactly one clock for each place** (the core's microcode loop, `docs/ARCH.md`
+  3.6): execution time alone, with no cache and no translation in it.
+The ROM's stretches are now a rotate through X by 8 to 19 places (long enough to outlast the read and the
+fetch beside it), then 0 to 3 instructions of the sled: 48 stretches as before, 143,520 trials as before.
+For each sled entry the twelve counts are twelve clocks in a row whatever the code around them costs, so
+**every form meets every one of the twelve clocks from exactly 4 of its 48 stretches, in all three builds**
+(measured per stretch). **The coverage check is stricter, not weaker:** every clock must hold at least a
+third of an even share of the form's counted trials, and the bench prints the trials at each clock. The
+smallest share in any form of any build is 7.8 % (an even share is 8.3 %; the check wants 2.8 %). That is
+the room: a change of speed moves all twelve clocks together and cannot take one away, as long as the rotate
+stays one clock a place; if that changes, the check says so.
+
+*The runs on the merged tree* (`ONLY=irq_behind`, each build's benches rebuilt, one after the other):
+
+| Form of the code | Level | Trials | Taken behind the disabling write: 68020, and 68030 with translation off | The same, 68030 with translation on |
+|---|---|---|---|---|
+| 0: exec's form of Disable() and Enable() | 1 to 6 | 57,600 | 2,592 (432 at each level) | 2,592 (432 at each level) |
+| 1: `MOVE.W Dn,(An)`, then register instructions | 3 | 9,600 | 192 | 192 |
+| 2: `MOVE.W #,d16(An)`, then a read of INTREQR | 1 | 9,600 | 432 | 432 |
+| 3: a MOVEM whose first word is the write | 5 | 9,600 | 0 | 0 |
+| 4: a divide in front of the write, a multiply behind it | 2 | 9,600 | 432 | 432 |
+| 5: CIA-A's mask | 2 | 15,840 | 480 | 480 |
+| 6: CIA-B's mask | 6 | 15,840 | 480 | 480 |
+| 7: two Chip RAM writes still in the queue, then `MOVE.W Dn,(An)` | 4 | 15,840 | 240 | 288 |
+| **All** | | **143,520** | **4,848** | **4,896** |
+
+- **Against the rule: 0 in all three builds** (decided later than the access's third clock: 0; after the
+  write's bus cycle had ended: 0; trials the bench could not sort: 0). Decided before the core asked for the
+  write: 4,080 (4,128 with translation on); at T, T + 1 and T + 2: 480, 192 and 96 in every build. The
+  request was on the pins 16 to 36 clocks before T and shown to the core 2 to 11 clocks before T; the
+  acknowledge came 204 to 312 clocks after the write's bus cycle ended; the return addresses are as in the
+  table above. The 68020 and the 68030 with translation off are again equal line for line (295,617,741
+  clocks); with translation on 302,116,605 clocks.
+- The three quarter sweeps: 1,191, 1,206 and 1,043 interrupts behind the write (195,784 grants to the second
+  master); with translation on 1,222, 1,215 and 1,085 (199,907 grants). Checker errors 0.
+- 68020: 8 of 8 runs pass. 68030: 8 of 8. 68030 with translation on: 7 of 7. The runs that must fail do:
+  the level not hidden (the core decides 7 clocks after its request in every build; 101 such decisions), no
+  settling (200 interrupts decided after the write's bus cycle had ended), the rule as it was, and, in the
+  two builds without translation, the first clock not hidden (decided in the access's fourth clock).
+- The builds were made and run by hand for these runs (`make` of `tb_adapter`, `tb_adapter_flt` and
+  `irqoff.bin` in each build, then `tb/adapter/run.sh` with `ADIR`, `IDENT` and `ONLY=irq_behind` as the
+  Makefile sets them), so that the other fifteen benches of each build were not rebuilt on a machine with a
+  load of 26 and more; nothing but these runs uses the ROM or the changed lines of the bench.
+
+*Which tree the numbers above this addition belong to.* Everything in this entry above the addition was
+measured **before the merge** (this branch on `b63066e`), with the ROM's four stubs of 0 to 3 register
+instructions: the table (4,456 and 4,236), the shares of the clocks T - 1 to T + 2, the quarter sweeps, and
+"12 with translation on" for the run with the level not hidden (on the merged tree it is 7, as in the other
+builds). They are left as the record of that tree. `docs/ADAPTER_SPEC.md` 6.1 and `docs/PLAN.md` row A21 now
+carry the merged tree's numbers and say so; `tb/adapter/README.md` describes the new stretches and the
+stricter check.
+
+*One statement checked again for the merged tree, and still true:* with translation on the fault "first clock
+of a data access not hidden" (`fault=32768`) cannot be shown. The full sweep was run with it on the merged
+tree: it ends without a checker message, with the same 148,416 interrupts as without the fault. The run
+stays out of that build's list.
+
+*Not done.* The other regressions were not run again by this session (the coordinator ran them on the merged
+tree). No RTL changed, so no placements.
 
 ## 27 December 2026: more speed at 12x: where the 68030's clocks go, the last pages (form L) built, a store of long words thrown away (row A22, session P1; branch a22-speed12)
 

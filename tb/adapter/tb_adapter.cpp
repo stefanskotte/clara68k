@@ -246,7 +246,7 @@ int main(int argc, char **argv) {
     const int irqoff = (int)num("irqoff", 0);
     struct Trial { int desc = -1, n_take = 0, n_iack = 0, insn[4] = {0}; long acc0 = 0, accT = 0, late0 = 0, k_arm = -1, k_pin = -1, k_core = -1, k_T = -1, k_ack = -1, k_end = -1, k_take[4] = {0}, k_iack[4] = {0}; bool late[4] = {false}; } tr;
     struct VStat { long nPre = 0, preMin = 0, n = 0, nA = 0, nB = 0, nC = 0, nOdd = 0, nBl[8] = {0}, dT[IrqCheck::W + 2] = {0}, nBend = 0, nBack = 0, late = 0, cBmin = 1e9, cBmax = -1e9, pBmin = 1e9, pBmax = -1e9, iBmin = 1e9, iBmax = -1e9,
-                   pAmax = -1e9, pCmin = 1e9, cAmax = -1e9, cCmin = 1e9, tAmin = 1e9, tAmax = -1e9; std::map<int, long> pc; std::map<int, std::pair<long, long>> cov; } vs[16];
+                   pAmax = -1e9, pCmin = 1e9, cAmax = -1e9, cCmin = 1e9, tAmin = 1e9, tAmax = -1e9; std::map<int, long> pc; std::map<int, std::pair<long, long>> cov; long covn[12] = {0}, covAll = 0; } vs[16];
     if (irqoff) {
         m.on_irqoff = [&](int reg, uint16_t v, double) {
             if (reg == 0x66) { tr = Trial(); tr.desc = v; }
@@ -256,6 +256,7 @@ int main(int argc, char **argv) {
                 long pr = tr.k_pin - tr.k_T, cr = tr.k_core - tr.k_T;
                 s.n++;
                 if (tr.n_take && tr.k_take[0] >= tr.k_T - 1) {                          // (not for a trial whose handler ran before the write: the write then comes behind the handler)
+                    s.covn[tr.k_T % 12]++; s.covAll++;
                     auto &cv = s.cov[(int)(tr.k_T % 12)]; if (cv.first == 0 && cv.second == 0) cv = {pr, pr}; else { cv.first = std::min(cv.first, pr); cv.second = std::max(cv.second, pr); }
                 }
                 bool odd = non != 1 || noff > 1 || tr.n_take != noff + non || tr.n_iack != tr.n_take || tr.k_T < 0 || tr.k_pin < 0 || tr.k_end < 0;
@@ -719,10 +720,17 @@ int main(int argc, char **argv) {
             fprintf(stderr, "  C taken after the enabling write: %ld (request at the pins from %+ld, shown to the core from %+ld)\n", q.nC, q.nC ? q.pCmin : 0, q.nC ? q.cCmin : 0);
             fprintf(stderr, "  odd: %ld.  The write's request at these places in 7M's twelve clocks, with the request's place at the pins from-to:", q.nOdd);
             for (auto &e : q.cov) fprintf(stderr, " %d:%+ld..%+ld", e.first, e.second.first, e.second.second);
-            fprintf(stderr, "\n");
+            long cmin = q.covn[0]; for (long c : q.covn) cmin = std::min(cmin, c);
+            fprintf(stderr, "\n       trials at each of the twelve clocks:");
+            for (long c : q.covn) fprintf(stderr, " %ld", c);
+            fprintf(stderr, "; the fewest are %.1f %% of %ld (an even share is 8.3 %%)\n", q.covAll ? 100.0 * cmin / q.covAll : 0.0, q.covAll);
         }
         fprintf(stderr, "irqoff: %ld trials, %ld interrupts taken behind the disabling write (%ld of them decided after that write's bus cycle had ended), %ld odd trials\n", tot, totB, bend, odd);
         if (odd || bend) { fprintf(stderr, "FAIL: the directed test has odd trials or a decision after the write's bus cycle\n"); bad = 1; }
+        // every clock of 7M must be met, and by a share of the trials, not by a stray one (the first trial of a stretch can
+        // fall a clock or two beside the others): at least a third of an even share
+        if (!m.sel) for (int v = 0; v < 16; v++) if (vs[v].n) for (int c = 0; c < 12; c++) if (vs[v].covn[c] * 36 < vs[v].covAll) {
+            fprintf(stderr, "FAIL: variant %d had its write at clock %d of 7M's twelve in only %ld of %ld trials (wanted: a third of an even share, %ld)\n", v, c, vs[v].covn[c], vs[v].covAll, (vs[v].covAll + 35) / 36); bad = 1; }
         if (!m.sel) for (int v = 0; v < 16; v++) if (vs[v].n && vs[v].cov.size() != 12) { fprintf(stderr, "FAIL: variant %d did not have its write at every one of 7M's twelve clocks (%zu)\n", v, vs[v].cov.size()); bad = 1; }
     }
     fprintf(stderr, "phase %d, waits %d+0..%d, DTACK %.0f ns, data %.0f ns: %ld clocks; ", m.phase, m.wait_base, m.wait_rand, m.t_dtack, m.t_data, k);

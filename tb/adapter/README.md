@@ -217,12 +217,16 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   fast RAM with warm caches and with nothing else on the bus. A trial
   asks the model for a request a number of system clocks after a bus
   cycle that fixes the phase, runs a stretch of register instructions
-  whose length sets the phase of 7M at which the write falls (48
-  lengths: a stub of 0 to 3 register instructions, then 0 to 11 more;
-  every instruction there takes an even number of clocks and an odd
-  step comes only from where the second stretch is entered, so the
-  stubs are needed to reach all twelve phases; the bench checks that
-  every variant met all twelve),
+  whose length sets the clock of 7M at which the write falls (48
+  stretches: a rotate through X by 8 to 19 places, then 0 to 3 register
+  instructions. The rotate takes one clock for each place, as execution
+  time alone: no cache and no translation is in it, so twelve counts
+  are twelve clocks in a row whatever the code around them costs, and
+  every clock is met from 4 of the 48 stretches. The bench checks that
+  every form met all twelve clocks, each with at least a third of an
+  even share of its trials, and prints the shares; the stretches before
+  this got their odd clocks from fetch effects and failed that check
+  twice when the translation's speed changed),
   and then one of eight forms of code: exec's own form of Disable() and
   Enable() (levels 1 to 6), the write from a register with register
   instructions behind it, the write and a read of `INTREQR`, a MOVEM

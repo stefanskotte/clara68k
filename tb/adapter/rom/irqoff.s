@@ -14,9 +14,9 @@
 | A trial is right when the request was served exactly once with the interrupts on, at most once behind the
 | disabling write, never with `bad`, and never further behind the write than the variant's limit (the table).
 | The request's time is swept in steps of one system clock from before the write to after its acknowledge, at
-| each of the twelve places of the write against 7M (behind a bus read: one of four stubs of 0 to 3
-| register instructions, then a sled of 0 to
-| 11 register instructions) and for levels 1 to 6 (all six in variant 0, one each in the others).  The bench (tb_adapter irqoff=1) notes for every trial when the request reached the pins
+| each of the twelve places of the write against 7M (behind a bus read: a rotate through X by 8
+| to 19 places, one clock a place; then a sled of 0 to
+| 3 register instructions) and for levels 1 to 6 (all six in variant 0, one each in the others).  The bench (tb_adapter irqoff=1) notes for every trial when the request reached the pins
 | and the core, when the core decided, and when it acknowledged; its table is the measurement.
 |
 | The result goes to $F00004: 0, or the number of the first check that failed ($101: not served exactly once;
@@ -45,8 +45,9 @@
         .equ    LVL,    0x24
         .equ    PAD,    0x26
         .equ    DIX,    0x28
-        .equ    PFXA,   0x2C            | the stub that runs in front of the sled
-        .equ    PADN,   0x30            | how many sled entries are tried
+        .equ    CNTV,   0x2C            | how many places the rotate in front of the sled goes
+        .equ    PADN,   0x30            | how many stretches are tried
+        .equ    SLE,    0x34            | the sled's entry of this trial
         .equ    NEST,   0x126           | the byte exec's Disable() counts in
 
         .text
@@ -88,7 +89,7 @@ link:   lea     FDATA,%a2
         move.b  #0x81,ICRB
         st      NEST(%a2)
         clr.w   FAIL(%a2)
-        move.w  #48,PADN(%a2)           | all four stubs, or (the bench's sel=1) the first only: a quarter of the trials
+        move.w  #48,PADN(%a2)           | 12 rotates times 4 sled entries, or (the bench's sel=1) the first entry only: a quarter
         tst.w   0x3A(%a4)
         beq.s   1f
         move.w  #12,PADN(%a2)
@@ -112,18 +113,13 @@ dl:     movea.l VPTR(%a2),%a0
         or.w    %d3,%d4
         moveq   #0,%d3
         move.w  PAD(%a2),%d3
-        divu.w  #12,%d3                 | the sled's entry in bits 7-4, the instruction in front of it in bits 3-2
-        move.w  %d3,%d2
+        divu.w  #12,%d3                 | the remainder: how many places the rotate goes, less 8
         swap    %d3
-        lsl.w   #4,%d3
-        or.w    %d3,%d4
-        lsl.w   #2,%d2
+        addq.w  #8,%d3
+        move.w  %d3,CNTV(%a2)
+        move.w  PAD(%a2),%d2            | the stretch's number in bits 7-1 of the description
+        add.w   %d2,%d2
         or.w    %d2,%d4
-        lea     ptab(%pc),%a1
-        move.l  (%a1,%d2.w),%d2
-        lea     link(%pc),%a1
-        add.l   %a1,%d2
-        move.l  %d2,PFXA(%a2)
         moveq   #0,%d1
         move.w  DIX(%a2),%d0
         bpl.s   1f
@@ -150,11 +146,13 @@ dl:     movea.l VPTR(%a2),%a0
         movea.l %a1,%a0
         moveq   #0,%d2
         move.w  PAD(%a2),%d2
-        divu.w  #12,%d2
-        swap    %d2
+        divu.w  #12,%d2                 | the quotient: how many of the sled's instructions run (0 to 3)
         neg.w   %d2
         add.w   #11,%d2
         add.w   %d2,%d2
+        lea     sled(%pc),%a1
+        adda.w  %d2,%a1
+        move.l  %a1,SLE(%a2)            | where the sled is entered
         bsr     run1
         | the result, for the bench and for this program
         moveq   #0,%d4
@@ -219,26 +217,20 @@ run1:   clr.l   (%a2)
         addq.l  #1,%d3
         .endr
         moveq   #1,%d3
-        movea.l PFXA(%a2),%a1
-        jmp     (%a1)                   | ... and the write below comes at any of 7M's twelve clocks: one of
-p0:     lea     back(%pc),%a1           | four stubs (0 to 3 register instructions), then 0 to 11 instructions
-        jmp     sled(%pc,%d2.w)         | of the sled.  Every instruction here takes an even number of clocks,
-p1:     lea     back(%pc),%a1           | and an odd step comes only from where the sled is entered (two
-        addq.l  #1,%d3                  | entries in eight): the stubs move those entries through the phases
-        jmp     sled(%pc,%d2.w)
-p2:     lea     back(%pc),%a1
-        addq.l  #1,%d3
-        addq.l  #1,%d3
-        jmp     sled(%pc,%d2.w)
-p3:     lea     back(%pc),%a1
-        addq.l  #1,%d3
-        addq.l  #1,%d3
-        addq.l  #1,%d3
-        jmp     sled(%pc,%d2.w)
-ptab:   .long   p0-link, p1-link, p2-link, p3-link
+        move.w  CNTV(%a2),%d3           | ... and the write below comes at any of 7M's twelve clocks: a rotate
+        movea.l SLE(%a2),%a1            | through X by 8 to 19 places, which takes one clock for each place
+        roxl.l  %d3,%d3                 | (the core's microcode loop, docs/ARCH.md 3.6), then 0 to 3
+        jmp     (%a1)                   | instructions of the sled.  The rotate is execution time alone, long
+                                        | enough to outlast the read and the fetch beside it, and no cache
+                                        | and no translation is in it: twelve counts are twelve clocks in a
+                                        | row whatever the rest costs, four times over.  (Session Q1's
+                                        | earlier stretches got their odd clocks from where the sled is
+                                        | entered and from a multiply and a divide; what those add changed
+                                        | with the speed of the translation, twice.)
 sled:   .rept   11
         addq.l  #1,%d3
         .endr
+        lea     back(%pc),%a1
         jmp     (%a0)
 back:   tst.w   %d1
         beq.s   2f
