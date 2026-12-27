@@ -106,9 +106,9 @@ module b64_top #(
 `endif
     // (C1) the same for the cache switch (tb/adapter/README.md, "The cache switch"; b64_ports.v `fault_c`)
 `ifdef B64_FAULTS
-    reg  [10:0] tb_fault3 = 11'd0;
+    reg  [11:0] tb_fault3 = 12'd0;
 `else
-    wire [10:0] tb_fault3 = 11'd0;
+    wire [11:0] tb_fault3 = 12'd0;
 `endif
 `ifdef B64_IDE
     // the same for the IDE board (tb/ide/README.md): [13:1] and [24:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v,

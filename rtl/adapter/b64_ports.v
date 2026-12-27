@@ -95,7 +95,7 @@ module b64_ports (
 `ifdef CR68030
     input  wire        cache_den, cache_dfrz,
 `endif
-    input  wire [10:0] fault_c,          // test bench only (tb/adapter/README.md, "The cache switch"); zero otherwise
+    input  wire [11:0] fault_c,          // test bench only (tb/adapter/README.md, "The cache switch"); zero otherwise
     input  wire [31:0] cache_caar,
     input  wire        map_chg,
 `ifdef CR68030
@@ -251,7 +251,7 @@ module b64_ports (
     reg         ic_on = 1'b1, ic_frz = 1'b0, dc_on = 1'b1, dc_frz = 1'b0;
     wire        sw_str  = strict && !fault_c[10];
     wire        sw_rule = cw || cache_wr || sw_str || fault_c[6];
-    wire        sw_rr   = rst || (sw_rst && !fault_c[7]);
+    wire        sw_rr   = (rst && !fault_c[11]) || (sw_rst && !fault_c[7]);
 `ifdef CR68030
     reg         edk = 1'b0;
     wire        sw_own  = (edk || (cache_wr && cache_den) || sw_str) && !fault_c[8];
