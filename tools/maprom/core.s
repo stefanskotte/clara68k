@@ -137,8 +137,7 @@ mr_go:  moveq   #0,%d0
 8:      move.w  #0x2700,%sr
         movea.l ROM,%sp
         movea.l ROM+4,%a0
-        bra.s   mr_rst
-        .balign 4
+        .balignw 4,0x4E71               | (a NOP if needed: RESET and the jump in one long word)
 mr_rst: reset
         jmp     (%a0)
 
