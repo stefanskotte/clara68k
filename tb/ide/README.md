@@ -194,12 +194,27 @@ repository: it writes a file of pattern data in pieces of 128 KB, reads it back,
 and prints the times; `dspeed CHECK` only reads and compares), puts it on a card image of 4 MB with a
 start-up script, and runs Kickstart 3.1 on the whole design from the card. With `RESET=1` the bench presses
 the Amiga's reset after the first run, the machine starts from the card a second time and `dspeed CHECK`
-compares the file that was written before the reset. The program marks its phases by reading a byte of the
-board's ROM at an odd address, which the bench logs with the clock ("IDE: mark N"), so the speeds are
-counted in clocks and not in the system's 20 ms ticks. `tb_boot` counts for it: the reads of the status
-that were held and for how long, the longest access, the **driver's timer waits** (a read of the status
-that said BSY followed by more than 0.5 ms without any access to the board), and the interrupt requests
-that stood during a held read. What it judges is in its header; `WMAX=` is the largest number of timer
-waits allowed between the first and the last mark, `KB=` the file's size, `ARGS=` goes to the bench (the
-slow card: `cardfirst=` and the others; the must-fail: `fault2=268435456` on a build with `B64_FAULTS`).
+compares the file that was written before the reset. The program times only its calls of the file system
+(Open, each Write or Read of 128 KB, Close; making the pattern and comparing it are outside), and marks them
+by reading a byte of the board's ROM at an odd address, which the bench logs with the clock ("IDE: mark
+ADDRESS"): `$0001` a call begins, `$0003` it ends, `$0005` a phase (the writing, the reading) is over. So
+the speeds are counted in clocks, and the program's own figures (timer.device's E clock) can be held against
+them. `tb_boot` counts for it: the reads of the status that were held and for how long, the longest access,
+the **driver's timer waits** (1,000 or more reads of the status in a row that said BSY, then more than
+0.5 ms without any access to the board; a pause after fewer such reads is an interrupt or another task and
+is counted apart), and the interrupt requests that stood during a held read. What it judges is in its
+header; `WMAX=` is the largest number of timer waits allowed inside the timed calls, `KB=` the file's size,
+`ARGS=` goes to the bench (the slow card: `cardfirst=` and the others; `mapimg=`: Kickstart from the fast
+RAM; the must-fail: `fault2=268435456` on a build with `B64_FAULTS`, or `JUDGE=1 WMAX=0` on a run of
+revision 6).
+
+Two things about the card image, both found the hard way. **The root block:** `xdftool` writes the file
+system's name (`DOS\1`) into the long word at offset 496 of the root block, where a volume formatted on an
+Amiga has 0. Kickstart reads that word only when it validates a volume, takes it for a block number and
+stops with a requester ("Block 1146049281 out of range"). `tools/ide/fixroot.py IMAGE [FIRST [BLOCKS]]`
+sets the word to 0 and redoes the block's check sum; the script runs it on its image, and
+`make -C tools/ide/dspeed adf` on its floppy. **The reset:** the file system writes its bitmap and root
+block up to about a second after the last change. `ENDWR=` (150 million clocks, 1.76 s, by default) is how
+long after the card's last write the bench resets or ends; a reset sooner than the file system's last write
+leaves a volume that is validated at the next start, as on a real Amiga.
 It needs the Kickstart image, `lide.rom` and amitools, and says SKIPPED without them.
