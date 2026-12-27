@@ -1982,9 +1982,10 @@ the stub inside, so they run only without translation.
 **(T1, 26 December 2026) The probes and `lf.s` on the whole design** (`tb/mmu30/whole.sh`). `shim.s` with
 `WHOLE=1` starts from the ROM's place, copies the program to the fast RAM and sends the result file's text to
 the serial port. `whole.sh lf` runs `lf.s` at three bus phases (in `make -C tb mmu30`). `whole.sh p1 p2` runs
-both probes with their slot where the owner's board had it (`make -C tb mmu30-whole`: about 40 and 60
-minutes, so not in `mmu30`), and compares each text with the chip's file and with the board's own file
-(`tests/mmu/board/`).
+both probes with their slot where the owner's board had it (`make -C tb mmu30-whole`: 2,383 and 3,277
+million clocks, about two and two and a half hours, so not in `mmu30`), and compares each text with the chip's file and with the board's own file
+(`tests/mmu/board/`). Both give the board's answers: the same eight and three cases with rerun bits, 539 of 539
+and 232 of 233 cases the same as the board's file (the one is R00, the registers as the probe found them).
 
 ### 13.5 The acceptance list
 

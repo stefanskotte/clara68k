@@ -498,7 +498,7 @@ mmu30:
 	cd $(ROOT) && sh tb/mmu30/us_whole.sh fast3 fast1
 	cd $(ROOT) && sh tb/mmu30/whole.sh build lf
 # (T1) both probes on the whole design, their slot where the owner's board had it, compared with the chip's files
-# and with the board's own (tb/mmu30/whole.sh; after mmu30; about an hour and a half)
+# and with the board's own (tb/mmu30/whole.sh; after mmu30; about two and two and a half hours, at once)
 mmu30-whole:
 	cd $(ROOT) && sh tb/mmu30/whole.sh build p1 p2
 mmu-top-mutants:
