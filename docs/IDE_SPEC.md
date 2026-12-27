@@ -394,6 +394,11 @@ Pins (`syn/adapter/base64_revc.lpf`): `sd_clk`; `sd_cmd` is the card's data inpu
 `sd_d[3]` its chip select; `sd_d[1]` and `sd_d[2]` stay inputs with their pull-ups. Every pin has a register at
 the pad. The first step is SPI mode (the owner, O-66); SD mode with four data lines is a later step.
 
+**The disk light** (session L1, 28 December 2026). The module's red LED flashes while the disk asks the card for
+a sector or for the end of a stream (`sd_req`), reads and writes alike: one flash of 73.9 ms for a single
+access, 6.8 flashes in a second during a long transfer, dark otherwise and during the card's start-up. It only
+listens to that one line. The whole of it is `docs/ADAPTER_SPEC.md` section 15.2.
+
 **Clock.** Start-up at the system clock divided by 256 (332 kHz; the card wants 100 to 400 kHz). Afterwards
 divided by 4: 21.28 MHz (the card allows 25 MHz without a speed switch), which is 2.66 MB/s before the
 blocks' overhead.

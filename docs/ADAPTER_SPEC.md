@@ -1557,6 +1557,10 @@ writes costs the core 2 clocks each instead of about 100.
 - Green: blinks with E divided down (the adapter is alive and 7M is
   there). Red: the core is halted, or the grid slipped. Blue: the core
   is out of reset.
+- **In a build with `B64_IDE` red is also the disk light** (section
+  15.2; the owner, 27 December 2026): it flashes while the SD card is
+  used. Steady red keeps its meaning and wins over the flashes. In
+  every other build red is as above and nothing has changed.
 - The module's serial pins (through its USB programmer) carry the debug
   channel, section 15.1.
 - The SD socket's six pins are in the constraint file and not driven in
@@ -1756,6 +1760,69 @@ The bench of the build with the board checks `b=2x` and these items at the end o
 
 The bench checks `id` and `b` of every run's status line, and four runs that must fail show that it objects to
 version 1's number, to the other build's `b` and to the other processor's `b`.
+
+### 15.2 The disk light (only in a build with `B64_IDE`)
+
+Added in session L1 (28 December 2026), after the owner's words of 27
+December 2026: "I dont have any SD indicator lights, could those be
+added somehow?" and "I just need activity lights, not read and write
+separately, so just a harddisk light is good enough". The module has one
+three-colour LED and no other light, so the disk light shares the red
+one. Green and blue are not touched.
+
+**What counts as activity.** The disk (`b64_ide.v`) is asking the card's
+side (`b64_sdspi.v`) for something: a sector to be read, a sector to be
+written, or a stream to be closed (the request line between the two,
+`sd_req`, a register). Reads and writes are not told apart. These are
+*not* activity, and give no light:
+
+- the driver reading the status register or any other register of the
+  task file, however often (nothing goes to the card for that);
+- IDENTIFY DEVICE and the other commands the board answers by itself
+  (IDE_SPEC section 4), a verify among them;
+- the card's start-up after the FPGA is loaded, with its repeats, and
+  whatever the start-up does with an empty socket;
+- the ROM's copy from the configuration flash, and reads of the ROM.
+
+**What is seen.** Time is cut into frames by bit 19 of the divider that
+blinks the green LED (so no new divider): a frame is 2^20 periods of
+7M, 147.8 ms on a PAL machine, 6.8 frames in a second. The light is on
+for exactly the first half of a frame (73.9 ms) if there was activity
+in the frame before, and dark otherwise. So:
+
+| Case | Red |
+|---|---|
+| Nothing happens | dark |
+| One access, however short (one sector is about 0.2 ms) | one flash of 73.9 ms, which begins 0 to 147.8 ms after the access (two flashes if the access lies across the start of a frame) |
+| A long transfer | 73.9 ms on, 73.9 ms dark, again and again: 6.8 flashes in a second. It is never on for longer than 73.9 ms at a time |
+| The core has halted, or the grid slipped | steady, with or without activity: the fault wins, and the flashes cannot be seen in it |
+| After the FPGA is loaded | dark until the first activity. The card's start-up shows nothing |
+| No card, or a card the start-up gave up | dark for ever: the disk never asks such a card for anything |
+| The Amiga's RESET | changes nothing in the light. A sector that was on its way is finished and its stream is closed (IDE_SPEC section 3), which is activity like any other and may give one last flash. A flash that has begun is finished |
+
+The same in exact terms, which is what the tests check (`tb/led`), with
+H = 2^19 counts of the divider:
+
+1. While the core is halted or the grid has slipped, red is on in every
+   clock.
+2. Otherwise a time in which red is on lasts exactly H counts, and
+   never more.
+3. A flash begins only if there was activity in the 2 H counts before
+   it.
+4. After every clock with activity red is on at some clock that lies H
+   to 2 H counts after it.
+
+**What it is made of.** Three flip-flops and their logic in a module of
+its own, `b64_led`, at the end of `rtl/adapter/b64_top.v` (no new file,
+so no list of files changes). It only listens: its inputs are the
+divider's bit, the request line and the two fault signals, all of them
+registers' outputs, and its one output is the LED's pin. Nothing in the
+core, the caches, the bus or the card's side reads anything of it.
+
+**When the divider stands.** The divider counts 7M's periods once the
+grid is locked. If 7M stops, the green LED stands still and the disk
+light's frame with it: red then stays as it was. A grid that had been
+locked and lost 7M reports a slip, which is steady red anyway.
 
 ## 16. Decisions
 
