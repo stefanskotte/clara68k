@@ -1390,7 +1390,8 @@ were renumbered so that one state bit says "the address at the adapter's fetch p
 - **A page that is not mapped onto itself keeps the simple form's clocks** (3 more for every access). O-240: accepted for the first board test (the owner's answer, as the task of session S9b gives it on 25 December 2026).
 - **Writes** keep the simple form's 3 clocks (the write buffer hides them from the core unless writes follow
   closely). Form L of the estimate (the last pages in the block) is what would shorten them; it was **not
-  built** in this session, and is not built now (O-244, the owner's answer, as the task of session S9b gives it on 25 December 2026).
+  built** in this session, and was not built for the first board test (O-244, the owner's answer, as the task of session S9b gives it on 25 December 2026).
+  **Session P1 built it on 27 December 2026: 12.5.3.**
 - An access that a transparent translation register lets through sets no data mark (it does not pass the
   block's own request path); it costs what it cost before S9. A fetch through such a register does.
 - **A mark can outlive the translation cache's entry** it came from: when another page replaces that entry
@@ -1454,6 +1455,104 @@ core may see, so the block's gate is in front of a register, not behind one) pla
 without the FPU (17,872 cells): all eight meet, four of them still end in that path from the block's own
 fault flag, and the margin is 0.10 ns. So the cure has to shorten the core's side too. That is a change of
 structure this document does not name; by the session's rule it was not built. Question O-242: the owner accepted the remedy with both halves (the owner's answer, as the task of session S9b gives it on 25 December 2026), and session S9b built it (12.7's last point).
+
+#### 12.5.3 The last pages (session P1, 27 December 2026): form L of the estimate
+
+Built on top of 12.5.2, by the owner's task of 27 December 2026 (more speed at 12x, first for the 68030 build;
+the answer to O-244 was for the first board test). It changes clocks only.
+
+**What was still slow.** With the marks, a read or a fetch of a recent, marked line costs what it costs the
+68020. Everything else that is translated still waited 3 clocks for the translation cache: every write, every
+read of a line that has no mark yet, and every fetch of such a line (mostly the first fetch behind a change of
+flow). On the six integer loads that was 7 to 25 % of all clocks (the table below).
+
+**The idea.** The block keeps, in flip-flops, the **last pages** whose translation it has found in the
+translation cache and that are **mapped onto themselves**: two for the data port and two for the instruction
+port (`LDN`, `LIN`). An entry is the page (address bits 31 to 8, compared as far as TC's page size says), and
+- for the data port the function code that asked, and one bit "a write has passed" (so the page is not write
+  protected for it and its M bit is set in the tables);
+- for the instruction port the supervisor bit.
+
+An access of the core to one of these pages is **let through as it is**, exactly as an access that a
+transparent translation register lets through (the same path in the block: the gate of the data port, the
+state `I_OWN` of the instruction port). That costs one clock where the look-up's way costs three. A **read**
+does better: the data cache was shown it in its first clock already (`pd_req`), and the block says in the
+second clock that it may go on with it (`pd_go`), so the read costs **no clock more than on the 68020**,
+whether its line is a recent one or not; its line gets a mark as a line does that the block itself has brought.
+
+| Access to a page mapped onto itself | Simple form | Marks (12.5.2) | With the last pages |
+|---|---|---|---|
+| Read, recent marked line | +3 | 0 | 0 |
+| Read, any other line of one of the last pages | +3 | +3 | 0 |
+| Write to one of the last pages that a write has passed | +3 | +3 | +1 |
+| Fetch, recent marked line | +3 | 0 | 0 |
+| Fetch, any other line of one of the last pages | +3 | +3 | +1 |
+| Anything on a page that is not among them, or not mapped onto itself | +3 | +3 | +3 |
+
+**When a page gets among them.** In the clock in which the block finds the access's entry in the translation
+cache and lets it through (`S_DCHK`, `I_CHK`; not at the end of a search of the tables: the next access finds
+the entry). Data: only an access in one part, of function code 1, 2, 5 or 6, whose translated address is the
+logical one in all of bits 31 to 8. If the page is one of them already (the access went the long way because
+it was a write and no write had passed), the entry's write bit is set. A new page takes the places in turn.
+
+**The rules that keep it right**, each with a check in group 8 of `tb/adapter/rom/xlat.s` and a must-fail copy
+in `tb/mmu30/mutants_p1.sh`:
+
+1. **Only a page mapped onto itself**, by the compare of all 24 page bits that the marks use. For such a page
+   the core's address is the physical one.
+2. **They go when the translation changes**: in the clock in which `x_chg` is made (every load of TC, CRP, SRP,
+   TT0 or TT1, every PFLUSH and PLOAD) and with a reset. The instruction port uses none while a command is
+   being carried out (rule 7 of 12.5.2).
+3. **A write only where a write has passed.** A page that only reads have passed sends its first write the
+   long way: the translation cache's entry then refuses it (write protected: the bus error of 5.2) or sends
+   it to a search (M not set: the search sets it), as without this form.
+4. **The function code, and the supervisor bit**, are part of the key: a page of the supervisor's is not the
+   user's, and program space is not data space.
+5. **The page's size**: the address bits 14 to 8 are compared as TC's page size says, so the page next to one
+   of them is not one of them.
+6. **An access over the end of its page** is never let through: the block brings its two parts.
+7. A transparent translation register is looked at first, as before.
+
+**What a program can see of it: nothing new.** As with the marks (D-23), an access to one of the last pages
+does not look at the translation cache again, so a used or modified bit that software clears in the tables
+**without a flush** is not set again by such accesses, and a page that software write protects in the tables
+without a flush stays writable for them. The chip promises nothing else: its own 22 entries hold a page as
+long as they like. Every flush, load and register write is honoured in the clock it takes effect.
+
+**The numbers** (clocks of the timed pass, `tb/adapter/speed.py`; the 68020, and the 68030 with E clear, are
+unchanged by this form; the two mappings, the bench's one table and the library-shaped three levels of 4 KB
+pages, differ by at most 7 clocks):
+
+| | bench c | cc | dhry | os | copy | mem |
+|---|---|---|---|---|---|---|
+| The 68020, and the 68030 with E clear | 32,659 | 86,708 | 182,032 | 129,940 | 33,851 | 247,311 |
+| Translation on, marks (12.5.2) | 37,913 | 96,743 | 209,768 | 138,850 | 39,952 | 307,973 |
+| ... over the first row | 16.1 % | 11.6 % | 15.2 % | 6.9 % | 18.0 % | 24.5 % |
+| Translation on, with the last pages | 33,624 | 88,820 | 189,299 | 130,616 | 34,708 | 261,089 |
+| ... over the first row | 3.0 % | 2.4 % | 4.0 % | 0.5 % | 2.5 % | 5.6 % |
+
+What is left is the one clock of a write (the write buffer hides part of it) and of the first fetch behind a
+change of flow.
+
+**Size and timing.** About 110 flip-flops (two entries of 29 bits, two of 26, the bits around them). The
+whole design with the FPU and the IDE board, `carol68k_030_fpu_rise`: 23,420 cells where the commit before
+had 23,433 (the mapper's own spread is larger than the new logic), 50 block RAMs. Placed at 12x, seeds 1 to
+4: 10.32, 10.27, 10.96 and 10.70 ns of 11.75; no placement's worst path is in the new logic (the table search,
+the block's address register, the instruction cache's memory, the core).
+
+**Tests.** The block's own bench (`make -C tb mmu`): its traffic test lets 400 to 1,100 accesses through as of
+one of the last pages in each run with the caches' answers, holds every one to the model, and checks that
+`pd_go` stands only beside the core's own access as it is. The whole design: `xlat.s` group 8 (46 checks), and
+the 11 must-fail copies, each noticed by the check written for it.
+
+**An older test that the last pages made weaker, and its repair.** Group `48x` of `xlat.s` (a write into code
+and a jump to that word at once) is the test of the rule that a fetch is not shown to the instruction cache
+while a write of the core is inside the block (12.5.2). With the last pages its write passed in one clock and
+the must-fail copy of that rule (`blk_peek_beside_write`) was no longer noticed. The rule stands as it was: a
+write to a page that is not among the last pages is inside the block for the whole look-up. The group now
+writes to a third page before each call, which takes the code page's place among the last pages, and the copy
+is noticed again (check `$483`). Whoever changes the number of last pages (`LDN`) has to keep this group
+reaching the full look-up.
 
 ### 12.6 Size
 
@@ -2084,7 +2183,7 @@ matter to the target set; each is checked against it on the board.
 | D-22 | A bus error on a read through −(A7) in supervisor state (S7) | not asked of the chip; by the manual the frame lies below the decremented register | the frame's last three long words lie over the operand (10.11); the instruction run again reads them | 10.8: the supervisor stack must be valid. O-206 |
 | D-21 | A bus error on a write of MOVEM or FSAVE to −(A7) in supervisor state (S7) | not asked of the chip | the frame lies over the writes already made, and they are not made again (10.11) | 10.8: the supervisor stack must be valid. O-201 |
 | D-16 | The stacked SR's condition codes in a `$B` frame | the chip's internal state | the codes at the fault | not defined; after TAS, CAS and CAS2 taken as done both leave the codes as the handler leaves them (Q03.1 to Q03.7), and a last write's `$A` frame has the instruction's result on both (Q18.1, Q18.2) |
-| D-23 | A used bit that software clears in the tables without a flush (S9) | set again when the chip next searches for the page, which is when the page has left its 22 entries: not at a time software can know | not set again by reads and fetches that a marked line of the caches answers (12.5.2), for as long as no register is written and nothing is flushed or loaded, even after another page has taken the translation cache's place of this one | a mark is made only behind a search that ended well; every flush, load and register write drops all marks. Software that samples used bits flushes, on the chip as here. O-243: accepted (the owner's answer, as the task of session S9b gives it on 25 December 2026) |
+| D-23 | A used bit that software clears in the tables without a flush (S9) | set again when the chip next searches for the page, which is when the page has left its 22 entries: not at a time software can know | not set again by reads and fetches that a marked line of the caches answers (12.5.2), for as long as no register is written and nothing is flushed or loaded, even after another page has taken the translation cache's place of this one | a mark is made only behind a search that ended well; every flush, load and register write drops all marks. Software that samples used bits flushes, on the chip as here. O-243: accepted (the owner's answer, as the task of session S9b gives it on 25 December 2026). **Since session P1 (12.5.3) the same holds for every access to one of the block's last pages, and so also for the modified bit and for write protection: a page that a write has passed stays writable, and its M is not set again, until the next flush, load or register write** |
 | D-24 | The rerun bits in a data fault's frame (T1, 26 December 2026; 9.2) | RC and RB clear in every data fault of the probes: the chip has the two words behind the instruction before it stacks the frame | RB, or RC and RB, set when those words have not arrived (a line of the instruction cache still being filled). With them a last write's frame is the long one of D-17. Never RC without RB, never with FC or FB | allowed by the manual (8.2.1, 8.4): RTE fetches a word whose rerun bit is set, and a handler is to take any combination. Waiting for the words before the exception would cost clocks in every fault and a state in the exception's entry for nothing a program can use. The comparison does not excuse these cases as a whole: it takes RB, or RC and RB, off this core's status word only when DF is set and FC and FB are clear, compares all else as before, and the cases must be the ones listed for the run (`tb/mmu30/cmp_chip.py -p -P`; `tests/mmu/board/`) |
 
 ## 15. What the second probe answered
@@ -2170,6 +2269,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S9g | **(done, 25 December 2026; see its log entry)** A timing round by structure, judged by 16 seeds a build (O-290) | two registers in `rtl/mmu/cr_mmu.v` for the data port's request and the data cache's leave (12.7's last point; `docs/ARCH.md` section 32), with a check in every clock and must-fail copies; `syn/a20/place.sh`, `fam.py`, `lev.py`; `syn/a20/build.sh` takes parameters of the top level | 16 seeds of both `FAST` 3 builds with 0.68 ns of margin or more; 8 seeds of `FAST` 1 and of the two bus timing pairs, all meeting; no clock moves (the check, the five loads to the clock) |
 | S10 | **(the files and the folder: done, 26 December 2026; see its log entry and `docs/PLAN.md`, "A20, session S10". The board's runs are the owner's and have not begun)** The board | bitstreams and a complete hand-over folder: `syn/carol/build.sh` and `deliver.sh`; `carol68k_030_fpu_rise` and `_fall` (the 68030 with its MMU, the FPU, the IDE board; `b=53`), `carol68k_020_fpu_rise` and `_fall` as the comparison; `build/handover/carol68k_1/`; `tools/mmu/board_compare.py` for the probes' results from a board. No RTL | the owner's runs of 13.5's second list |
 | T1 | **(done, 26 December 2026; see its log entry)** The ten frames a board gave differently | nothing in `rtl/`: `tb_p30 -l`, `tb/mmu30/lf.s` and `lf.sh` with three must-fail copies, `shim.s` with `WHOLE=1` and `whole.sh`, `cmp_chip.py -p -P`, `board_compare.py` (page patterns in data values, the rerun lists, `--strict`), `tests/mmu/board/` | the cause shown on core and block and on the whole design; the continuation proven in that state; the board's files compare with none differing and fail without the list; D-24 |
+| P1 | **(done in simulation, 27 December 2026; see its log entry and `docs/SPEED12_STUDY.md`)** More speed at 12x for the 68030 build (row A22 of `docs/PLAN.md`) | form L of 12.5.3, the last pages (`FAST` bits 2 and 3, default 15; `pd_go`); group 8 of `xlat.s`, group `48x` extended; `tb/mmu30/mutants_p1.sh`; `us_whole.sh` with the way back | the whole regression of S8's second part for both processors; eight placements of each build |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
 holes (step 7) are a session after S10, if `memory.library` is ever wanted.

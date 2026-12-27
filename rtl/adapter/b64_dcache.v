@@ -129,6 +129,8 @@ module b64_dcache (
     input  wire [1:0]  pk_sp,            // the access's address space: function code bits 2 and 0
     input  wire        pk_fl,            // (from the second clock of an access) its line may be marked for that space
     input  wire        pk_clr,           // every mark goes
+    input  wire        pk_go,            // (P1) the read shown with `pk` in the clock before is of a page that the block
+                                         // knows to be mapped onto itself: go on with it as with any read
 `endif
     // test bench: events, and rules that can be taken away
     output wire        ev_fast, ev_hit, ev_fill, ev_upd,
@@ -237,7 +239,7 @@ module b64_dcache (
     // marks are flip-flops, because all of them go when the translation changes (pk_clr); the space is in the table.
     localparam RLX = 2;
     reg  [15:0] rl_pk = 16'd0;
-    reg         pkq = 1'b0, pk_ok, pkfq, ren = 1'b0;
+    reg         pkq = 1'b0, pk_ok, pkfq, ren = 1'b0, rgo = 1'b0;
     reg  [1:0]  spq;
 `define B64_RLH 21-RB+RLX
 `else
@@ -267,7 +269,7 @@ module b64_dcache (
     wire        can     = st == S_IDLE && !flushing;
     wire        take_w  = start && d_we && can && wb_room;
 `ifdef CR68030
-    wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q && (!pkq || pk_ok);
+    wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q && (!pkq || pk_ok || pk_go);
 `else
     wire        chk_hit = st == S_CHK && ours && !conf && rhit && !cross_q;
 `endif
@@ -304,7 +306,7 @@ module b64_dcache (
 `ifdef CR68030
         // (and the line of a read from a recent line that the block has brought, in the clock of its acknowledge:
         // the entry gets its mark, or the mark of another space, without waiting to leave the table and come back)
-        rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2]) || (ren && pk_fl);
+        rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2]) || (ren && (pk_fl || rgo));
         rl_wa = flushing ? fl_cnt[RB-1:0] : hl[RB-1:0];
         rl_wd = {spq, !flushing, hl[20:RB]};
 `else
@@ -315,13 +317,13 @@ module b64_dcache (
     end
 `ifdef CR68030
     always @(posedge clk) begin
-        ren <= chk_hit && !pkq;
+        ren <= chk_hit && !(pkq && pk_ok); rgo <= pk_go;         // (P1: a read of one of the block's last pages marks too)
         if (st == S_IDLE) begin
             pkq <= pk; spq <= pk_sp;
             pk_ok <= rl_pk[d_addr[3+RB:4]] && rl_rd[21-RB+RLX:22-RB] == pk_sp;
         end
-        if (st == S_CHK) pkfq <= pk_fl;
-        if (rl_we) rl_pk[rl_wa] <= !flushing && (ren ? pk_fl : pkfq);
+        if (st == S_CHK) pkfq <= pk_fl || pk_go;
+        if (rl_we) rl_pk[rl_wa] <= !flushing && (ren ? (pk_fl || rgo) : pkfq);
         if (pk_clr || rst) rl_pk <= 16'd0;
     end
 `endif
@@ -362,7 +364,7 @@ module b64_dcache (
         S_CHK:
             if (!ours) st <= S_IDLE;
 `ifdef CR68030
-            else if (pkq) st <= S_IDLE;                          // answered in this clock (chk_hit), or left to the block
+            else if (pkq && !pk_go) st <= S_IDLE;                // answered in this clock (chk_hit), or left to the block
 `endif
             else if (cross_q) begin                                   // (the memories read the second long word now)
                 st <= conf_x ? S_XW : S_T1;

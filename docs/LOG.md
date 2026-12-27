@@ -1,5 +1,179 @@
 # Carol68k: log (newest first)
 
+## 27 December 2026: more speed at 12x: where the 68030's clocks go, the last pages (form L) built, a store of long words thrown away (row A22, session P1; branch a22-speed12)
+
+**Goal (the coordinator's task).** More speed at 12x (85.13 MHz), first of all for the 68030 build, in
+five steps: (1) measure the same integer programs on both builds, translation off and on, and explain the
+9 % the owner measured on the board; (2) a table of candidates with gain, cells, block RAMs, timing risk
+and whether software could see a difference; (3) build them one at a time, keep one only if nothing
+architectural changes, the gain is real, the design fits and timing holds, each its own commit, and stop
+under about 1 % or when the room is used up, with 300 cells kept back; (4) the full regression of
+a20-s8b for both processors and eight placements of each build with FPU and IDE; (5) a final table and
+the documents. Not in this session: MapROM (`b64_ctl.v`, `b64_decode.v`), what the CACR bits do, higher
+clocks, the contents of fault frames, `b64_ide.v`, the SD card's speed.
+
+**The result in short.**
+
+- **The 9 %.** The 68030 personality costs no clock, and neither do the FPU or the IDE board: with
+  translation off the 68030 build takes the same clocks as the 68020 build on every load, to the clock.
+  What cost was translation being on (xSysInfo reports the MMU in use): 7 to 25 % more clocks on the
+  integer loads at commit `f36c392`. Against the older 68020 file without FPU and IDE (commit `2247d61`)
+  that is 4 to 12 % on the compiled loads, near the board's 9 %. Why the board's three ratios are equal
+  is not explained (O-370).
+- **Built and kept: form L, the last pages** (`docs/MMU_SPEC.md` 12.5.3). The MMU block lets an access
+  to one of the last two data pages or the last two fetch pages that were found mapped onto themselves go
+  on like a transparently translated one. With translation on the loads take 6 to 15 % fewer clocks; what
+  translation still costs is 0.5 to 5.6 % (it was 7 to 25 %). No cells (23,420 against 23,433), no block
+  RAM, no worst path in it. The 68020 build's source is unchanged (`sh tb/pp020.sh f36c392`).
+- **Built and thrown away: L0, a store of the last 16 long words** for reads in 2 clocks on both
+  processors. It gave 2.2 to 4.7 % on the compiled loads, but cost 751 cells (117 left, under the 300
+  kept back) and about 0.5 ns of worst path on the two seeds placed. Nothing of it is in the tree.
+- **Not built:** the rest of the table (`docs/SPEED12_STUDY.md` sections 3 and 6): under 1 %, or a new
+  long path where the worst paths are, or more cells than are left.
+- **Size and timing.** The 68030 with MMU, FPU and IDE: 23,420 cells (868 left), eight seeds 10.27 to
+  10.96 ns (margin 0.79 to 1.48 ns). The 68020 with FPU and IDE: 19,287 cells, eight seeds 9.67 to
+  11.10 ns (margin 0.65 to 2.08 ns). All sixteen meet 11.75 ns with more than 0.5 ns.
+
+**What was read (provenance).** `CLAUDE.md` in full. `docs/LOG.md`: the newest entries (S10, a20-s8b with
+its regression table, S9g). `docs/PLAN.md` rows A8, A9, A14 and A20. `docs/PIPELINE_STUDY.md`.
+`docs/MMU_SPEC.md` section 12. `docs/ADAPTER_SPEC.md` section 13. This repository's own RTL and benches
+(`rtl/mmu/cr_mmu.v`, `rtl/mmu/cr030_mmu.v`, `rtl/adapter/b64_dcache.v`, `b64_ports.v`, `b64_top.v`,
+`b64_icache.v` and `b64_decode.v` for reading only, `tb/mmu/tb_mmu.cpp`, `tb/adapter/`). No manual page
+was needed beyond what `docs/MMU_SPEC.md` already records: form L changes when an access is looked up,
+not what the look-up gives. **Oracles:** Musashi as a black box, through the existing benches (`make -C
+tb ref`, `directed`, the loads' results in D0); its source was not read. WinUAE: not run. **Not read, not
+opened:** any other 68k HDL core, anything under `~/Devel/base64_gateware020/`, the sources of the target
+programs, xSysInfo's source, lide.device's source or its archive. The Kickstart image was read by its
+path by the benches, checked by its SHA-256, and not copied. Nothing was fetched from the web. `b64_ctl.v`
+and `b64_decode.v` were not changed; `b64_top.v` gained one wire and one port connection.
+
+**What was produced** (commits on `a22-speed12`, on top of `f36c392`):
+
+1. `efdc1a1` The measurement: two more loads (`bench/loads/load_dhry.c`, a Dhrystone-like load written
+   here; `load_mem.s`, a copy, a read and a fill), a map shaped like a 68030 library's for the profiler's
+   ROM (`LIBMAP` in `tb/adapter/rom/ident.s`), the load's result in the profiler's text, and
+   `tb/adapter/speed.py`, which runs every load in four settings (68020; 68030 with translation off, with
+   an identity map, with the library-shaped map).
+2. `7ad137e` Form L: `rtl/mmu/cr_mmu.v` (`FAST` bits 2 and 3, default 15; `LDN`, `LIN`; the output
+   `pd_go`), `cr030_mmu.v`, `cr68030.v`, `b64_top.v`, `b64_ports.v`, `b64_dcache.v` (inside `CR68030`
+   only: `pk_go`); group 8 of `tb/adapter/rom/xlat.s`; the block bench's checks; `tb/mmu30/mutants_p1.sh`
+   (eleven must-fail copies); `tb/mmu30/us_whole.sh` with the way back (`nolast`: `FAST` 3) and its text
+   match for `FAST` 1 corrected; `docs/MMU_SPEC.md` 12.5.3; the bench's estimate model (16 to 128 recent
+   lines, a store of long words) in `tb/adapter/tb_adapter.cpp`, which prints and changes nothing.
+3. `96047bc` `docs/SPEED12_STUDY.md`: the measurement, the 9 % and the table of candidates (its later
+   sections came with the last commit).
+4. `3bbbe1f` The repair of a test that form L made weaker (below): group `48x` of `xlat.s`;
+   `tb/mmu30/mutants_s9.sh` (one copy's text match follows the line that form L extended); `tb/Makefile`
+   (`mmu-top-mutants` runs `mutants_p1.sh` too).
+5. The last commit: this entry, `docs/PLAN.md` (row A22), `docs/MMU_SPEC.md` (section 16's row and the
+   last paragraph of 12.5.3), the rest of `docs/SPEED12_STUDY.md`.
+
+L0 was built in the working tree only and is in no commit. The scratch files of this session (the
+regression's drivers and logs, the placements, L0's patch) are under the gitignored `build/`.
+
+**The measurement** (clocks of the timed pass; clocks per instruction in brackets; `docs/SPEED12_STUDY.md`
+has the split by kind).
+
+| Load | 68020 = 68030 off (before and after) | 68030 on, before | 68030 on, after | Still costs |
+|---|---|---|---|---|
+| `bench_c` | 32,659 (4.425) | 37,913 (5.137) | 33,624 (4.556) | +3.0 % |
+| `cc` | 86,708 (5.157) | 96,743 (5.754) | 88,820 (5.283) | +2.4 % |
+| `dhry` | 182,032 (5.530) | 209,768 (6.372) | 189,299 (5.750) | +4.0 % |
+| `os` | 129,940 (5.640) | 138,850 (6.026) | 130,616 (5.669) | +0.5 % |
+| `copy` | 33,851 (6.814) | 39,952 (8.042) | 34,708 (6.986) | +2.5 % |
+| `mem` | 247,311 (8.858) | 307,973 (11.031) | 261,089 (9.351) | +5.6 % |
+| `fp` (FPU builds) | 60,413 (11.991) | 61,214 (12.150) | 60,600 (12.029) | +0.3 % |
+
+**Why L0 went.** Measured on the 68020 build: `bench_c` 31,885 (-2.4 %), `cc` 84,764 (-2.2 %), `copy`
+33,701 (-0.4 %), `os` 123,807 (-4.7 %), `fp` 60,035 (-0.6 %), results in D0 unchanged. Synthesised and
+placed in the 68030 build with FPU and IDE: 24,171 cells (estimate 200 to 250 more, measured 751 more),
+seeds 1 and 2 at 10.88 and 10.78 ns (10.32 and 10.27 ns without it). It was measured for cells and timing
+before its tests were written, so it never had its must-fail copies; the placement job was stopped after
+two seeds and the tree put back.
+
+**Tests** (the regression of a20-s8b's section 7, on the tree of this entry).
+
+| Test | The 68020 | The 68030 |
+|---|---|---|
+| `sh tb/pp020.sh f36c392` | the 68020 build's source after the preprocessor is that commit's text (35 comparisons), its four ROM files the same bytes | |
+| `make -C tb ref` | 33,936 of 33,936 | `CPU=030`: 33,935 of 33,936 (the one known word) |
+| `opmap` | 131,072 words, 0 differences | `CPU=030`: the same |
+| `directed` | equal to Musashi and to the logs, with and without waits | `CPU=030`: the same |
+| `smoke` | `d0=aee0267a`, 405 clocks | `CPU=030`: the same |
+| `restart` | equals `expect.txt` (1,488 lines); both broken handlers noticed (191 for 44, 397 for 1) | `RT_CPU=030`: equals `expect030.txt`; 313 for 58, 470 for 30; `mutants030.sh`: all 27 noticed |
+| `late` | 40 runs, 0 with a failure | `CPU=030`: 40 runs, 0 with a failure; in 21 the one known record |
+| `irqt` | 900 runs, 5,264,741 interrupts, 0 with a failure | `CPU=030`: the same numbers |
+| `make -C tb mmu` | | PASS (the vectors; the traffic runs, with the last pages in every run with `-p`) |
+| `python3 tb/mmu/mutants.py` | | 164 runs, 0 not noticed |
+| `make -C tools/mmu check` | | PASS (chip, directed 26, random 160 blocks: all as the model) |
+| `make -C tb mmu-ref` | | all nine runs 33,935 of 33,936 |
+| `make -C tb mmu30` | | PASS: the directed programs; `us.s` against its model; both probes to END, status 0; against the chip 539 cases (505 the same, 34 explained) and 233 (182, 51), none differs; against the model 1,227 the same; `us_whole.sh`: as it is, with `FAST` 3 and with `FAST` 1, three runs each pass. (Run on form L's RTL before its commit; the RTL did not change after. Its last step was run again after the script's correction.) |
+| `sh tb/mmu30/mutants_us.sh` | | 6 of 6 noticed |
+| `make -C tb mmu-rx` | | 129 cases, 0 differ, without and with waits; 457 changed logs, none unnoticed; the core as a 68020 fails it, as it must |
+| `make -C tb ucode-reads` | | passed |
+| `make -C tb adapter` | 245 of 245 | `MMU=1`: 251 of 251. `MMU=1 IDENT=1`: 251 of 251. After the change to group `48x` (below) the program's six runs were run again in both: pass |
+| `make -C tb a7` | 15 of 15 and 76 of 76 | `MMU=1`: the same |
+| `make -C tb ide` | 27 of 27 runs of the whole design | `MMU=1` and `MMU=1 IDENT=1`: 27 of 27 each |
+| `make -C tb ide-mutants` | all noticed; 13 of 13 runs of the whole design with fault bits as they must be | |
+| `make -C tb mmu-top-mutants` | | the first run stopped at `mutants_s9.sh` with 16 of 17: `blk_peek_beside_write` survived (below). After the test's repair: the top level's 5, `mutants_fl.sh` 5, `mutants_s6.sh` 6, `mutants_s7.sh` 17, `mutants_s8.sh` 7, `mutants_s9.sh` 17 of 17, `mutants_s9b.sh` 12 of 12, `mutants_p1.sh` 11 of 11, `us_whole.sh mutants` 4 of 4: 84 copies, all noticed |
+| `make -C tb prof` | 32,659, 86,708, 33,851, 129,940, 60,413 clocks | `MMU=1`: the same five. `MMU=1 IDENT=1`: 33,624, 88,820, 34,708, 130,616, 60,600 (3.0, 2.4, 2.5, 0.5 and 0.3 % more; before: 16, 12, 18, 7 and 1.3 %) |
+| `make -C tb/boot check` | passes; the build with 3 and 3 fails as it must | `MMU=1`: the same |
+| Kickstart 3.1 on the whole design (`make -C tb/boot run ARGS="max=400000000 gary=56"`) | `AttnFlags` `$0003` | `MMU=1`: `$0007` |
+| Kickstart 3.1 on the core (`make -C tb kick`) | not run | `CPU=030 KMMU=1`: `$0007`; with `KFPU=1`: `$8037` |
+| Kickstart 3.1 on the whole design with the IDE board (`make -C tb ide-kick`) | | PASS: the 68030 with MMU and FPU boots from the card's partition, DH0 is made, the start-up script runs and writes its file; the card model's rules kept |
+| The FPU | `make -C tb fpu`: the unit 200,000 cases, 0 wrong; the core 984,550 values, all as the model. `fpu-int`: 131,072 words, 0 differences | `fpu30`: 981,058 values, all as the model |
+| `sh syn/busdef.sh`, `selftest` | pass; the three cases that must fail do | |
+| Placements, eight seeds each (`syn/carol/build.sh`) | `carol68k_020_fpu_rise`: 19,287 cells; 10.07, 9.67, 10.11, 11.10, 10.79, 9.74, 10.03, 9.72 ns | `carol68k_030_fpu_rise`: 23,420 cells; 10.32, 10.27, 10.96, 10.70, 10.87, 10.58, 10.35, 10.69 ns |
+
+**A must-fail copy that survived, and its repair.** `blk_peek_beside_write` of `tb/mmu30/mutants_s9.sh`
+breaks the rule that a fetch is not shown to the instruction cache while a write of the core is inside
+the block. Its test is group `48x` of `xlat.s`: a write into code and a jump to that word at once. With
+form L the write went to one of the last pages and was inside the block for one clock only, so the test
+no longer reached the case and the broken copy passed. The rule itself is as needed as before (a write to
+a page that is not among the last pages is still looked up in full). The test was repaired, not the
+rule: before each of the group's calls the program now writes to a third page, which with the stack's
+write takes X's place among the last pages, so the write into the code is looked up in full again. The
+copy is noticed again in all three settings (check `$483`), and the program passes its six settings in
+both 68030 builds. This is the one place found where form L made an existing test weaker; the other 83
+copies of `mmu-top-mutants` and the 164 of the block bench are noticed as before.
+
+**Mistakes and corrections of this session.**
+
+- The block bench's model first objected to form L ("a request of the block's own beside a read that the
+  cache answers"): the model did not know that with `pd_go` the core's own request stands from the second
+  clock. The model was taught the rule and given two checks of its own for `pd_go`.
+- `tb/mmu30/us_whole.sh` failed its `fast1` copy with "text not found" after the default of `FAST` became
+  15: its text match named the old default. Corrected, and a copy with `FAST` 3 added as the way back.
+- One must-fail copy of `tb/mmu30/mutants_s9.sh` (`dc_peek_two_lines`) matched a line of `b64_dcache.v`
+  that form L extended; its match was brought up to date.
+- L0's cells were estimated at 200 to 250 and came to 751: an estimate from the RAM's bits that left out
+  the muxes of the read path and the write path. Candidates are now measured for cells and timing before
+  their tests are written.
+- For about ten minutes three test suites of mine ran at once when the machine's load had dipped under 7;
+  the suites start several simulations each and the load rose. One was stopped (by its own process
+  numbers) and started again after the placements had ended.
+
+**What was not done.**
+
+- Nothing has run on a board. The 9 % is explained from simulation and the owner's numbers only.
+- W0, F0, R2, more recent lines, the overlap of the core's states and the predictor's store rule were not
+  built (`docs/SPEED12_STUDY.md` section 6).
+- No bitstream was made for hand-over and no hand-over folder was touched; the placements here are for
+  the timing only.
+- The 68020 build and the 68030 with translation off are not faster than before: the one candidate that
+  helped them (L0) did not fit.
+- `tb/adapter/speed.py` is not part of `make -C tb`'s targets; it is run by hand.
+
+**Questions for the owner (O-370 to O-376; O-377 to O-379 are not used).** The table with a
+recommendation each is `docs/SPEED12_STUDY.md` section 8. In short: O-370 which files gave the 9 %, and
+two runs on the board that settle it (recommended: do them with the next files); O-371 the next board
+files have form L in them (recommended: yes, with the MMU tests run again; `FAST` 3 is the way back);
+O-372 the overlap of the core's states does not fit the full 68030 build (recommended: with the higher
+clocks); O-373 the predictor's store rule (recommended: leave it); O-374 a read of a recent line in 2
+clocks, 3.4 to 6.4 % on both processors for few cells but on the worst-path class (recommended: a session
+of its own, timing first); O-375 what is left of translation's cost (recommended: wait for the board);
+O-376 L0 against the reserve of 300 cells (recommended: keep the reserve).
+
 ## 27 December 2026: MapROM made ready for its first use on the owner's board (rows A13 and B-1, session M1; branch a13-maprom)
 
 **Goal (the coordinator's task).** The owner deferred MapROM on 16 December 2026, put it on the work list on 26
