@@ -86,7 +86,7 @@ for N in $NAMES; do
   CELLS=$(sed -n 's/^cells \(.*\)/\1/p' "$O/result.txt")
   if [ "${N#carol68k_030}" != "$N" ]; then
     # ------------------------------------------------------------------ Carol68k 030
-    B=53; OTHER=${N/_030_/_020_}
+    B=63; OTHER=${N/_030_/_020_}
     mkdir -p "$P/mmuprobe/chip"
     cp "$DISKS/a15_probe/mmuprobe.adf" "$DISKS/a15_probe/mmuprobe" "$DISKS/a20_probe2/mmuprobe2.adf" "$DISKS/a20_probe2/mmuprobe2" "$P/mmuprobe/"
     cp tools/mmu/probe2/check.py "$P/mmuprobe/check.py"
@@ -100,7 +100,7 @@ for N in $NAMES; do
     ATTN="AttnFlags 8037: exec 40 found a 68030 and a 68882"
   else
     # ------------------------------------------------------------------ Carol68k 020
-    B=51; OTHER=${N/_020_/_030_}
+    B=61; OTHER=${N/_020_/_030_}
     WHAT="Carol68k 020: a 68020, a 68882 FPU and an IDE disk"
     PROC="a 68020"
     NAMES3="a 68020, NO MMU, and a 68882 FPU"
@@ -145,7 +145,7 @@ WHAT IT IS
   with _rise: it is the edge the board run above used.
   $OE is the same design for the other edge.
   $OTHER is the same design with the other processor
-  ($( [ $B = 53 ] && echo "a 68020, no MMU" || echo "the 68030 with its MMU" )): the comparison on the same bench, to tell a fault
+  ($( [ $B = 63 ] && echo "a 68020, no MMU" || echo "the 68030 with its MMU" )): the comparison on the same bench, to tell a fault
   of the 68030 and its MMU from a fault of the rest, and for the benchmarks
   side by side.
 
@@ -164,7 +164,7 @@ THE FILES IN THIS FOLDER
         this project's FPU check: a floppy image that starts by itself, and
         the program alone.
 EOF
-  [ $B = 53 ] && cat <<EOF
+  [ $B = 63 ] && cat <<EOF
   mmuprobe/mmuprobe.adf, mmuprobe/mmuprobe2.adf  (and the programs alone)
         this project's two MMU probes: floppy images that start by themselves.
   mmuprobe/compare.py, check.py, cmp_chip.py, explained_s8.txt,
@@ -177,7 +177,7 @@ EOF
         see "LICENCE" at the end.
   README.txt   this text.
   Not in this folder, to be fetched by you: xSysInfo or SysInfo, AIBB 6.5
-  (Aminet, util/moni/AIBB_65.lha)$( [ $B = 53 ] && echo ", the MMU libraries (Aminet,
+  (Aminet, util/moni/AIBB_65.lha)$( [ $B = 63 ] && echo ", the MMU libraries (Aminet,
   util/libs/MMULib.lha) and WHDLoad (whdload.de)" ).
 
 WHAT YOU NEED
@@ -213,7 +213,7 @@ HOW TO LOAD A FILE (the module out of the Amiga, on USB)
 
 THE PLAIN .bit AND THE FLASH IMAGE
   Start with the plain $N.bit: everything up to the IDE
-  disk (points 1 to $( [ $B = 53 ] && echo 6 || echo 4 ) below) needs nothing else.
+  disk (points 1 to $( [ $B = 63 ] && echo 6 || echo 4 ) below) needs nothing else.
   The IDE board's ROM (lide.rom) is not inside the FPGA.  After power-up the
   FPGA looks for it in the module's flash chip at address \$100000.  IF IT IS
   NOT THERE, THE IDE BOARD IS NOT OFFERED: Kickstart sees two boards (5194/13,
@@ -253,8 +253,8 @@ THE SERIAL TEXT (115,200 baud, 8 data bits, no parity, 1 stop bit)
   A heading, then two lines every second.  The first begins
       S t=0012 id=$ID b=$B lock=1 slip=0 run=1 halt=0 ...
   id=$ID  the 68000 bus timing of this file (13) and its SDRAM edge.
-  b=$B     THIS design: 5 = with the IDE board; $( [ $B = 53 ] && echo "3 = the 68030 with its MMU," || echo "1 = the 68020," )
-           with the FPU.  ($( [ $B = 53 ] && echo "b=51 would be the 68020 file." || echo "b=53 would be the 68030 file." ))
+  b=$B     THIS design: 6 = with the IDE board (its ROM shown until the first write); $( [ $B = 63 ] && echo "3 = the 68030 with its MMU," || echo "1 = the 68020," )
+           with the FPU.  ($( [ $B = 63 ] && echo "b=61 would be the 68020 file." || echo "b=63 would be the 68030 file." ))
   Good is lock=1 slip=0 run=1 halt=0 late=0 sd=1.  At the line's end:
       ... ide=E:EA cmd=C4 sdc=00 ab=0
   ide=f:bb  f is a sum: 8 the ROM was found in the flash; 4 Kickstart has
@@ -324,7 +324,7 @@ THE TESTS, IN THIS ORDER
      Report: the file fpucheck.txt from the floppy (it ends with END), or a
      photo.  If cases are wrong: run it twice more and send all three files.
 EOF
-  if [ $B = 53 ]; then cat <<EOF
+  if [ $B = 63 ]; then cat <<EOF
 
   5. THE MMU: the two probes.  Boot mmuprobe/mmuprobe.adf from the floppy
      alone (no hard disk, no SetPatch, no MMU tools), leave it alone until
@@ -425,7 +425,7 @@ EOF
      Report: what each of a to f did; any requester or error; the card's
      make and size; the S line after d.
 EOF
-  [ $B = 53 ] && cat <<EOF
+  [ $B = 63 ] && cat <<EOF
 
   8. THE MMU PROGRAMS.  Only after point 5 has run to its end.
      a. mmu.library 47.x with 68030.library (Aminet, util/libs/MMULib.lha),
@@ -454,20 +454,20 @@ EOF
 
 SIMULATED, AND NOT
   Simulated: the processor against a reference emulator, instruction by
-  instruction$( [ $B = 53 ] && echo "; the MMU against what the real chip answered (the two
+  instruction$( [ $B = 63 ] && echo "; the MMU against what the real chip answered (the two
   probes run to their end in simulation with the numbers above)" ); the FPU
   against a model checked with a real 68882's answers; the whole design
   with a model of the Amiga's bus, and the first 4.7 seconds of Kickstart
   3.1 on it, in a build without the FPU and without the IDE board (exec,
-  its libraries and devices come up$( [ $B = 53 ] && echo ";
+  its libraries and devices come up$( [ $B = 63 ] && echo ";
   exec finds a 68030" )); lide.rom's own loader and drive routines on this
   design with a model of the card (the board found, the ROM read, the drive
   identified, sectors read and written).
-  NOT simulated: Workbench; any program named above$( [ $B = 53 ] && echo " other than the two
+  NOT simulated: Workbench; any program named above$( [ $B = 63 ] && echo " other than the two
   probes (fpucheck's 111 cases were simulated on the 68020's core); the MMU
   libraries; WHDLoad" || echo " other than the 111
   cases of fpucheck" ); Kickstart mounting a partition of the card; a real SD
-  card; the FPU$( [ $B = 53 ] && echo ", the disk and the MMU" || echo " and the disk" ) all in use at once under an operating
+  card; the FPU$( [ $B = 63 ] && echo ", the disk and the MMU" || echo " and the disk" ) all in use at once under an operating
   system.
 
 BUILT $DAY
@@ -495,7 +495,7 @@ LICENCE
   The rest of each image (the bitstream) is a separate work of the Carol68k
   project and not part of lide.device; it is handed to you for testing.
   $N.bit contains nothing of lide.device.
-  The floppy images$( [ $B = 53 ] && echo ", the probes, the comparison programs and the chip's
+  The floppy images$( [ $B = 63 ] && echo ", the probes, the comparison programs and the chip's
   result files" || echo " and fpucheck" ) are this project's own work, handed to you for testing.
 
 SHA-256  (Windows: certutil -hashfile FILE SHA256     Mac: shasum -a 256 FILE)
@@ -541,8 +541,8 @@ is, what has and has not run on a board, what you need, how to load it
 report for each.
 
 On the serial line the files say:
-  carol68k_030_fpu_rise  id=13E4 b=53        carol68k_030_fpu_fall  id=13C4 b=53
-  carol68k_020_fpu_rise  id=13E4 b=51        carol68k_020_fpu_fall  id=13C4 b=51
+  carol68k_030_fpu_rise  id=13E4 b=63        carol68k_030_fpu_fall  id=13C4 b=63
+  carol68k_020_fpu_rise  id=13E4 b=61        carol68k_020_fpu_fall  id=13C4 b=61
 
 What has run on a board so far (one Base64 Rev C in an A500, Kickstart 3.1):
 the pin and SDRAM tests, and a 68020 build without the FPU and without the

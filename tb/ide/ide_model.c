@@ -30,6 +30,7 @@ void ide_reset(ide_model *m)
     signature(m);
     m->status = IDE_DRDY | IDE_DSC;
     m->phase = 0; m->pend = 0; m->busy = 0; m->bpos = m->blen = 0; m->left = 0; m->mult = 0; m->cmd = 0; m->late = 0;
+    if (!MUT(27)) m->rom_all = 1;                            /* the ROM answers every read again (specification 2) */
 }
 
 void ide_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
@@ -38,6 +39,7 @@ void ide_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
     m->rom = rom; m->present = disk != NULL; m->sectors = sectors;
     m->card = mem_card; m->card_ctx = disk;
     m->max_mult = 4; m->lba48 = 1;
+    m->rom_all = 1;
     ide_reset(m);
 }
 
@@ -257,6 +259,9 @@ static uint16_t word_read(ide_model *m, uint32_t o, int lanes)
     o &= IDE_BOARD_SIZE - 2;
     if (lanes == 1 && !MUT(4)) { m->rom_reads++; return m->rom[o >> 1]; }
     if (o < 0x1000 || o >= 0x3000) { m->rom_reads++; return (uint16_t)(m->rom[o >> 1] * 0x0101); }
+    /* from RESET until the first write to a register the ROM is here too: lide.rom's loader reads the driver at
+       even addresses from $2000 on (the boot vector is not 1 or $0100) */
+    if (m->rom_all && !MUT(25)) { m->rom_reads++; m->rom_even++; return (uint16_t)(m->rom[o >> 1] * 0x0101); }
     if (o >= 0x2000) return 0xffff;                          /* the second channel: nothing there */
     m->reg_reads++;
     if (!m->present && m->init_left == 0) return 0xffff;     /* no card: nothing there */
@@ -282,7 +287,9 @@ static void word_write(ide_model *m, uint32_t o, int lanes, uint16_t w)
 {
     int reg; uint8_t b = (uint8_t)(w >> 8);
     o &= IDE_BOARD_SIZE - 2;
-    if (lanes == 1 || o < 0x1000 || o >= 0x2000) return;     /* the ROM, the second channel, an odd byte */
+    if (lanes == 1 || o < 0x1000 || o >= 0x3000) return;     /* the ROM, an odd byte */
+    if (!MUT(26)) m->rom_all = 0;                            /* the first write to a register of either channel: the registers from now on */
+    if (o >= 0x2000) return;                                 /* the second channel: nothing there */
     m->reg_writes++;
     reg = (o >> 9) & 7;
     switch (reg) {

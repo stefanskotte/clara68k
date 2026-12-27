@@ -39,6 +39,14 @@ Nothing else changes: not what an access answers, not the disk, not the card's s
 an access") says what was built and why, section 11 what checks it, section 12 the size, the timing and the
 speed.
 
+**Revision 6, 26 December 2026** (session I1, after the board's first run): **the board did not boot by
+itself.** The loader in the ROM's boot image reads the driver at **even** addresses, not at odd ones as
+revisions 1 to 5 of this text said, and the board answered `$FF` there. The cause was a wrong reading of the
+disassembly (which field of the board's record the loader looks at), carried into both benches. Corrected:
+section 1 (which number decides odd or even), section 2 (the rule now has one state: the ROM at every
+address from RESET until the first write to a register), section 11 (the checks that were wrong, and the new
+ones). `docs/STUDY_IDE.md` section 8 has the corrected reading.
+
 ## 1. The board in the autoconfig chain
 
 | | Board 3: IDE |
@@ -54,7 +62,14 @@ These are RIPPLE's numbers (the owner, 21 December 2026: "use ripple autoconfig 
 64 KB in place of the 128 KB of the emulator's RIPPLE. Three of them matter to the ROM [L]:
 
 - **Manufacturer 5194 with product 7** makes the driver take two channels without probing for the second.
-- **Serial number 1** makes the loader read the ROM's bytes at **odd** addresses.
+- **The boot vector `$0008`** makes the loader read the ROM's bytes at **even** addresses. The loader looks
+  at the word at offset 26 of the board's `ConfigDev` record, which is the boot vector (`er_InitDiagVec` of
+  Commodore's public `ExpansionRom` layout: the record's node is 14 bytes, its flags and a pad 2, and the
+  sixteen bytes of the board's autoconfig data follow from offset 16; the serial number is the long word at
+  22 and the boot vector the word at 26). The value 1 or `$0100` there means "odd addresses"; every other
+  value, `$0008` too, means "even addresses". **The serial number plays no part.** Revisions 1 to 5 of this
+  text said that the serial number 1 selected odd addresses: that was wrong, and the board of 26 December
+  2026 showed it (section 11).
 - **64 KB**: with 128 KB the loader looks for a second ROM bank at `$10000`; with 64 KB it does not.
 
 The board is offered after boards 1 and 2 (`docs/ADAPTER_SPEC.md` section 9), and **only when the ROM was
@@ -64,22 +79,65 @@ answers the data port only, is never cached, and never appears on the Amiga's bu
 
 ## 2. The 64 KB
 
-One rule decides whether an access is the ROM's or a register's, and it has no state [L, M]:
+Whether an access is the ROM's or a register's is decided by the address, the size, and **one bit of state,
+"the ROM is everywhere"** (`rom_all` in the RTL and the model) [L, M]:
 
-| Offset | A byte at an odd address | A byte at an even address, a word, a long word |
-|---|---|---|
-| `$0000` - `$0FFF` | ROM | ROM |
-| `$1000` - `$1FFF` | ROM | **The disk's task file** (section 3) |
-| `$2000` - `$2FFF` | ROM | **The second channel: nothing there.** Reads give `$FF` in every byte, writes do nothing |
-| `$3000` - `$FFFF` | ROM | ROM |
+| Offset | A byte at an odd address | A byte at an even address, a word, a long word: **read while the ROM is everywhere** | The same, **written, or read after the first write to a register** |
+|---|---|---|---|
+| `$0000` - `$0FFF` | ROM | ROM | ROM |
+| `$1000` - `$1FFF` | ROM | ROM | **The disk's task file** (section 3) |
+| `$2000` - `$2FFF` | ROM | ROM | **The second channel: nothing there.** Reads give `$FF` in every byte, writes do nothing |
+| `$3000` - `$FFFF` | ROM | ROM | ROM |
+
+**The state "the ROM is everywhere"** (revision 6):
+
+- It is **set** at power-up and by the Amiga's RESET line (the same reset that puts the board back to "not
+  configured"; the RESET instruction drives that line too).
+- It is **cleared** by the first **write to a register**: a byte at an even address, a word or a long word,
+  written inside `$1000` - `$2FFF` (either channel). That write is taken as a write to the register like any
+  other; it is not lost. Nothing else clears it: no read, no write to an address of the ROM, no write of a
+  byte at an odd address, and not the board's being configured.
+- While it is set, a **read** anywhere in the 64 KB gives the ROM, and the registers cannot be read. Writes
+  are decided by the table's last column in both states.
+
+**Why a state, and why this one** (the choice asked for on 26 December 2026):
+
+- The loader reads the driver at even addresses from `$2000` on, which passes through the second channel's
+  addresses (2,048 bytes of the driver lie there, measured), and the driver later needs `$FF` at the same
+  addresses to find no second channel's drive. The same read, of the same address and size, must answer
+  differently before and after: no rule without state can do it.
+- **Another boot vector does not help.** A vector of 1 or `$0100` would make the loader read at odd
+  addresses, which the old rule served; but the vector is also where Kickstart looks for the boot image's
+  header inside the board, and `lide.rom` (which stays unchanged) has it at file offset 4, board offset 8.
+  The ROM would have to be shown shifted or changed for it, and a wrong step there fails on Kickstart 1.3
+  and 2 as on 3.1.
+- It is what the ROM's own code expects of a board with these numbers: the driver's set-up of such a board
+  makes no probe and no access before its first write to the device register (`$E0` to offset `$1C00`), and
+  from then on reads registers. The coordinator reports that the driver's source says the same in a comment
+  (first access to the drive's select register turns the ROM off); this session did not read that source and
+  has it from the disassembly only.
+- **RESET** must set it again, because Kickstart and the loader read the ROM again after every reset; a board
+  that kept "registers" over a reset would fail at the second start exactly as revision 5 failed at the
+  first. Fault bit 27 is that fault.
+- **The 68030's caches** need nothing: the board answers the data port only and is never cached (section 1),
+  so a read after the switch is a new read. The loader's copy of the driver lies in RAM.
+- **A driver started by hand** (loaded from a floppy and bound to the board, as on 26 December 2026) writes
+  the device register before it reads any register, like the driver from the ROM: the state is cleared by
+  its first access. Kickstart's own use is unchanged: its nibble read of the boot image, offsets `$0008` to
+  `$0FA6`, never came near the registers.
+- **What changes for other programs:** a program that reads a register of the task file after a reset without
+  having written one sees the ROM's byte, not the register. In `lide.rom` the bytes shown at the task file's
+  addresses are all `$FF` (file offsets `$0800` to `$0FFF` are empty), so such a program sees an empty bus
+  until it writes. The benches' own programs write `$E0` to the device register first.
+- **"No card"** is unchanged: after the first write the task file answers as section 3 says for no card.
+- **Kickstart 1.3 and 2** are not made worse: what they read before the loader runs is what they read before.
 
 - **The ROM**: the byte at board offset `o` is the file's byte `o >> 1`, at even and at odd `o` alike. A word
   of the ROM so has the same byte in both halves. Kickstart reads the boot image by nibbles at even addresses
-  from offset 8; the loader reads the driver at odd addresses from `$2001` to `$E527`; nothing else reads it.
-  Writes to the ROM do nothing.
-- **Why this is enough**: every access the driver makes to a register is a byte at an even address, a word or
-  a long word; every access the loader makes to the ROM inside `$1000` - `$2FFF` is a byte at an odd address
-  (25,236 of them, measured). No switch from ROM to registers is needed and none exists.
+  from offset 8; the loader reads the driver at **even** addresses from `$2000` to `$E526` (25,236 bytes,
+  measured; 2,048 of them inside `$2000` - `$2FFF`); nothing else reads it. Writes to the ROM do nothing.
+- **The odd bytes stay the ROM's in both states**: a board whose boot vector says "odd" would be served, and
+  every access the driver makes to a register is a byte at an even address, a word or a long word.
 - A word or long word at an odd address is not made by the ROM's code. The model splits it into bytes and
   counts it (`odd_access`); the RTL must acknowledge it and need not match the model.
 - A **long word** access is two word accesses, at `o` and at `o + 2`, the first in the upper half. For the data
@@ -577,6 +635,31 @@ stand-ins for the four exec calls they use and calls them directly. The driver's
 AmigaDOS do not run, so nothing reads a partition table. That needs Kickstart, which is the board's test. **Not
 shown either:** anything on hardware; the card's protocol against the SD Association's text (section 7).
 
+**Revision 6 (26 December 2026): what the board showed, why no check had seen it, and the checks since.**
+On the owner's board (Base64 Rev C in an A500, Kickstart 3.1, the file `carol68k_030_fpu_rise` of revision 5
+with its flash image) board 3 was offered and placed at `$EA0000`, and at every reset the ROM's loader showed
+its failure screen; the driver, loaded from a floppy and started by hand, found the card, mounted a
+partition and read and wrote 4 MB without an error. So the registers and the card's side worked, and the
+loader did not get the driver from the ROM. **Every check of the tables above passed on that RTL.** The
+reason is one wrong reading carried into the checks: the loader chooses odd or even addresses by the word at
+offset 26 of the board's ConfigDev record (the boot vector), and the two programs that play
+expansion.library's part (`tb/ide/lide_run.c` and `tb/ide/fw/idetest.c`) filled that record two bytes too
+far, so the word at 26 was the serial number's lower half, 1, which means "odd". The specification had the
+same error in words ("serial number 1 makes the loader read at odd addresses"). The emulator's run of the
+table's fourth row was of the emulator's own board, not of this one.
+
+| Check | Result |
+|---|---|
+| The two programs with the record filled by the public layout, **on the RTL and the model of revision 5** | Both fail as the board did. `make -C tb/ide lide`: 2 of 9 checks fail (no resident handed to `InitResident`; 0 bytes read at odd addresses). The acceptance program on the core: check 305 fails after 4,325,470 writes of the background colour |
+| **Kickstart 3.1 on the whole design** (`tb/ide/kick.sh`, new: the real Kickstart by its path on `b64_top` with the 68030, its MMU, the FPU and the board; `lide.rom` in the flash model; a card of 8,192 sectors with a partition table and one bootable partition whose start-up script writes a file), **on the RTL of revision 5** | Fails on six of its seven points, as the board: the background is the failure screen's purple 2,162,688 times (33 times 65,536), lide.device is not in exec's device list, the board's ConfigDev keeps "configure me" (flags `$02`, serial number 1 at offset 22, boot vector `$0008` at offset 26, as the board reported), no sector of the card is read |
+| The same on revision 6 | Passes all seven: no failure screen; the loader reads the driver at even addresses; the driver's first access is the write of `$E0` to `$1C00`, 4.341 s after power-up; lide.device is in exec's list and the ConfigDev is claimed; the partition table is read 29 ms later; AmigaDOS starts from `DH0` (the tasks `lide ata task`, `DH0` and `Initial CLI`); the script's file is on the card's image after the run (4 sectors written through the driver, the card's status read after each, no error). 5.04 s of the machine's time to the file |
+| `make -C tb/ide` (model), `lide`, `rtl`, revision 6 | The model's tests 33,274 and 25,771 checks (a new group for the rule). lide.rom's code on the model: 82 checks; the loader reads 25,236 bytes at even addresses, 2,048 of them inside `$2000` - `$2FFF`, none at an odd address. The RTL beside the model: no difference in 2,776,919, 2,198,410 and 2,127,235 accesses. `tb_ide_time.cpp`: 2,212 checks, among them the clocks of a ROM read at the registers' addresses before the first write, the first write in 5 clocks, and the same after RESET |
+| Must-fail: the model's mutants and the fault bits 25 (the ROM never at the registers' addresses: revision 5), 26 (a write does not end the state), 27 (RESET does not bring it back) | The model: 17 of 17 mutants found. The RTL beside the model: 23 of 23 fault bits found, and 2 of 2 by the count of clocks. The whole design (`sh tb/ide/top.sh mutants`, the 68030): 13 of 13 runs as they must be; bit 25 fails the acceptance program's check 210 (the ROM at `$2006`), bit 26 check 400 (the driver finds no drive), bit 27 check 638 (the ROM again after a RESET instruction) |
+| `make -C tb MMU=1 ide-top`, revision 6 | 27 of 27 runs. The clocks of the test ROM and of the profiler's loads with the board absent or idle are unchanged. The driver's routines: 300 sectors read at 1,174 KB/s and 258 written at 969 KB/s (the 68030 with the processor's caches off, as that program runs) |
+
+**Still not shown:** anything of revision 6 on hardware; Kickstart 1.3, 2.04 and 3.2 with the board (the
+Kickstart test runs 3.1 only: the other images were not run); a card with more than one partition booting.
+
 ## 12. Size and timing
 
 (The newest measurement, revision 5 with the board's inputs behind registers, is at the end of this section.)
@@ -740,3 +823,48 @@ A card that counts in bytes, with waits on the Amiga bus: 10,541,673 and 11,138,
 and 11,202,736 after. The whole acceptance run makes 677,290 accesses to the board and is 603,516 clocks
 longer (104,420,371 clocks before, 105,023,887 after): a clock for an access, and none where the driver waits
 for the card anyway. The card's clock still sets the speed, not the registers.
+
+**Revision 6 (26 December 2026): the ROM until the first write to a register.** One flip-flop (`rom_all`) and
+one term in the choice between the ROM and a register; three fault bits in the bench's build only. Placed as
+the files for a board are (`syn/carol/build.sh`, 12x, 11.75 ns, the bus timing pair 1 and 3, the SDRAM's read
+data at the rising edge, eight placements each):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, seeds 1 to 8 | The file |
+|---|---|---|---|---|---|---|
+| The 68030 with its MMU, the FPU and the board (`carol68k_030_fpu_rise`, `b=63`) | 23,433 of 24,288 (855 left) | 9,368 | 50 of 56 | 8 of 28 | 10.47, 11.34, 10.36, 10.26, 10.76, 11.05, 11.11, 10.87 ns | seed 4, 10.26 ns |
+| The 68020 with the FPU and the board (`carol68k_020_fpu_rise`, `b=61`) | 19,287 (5,001 left) | 8,057 | 48 | 8 | 10.07, 9.67, 10.11, 11.10, 10.79, 9.74, 10.03, 9.72 ns | seed 2, 9.67 ns |
+
+**All 16 placements meet 11.75 ns.** The 68020's slowest has 0.65 ns to spare. **The 68030's slowest (seed 2,
+11.34 ns) has 0.41 ns, less than the 0.5 ns the rule asks for**; its worst path runs from the core's
+instruction address into the instruction cache's control (`u_ports.u_ic`) and has nothing of the board on it
+(its first connection alone is 3.3 ns). The revision-5 build of the same design (`carol68k_1`) had 23,521 cells and a slowest
+placement of 11.24 ns (0.51 ns): the design is 96 % of the chip, and the change of a few cells moves every
+placement. The file that is built is seed 4, with 1.49 ns.
+
+**Speed, measured on the board and explained in simulation (26 and 27 December 2026).** The board (revision 5,
+the driver started by hand, the coordinator's test through the file system): 4 MB written at 642 KB/s and
+read back at 744 KB/s. The same test in simulation (Kickstart 3.1 on the whole design, the 68030, the driver
+loaded from a floppy and started by hand, 512 KB through the file system, the bench's card, which answers at
+once): **written at 731 KB/s, read at 720 KB/s.** So the card is not what limits it. From the log of every
+access to the board, for each block of four sectors, read or written alike:
+
+| Part of a block's 2.23 ms | Time |
+|---|---|
+| The driver polls the status 1,001 times; BSY is still set, because the block's 2,060 bytes take 0.78 ms on the card's clock | 0.31 ms |
+| **The driver then asks timer.device for 1 ms and sleeps; the machine comes back to it after 1.79 ms** | 1.79 ms |
+| The block is moved (4 sectors, 13 long words a `MOVEM`) | 0.13 ms |
+
+Four fifths of the time is one timer wait a block. The driver's rule (section 8 of the study: 1,000 reads of
+the status, then 1 ms) is made for drives that answer within its 1,000 reads; a block of four sectors over a
+card clocked at 21.28 MHz takes two and a half times as long as those reads last on this processor. The
+figure of 1.2 MB/s in the paragraphs above came from the acceptance program, whose stand-in for the timer
+waits exactly 1 ms (209 waits in 215 blocks, counted); the real timer.device takes 1.79 ms for it, and the
+file system splits a read of 128 KB into two commands. **Nothing was changed for it** (the task: measurement
+only). What would help, for the owner to choose (the log, O-352): the board can hold back its answer to a
+read of the status register while BSY is set, for a few microseconds a read, so that the driver's 1,000
+reads last as long as a block takes; a block then costs about 0.9 ms (0.78 and 0.13) and the speed is about
+2.2 MB/s, near the 2.5 MB/s of the card's clock. Four data lines (the later step) shorten the 0.78 ms
+themselves. A block of one sector (0.2 ms, inside the driver's 1,000 reads) would do the same on the bench's
+card and is not recommended: a real card that lets a few bytes pass before a block brings the wait back, for
+every sector then.
+

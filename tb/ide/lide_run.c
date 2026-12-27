@@ -46,7 +46,7 @@ static uint8_t ram[RAMSZ], rom[IDE_ROM_SIZE], disk[SECT * 512], copy[SECT * 512]
 static ide_model M;
 static int done, fails, checks;
 static unsigned heap = HEAP, resident;
-static unsigned long waits, wait_us, board_acc[2][5];
+static unsigned long waits, wait_us, board_acc[2][5], b_odd, b_in;   /* b_odd: reads of the board at odd addresses; b_in: inside $1000-$2FFF */
 
 static void die(const char *s, unsigned a)
 {
@@ -66,7 +66,7 @@ static unsigned rd(unsigned a, int n)
 {
     unsigned v = 0; int i;
     a &= 0xffffffffu;
-    if (a - BOARD < IDE_BOARD_SIZE) { board_acc[0][n]++; return ide_read(&M, a - BOARD, n); }
+    if (a - BOARD < IDE_BOARD_SIZE) { board_acc[0][n]++; if (a & 1) b_odd++; if (a - BOARD - 0x1000 < 0x2000) b_in++; return ide_read(&M, a - BOARD, n); }
     if (a == 0xbfe001) return 0;
     if (a - STOP < 16) return 0x4e714e71u >> (8 * (4 - n));
     if (a + n > RAMSZ) die("read outside the memory", a);
@@ -201,7 +201,7 @@ int main(int argc, char **argv)
 {
     FILE *f;
     unsigned i, a, u0, u1, size, init, args[2], r;
-    unsigned long rr;
+    unsigned long rr, re;
     if (argc < 2 || !(f = fopen(argv[1], "rb")) || fread(rom, 1, sizeof rom, f) != sizeof rom) { printf("FAIL: cannot read the ROM\n"); return 1; }
     fclose(f);
     for (i = 0; i < sizeof disk; i++) disk[i] = (uint8_t)((i * 2654435761u) >> 13);
@@ -210,14 +210,22 @@ int main(int argc, char **argv)
     for (a = EXEC - 0x400; a < EXEC; a += 2) wr(a, 2, 0x4e75);
     wr(4, 4, EXEC);
     wr(TASK + 40, 4, TIMER);
-    wr(CFGDEV + 16, 1, 0xD1); wr(CFGDEV + 17, 1, 7); wr(CFGDEV + 20, 2, 5194); wr(CFGDEV + 24, 4, 1); wr(CFGDEV + 28, 2, 8);
-    wr(CFGDEV + 32, 4, BOARD); wr(CFGDEV + 36, 4, IDE_BOARD_SIZE);
+    /* The ConfigDev, as Commodore's public layout has it (libraries/configvars.h, libraries/configregs.h): the node
+       (14 bytes), cd_Flags at 14 (2: nobody has claimed the board yet), then struct ExpansionRom at 16: er_Type 16,
+       er_Product 17, er_Flags 18, er_Manufacturer 20 (a word), er_SerialNumber 22 (a long word), er_InitDiagVec 26
+       (a word), four reserved bytes; cd_BoardAddr 32, cd_BoardSize 36, cd_SlotAddr 40, cd_SlotSize 42.  Until
+       26 December 2026 this bench had the serial number at 24 and the boot vector at 28, two bytes too far: the
+       word at 26, which the loader takes, was then 1 and not the boot vector (docs/LOG.md, session I1). */
+    wr(CFGDEV + 14, 1, 2);
+    wr(CFGDEV + 16, 1, 0xD1); wr(CFGDEV + 17, 1, 7); wr(CFGDEV + 18, 1, 0); wr(CFGDEV + 20, 2, 5194);
+    wr(CFGDEV + 22, 4, IDE_SERIAL); wr(CFGDEV + 26, 2, IDE_DIAGVEC);
+    wr(CFGDEV + 32, 4, BOARD); wr(CFGDEV + 36, 4, IDE_BOARD_SIZE); wr(CFGDEV + 40, 2, BOARD >> 16); wr(CFGDEV + 42, 2, 1);
     m68k_init(); m68k_set_cpu_type(M68K_CPU_TYPE_68020); m68k_set_instr_hook_callback(hook);
     wr(0, 4, STACK); m68k_pulse_reset();
 
     printf("lide.rom on the IDE board's model (a card of %u sectors)\n", SECT);
     /* 1. expansion.library's part: the boot image, by nibbles, from the boot vector */
-#define NIB(k) ((rd(BOARD + 8 + 4 * (k), 1) & 0xf0) | (rd(BOARD + 8 + 4 * (k) + 2, 1) >> 4))
+#define NIB(k) ((rd(BOARD + IDE_DIAGVEC + 4 * (k), 1) & 0xf0) | (rd(BOARD + IDE_DIAGVEC + 4 * (k) + 2, 1) >> 4))
     EQ(NIB(0), 0x10, "the boot image is read by nibbles and called at configuration time");
     size = (NIB(2) << 8) | NIB(3);
     EQ(size, 1000, "the boot image's size");
@@ -228,14 +236,22 @@ int main(int argc, char **argv)
     /* 2. the image's resident: the loader */
     for (a = DIAG, init = 0; a < DIAG + size; a += 2) if (rd(a, 2) == 0x4afc && rd(a + 2, 4) == a) { init = rd(a + 22, 4); break; }
     CK(init != 0, "a resident is in the boot image");
-    rr = M.rom_reads;
+    rr = M.rom_reads; re = M.rom_even; b_odd = b_in = 0;
     m68k_set_reg(M68K_REG_D0, 0); m68k_set_reg(M68K_REG_A0, 0);
     call(init, 0, NULL);
     CK(resident != 0, "the loader hands a resident to InitResident");
     EQ(M.reg_reads + M.reg_writes, 0, "the loader touches no register of the disk");
     EQ(M.odd_access, 0, "no misaligned access");
     CK(resident && strcmp((char *)ram + rd(resident + 14, 4), "lide.device") == 0, "the resident is lide.device");
-    printf("  the loader read %lu bytes of the ROM at odd addresses and loaded \"%s\"\n", M.rom_reads - rr, resident ? (char *)ram + rd(resident + 18, 4) : "?");
+    /* (the boot vector is 8, not 1 or $0100: the loader reads at even addresses, from $2000 on; the ROM is there
+       because nothing has written to a register since RESET: specification 2) */
+    CK(M.rom_reads - rr > 20000, "the loader read the driver from the ROM");
+    EQ(b_odd, 0, "it read no byte at an odd address");
+    EQ(M.rom_even - re, b_in, "every byte it read inside $1000-$2FFF came from the ROM");
+    CK(b_in > 2000, "and it read there (the driver's first 4 KB lie at $2000-$2FFF)");
+    EQ(M.rom_all, 1, "after the loader the ROM is still at every address: it wrote nothing");
+    printf("  the loader read %lu bytes of the ROM at even addresses (%lu of them at the registers' addresses) and loaded \"%s\"\n", M.rom_reads - rr, M.rom_even - re,
+           resident ? (char *)ram + rd(resident + 18, 4) : "?");
     if (fails) { printf("FAIL: %d of %d checks\n", fails, checks); return 1; }
     code = resident - 4;
 
@@ -243,6 +259,7 @@ int main(int argc, char **argv)
     u0 = new_unit(0x3100, 0, TASK + 52); u1 = new_unit(0x3200, 1, TASK + 52);
     args[0] = u0; args[1] = BOARD + 0x1000;
     EQ(call(code + DRV_INIT_UNIT, 2, args) & 0xff, 1, "drive 0 is found");
+    EQ(M.rom_all, 0, "the driver's first write to a register has put the registers in the ROM's place");
     EQ(M.cmds[0xEC], 1, "one IDENTIFY DEVICE"); EQ(M.cmds[0xC6], 1, "one SET MULTIPLE MODE"); EQ(M.mult, 4, "blocks of 4 sectors");
     EQ(rd(u0 + 116, 4), SECT, "the size the driver took"); EQ(rd(u0 + 133, 1) & 0x57, 0x56, "the driver's flags: there, LBA, multiple, no 48 bits");
     EQ(rd(u0 + 100, 2), 16, "heads"); EQ(rd(u0 + 102, 2), 63, "sectors a track"); EQ(rd(u0 + 108, 4), SECT / 1008, "cylinders");

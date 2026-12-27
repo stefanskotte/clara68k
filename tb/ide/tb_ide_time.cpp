@@ -137,6 +137,15 @@ int main(int argc, char **argv)
     int n;
 
     // ---- A: each kind of access
+    // first, from RESET until the first write to a register: the ROM at the registers' addresses, with the ROM's
+    // clocks; then the write that ends it, a byte to the second channel's device register, with a register's clocks
+    eq("A before any write: the ROM at the status register's address, a byte", rd("A before any write, a byte: N", 0x1E00, 1, NR1), romb(0x1E00));
+    eq("A before any write: the ROM at the data register's address, a word", rd("A before any write, a word: N", 0x1000, 2, NR1), romb(0x1000) * 0x100u + romb(0x1001));
+    eq("A before any write: the ROM at the second channel's address, a long word", rd("A before any write, a long word: N", 0x2000, 4, NR2),
+       (romb(0x2000) << 24) | (romb(0x2001) << 16) | (romb(0x2002) << 8) | romb(0x2003));
+    wr("A a byte written to the ROM's own addresses ends nothing: N", 0x3000, 1, 0xE0, N1);
+    eq("A after it: still the ROM at the status register's address", rd("A after it: N", 0x1E00, 1, NR1), romb(0x1E00));
+    wr("A the first write to a register, a byte to the second channel's device register: N", 0x2C00, 1, 0xE0, N1);
     eq("A the status, a byte", rd("A the status, a byte: N", 0x1E00, 1, N1), 0x50);
     wr("A sector count, a byte written: N", 0x1400, 1, 0x5A, N1);
     eq("A sector count, a byte", rd("A sector count, a byte: N", 0x1400, 1, N1), 0x5A);
@@ -284,6 +293,8 @@ int main(int argc, char **argv)
     tick(); tick(); top->amiga_rst = 1; top->core_rst = 1;
     { int seen = 0; for (int c = 0; c < 30; c++) { tick(); scramble(); if (top->ld) seen = 1; } eq("D an answer during RESET", seen, 0); }
     top->amiga_rst = 0; top->core_rst = 0; idle(2);
+    eq("D after RESET the ROM is at the status register's address again", rd("D the ROM after RESET: N", 0x1E00, 1, NR1), romb(0x1E00));
+    wr("D the first write to a register after RESET: N", 0x2C00, 1, 0xE0, N1);
     wait_ready();
     eq("D the status after RESET", rd("D the status after RESET: N", 0x1E00, 1, N1), 0x50);
     eq("D the signature after RESET", rd("D the signature after RESET: N", 0x15FE, 4, N2), 0x01FF01FF);

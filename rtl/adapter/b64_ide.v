@@ -37,6 +37,14 @@
 // SDRAM (b64_flash.v put it there): a step that reads it asks for one long
 // word on `x_want`/`x_addr` and takes it from `x_data` at `x_beat`.
 //
+// The ROM until the first write (`rom_all`; specification 2, since 26 December
+// 2026).  From RESET until the first step that writes inside $1000-$2FFF, a
+// step that reads there reads the ROM as well: the driver ROM's loader reads
+// the driver at even addresses from $2000 on, because the boot vector (8) is
+// not one of the two values that make it read odd ones.  The step that ends
+// the state is the driver's first access to the board, a byte written to a
+// device register; that write is taken as any other.  Reads change nothing.
+//
 // The disk.  Status: $80 while busy and nothing else with it; otherwise $50
 // with DRQ ($08), ERR ($01) and DF ($20).  A flag changes in the clock of the
 // step that causes it.  The sector buffer is one block RAM of 1,024 words; the
@@ -90,7 +98,9 @@ module b64_ide (
     // debug channel: {commands refused (4), the last one refused (8), the last command (8)}
     output wire [19:0] dbg,
     input  wire [13:1] fault,            // test bench only (tb/ide/README.md); zero in a real build
-    input  wire [24:23] fault_q          // ... the same, for the input registers
+    input  wire [27:23] fault_q          // ... the same, for the input registers (23, 24) and for the ROM until the
+                                         // first write: 25 it is never shown, 26 a write does not end it, 27 RESET
+                                         // does not bring it back
 );
     // ------------------------------------------------------------ the data port, behind registers
     // (the names without `p_` are what the board works from: one clock after the port)
@@ -201,12 +211,14 @@ module b64_ide (
     reg  [2:0]  hs = H_IDLE;
     reg  [15:0] oa;                      // the step's address
     reg         second;                  // the second step of a long word
+    reg         rom_all = 1'b1;          // the ROM answers every read: from RESET until the first write to a register
     reg  [31:0] res;
     wire        a_byte = d_size == 2'd0;
     wire        a_raw  = (d_addr[0] && !a_byte) || d_size == 2'd3;
     wire        lo_lane = a_byte && oa[0] && !fault[4];              // a byte at an odd address
     wire        in_tf  = oa[15:12] == 4'h1, in_ch2 = oa[15:12] == 4'h2;
-    wire        s_rom  = a_raw || lo_lane || !(in_tf || in_ch2);     // this step reads the ROM
+    wire        s_rom  = a_raw || lo_lane || !(in_tf || in_ch2) ||   // this step reads the ROM
+                         (rom_all && !d_we && !fault_q[25]);
     wire [2:0]  rn     = oa[11:9];
     wire        drv1   = dev[4] && !fault[6];
     wire [7:0]  status = (bsy || starting) ? {4'h8, fault[12], 3'd0} : {2'b01, df, 1'b1, drq, 2'b00, erf};
@@ -377,6 +389,7 @@ module b64_ide (
                 else begin x_want <= 1'b1; hs <= H_ROM; end
             end else begin
                 hs <= H_GAP;
+                if (d_we && !fault_q[26]) rom_all <= 1'b0;           // a write to a register of either channel: the registers from now on
                 res <= a_byte ? {24'd0, s_word[15:8]} : {res[15:0], (fault[2] && second) ? res[15:0] : s_word};
                 // the data register: a word leaves or comes; the last one ends DRQ
                 if ((d_rd || d_wrw) && !(fault[2] && second)) begin
@@ -416,6 +429,7 @@ module b64_ide (
             signature;
             bsy <= 1'b0; drq <= 1'b0; erf <= 1'b0; df <= 1'b0; mult <= 3'd0; cmd_pend <= 1'b0; fin_bsy <= 1'b0; ident <= 1'b0;
             more <= 1'b0; left <= 17'd0;
+            if (!fault_q[27]) rom_all <= 1'b1;
             if (fault[13]) begin cs <= C_IDLE; sd_req <= 1'b0; end
             else if (cs != C_IDLE && cs != C_CLOSE && cs != C_CLW && cs != C_RSTW) cs <= C_RSTW;
         end

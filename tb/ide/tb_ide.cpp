@@ -42,6 +42,9 @@ static void bad(const char *what, unsigned long a, unsigned long b, unsigned lon
 {
     mism++;
     if (mism <= 20) fprintf(stderr, "RTL MISMATCH: %s (%lx: the RTL %lx, the model %lx) at clock %llu\n", what, a, b, c, now);
+    // an RTL that answers something else for long (fault bit 26: the ROM where the registers should be) leads the
+    // test programs astray, and they are not written for that: the run ends here, failed, rather than by a crash
+    if (mism >= 500) { fprintf(stderr, "RTL: %ld mismatches, the run is ended\nRTL FAIL\n", mism); _exit(1); }
 }
 static void tick()
 {
@@ -72,6 +75,7 @@ static uint32_t acc(uint32_t offs, int size, int we, uint32_t data)
 static void settle()
 {
     long n = 0;
+    if (cur->rom_all) return;       // (from RESET until the first write to a register the status is not there to be read: the ROM is)
     for (;;) {
         uint32_t s = acc(0x1E00, 1, 0, 0);
         if (!(s & 0x80)) break;
@@ -138,9 +142,14 @@ void rt_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
     sd->ready_after = (int)(rnd() % 5); sd->slow = 1 + (int)(rnd() % 6);
     sd->io = [](uint64_t lba, uint8_t *s, int w) { return cur->card(cur->card_ctx, lba, s, w); };
     top->amiga_rst = 1; top->core_rst = 1; idle(20); top->amiga_rst = 0; top->core_rst = 0;
-    // while the card starts: BSY alone, the signature, a command is not taken, the ROM is there
+    // while the card starts: first the ROM at a register's address (nothing was written yet); then, after a write
+    // to the second channel, which shows the registers: BSY alone, the signature, a command is not taken, the ROM
+    // is there
     t_start = now;
     if (top->starting) {
+        uint32_t r0 = acc(0x1E00, 1, 0, 0);
+        if (r0 != rom[0xF00] && !f) bad("the ROM at the status register's address after power-up", 0x1E00, r0, rom[0xF00]);
+        acc(0x2C00, 1, 1, 0xE0);
         uint32_t s = acc(0x1E00, 1, 0, 0), c = acc(0x1400, 1, 0, 0), r = acc(0x0123, 1, 0, 0);
         if (s != 0x80) bad("the status while the card starts", 0x1E00, s, 0x80);
         if (c != 0x01) bad("the signature while the card starts", 0x1400, c, 1);
@@ -152,13 +161,17 @@ void rt_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
     if ((int)top->present != (m->present != 0)) bad("card found", 0, top->present, m->present);
     uint32_t s = acc(0x1E00, 1, 0, 0), want = m->present ? 0x50 : 0xff;
     if (s != want) bad("the status after the card's start-up (the command written meanwhile was not to be taken)", 0x1E00, s, want);
+    // the RESET line once: the board is then as the model is after ide_init (the ROM at every address, the signature);
+    // the card is not started again by it
+    top->amiga_rst = 1; idle(4); top->amiga_rst = 0; idle(4);
 }
 void rt_reset(ide_model *m)
 {
     ide_reset(m);
     idle((int)(rnd() % 4));
     top->amiga_rst = 1; idle(2 + (int)(rnd() % 60)); top->amiga_rst = 0;
-    settle();
+    settle();                       // (does nothing now: after RESET the ROM is at the status register's address; the
+                                    //  first write to a register is followed by its own settle())
 }
 uint32_t rt_read(ide_model *m, uint32_t offs, int size)
 {

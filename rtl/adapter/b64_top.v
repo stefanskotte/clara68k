@@ -412,7 +412,7 @@ module b64_top #(
         .sd_starting(sdc_starting), .sd_present(sdc_present), .sd_sectors(sdc_sectors),
         .sd_req(sdc_req), .sd_kind(sdc_kind), .sd_lba(sdc_lba), .sd_slot(sdc_slot), .sd_ack(sdc_ack), .sd_err(sdc_err),
         .sd_sess(sdc_sess), .cb_we(sdc_bw), .cb_addr(sdc_ba), .cb_wd(sdc_bwd), .cb_rd(sdc_brd),
-        .dbg(ide_dbg), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[24:23]));
+        .dbg(ide_dbg), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[27:23]));
     b64_sdspi #(.MS(SDC_MS)) u_sdc (
         .clk(clk), .starting(sdc_starting), .present(sdc_present), .sectors(sdc_sectors),
         .req(sdc_req), .kind(sdc_kind), .lba(sdc_lba), .slot(sdc_slot), .ack(sdc_ack), .err(sdc_err), .sess(sdc_sess),
@@ -518,8 +518,10 @@ module b64_top #(
     // 3: the IDE board with the card's start-up limit at 1.5 s (b64_sdspi.v), the same day.
     // 4: the IDE board reads the card's status after every write (b64_sdspi.v, b64_ide.v), the same day.
     // 5: the IDE board's inputs behind registers, one clock more per access to it (b64_ide.v; O-100), 22 December 2026.
+    // 6: the IDE board shows its ROM at every address from RESET until the first write to a register (b64_ide.v),
+    //    26 December 2026: the board of revision 5 did not boot by itself.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd5;
+    localparam [3:0] DBG_REV = 4'd6;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif

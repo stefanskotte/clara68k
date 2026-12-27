@@ -1,6 +1,6 @@
 # The IDE board's tests (rows A12 and A19)
 
-The board is specified in `docs/IDE_SPEC.md`. Its tests are in three layers; each has deliberate faults that
+The board is specified in `docs/IDE_SPEC.md`. Its tests are in four layers; each has deliberate faults that
 it must find.
 
 | Layer | What runs | Command |
@@ -8,6 +8,16 @@ it must find.
 | The reference model | `ide_model.c` (the ATA disk as the specification says), tested by an ATA host written from the specification (`test_model.c`), and by lide.rom's own loader and drive routines run on Musashi (`lide_run.c`) | `make -C tb/ide` and `make -C tb/ide mutants` |
 | The RTL beside the model | `b64_ide.v` and `b64_sdspi.v` (wrapped by `ide_unit.v`) on a simulated SD card (`sdcard_model.h`); the same two test programs run against the model and the RTL at once (`tb_ide.cpp`), and every access must give the same answer. Then the time of an access, counted in clocks (`tb_ide_time.cpp`, below) | `make -C tb/ide rtl` and `make -C tb/ide rtl-mutants` |
 | The whole design | `b64_top` built with `B64_IDE` in the adapter's bench (`tb/adapter/tb_adapter.cpp` with `TB_IDE`), with a model of the configuration flash (`flash_model.h`) and the SD card on the pins. `top.sh` is the run list | `make -C tb ide-top`; all three layers: `make -C tb ide` and `make -C tb ide-mutants` |
+| **Kickstart on the whole design** (26 December 2026) | The real Kickstart 3.1, by its path, on `b64_top` with the 68030, its MMU, the FPU and the board (`tb/boot` built with `MMU=1 FPU=1 IDE=1`), `lide.rom` in the flash model and a card with a partition table and a bootable partition: expansion.library, the ROM's loader, the driver's tasks, the mounter and the boot. `kick.sh` | `make -C tb MMU=1 ide-kick` (about 45 minutes; not part of `make -C tb ide`) |
+
+**Why the fourth layer exists.** The board's first run on an Amiga (26 December 2026) did not boot: the ROM's
+loader read the driver at even addresses and the board gave it the second channel's `$FF`. The first three
+layers passed, because the two programs that stand in for expansion.library (`lide_run.c` and
+`fw/idetest.c`) filled the board's ConfigDev record with every field two bytes too far, so the loader found
+the serial number 1 where the boot vector `$0008` belongs and read at odd addresses. Both now fill the record
+by Commodore's public layout (the autoconfig bytes from offset 16: the serial number at 22, the boot vector at
+26), from the bytes the board itself gave, and check it. Only a real Kickstart tests what a real
+expansion.library hands the loader: that is `kick.sh`.
 
 `lide.rom` (Release-40.12) is not in this repository. It is taken from
 `~/Devel/m68k-docs/ide/lide-release-40.12/lide.rom` (or `LIDE_ROM=`); without the file the runs that need it
@@ -96,7 +106,7 @@ Bench options: the comment at the top of `tb/adapter/tb_adapter.cpp` (`lide=`, `
 ## Fault bits
 
 `b64_top`'s second fault register (`tb_fault2`, only in a build with `B64_FAULTS`; `fault2=` in the bench,
-`IDE_FAULT=` in `make rtl`). Bits 1 to 12, 21 and 22 are the model's mutants of the same numbers.
+`IDE_FAULT=` in `make rtl`). Bits 1 to 12, 21, 22 and 25 to 27 are the model's mutants of the same numbers.
 
 | Bit | In | The rule that is broken |
 |---|---|---|
@@ -125,7 +135,28 @@ Bench options: the comment at the top of `tb/adapter/tb_adapter.cpp` (`lide=`, `
 | 23 | `b64_ide.v` | The data port's inputs are not taken through the registers: an access is answered a clock sooner (the board's first form) |
 | 24 | | A `start` in a clock of the core's reset is taken |
 
-`make -C tb/ide rtl-mutants` tries 1 to 17 and 20 to 22 on the RTL beside the model, and 23 and 24 on the count
+| 25 | `b64_ide.v` | The ROM is never shown at the registers' addresses (the board as it was until 26 December 2026): the loader gets `$FF` from the second channel |
+| 26 | | The first write to a register does not end "the ROM is everywhere": the registers can never be read |
+| 27 | | The RESET line does not bring "the ROM is everywhere" back: the second start after a reset fails as bit 25 does |
+
+`make -C tb/ide rtl-mutants` tries 1 to 17, 20 to 22 and 25 to 27 on the RTL beside the model, and 23 and 24 on the count
 of an access's clocks (`tb_ide_time.cpp`; the tests beside the model have no clock, and whether they notice the
-two is printed and not judged); `sh tb/ide/top.sh mutants` tries 18, 19, 1, 16, 20, 21, 22 and 23 on the whole
+two is printed and not judged); `sh tb/ide/top.sh mutants` tries 18, 19, 1, 16, 20, 21, 22, 23, 25, 26 and 27 on the whole
 design.
+
+## Kickstart on the whole design
+
+`sh tb/ide/kick.sh` (or `make -C tb MMU=1 ide-kick`) makes a card image of 8,192 sectors with amitools
+(`rdbtool`, `xdftool`: a partition table of 32 blocks and one bootable partition `DH0`, FFS, whose start-up
+script writes a file to the partition; nothing of Commodore's is on it), and runs Kickstart 3.1 on the whole
+design until the card has been written or the clock limit is reached. `tb/boot/tb_boot.cpp` (built with
+`IDE=1`) has the flash model and the card model on the pins, logs every access to the board (`idelog=`),
+counts the ROM reads at even and odd addresses and how often the background colour was the loader's purple,
+and at the end prints expansion.library's board list and mount list beside exec's lists. What `kick.sh`
+judges is in its header: no failure screen; lide.device in exec's device list; the board's ConfigDev claimed;
+`DH0` in the mount list on lide.device; sectors of the partition read; the file system's task there; and,
+with `FULL=1`, the script's file on the card after the run.
+
+It needs the Kickstart image and `lide.rom` by path and amitools; without one of them it says SKIPPED. Its
+must-fail case is fault bit 25 (`ARGS=fault2=33554432` on a build with `B64_FAULTS`), which is the board as it
+was: the failure screen is seen and the driver is not in the list.

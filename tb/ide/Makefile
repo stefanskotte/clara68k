@@ -9,11 +9,14 @@ OB      := $(ROOT)/build/oracle
 LIDE_ROM ?= $(HOME)/Devel/m68k-docs/ide/lide-release-40.12/lide.rom
 LIDE_SHA := e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
 CC      ?= cc
+# VJ: compilers at once in a build of a bench (a shared machine: make VJ=2)
+VJ      ?= 8
 CFLAGS  := -O2 -Wall -Wextra
 MFLAGS  := -O2 -w -I$(OB) -I$(MUSASHI) -DM68K_EMULATE_TRACE=1 -DM68K_EMULATE_PMMU=0 -DM68K_EMULATE_INT_ACK=1 \
            -DM68K_INSTRUCTION_HOOK=1 -DM68K_EMULATE_RESET=1
 MSRC    := $(MUSASHI)/m68kcpu.c $(OB)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
-MUTANTS := 1 2 3 4 5 6 7 8 9 10 11 12 21 22
+# (25 to 27 are the rule of the ROM until the first write to a register: specification 2)
+MUTANTS := 1 2 3 4 5 6 7 8 9 10 11 12 21 22 25 26 27
 
 all: model lide
 
@@ -62,20 +65,20 @@ $(B)/rtl_test: tb_ide.cpp sdcard_model.h ide_unit.v test_model.c ide_model.c ide
 	mkdir -p $(B)/obj_t
 	$(CC) -O2 -w -c $(REN) -o $(B)/test_rtl.o test_model.c
 	$(CC) -O2 -w -c -o $(B)/ide_model.o ide_model.c
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
 	  $(BA)/test_rtl.o $(BA)/ide_model.o --Mdir build/ide/obj_t -o ../rtl_test >/dev/null
 $(B)/rtl_lide: $(B)/rtl_test lide_run.c $(OB)/m68kops.c
 	mkdir -p $(B)/obj_l $(B)/mus
 	$(CC) $(MFLAGS) -c $(REN) -o $(B)/lide_rtl.o lide_run.c
 	cd $(B)/mus && $(CC) $(MFLAGS) -I$(OBA) -c $(MUSASHI)/m68kcpu.c $(OBA)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
 	  $(BA)/lide_rtl.o $(BA)/ide_model.o $(BA)/mus/m68kcpu.o $(BA)/mus/m68kops.o $(BA)/mus/m68kdasm.o $(BA)/mus/softfloat.o \
 	  --Mdir build/ide/obj_l -o ../rtl_lide >/dev/null
 
 # the time of an access, in clocks (tb_ide_time.cpp): the board's inputs are behind registers (O-100)
 $(B)/rtl_time: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_time
-	cd $(ROOT) && verilator --cc --exe --build -j 8 $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide/obj_time -o ../rtl_time >/dev/null
 
 rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time
@@ -88,8 +91,9 @@ rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time
 	else $(B)/rtl_lide "$(LIDE_ROM)" && IDE_CARD=1 $(B)/rtl_lide "$(LIDE_ROM)"; fi
 
 # bits 1 to 13 are b64_ide.v's (1 to 12 are the model's mutants), 14 to 17 and 20 to 22 b64_sdspi.v's (21 and 22
-# are the model's mutants of the same numbers; 18 and 19 are b64_flash.v's and are tried by top.sh)
-RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 20 21 22
+# are the model's mutants of the same numbers; 18 and 19 are b64_flash.v's and are tried by top.sh); 25 to 27 are
+# b64_ide.v's again and the model's mutants of the same numbers (the ROM until the first write to a register)
+RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 20 21 22 25 26 27
 # bits 23 and 24 are the input registers' (b64_ide.v): the time of an access, which only rtl_time counts
 TMUT    := 23 24
 rtl-mutants: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time
