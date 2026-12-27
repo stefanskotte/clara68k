@@ -59,8 +59,21 @@ cp build/dspeed/dspeed $O/dspeed || exit 1
   xdftool part.hdf create size=4177920 + format Carol ffs + makedir s + write ss.txt s/startup-sequence + write dspeed dspeed >> mk.txt 2>&1 &&
   ( head -c 16384 rdb.hdf; cat part.hdf ) > card.hdf ) || { echo "ide-speed: FAIL, the card's image could not be made"; cat $O/mk.txt; exit 1; }
 [ "$(wc -c < $O/card.hdf | tr -d ' ')" = 4194304 ] || { echo "ide-speed: FAIL, the card's image has the wrong size"; exit 1; }
+# xdftool leaves the file system's name ("DOS\1") in the long word at 496 of the root block it makes, where a
+# volume formatted by the Amiga has 0 (the next block of a hash chain).  Kickstart never looks there unless it
+# has to validate the volume, and then stops with "Error validating: Block 1146049281 out of range" (seen in this
+# test, on revision 6 and 7 alike, after a reset 0.7 s behind the last write).  The image gets the Amiga's 0
+python3 - $O/card.hdf <<'END' || { echo "ide-speed: FAIL, the image's root block could not be put right"; exit 1; }
+import struct, sys
+f = open(sys.argv[1], 'r+b'); at = (32 + 4080) * 512; f.seek(at); L = list(struct.unpack('>128L', f.read(512)))
+assert L[0] == 2 and L[127] == 1 and sum(L) & 0xFFFFFFFF == 0, "not the root block"
+L[124] = 0; L[5] = 0; L[5] = -sum(L) & 0xFFFFFFFF
+f.seek(at); f.write(struct.pack('>128L', *L)); f.close()
+END
 # the run ends ENDWR clocks after the card's last written sector (and the reset of RESET=1 comes that long after
-# boot 1's): long enough for a read of the whole file at the speed of revision 6 and for the program's text
+# boot 1's): long enough for a read of the whole file at the speed of revision 6, for the program's text, and
+# for the file system to write its bitmap back (it does so up to a second after the last change; a reset before
+# that leaves a volume that must be validated at the next start, as on any Amiga)
 EW=${ENDWR:-150000000}
 if [ -n "$RESET" ]; then RUN="rstwr=1,$EW endboot=2 endwr=$EW max=${MAX:-1700e6}"; else RUN="endboot=1 endwr=$EW max=${MAX:-900e6}"; fi
 nice -n 19 $BOOT/tb_boot "$KICK" gary=56 lide="$LIDE" card=$O/card.hdf cardout=$O/after.hdf $RUN $ARGS > $O/out.txt 2> $O/err.txt
