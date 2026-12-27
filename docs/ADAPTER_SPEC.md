@@ -660,6 +660,125 @@ buffers, or a `MEMF_24BITDMA`-style mask in its driver. This is risk R-6.
   later at the earliest; the test ROM's case, MOVE to SR right behind
   the write with everything already in the core, passes).
 
+### 6.1 The interrupt just behind the access that takes its request away (session Q1, 27 December 2026)
+
+The two rules above keep a request that software has taken away from
+being taken **again**. They do not, and cannot, keep the core from taking
+a request that it was shown **before** it asked for the access. Session
+M1 met this with a real Kickstart 3.1: three times in one boot an
+interrupt was taken right behind exec's write of `$4000` to INTENA, and
+its acknowledge came when the IPL lines no longer asked for it. The bus
+checker called that an error, and the last bullet of the checker's rule
+said that it must not happen. This section says what happens, what a
+real processor does in the same place, and what is allowed.
+
+**What this design does** (measured by `tb/adapter/rom/irqoff.s`, both
+processors, and the 68030 with translation on; 143,520 trials each, of
+which 4,456 (4,236 with translation on) took the interrupt behind the
+disabling write, none of them later than said here; the tables are in
+`docs/LOG.md` of 27 December 2026). Let T be the
+first clock in which the core asks its data port for an access of the
+kind listed above (a write to INTENA or INTREQ, any CIA access); with
+the 68030's translation on it is the core's own request, in front of the
+MMU block. A level reaches the core's interrupt logic three clocks after
+the adapter shows it (two samples and a register), and the core looks at
+it where an instruction ends.
+
+- (a) **At the end of the instruction that makes the access.** The core
+  ends a writing instruction before it asks for the write: the write is
+  committed, and the request for it follows one clock later (later if
+  the port is busy). If the level was shown to the core three or more
+  clocks before that instruction ended, the interrupt is taken there.
+  The return address is the instruction behind the write. This is the
+  case of a 68000 in the same place.
+- (b) **In the clocks T to T + 2**, at the end of an instruction that
+  ends there. The level was shown one or two clocks before the hiding
+  began and is still on its way. Behind a write this can only be one
+  short register instruction (two clocks in this core): one that reads
+  or writes memory, or takes longer, does not end in time. The return
+  address is then one instruction further. (A decision in clock T itself
+  is case (a) again where the instruction's end and its request fall
+  together.)
+- Never later: from T + 3 to the access's acknowledge the core has
+  level 0 in all three places, and when the access is acknowledged the
+  lines show the level after it (settling).
+
+In both cases the request was on the IPL pins before the core asked for
+the access: between 16 and 36 clocks before (0.19 to 0.42 microseconds;
+the filter's two looks take 14 to 25 clocks). A request that arrives
+later than that is not taken before the access has had its effect. The
+order of effects is kept: the write's bus cycle ends first, then the
+interrupt is acknowledged (204 to 312 clocks later in the test), then
+the handler runs; a handler that reads INTENAR finds the master bit
+clear.
+
+**What a real processor does.** The MC68020's manual (sections 6.1.9,
+5.6 and 8.1.4; the MC68030's, third edition, sections 8.1.9 and 7.6,
+says the same) describes it this way, in our words:
+
+- The IPL lines are sampled at every falling edge of the clock; a level
+  that is the same at two edges in a row is valid, is compared with the
+  mask, and makes an interrupt pending.
+- Whether an interrupt is pending is looked at once per instruction,
+  whatever the bus is doing, and it is taken at an instruction boundary.
+- The processor overlaps instructions with bus cycles: while one
+  instruction's write is on the bus, instructions that need no bus cycle
+  are executed, several of them when they come from the cache. Only NOP
+  waits for the pending cycles. The manual says outright that a write
+  that clears an interrupt request must be followed by a NOP before the
+  mask is lowered, or the old request is taken again.
+
+So on a real 68020 or 68030 in an Amiga the window is wider than (a) and
+(b): the write to INTENA is a bus cycle of at least four clocks of 7M
+(0.56 microseconds, 28 clocks of a 68030 at 50 MHz), the chip set then
+takes its own time to change the lines (not documented; open point O-13),
+and until then every instruction boundary is a place where the request
+can be taken, with as many register instructions executed behind the
+write as fit into that time. A 68000 takes a pending interrupt between
+instructions too (its manual, section 6.3.2), and a request that arrives
+while the MOVE to INTENA runs (20 clocks of 7M, 2.8 microseconds) is
+taken behind it unless the chip set has taken it back by the instruction's
+last bus cycle. Software on an Amiga therefore has to live with an
+interrupt right behind the instruction that disabled it, on every
+processor. Kickstart 3.1 does, as far as its bus cycles show (session
+Q1's run of the whole design with the real ROM, `docs/LOG.md` of 27
+December 2026; the ROM is a black box and only its bus cycles were
+looked at): three times in the boot an interrupt (level 2, 3, 2) was
+decided one clock before the core asked for a write of `$4000` to
+INTENA. Each time the write's bus cycle came first, then the
+acknowledge; the handler read INTENAR (bit 14 clear), touched no other
+register of the chip set or of a CIA, and returned after about 30 more
+fetches; the program went on to its write of `$C000` to INTENA, and
+four bus cycles behind that write the same level was acknowledged
+again, the handler read INTENAR (bit 14 set) and INTREQR and served the
+request. The request was served once, after the interrupts were on
+again.
+
+**What is allowed, and what is not** (the bus checker's rule since
+session Q1; `tb/adapter/irq_check.h`, used by `tb_adapter` and
+`tb_boot`):
+
+- The core may decide to take an interrupt at the end of the instruction
+  whose access of the listed kind then follows (a), or in the clocks T to
+  T + 2 of such an access (b). The acknowledge of such an interrupt may
+  find the IPL lines changed by that access. The benches count these
+  ("acknowledges that found the lines changed by that access").
+- A decision in any later clock of the access, up to its acknowledge, is
+  an error (level 7 excepted: it is never hidden).
+- An acknowledge for a level that the lines do not ask for is an error in
+  every other case, as before: when the level was only seen while the
+  lines changed, when the request was taken away by an access that began
+  more than two clocks before the core decided (the settling or the
+  hiding failed), and when no such access took it away at all.
+- For software: an interrupt of a level that an instruction disables can
+  still be taken at that instruction's end, or at the end of one register
+  instruction behind it, and nowhere later. The limit of each case in the
+  test is its table's `lim`.
+
+This is no fault of the design and nothing in the RTL was changed for
+it: the window is the 68000's own case plus one register instruction, and
+narrower than a real 68020's or 68030's by the manual.
+
 ## 7. Reset, HALT and power-up
 
 | Event | What the adapter does |
