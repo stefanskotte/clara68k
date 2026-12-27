@@ -397,6 +397,18 @@ ide-mutants: $(IDEBIN)
 ide-kick:
 	$(MAKE) -C boot MMU=1 FPU=1 IDE=1 VJ=$(VJ)
 	cd $(ROOT) && sh tb/ide/kick.sh
+# MapROM (session M1; tb/maprom/README.md).  maprom-core: the hardware part of the `maprom` program on the whole
+# design with its must-fail cases, the 68030 (MMU=1) or the 68020, about 40 minutes on one core.  maprom-kick: real
+# Kickstarts, always the 68030 with the FPU and the IDE board: the image filled by the bench (40 minutes), then by
+# the program itself (about 2.5 hours).
+.PHONY: maprom-core maprom-kick
+maprom-core:
+	$(MAKE) -C boot $(if $(MMU),MMU=1) FPU=1 IDE=1 VJ=$(VJ)
+	cd $(ROOT) && sh tb/maprom/core.sh $(if $(MMU),030,020) all
+maprom-kick:
+	$(MAKE) -C boot MMU=1 FPU=1 IDE=1 VJ=$(VJ)
+	$(MAKE) -C $(ROOT)/tools/maprom
+	cd $(ROOT) && sh tb/maprom/kick.sh image && sh tb/maprom/kick.sh program
 
 fpu:
 	cd $(ROOT) && tb/fpu/run.sh 200000 1
