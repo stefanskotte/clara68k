@@ -84,7 +84,7 @@ public:
          n_berr = 0, n_abort = 0, n_e = 0, n_iack = 0, n_avec = 0, n_spur = 0,
          n_grant = 0, n_noack = 0, n_mcyc = 0, n_rmw = 0;
     long   n_qpush = 0, n_qwait = 0; int n_qmax = 0;                 // the adapter's write queue, counted by the bench
-    long   cev[10] = {0};        // the caches' events (b64_ports.v `ev`), counted by the bench
+    long   cev[11] = {0};        // the caches' events (b64_ports.v `ev`), counted by the bench
     long   n_away = 0;           // marks of the test ROM seen while another master had the bus (counted by the bench)
     long   n_xcfg = 0;           // cycles to the autoconfig registers of the model's own board
     // the record of the bus cycles, for the check of the debug channel (dbg_check.h)
@@ -745,7 +745,7 @@ private:
             case 0x34: return (uint16_t)(n_away & 0xFFFF);
             case 0x3A: return (uint16_t)sel;
             case 0x38: return (uint16_t)(n_rom & 0xFFFF);
-            case 0x40: case 0x42: case 0x44: case 0x46: case 0x48: case 0x4A: case 0x4C: case 0x4E: case 0x50: case 0x52:
+            case 0x40: case 0x42: case 0x44: case 0x46: case 0x48: case 0x4A: case 0x4C: case 0x4E: case 0x50: case 0x52: case 0x54:
                 return (uint16_t)(cev[((a & 0xFFFE) - 0x40) / 2] & 0xFFFF);      // the caches' events (counted by the bench)
             default: return 0;
             }

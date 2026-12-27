@@ -61,6 +61,7 @@
 //                   stored (default 8128, which idetest.c uses; 0: no such sector)
 //     spid=N        the flash's and the card's data arrive N system clocks late (default 1; 0 to 2 must work)
 //     fault2=N      (only with B64_FAULTS) the IDE board's fault bits, tb/ide/README.md
+//     fault3=N      (only with B64_FAULTS) the cache switch's fault bits, tb/adapter/README.md
 //     from=ns to=ns print every change of the adapter's pins in this span
 //
 // Timing model: the system clock's edge k is at k * P at the FPGA's clock pin.
@@ -163,7 +164,7 @@ int main(int argc, char **argv) {
     long mark[16] = {0}, q_clk = -1, q_clk2 = -1, bc_calls = 0, bc_start = -1, bc_end = -1, bc_insn = 0;
     bool bc_on = false, d_was = false, cold = num("cold", 0) != 0;
     Prof prof; bool prof_on = num("prof", 0) != 0;      // prof=1: where the clocks of the timed pass go (prof.h)
-    long bc_ev[10] = {0};
+    long bc_ev[11] = {0};
     const bool iprof = num("iprof", 0) != 0;                     // the profile of iprof=1
     static long pf_n[256], pf_c[256], pf_pre[256], pf_busy[256]; int pf_cur = -1, pf_set = 0; bool pf_seen = false, pf_any = false;
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
@@ -187,9 +188,10 @@ int main(int argc, char **argv) {
     top->eval();
 #ifdef B64_FAULTS
     top->rootp->b64_top__DOT__tb_fault = (uint32_t)num("fault", 0);     // (after the first evaluation, which runs the initial values)
+    top->rootp->b64_top__DOT__tb_fault3 = (uint32_t)num("fault3", 0);   // the cache switch's fault bits (tb/adapter/README.md)
     top->eval();
 #else
-    if (kv.count("fault")) { fprintf(stderr, "fault= needs the build with B64_FAULTS\n"); return 2; }
+    if (kv.count("fault") || kv.count("fault3")) { fprintf(stderr, "fault= and fault3= need the build with B64_FAULTS\n"); return 2; }
 #endif
 #ifdef TB_IDE
     SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem, lide_rom;
@@ -330,7 +332,7 @@ int main(int argc, char **argv) {
             }
             if (r->b64_top__DOT__core_rst) ide_t0 = -1;
 #endif
-            for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) m.cev[e]++;
+            for (int e = 0; e < 11; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) m.cev[e]++;
             {   // how long the core's accesses take (clocks from the request to the acknowledge), in the timed pass
                 bool ir = r->b64_top__DOT__i_req; uint32_t ia = r->b64_top__DOT__i_addr;
                 if (ir && (!h_ir || ia != h_ia)) h_i0 = k;
@@ -356,7 +358,7 @@ int main(int argc, char **argv) {
                 }
                 h_dr = dr;
             }
-            if (bc_on) for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) bc_ev[e]++;
+            if (bc_on) for (int e = 0; e < 11; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) bc_ev[e]++;
             if (pf_cur >= 0) {                                   // (the clock in which an instruction is reported is its first)
 #ifdef TB_FPU
                 bool fb = r->b64_top__DOT__core__DOT__fp_busy;

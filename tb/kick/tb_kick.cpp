@@ -160,6 +160,7 @@ int main(int argc, char **argv) {
     bool p_ireq = false, p_dpend = false, reset_prev = false; uint32_t p_iaddr = 0;
     uint64_t n_insn = 0, attn_cyc = 0, base_cyc = 0; uint32_t last_pc = 0; int resets = 0, e_cnt = 0, h_cnt = 0, halt = 0;
     uint64_t n_iack[8] = {0};
+    int n_cw = 0;
     top->rst = 1; top->ipl = 0;
     for (; cyc < limit; cyc++) {
         if (cyc == 4) top->rst = 0;
@@ -194,6 +195,18 @@ int main(int argc, char **argv) {
         p_ireq = top->i_req; p_iaddr = (uint32_t)top->i_addr << 2; p_dpend = top->d_req && !dack;
         top->clk = 1; top->eval();
         if (top->dbg_insn) { n_insn++; last_pc = top->dbg_pc; if (trace) printf("%10llu %08x\n", (unsigned long long)cyc, last_pc); }
+        // (C1) every write of CACR, as the core's cache port shows it: the two enable and freeze levels after the write,
+        // and the clear pulses that came with it
+        if (top->cache_wr && n_cw++ < 64) {
+#ifdef K030
+            printf("CACR written at clock %llu (instruction %llu, at $%08X): EI %d FI %d CI %d CEI %d, ED %d FD %d CD %d CED %d\n",
+                   (unsigned long long)cyc, (unsigned long long)n_insn, last_pc, top->cache_en, top->cache_frz, top->cache_clr,
+                   top->cache_clre, top->cache_den, top->cache_dfrz, top->cache_dclr, top->cache_dclre);
+#else
+            printf("CACR written at clock %llu (instruction %llu, at $%08X): EI %d FI %d CI %d CEI %d\n",
+                   (unsigned long long)cyc, (unsigned long long)n_insn, last_pc, top->cache_en, top->cache_frz, top->cache_clr, top->cache_clre);
+#endif
+        }
         if ((cyc & 0xFFFF) == 0) {
             uint32_t e = execbase();
             if (e && !base_cyc) base_cyc = cyc;
@@ -203,6 +216,11 @@ int main(int argc, char **argv) {
     }
     printf("clocks %llu (%.2f s of the machine's time at 85.13 MHz), instructions %llu, RESET instructions %d\n",
            (unsigned long long)cyc, cyc / 85.13e6, (unsigned long long)n_insn, resets);
+#ifdef K030
+    printf("CACR was written %d times; at the end EI %d FI %d, ED %d FD %d\n", n_cw, top->cache_en, top->cache_frz, top->cache_den, top->cache_dfrz);
+#else
+    printf("CACR was written %d times; at the end EI %d FI %d\n", n_cw, top->cache_en, top->cache_frz);
+#endif
     printf("the last instruction began at $%08X; overlay %s; INTENA $%04X, INTREQ $%04X, DMACON $%04X\n", last_pc, ovl() ? "on" : "off", intena, intreq, dmacon);
     printf("interrupts acknowledged, levels 1 to 6: %llu %llu %llu %llu %llu %llu\n", (unsigned long long)n_iack[1], (unsigned long long)n_iack[2],
            (unsigned long long)n_iack[3], (unsigned long long)n_iack[4], (unsigned long long)n_iack[5], (unsigned long long)n_iack[6]);

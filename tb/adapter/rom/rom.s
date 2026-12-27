@@ -1067,7 +1067,17 @@ irq1:   moveq   #0,%d7
 
         | ---- the caches (docs/ADAPTER_SPEC.md section 13): the code at `ccode`, run in the 32-bit
         |      region and in the Zorro II board
-        lea     FAST32+0x70000,%a1
+        | (C1) first the cache switch's first case: nothing has written CACR yet
+        lea     swcode(%pc),%a0
+        lea     FAST32+0xA0000,%a1
+        move.w  #(swend-swcode)/2-1,%d0
+2:      move.w  (%a0)+,(%a1)+
+        dbra    %d0,2b
+        jsr     FAST32+0xA0000
+        tst.w   %d0
+        beq.s   1f
+        bra     fail
+1:      lea     FAST32+0x70000,%a1
         bsr     ccopy
         jsr     FAST32+0x70000
         tst.w   %d0
@@ -1079,6 +1089,10 @@ irq1:   moveq   #0,%d7
         tst.w   %d0
         beq.s   1f
         add.w   #0x100,%d0
+        bra     fail
+1:      jsr     FAST32+0xA0004          | (C1) the cache switch, every state; it leaves both caches on
+        tst.w   %d0
+        beq.s   1f
         bra     fail
 1:      lea     s_cache(%pc),%a0
         bsr     puts
@@ -1180,6 +1194,13 @@ irq1:   moveq   #0,%d7
         move.l  #0x600DCAFE,%d4
         lea     0x34500,%a1
         movem.l %d0-%d7,(%a1)           | eight writes in the queue: the reset pulse waits for them
+        movem.l %d0-%d7/%a0-%a3,-(%sp)  | (C1) the caches off before the RESET instruction
+        jsr     FAST32+0xA0008
+        tst.w   %d0
+        beq.s   1f
+        bra     fail
+1:      movem.l (%sp)+,%d0-%d7/%a0-%a3
+        movem.l %d0-%d7,(%a1)
         reset
         suba.l  %a0,%a0
         move.l  (%a0),%d0               | the CIAs were reset: the overlay is back
@@ -1204,7 +1225,11 @@ irq1:   moveq   #0,%d7
         cmp.w   #2,CTL+0xF008           | active survived, load did not
         OK      0x1412
         move.w  #0x5A03,CTL+0xF008      | load again, for the reset from outside
-        moveq   #0,%d4
+        jsr     FAST32+0xA000C          | (C1) the RESET instruction has given the caches back; strict mode
+        tst.w   %d0
+        beq.s   1f
+        bra     fail
+1:      moveq   #0,%d4
         lea     s_reset(%pc),%a0
         bsr     puts
         move.w  BENCH+8,%d0             | how long the line was low
@@ -1216,6 +1241,8 @@ irq1:   moveq   #0,%d7
         move.l  #0x53543031,MAGIC
         lea     s_st1(%pc),%a0
         bsr     puts
+        moveq   #0,%d0                  | (C1) both caches off: the reset must give them back
+        movec   %d0,%cacr
         move.w  #20,BENCH+2             | RESET alone, 20 clocks
         lea     BUF,%a0
 1:      tst.l   (%a0)
@@ -1229,12 +1256,18 @@ warm1:  cmp.l   #0x494D4147,%d4         | MapROM: the reset vector was the image
         cmp.w   #2,CTL+0xF008           | active survived the reset from outside, load did not
         OK      0x1414
         move.w  #0x5A03,CTL+0xF008
-        moveq   #0,%d4
+        jsr     FAST32+0xA0000          | (C1) CACR reads 0 and both caches are on
+        tst.w   %d0
+        beq.s   1f
+        bra     fail
+1:      moveq   #0,%d4
         lea     s_warm1(%pc),%a0
         bsr     puts
         cmp.l   #0xC00001D2,BUF+8       | Chip RAM survived the reset
         OK      0x0A01
         move.l  #0x53543032,MAGIC
+        moveq   #0,%d0                  | (C1) off again, for this reset
+        movec   %d0,%cacr
         move.w  #0x8000+30,BENCH+2      | RESET and HALT, 30 clocks
         lea     BUF+0x100,%a0
         moveq   #0,%d0
@@ -1258,6 +1291,11 @@ warm2:  cmp.l   #0x494D4147,%d4
         OK      0x1418
         cmp.l   #0x524F4D21,mapmark
         OK      0x1419
+        jsr     FAST32+0xA0000          | (C1) as after the first reset
+        tst.w   %d0
+        beq.s   1f
+        bra     fail
+1:
         lea     s_warm2(%pc),%a0
         bsr     puts
         cmp.l   #0xC00001D2,BUF+8
@@ -1691,8 +1729,8 @@ ccode:  lea     ccode(%pc),%a2
         CK      eq, 0x1911
         tst.w   %d6
         CK      ne, 0x1912
-        moveq   #8,%d0
-        movec   %d0,%cacr               | clear the cache
+        moveq   #9,%d0
+        movec   %d0,%cacr               | clear the cache (and on: CACR rules from this write, C1)
         bsr     cmeas
         cmp.w   #6,%d4                  | the six lines of cwork at least
         CK      cc, 0x1913
@@ -1702,7 +1740,7 @@ ccode:  lea     ccode(%pc),%a2
         lea     cwork+40(%pc),%a0
         move.l  %a0,%d0
         movec   %d0,%caar
-        moveq   #4,%d0
+        moveq   #5,%d0
         movec   %d0,%cacr               | clear one entry: the third line of cwork
         bsr     cmeas
         cmp.w   #1,%d4
@@ -1710,8 +1748,7 @@ ccode:  lea     ccode(%pc),%a2
         bsr     cmeas
         tst.w   %d4
         CK      eq, 0x1916
-        | 5. strict mode: the instruction cache does what CACR says
-        move.w  #0x5A01,CTL+0xF00A
+        | 5. the instruction cache does what CACR says (until session C1: in strict mode only)
         moveq   #8,%d0
         movec   %d0,%cacr               | cleared, and off
         bsr     cmeas
@@ -1773,17 +1810,6 @@ ccode:  lea     ccode(%pc),%a2
         tst.w   %d5
         CK      eq, 0x1932
         moveq   #0,%d0
-        movec   %d0,%cacr               | CACR as after a reset, and the default mode: the cache
-        move.w  #0x5A00,CTL+0xF00A      | is on whatever CACR says
-        bsr     cmeas
-        bsr     cmeas
-        tst.w   %d4
-        CK      eq, 0x1933
-        tst.w   %d5
-        CK      eq, 0x1934
-        tst.w   %d6
-        CK      ne, 0x1935
-        moveq   #0,%d0
         rts
         | A0 = the routine; Z if it returned what was written into it, 32 times
 csmc:   moveq   #15,%d3
@@ -1844,6 +1870,369 @@ cmeas:  move.w  BENCH+0x44,%d4
         rts
         .balignw 16,0x4E71
 ccend:
+        | ---- (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5): the code at `swcode`, copied to fast RAM in the
+        |      32-bit region.  Four entries: sw1 before anything has written CACR (the case of a Kickstart that does
+        |      not know CACR); sw2 every state of the switch; sw3 and sw4 around the RESET instruction, and strict
+        |      mode.  Each returns D0 = 0, or the number of the check that failed.  The bench's registers:
+        |   $F00040, $F00042 r  instruction cache: hits        $F00044 r  line fills started
+        |   $F00046 r  long words read past the instruction cache
+        |   $F0004C, $F0004E r  data cache: hits               $F00050 r  line fills started
+        |   $F00054 r  long words read past the data cache
+        .balign 16
+swcode: bra.w   sw1
+        bra.w   sw2
+        bra.w   sw3
+        bra.w   sw4
+        | what the switch must give, as the measurement of `smeas` shows it
+        .macro  I_ON id                 | instruction cache on, its lines there: hits, no fill, nothing past it
+        tst.w   %d4
+        CK      eq, \id
+        tst.w   %d5
+        CK      eq, \id+1
+        tst.w   %d6
+        CK      ne, \id+2
+        .endm
+        .macro  I_OFF id                | off, or frozen and empty: no hit, no fill, every long word from the SDRAM
+        tst.w   %d4
+        CK      eq, \id
+        cmp.w   #20,%d5
+        CK      cc, \id+1
+        tst.w   %d6
+        CK      eq, \id+2
+        .endm
+        .macro  D_ON id                 | data cache on, the lines there: 24 hits, no fill, nothing past it
+        tst.w   %d1
+        CK      eq, \id
+        tst.w   %d2
+        CK      eq, \id+1
+        cmp.w   #24,%d3
+        CK      eq, \id+2
+        .endm
+        .macro  D_OFF id                | off: no hit, no fill, 24 long words from the SDRAM
+        tst.w   %d1
+        CK      eq, \id
+        cmp.w   #24,%d2
+        CK      eq, \id+1
+        tst.w   %d3
+        CK      eq, \id+2
+        .endm
+        .macro  SETC v
+        move.l  #\v,%d0
+        movec   %d0,%cacr
+        .endm
+        | sw1: nothing has written CACR since the reset.  It reads 0, and both caches are on.
+sw1:    lea     swcode(%pc),%a2
+        movec   %cacr,%d0
+        tst.l   %d0
+        CK      eq, 0x1A01
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1A02
+        D_ON    0x1A05
+        moveq   #0,%d0
+        rts
+        | sw2: CACR has been written (the cache cases before this did).
+sw2:    lea     swcode(%pc),%a2
+        SETC    0x0001                  | on
+        lea     0x3000(%a2),%a3         | two areas 16 KB apart (the same lines of the data cache), each with
+        move.l  #0x33000000,%d0         | its own contents
+        bsr     sfill
+        lea     0x7000(%a2),%a3
+        move.l  #0x77000000,%d0
+        bsr     sfill
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1A11
+        D_ON    0x1A14
+        lea     swp(%pc),%a0            | a routine and a long word, both in the caches now
+        move.l  #0x70114E75,(%a0)       | moveq #$11,%d0 ; rts
+        jsr     (%a0)
+        cmp.b   #0x11,%d0
+        CK      eq, 0x1A17
+        lea     0x3000(%a2),%a3
+        move.l  #0xA1A2A3A4,(%a3)
+        cmp.l   #0xA1A2A3A4,(%a3)
+        CK      eq, 0x1A18
+        SETC    0x0000                  | off: the one bit takes both caches (no write has set ED)
+        bsr     smeas
+        bsr     smeas
+        I_OFF   0x1A21
+        D_OFF   0x1A24
+        lea     0x7000(%a2),%a3         | the other area, read while the cache is off: it replaces nothing
+        bsr     sdat
+        D_OFF   0x1B01
+        | code and data that change while the caches are off: read at once, and again with the caches on
+        lea     0x3000(%a2),%a3
+        lea     swp(%pc),%a0
+        move.w  #0x7022,(%a0)           | moveq #$22,%d0
+        jsr     (%a0)
+        cmp.b   #0x22,%d0
+        CK      eq, 0x1A27
+        addq.b  #1,1(%a0)               | moveq #$23,%d0
+        move.l  #0xB1B2B3B4,(%a3)
+        cmp.l   #0xB1B2B3B4,(%a3)
+        CK      eq, 0x1A28
+        move.b  #0xC3,2(%a3)
+        move.l  #0xD1D2D3D4,14(%a3)     | over two long words, and from one line into the next
+        cmp.l   #0xD1D2D3D4,14(%a3)     | (the read over two long words, past the cache)
+        CK      eq, 0x1A29
+        SETC    0x0001                  | on again: what was written meanwhile, not what the caches had
+        lea     swp(%pc),%a0
+        jsr     (%a0)
+        cmp.b   #0x23,%d0
+        CK      eq, 0x1A2A
+        cmp.l   #0xB1B2C3B4,(%a3)
+        CK      eq, 0x1A2B
+        cmp.l   #0xD1D2D3D4,14(%a3)
+        CK      eq, 0x1A2C
+        cmp.w   #0xD3D4,16(%a3)
+        CK      eq, 0x1A2D
+        move.l  #0x33000000,%d0         | the first area's lines hold their own contents
+        bsr     schk
+        CK      eq, 0x1B04
+        bsr     smeas                   | and the lines stayed: on at once, with no fill
+        I_ON    0x1A31
+        D_ON    0x1A34
+        lea     0x7000(%a2),%a3         | the other area's contents (its lines are filled now)
+        move.l  #0x77000000,%d0
+        bsr     schk
+        CK      eq, 0x1B05
+        lea     0x3000(%a2),%a3         | and the first area's lines again
+        move.l  #0x33000000,%d0
+        bsr     schk
+        CK      eq, 0x1B06
+        | frozen (FI takes both caches): the data lines that are there answer, others are read past the cache and
+        | replace nothing; the instruction cache is emptied first (CI), so it answers nothing
+        SETC    0x000B
+        bsr     smeas
+        bsr     smeas
+        I_OFF   0x1A41
+        D_ON    0x1A44
+        lea     0x7000(%a2),%a3         | 16 KB further: the same lines of the data cache, other tags
+        bsr     sdat
+        D_OFF   0x1A47
+        lea     0x3000(%a2),%a3
+        bsr     sdat                    | the lines of before are still there
+        D_ON    0x1A4A
+        SETC    0x0001                  | not frozen: the instruction lines are filled again
+        bsr     smeas
+        cmp.w   #6,%d4
+        CK      cc, 0x1A4D
+        bsr     smeas
+        I_ON    0x1A51
+        D_ON    0x1A54
+        bsr     sthrow                  | the switch thrown while fills, writes and fetches are on their way
+        tst.w   %d0
+        CK      eq, 0x1B10
+        | the 68030 (CACR keeps IBE there): from the first write that sets ED each cache has its own bits
+        SETC    0x0011
+        movec   %cacr,%d0
+        btst    #4,%d0
+        bne.w   1f
+        SETC    0x0001                  | a 68020: done, both caches on
+        moveq   #0,%d0
+        rts
+1:      SETC    0x0101                  | both on
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1A61
+        D_ON    0x1A64
+        SETC    0x0001                  | the data cache alone off
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1A67
+        D_OFF   0x1A6A
+        lea     0x3000(%a2),%a3         | written while it is off ...
+        move.l  #0xE1E2E3E4,(%a3)
+        SETC    0x0100                  | the instruction cache alone off
+        bsr     smeas
+        bsr     smeas
+        I_OFF   0x1A71
+        D_ON    0x1A74
+        cmp.l   #0xE1E2E3E4,0x3000(%a2) | ... and read with it on
+        CK      eq, 0x1A77
+        SETC    0x0000                  | both off
+        bsr     smeas
+        bsr     smeas
+        I_OFF   0x1A81
+        D_OFF   0x1A84
+        SETC    0x0301                  | the data cache frozen, by its own bit
+        bsr     smeas
+        I_ON    0x1A91
+        D_ON    0x1A94
+        lea     0xB000(%a2),%a3         | 32 KB further: lines the cache does not hold
+        bsr     sdat
+        D_OFF   0x1A97
+        SETC    0x0003                  | ED clear, FI set: the data cache is off, not frozen (FI is not its bit now)
+        bsr     smeas
+        D_OFF   0x1A9A
+        SETC    0x0101                  | both on
+        bsr     smeas
+        I_ON    0x1AA1
+        D_ON    0x1AA4
+        moveq   #0,%d0
+        rts
+        | sw3: before the RESET instruction.  CACR is written 0: both caches off.
+sw3:    lea     swcode(%pc),%a2
+        SETC    0x0000
+        bsr     smeas
+        bsr     smeas
+        I_OFF   0x1AB1
+        D_OFF   0x1AB4
+        moveq   #0,%d0
+        rts
+        | sw4: after the RESET instruction (and with the control board configured again).  CACR still reads 0,
+        | and both caches are on until it is written again.  Then strict mode: CACR rules without a write.
+sw4:    lea     swcode(%pc),%a2
+        movec   %cacr,%d0
+        tst.l   %d0
+        CK      eq, 0x1AC1
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1AC2
+        D_ON    0x1AC5
+        move.w  #0x5A01,CTL+0xF00A      | strict: CACR is 0, so both are off, with no write of CACR
+        bsr     smeas
+        bsr     smeas
+        I_OFF   0x1AD1
+        D_OFF   0x1AD4
+        move.w  #0x5A00,CTL+0xF00A      | not strict: on again (CACR has not been written since the RESET instruction)
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1AD7
+        D_ON    0x1ADA
+        move.w  #0x5A01,CTL+0xF00A
+        SETC    0x0011
+        movec   %cacr,%d0
+        btst    #4,%d0
+        bne.w   1f
+        SETC    0x0001                  | a 68020, strict: the one bit, both caches
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1AE1
+        D_ON    0x1AE4
+        bra.w   2f
+1:      SETC    0x0001                  | a 68030, strict: each cache its own bit from the start; ED is clear
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1AE7
+        D_OFF   0x1AEA
+        move.w  #0x5A00,CTL+0xF00A      | not strict: no write has set ED since the RESET instruction, so EI takes both
+        bsr     smeas
+        bsr     smeas
+        I_ON    0x1AF1
+        D_ON    0x1AF4
+        SETC    0x0101
+2:      move.w  #0x5A00,CTL+0xF00A
+        bsr     smeas
+        I_ON    0x1AF7
+        D_ON    0x1AFA
+        moveq   #0,%d0
+        rts
+        | D4 = line fills, D5 = long words read past the cache, D6 = hits of the instruction cache while `swork`
+        | ran; D1, D2, D3 = the same of the data cache while 24 long words at $3000(A2) were read
+        .balign 16
+smeas:  move.w  BENCH+0x44,%d4
+        move.w  BENCH+0x46,%d5
+        move.w  BENCH+0x40,%d6
+        add.w   BENCH+0x42,%d6
+        bsr     swork
+        move.w  BENCH+0x44,%d0
+        sub.w   %d4,%d0
+        move.w  %d0,%d4
+        move.w  BENCH+0x46,%d0
+        sub.w   %d5,%d0
+        move.w  %d0,%d5
+        move.w  BENCH+0x40,%d0
+        add.w   BENCH+0x42,%d0
+        sub.w   %d6,%d0
+        move.w  %d0,%d6
+        lea     0x3000(%a2),%a3
+        | the same for 24 long words at (A3): six lines of the data cache
+sdat:   move.w  BENCH+0x50,%d1
+        move.w  BENCH+0x54,%d2
+        move.w  BENCH+0x4C,%d3
+        add.w   BENCH+0x4E,%d3
+        moveq   #23,%d0
+1:      tst.l   (%a3)+
+        dbra    %d0,1b
+        move.w  BENCH+0x50,%d0
+        sub.w   %d1,%d0
+        move.w  %d0,%d1
+        move.w  BENCH+0x54,%d0
+        sub.w   %d2,%d0
+        move.w  %d0,%d2
+        move.w  BENCH+0x4C,%d0
+        add.w   BENCH+0x4E,%d0
+        sub.w   %d3,%d0
+        move.w  %d0,%d3
+        rts
+        | 96 rounds.  Each starts a read in one of the two areas in turn (their lines replace each other, so a line
+        | fill starts when the cache is on), writes CACR 0 to 7 instructions later with the next of four values (on
+        | and off, the 68030's two caches apart), and reads, writes and runs code right behind the write.  What is
+        | read must be what the areas hold.
+sthrow: move.l  %d7,%a1
+        moveq   #95,%d7
+1:      lea     0x3000(%a2),%a3
+        move.l  #0x33000000,%d4
+        btst    #2,%d7
+        beq.s   2f
+        lea     0x7000(%a2),%a3
+        move.l  #0x77000000,%d4
+2:      moveq   #3,%d0
+        and.w   %d7,%d0
+        move.l  (stab,%pc,%d0.w*4),%d2
+        move.w  %d7,%d0
+        lsr.w   #3,%d0
+        and.w   #7,%d0
+        move.l  32(%a3),%d3
+        jmp     (3f,%pc,%d0.w*2)
+3:      .fill   8,2,0x4E71
+        movec   %d2,%cacr
+        add.l   36(%a3),%d3
+        move.l  %d7,(%a3)
+        add.l   48(%a3),%d3
+        add.l   (%a3),%d3
+        bsr     swork
+        move.l  %d4,%d0
+        add.l   %d4,%d0
+        add.l   %d4,%d0
+        add.l   #29,%d0
+        add.l   %d7,%d0
+        cmp.l   %d0,%d3
+        bne.s   4f
+        dbra    %d7,1b
+        move.l  %a1,%d7
+        moveq   #0,%d0
+        rts
+4:      move.l  %a1,%d7
+        moveq   #1,%d0
+        rts
+        .balign 4
+stab:   .long   0, 1, 0x100, 0x101
+        | long words 8 to 23 at (A3) are D0+8 to D0+23: written by sfill, compared by schk (Z set when they are)
+sfill:  moveq   #23,%d1
+1:      move.l  %d0,(%a3)+
+        addq.l  #1,%d0
+        dbra    %d1,1b
+        rts
+schk:   lea     32(%a3),%a3
+        addq.l  #8,%d0
+        moveq   #15,%d1
+1:      cmp.l   (%a3)+,%d0
+        bne.s   2f
+        addq.l  #1,%d0
+        dbra    %d1,1b
+        moveq   #0,%d1
+2:      rts
+        .balign 16
+swork:  .fill   40,2,0x4E71
+        rts
+        .balign 16
+swp:    moveq   #0x55,%d0
+        rts
+        .balignw 16,0x4E71
+swend:
         | (copied to $080001F4) bench c twice; the bench stops its count at the NOP
 bstub:  jsr     BCLOAD
         jsr     BCLOAD
@@ -1916,7 +2305,7 @@ s_acfg: .asciz  "autoconfig: registers, shut up to 4, 2, 1 MB and giving up, the
 s_ctl:  .asciz  "control board: registers, the key, the boot ROM copied and called as expansion.library does it, AddMemList: ok\n"
 s_fast: .asciz  "fast RAM in both regions: rows and banks, every alignment, TAS and CAS, stack, code: ok\n"
 s_away: .asciz  "fast RAM while another master has the bus, Chip RAM writes from fast RAM: ok\n"
-s_cache: .asciz "caches: self-modifying code, one line shared by four, read after write, CACR clear and clear entry, strict mode: ok\n"
+s_cache: .asciz "caches: self-modifying code, one line shared by four, read after write, CACR clear and clear entry, the cache switch: ok\n"
 s_bc:   .asciz  "bench c in fast RAM: ok\n"
 s_reset: .asciz "RESET instruction: ok, clocks of 7M low: "
 s_st1:  .asciz  "asking for a reset from outside\n"

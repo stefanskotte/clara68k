@@ -307,13 +307,14 @@ bench's registers:
 | `$F00040` | instruction fetches answered as fast hits |
 | `$F00042` | instruction fetches answered as ordinary hits |
 | `$F00044` | instruction line fills started |
-| `$F00046` | single long words read for a fetch (strict mode, cache off or frozen) |
+| `$F00046` | single long words read for a fetch (the instruction cache off or frozen) |
 | `$F00048` | instruction lines made invalid by a data write |
 | `$F0004A` | line fills thrown away because a write overtook them |
 | `$F0004C` | data reads answered as fast hits |
 | `$F0004E` | data reads answered as ordinary hits |
 | `$F00050` | data line fills started |
 | `$F00052` | data cache lines updated by a write |
+| `$F00054` | single long words read for a data read (the data cache off, or frozen and the line not there; session C1) |
 
 The run's summary prints the counts, and for the timed pass of bench c
 how many fetches, data reads and writes took how many clocks. The
@@ -351,7 +352,7 @@ the constant zero and costs nothing.
 | 6 | 64 | A data write does not make the instruction cache's line invalid, and fetches are not held while a write is on its way | random test (a fetch gives the old word); the test ROM (self-modifying code) |
 | 7 | 128 | Data reads do not wait for a pending write to their line | random test (a read gives old bytes) |
 | 13 | 8192 | `cache_clr` is ignored | random test (a hit after the clear); the test ROM (no line fills after the clear) |
-| 14 | 16384 | Strict mode is ignored | random test (a line fill with the cache off); the test ROM |
+| 14 | 16384 | The instruction cache ignores its switch: always on, never frozen (until session C1: strict mode is ignored) | random test (a hit or a line fill with the cache off); the test ROM |
 | 16 | 65536 | A line fill that a write overtook is kept | random test (a fetch gives the old word) |
 | 17 | 131072 | Fetches are not held while a write to their line is on its way | random test; the test ROM |
 | 18 | 262144 | `cache_clre` is ignored | random test (a hit in the cleared line); the test ROM |
@@ -369,6 +370,27 @@ the constant zero and costs nothing.
 | 30 | 1073741824 | Only data reads over two long words do not wait for pending writes (session A8) | random test (a read gives old bytes) |
 | 31 | 2147483648 | A write does not stop the instruction cache's look-up of the next line (session A8) | random test (a fetch gives the old word) |
 | 15 | 32768 | The interrupt level is not hidden in the first clock of a data access (only from the second, through the registered decode) | **nobody: every run passes.** The first clock is margin that no test can show with this core (session A6); the bit is kept so that this stays visible. It is in no run of the regression |
+
+### The cache switch's bits (session C1)
+
+A second register, `tb_fault3` of `b64_top.v`, is set from `fault3=N`
+(the random test: `faultc=N`). Each bit takes one rule of the cache
+switch away (`docs/ADAPTER_SPEC.md` 13.5).
+
+| Bit | `fault3=` | Rule taken away | Who objects |
+|---|---|---|---|
+| 0 | 1 | The data cache ignores its switch: always on, never frozen | random test (a hit or a fill with the cache off); the test ROM (`$1A25`: the 24 reads were not single reads) |
+| 1 | 2 | While the data cache is off, writes are not followed into its lines | random test (old bytes after it is on again); the test ROM (`$1A2B`) |
+| 2 | 4 | A read past the data cache writes the cache's memory | random test (another line's bytes); the test ROM (`$1B04`: the first area holds the second area's long words) |
+| 3 | 8 | A read past the data cache writes the tag and the recent lines | random test; the test ROM (it does not finish: its stack is read from lines that were never filled) |
+| 4 | 16 | The data cache ignores freeze | random test (a fill while frozen); the test ROM (`$1A47`) |
+| 5 | 32 | A read over two long words past the data cache takes its second long word from the cache's memory | random test (wrong bytes); the test ROM (`$1A29`) |
+| 6 | 64 | CACR rules from the reset on, without a write | random test (a cache is off before CACR was written); the test ROM (`$1A03`: after the start, CACR 0, the cache is off) |
+| 7 | 128 | The RESET instruction does not give the caches back | random test; the test ROM (`$1AC3`) |
+| 8 | 256 | 68030: the data cache never gets its own bits (ED and FD), it follows EI and FI for good | the test ROM of the 68030 build (`$1A6B`); the random test has no 68030 form of the switch |
+| 9 | 512 | While the instruction cache is off, data writes are not followed into its lines | random test (a fetch gives the old word after it is on again); the test ROM (`$1A2A`) |
+| 10 | 1024 | Strict mode does nothing | random test; the test ROM (`$1AD2`) |
+| 11 | 2048 | A reset from outside does not give the caches back | random test; the test ROM (`$1A03` in warm start 1) |
 
 ## The random test of the caches (`tb_cache_rt`)
 
@@ -394,7 +416,20 @@ either map, a later one only from the new. A fetch must give a value its long wo
 appeared on the port: a fetch asked for after the clock of a write's
 request must see the write.
 
-Settings: `n=` clocks, `seed=`, `fault=`, `expect=fail`, `mix=1`
+Since session C1 the bench also writes CACR (a pulse of `cache_wr`
+with new levels of the enable and freeze bits, at any clock: in a line
+fill, behind a write, in a burst of fetches) and gives RESET
+instructions (`sw_rst`), and keeps a model of the switch: before the
+first write of CACR after a reset or a RESET instruction, and with
+`sw=0` in the whole run, the levels change at random without a write and
+must not matter. It checks that a cache that is off answers nothing
+and fills nothing, that a frozen one fills nothing, that a cache that
+is on is not read past, and, as before, every answer against the
+memory model, so a line that was written while its cache was off shows
+as wrong data when the cache is on again. Its last line counts the
+clocks each state lasted and the reads past each cache.
+
+Settings: `n=` clocks, `seed=`, `fault=`, `faultc=`, `sw=0`, `expect=fail`, `mix=1`
 (program-like: long straight runs, few places), `quiet=1` (no control
 events), `watch=` an SDRAM byte address whose writes are printed,
 `from=` and `to=` a span of clocks to print.
@@ -434,8 +469,10 @@ runs, without a cache clear (by word, byte and line-crossing long word
 writes, 96 times; one routine in the same line as the loop that changes
 it), four routines 16 KB apart that share one cache line, writes and
 reads of the same bytes, CACR's clear and clear-entry bits (seen in the
-number of line fills while 96 bytes of code run), and strict mode
-(cache off, on, frozen, frozen with the lines in, off again).
+number of line fills while 96 bytes of code run), and the instruction
+cache off, on, frozen, frozen with the lines in and off again by CACR's
+bits (until session C1 these needed strict mode). Since session C1 the
+cache switch, described below.
 Since session A6: the control board in the autoconfig chain (its
 registers, shut up, configured at `$E90000` with the model's board
 behind it at `$EA0000`), the strict mode bit set through its register,
@@ -443,6 +480,29 @@ item 9 (the control board's registers and the boot ROM called as
 expansion.library calls it) and item 7 (MapROM), both described in
 `docs/ADAPTER_ARCH.md` 8.2. The model counts the read cycles its ROM
 answers (`$F00038`).
+
+## The cache switch (session C1)
+
+The rules are in `docs/ADAPTER_SPEC.md` 13.5. The test ROM's code is at
+`swcode` in `rom/rom.s`, copied to `$080A0000`; it has four entries, and
+the same ROM runs on both processors (it finds a 68030 by CACR's IBE
+bit, which a 68020 does not keep). What a cache does is measured, not
+assumed: `smeas` runs 82 bytes of code and reads 24 long words (six
+lines) and takes the bench's counts of hits, line fills and single
+reads before and behind. "On" is: hits, no fill, no single read. "Off"
+is: no hit, no fill, at least 20 single fetches, and for the data cache
+exactly 24 single reads.
+
+| Entry | When | What it checks (its codes) |
+|---|---|---|
+| 1 | before anything has written CACR: the case of a Kickstart that does not know the register | CACR reads 0 and both caches are on (`$1A01` to `$1A07`) |
+| 2 | after the cache cases | on (`$1A11`); CACR 0: both off, on the 68030 too because no write has set ED (`$1A21`); a second area 16 KB away read while off (`$1B01`); code and data written while off, read at once and again with the caches on, a read over two long words and two lines among them (`$1A27` to `$1A2D`); nothing was replaced or lost (`$1B04` to `$1B06`); on again at once, without a fill (`$1A31`); frozen with the instruction cache emptied: the data lines that are there answer, the other area's reads go past the cache and replace nothing (`$1A41` to `$1A4A`); 96 rounds in which CACR is written 0 to 7 instructions behind a read that starts a line fill, with reads, a write and a call right behind it (`$1B10`); 68030 only: both on, each cache off alone, both off, the data cache frozen by FD, and FI without ED, which leaves the data cache off (`$1A61` to `$1AA4`). It leaves both caches on (CACR `$0001`, 68030 `$0101`), so bench c runs as before |
+| 3 | just before the RESET instruction | CACR 0: both off (`$1AB1`) |
+| 4 | behind the RESET instruction | CACR still reads 0 and both caches are on (`$1AC1`); strict mode: both off without a write of CACR, and on again when strict mode is left (`$1AD1`, `$1AD7`); strict mode on the 68030: the data cache has its own bit from the start (`$1AE7`), and without strict mode EI takes both again (`$1AF1`) |
+
+Before each of the two resets from outside the ROM writes CACR 0 (both
+caches off), and each warm start calls entry 1 again: CACR reads 0 and
+both caches are on.
 
 ## Not modelled, not tested (after session A5)
 

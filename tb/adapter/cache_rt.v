@@ -34,9 +34,12 @@ module cache_rt #(
     output wire        d_berr,
     input  wire        cache_en, cache_frz, cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
+    input  wire        cache_wr,         // (C1) CACR is written
+    input  wire        sw_rst,           // (C1) the RESET instruction is executed
     input  wire        amiga_rst,
     input  wire [31:0] fault,
-    output wire [9:0]  ev,
+    input  wire [11:0] fault_c,
+    output wire [10:0] ev,
     output wire        ready, wb_idle,
     output wire [12:0] sdram_a,
     output wire [1:0]  sdram_ba,
@@ -114,7 +117,9 @@ module cache_rt #(
         .hold_new(1'b0), .quiet(quiet),
         .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar), .map_chg(map_chg), .fault({fault[31:28], 1'b0, fault[23:0]}), .ev(ev), .own(1'b1),
+        .cache_wr(cache_wr), .sw_rst(sw_rst), .fault_c(fault_c),
 `ifdef CR68030
+        .cache_den(1'b0), .cache_dfrz(1'b0),
         // (the 68030's faster form of translation needs the MMU block: its inputs are quiet here)
         .d_pk(1'b0), .d_pkf(1'b0), .d_pkg(1'b0), .i_pk(1'b0), .i_pkf(1'b0), .i_pke(1'b0), .pk_clr(1'b0),
 `endif
