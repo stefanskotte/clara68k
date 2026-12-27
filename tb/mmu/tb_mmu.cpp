@@ -78,7 +78,8 @@ static bool pk_mode = false;
 static std::map<u64, u32> pk_dm, pk_im;
 static int dpk = 0; static u32 dpk_addr = 0, dpk_nb = 0;
 static bool pk_cwq = false, pk_pend = false; static u32 pk_pa = 0, pk_pf = 0;
-static long n_dpk = 0, n_ipk = 0, n_dmk = 0, n_imk = 0, n_pkclr = 0;
+static long n_dpk = 0, n_ipk = 0, n_dmk = 0, n_imk = 0, n_pkclr = 0, n_lgo = 0;
+static bool lgo_q = false;
 // (S9d, O-260) the clock in which the cache's own answer to a read or to a fetch was decided: the answer is on the
 // port in the next clock, and the traffic test's model of the entries must know that the block made no look-up for it
 static long t_dpk = -1, t_ipk = -1;
@@ -180,7 +181,11 @@ static void cycle() {
         if (top->pd_fl && o.ad_req && !o.ad_walk && (o.ad_addr >> 8) != (top->cd_addr >> 8)) proto("pd_fl with an access whose page is not mapped onto itself");
         pk_cwq = top->cd_req && top->cd_we;
         // a mark from a read of the block's own that is answered in this clock (the clock in which the data cache looks)
-        if (pk_pend && top->ad_ack && top->pd_fl) {
+        if (top->pd_go && !lgo_q) n_lgo++;
+        if (top->pd_go && o.ad_req && (o.ad_walk || o.ad_addr != top->cd_addr)) proto("pd_go with an access that is not the core's own as it is");
+        lgo_q = top->pd_go;
+        // (P1) and from a read of one of the block's last pages, which the data cache marks as well
+        if (pk_pend && top->ad_ack && (top->pd_fl || top->pd_go)) {
             pk_dm[((u64)(pk_pa >> 4) << 2) | ((pk_pf >> 1) & 2) | (pk_pf & 1)] = pk_pf; n_dmk++;
             if (pk_pf != top->rootp->cr_mmu__DOT__wfc) {    // (S9f) the port's function code is the one the block looked up
                 n_dmk_bad++;
@@ -192,7 +197,10 @@ static void cycle() {
         if (pk_pend) { pk_pa = o.ad_addr; pk_pf = o.ad_fc; }
         // the answer to a read shown a clock ago
         if (dpk) {
-            if (o.ad_req) proto("a request of the block's own beside a read that the cache answers");
+            // (P1, 12.5.3) but for a read of one of the block's last pages: the core's own request stands from the
+            // second clock on, with the core's address, and the cache answers it as it would have without it
+            if (o.ad_req && !top->pd_go) proto("a request of the block's own beside a read that the cache answers");
+            if (o.ad_req && o.ad_addr != dpk_addr) proto("the request beside a read that the cache answers is not at the core's address");
             nack = true; u32 v = 0; for (u32 i = 0; i < dpk_nb; i++) v = (v << 8) | rd8(dpk_addr + i);
             nrdata = v | (dpk_nb < 4 ? (rnd() << (8 * dpk_nb)) : 0); dpk = 0; t_dpk = clocks;
         } else if (top->pd_req && !top->x_chg) {
@@ -905,7 +913,7 @@ static int stress() {
            n_stale, n_absent, n_present,
            bad ? ("FAIL (" + std::to_string(bad) + "; first: " + first + ")").c_str() : "PASS");
     if (pk_mode) printf("  the faster form: %ld reads and %ld fetches answered from a mark before their translation; %ld and %ld marks made, "
-                        "all dropped %ld times\n", n_dpk, n_ipk, n_dmk, n_imk, n_pkclr);
+                        "all dropped %ld times; %ld accesses let through as of one of the last pages\n", n_dpk, n_ipk, n_dmk, n_imk, n_pkclr, n_lgo);
     if (pk_mode && (x_sre || n_mk_su || n_mk_us || n_dmk_bad))
         printf("  marks for another space than their translation's: %ld fetch marks for user from supervisor, %ld for supervisor "
                "from user, %ld of reads%s\n", n_mk_su, n_mk_us, n_dmk_bad, x_sre ? "; the mapping depends on the supervisor bit (-u)" : "");

@@ -397,6 +397,18 @@ ide-mutants: $(IDEBIN)
 ide-kick:
 	$(MAKE) -C boot MMU=1 FPU=1 IDE=1 VJ=$(VJ)
 	cd $(ROOT) && sh tb/ide/kick.sh
+# MapROM (session M1; tb/maprom/README.md).  maprom-core: the hardware part of the `maprom` program on the whole
+# design with its must-fail cases, the 68030 (MMU=1) or the 68020, about 40 minutes on one core.  maprom-kick: real
+# Kickstarts, always the 68030 with the FPU and the IDE board: the image filled by the bench (40 minutes), then by
+# the program itself (about 2.5 hours).
+.PHONY: maprom-core maprom-kick
+maprom-core:
+	$(MAKE) -C boot $(if $(MMU),MMU=1) FPU=1 IDE=1 VJ=$(VJ)
+	cd $(ROOT) && sh tb/maprom/core.sh $(if $(MMU),030,020) all
+maprom-kick:
+	$(MAKE) -C boot MMU=1 FPU=1 IDE=1 VJ=$(VJ)
+	$(MAKE) -C $(ROOT)/tools/maprom
+	cd $(ROOT) && sh tb/maprom/kick.sh image && sh tb/maprom/kick.sh program
 
 fpu:
 	cd $(ROOT) && tb/fpu/run.sh 200000 1
@@ -477,7 +489,7 @@ kick:
 #   mmu30     the two probes of the owner's chip, their sources unchanged behind an OS stand-in, and the comparison
 #             of every group with the chip's files (since S6 also F, and the second probe's Q, R and F), and
 #             group Z's times (tb/mmu30; about 25 minutes each); and, since S9f, tb/mmu30/us.s on the whole design
-#             with FAST 3 and with FAST 1 (tb/mmu30/us_whole.sh: one page with other code for user and supervisor)
+#             as it is, with FAST 3 and with FAST 1 (tb/mmu30/us_whole.sh: one page with other code for user and supervisor)
 #             and, since T1, tb/mmu30/lf.s (a data fault taken while the words behind the instruction are on their
 #             way) on core and block with line fills and on the whole design, and the owner's board's result files
 #             against the chip's (tb/mmu30/lf.sh, tb/mmu30/whole.sh build lf)
@@ -491,6 +503,7 @@ kick:
 #             (tb/mmu30/mutants_s9b.sh; its two flash copies after MMU=1 IDENT=1 ide)
 #             and those of the marks' address space on the whole design of session S9f (tb/mmu30/us_whole.sh mutants)
 #             and those of the rerun bits of session T1 (tb/mmu30/lf.sh mutants)
+#             and those of the block's last pages of session P1 (tb/mmu30/mutants_p1.sh)
 .PHONY: mmu-ref mmu30 mmu30-whole mmu-top-mutants
 MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v
 mmu-ref:
@@ -503,7 +516,7 @@ mmu30:
 	cd $(ROOT) && sh tb/mmu30/build.sh
 	cd $(ROOT) && sh tb/mmu30/run.sh
 	cd $(ROOT) && sh tb/mmu30/lf.sh
-	cd $(ROOT) && sh tb/mmu30/us_whole.sh fast3 fast1
+	cd $(ROOT) && sh tb/mmu30/us_whole.sh fast3 nolast fast1
 	cd $(ROOT) && sh tb/mmu30/whole.sh build lf
 # (T1) both probes on the whole design, their slot where the owner's board had it, compared with the chip's files
 # and with the board's own (tb/mmu30/whole.sh; after mmu30; about two and two and a half hours, at once)
@@ -517,6 +530,7 @@ mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_s8.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s9.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s9b.sh
+	cd $(ROOT) && sh tb/mmu30/mutants_p1.sh
 	cd $(ROOT) && sh tb/mmu30/us_whole.sh mutants
 	cd $(ROOT) && sh tb/mmu30/lf.sh mutants
 
