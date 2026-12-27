@@ -63,6 +63,17 @@ $(B)/ae.bin: rom/ae.s
 	mkdir -p $(B)
 	m68k-elf-as -m68020 rom/ae.s -o $(B)/ae.o
 	m68k-elf-ld -Ttext 0xF80000 --oformat binary $(B)/ae.o -o $@
+# mapcore: the small ROM that runs the hardware part of the `maprom` program (rom/mapcore.s; tools/maprom/core.s).
+# The file is 512 KB with a Kickstart's last eight words (the autovectors' numbers, which an A500 reads in an
+# interrupt acknowledge).  MUT=NAME leaves one rule of core.s out (MUT_NAME there): build/.../mapcore_NAME.bin
+MAPC  := $(B)/mapcore$(if $(MUT),_$(MUT)).bin
+.PHONY: mapcore
+mapcore: $(MAPC)
+$(MAPC): rom/mapcore.s $(ROOT)/tools/maprom/core.s $(ROOT)/tb/adapter/rom/ident.s
+	mkdir -p $(B)
+	m68k-elf-as -m68030 -I $(ROOT)/tools/maprom -I $(ROOT)/tb/adapter/rom $(if $(MUT),--defsym MUT_$(MUT)=1) rom/mapcore.s -o $(MAPC:.bin=.o)
+	m68k-elf-ld -Ttext 0xF80000 --oformat binary $(MAPC:.bin=.o) -o $(MAPC:.bin=.raw)
+	python3 -c "import sys; d=open(sys.argv[1],'rb').read(); assert len(d) < 0x7FFF0; open(sys.argv[2],'wb').write(d + bytes([255]) * (0x7FFF0 - len(d)) + b''.join(bytes([0, 0x18 + i]) for i in range(8)))" $(MAPC:.bin=.raw) $(MAPC)
 # fdcheck: the floppy model by itself (fd_check.cpp): every track of an image through the model's disk DMA and a
 # decoder of its own.  ADF=path of a disk image of 901,120 bytes (none is in the repository).
 .PHONY: fdcheck

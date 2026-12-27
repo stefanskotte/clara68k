@@ -887,8 +887,9 @@ bus. A configured board 1 is fast RAM only where it lies inside
 ### 9.1 Board 2: the control board
 
 64 KB. Its registers are laid out as the reference gateware lays them
-out, so that the owner's existing `maprom` and `speed` utilities can be
-made to work (open point O-8 asks how far that compatibility must go):
+out (open point O-8 asked how far that compatibility must go). Since
+session M1 (27 December 2026) the program that uses them is this
+project's own, `tools/maprom` (section 11.2), written from this section:
 
 | Offset | Access | What |
 |---|---|---|
@@ -995,14 +996,16 @@ block that ends in the middle of a long word at the region's end.
 
 ## 11. MapROM
 
-**Deferred** (owner, 16 December 2026). It is built and tested in
-simulation and stays in the design, off until a program switches it on; no
-step of plan row A7 uses it on hardware. Its trial on the board is a
-backlog row in `docs/PLAN.md`. It must stay **off with a WiFi ROM** in the
-socket (section 8.1, rule d).
+The owner deferred it on 16 December 2026 and asked for it on 27 December
+2026: session M1 reviewed it against today's design (section 11.1), wrote
+the program for the Amiga side (section 11.2) and tested both in
+simulation. It is in every build, off until the program switches it on.
+**It has not run on a board yet.** It must stay **off with a WiFi ROM** in
+the socket (section 8.1, rule d).
 
-- With **load** on, a write to `$F80000` - `$FFFFFF` (and to `$E00000` -
-  `$E7FFFF`) goes to the image in the SDRAM and not to the Amiga bus.
+- With **load** on, a write to `$F80000` - `$FFFFFF` goes to the image in
+  the SDRAM and not to the Amiga bus. (`$E00000` - `$E7FFFF` is not part
+  of it: decision D-6, and nothing is built for it.)
   A utility reads a Kickstart file and writes it there. A 256 KB
   Kickstart is written twice, so that it appears at `$FC0000` too.
 - With **active** on, reads of those addresses come from the image.
@@ -1046,6 +1049,100 @@ As built in session A6 (`rtl/adapter/b64_ctl.v`, `b64_decode.v`):
 - "Power-up clears both" is the registers' initial value in the
   bitstream; simulation shows it only as the first values the test ROM
   reads.
+
+### 11.1 The review of session M1 (27 December 2026)
+
+What session A6 built was read again against the design as it is now: the
+68030 with its MMU and its two caches, the IDE board with its ROM in the
+SDRAM, the resets, and the bus timing 1/3. **No fault was found in the
+RTL, and session M1 changed none of it.** What the review found:
+
+| # | What | Result |
+|---|---|---|
+| 1 | The 68030's caches and marks. Both caches and the marks of the translation are keyed on the SDRAM address the decoder gives, and a change of the map clears the instruction cache and the marks in its first clock | Right as built. Tested: code runs from the image right after the switch, in the 68030 build (`tb/maprom/core.sh`) |
+| 2 | The reset vectors with the 68030: the first two data accesses after the core's reset come from the image when active is set | Right as built. Tested with a reset from outside while an image runs, and with Kickstart 3.2.2 as the image |
+| 3 | The IDE board: its ROM is at SDRAM `$0900000`, the image at `$0800000` to `$087FFFF`: they do not overlap. The flash's copy at start does not touch the image | Right as built. Tested: Kickstart from the image finds the board and starts from the card |
+| 4 | The RESET instruction and a reset from outside: both clear load and keep active | Right as built. Was tested by A6 on the 68020 only; now on both processors |
+| 5 | **An interrupt acknowledge is a cycle on the Amiga bus.** On an A500 it is answered by the ROM in the socket (the autovector's number is read from its last 16 bytes), also while MapROM is active | A rule for the user, not a fault: **the socket must hold a Kickstart ROM while MapROM is used.** Every Kickstart has the same words there. Tested: with an image active, interrupts are taken and their acknowledges are the only cycles at the socket ROM |
+| 6 | With active set and load clear, a reset in the middle of a load would start a half-written image | The program switches active **off** before it writes (section 11.2). Tested with a must-fail case |
+| 7 | The text of this section said that load also covers `$E00000`. It never did | Text corrected above (D-6) |
+| 8 | A write of more than one byte that begins in the last three bytes of the 8 MB of Zorro II fast RAM (`$9FFFFD` to `$9FFFFF`) and runs over its end is completed in the SDRAM, whose next bytes are the image's first three | Not repaired here: it is in the data cache's path, outside this session's files, and no program does it (the address after the board is `$A00000`, which is nothing). Open point O-361 |
+| 9 | A WiFi ROM in the socket cannot be seen by the adapter or by the program | A rule for the user (section 8.1, rule d), said in the program's text |
+| 10 | Not tested by A6: a real Kickstart as the image, a 256 KB image written twice, interrupts with an image active, the 68030 build, the build with the IDE board | Tested now (`tb/maprom`) |
+
+Seen in the same session and **not MapROM's**: with MapROM off, the core
+took an interrupt three times right after the instruction of exec that
+switches all interrupts off, so that the acknowledge came for a level the
+lines no longer asked for (section 6 says that must not happen; the
+bench's checker reports it). `docs/LOG.md`, 27 December 2026, section 3.1;
+open point O-366.
+
+### 11.2 The program `maprom` (session M1)
+
+`tools/maprom`: a program for the Shell, for Kickstart 1.3 and newer,
+written from this specification. Its user text is `tools/maprom/maprom.txt`.
+It finds the control board through expansion.library (manufacturer 5194,
+product 14) and checks the identification word before it writes anything.
+
+| Command | What it does |
+|---|---|
+| `maprom` | The state: the board, active or not, the version words of the ROM as the processor reads it, exec's version |
+| `maprom CHECK file` | Says what the file is. Needs no board |
+| `maprom LOAD file [FORCE]` | Checks the file, loads it, compares, sets active, resets |
+| `maprom OFF` | Clears both bits, resets |
+
+**The file.** 524,288 bytes, or 262,144 bytes (then written twice).
+Refused: any other size; a file that begins with `AMIROMTYPE1`
+(encrypted); a file whose words have their bytes exchanged; a file that
+does not begin with a byte `$11`; a long word at offset 4 (the reset
+vector's start address) that is odd or outside `$F80000` - `$FFFFFF`; a
+second word that is not `$4EF9` (a ROM for the place that is not a
+Kickstart: DiagROM); a sum of all long words (the carry added back) that
+is not `$FFFFFFFF`; a length, 20 bytes before the end, that is not the
+file's. The last three can be overruled with `FORCE`.
+
+**The order of a load** (`tools/maprom/core.s`, which runs from the
+program's own memory, in supervisor state, with the interrupt mask at 7
+from its first instruction to the reset; nothing of it calls the ROM):
+
+1. If the processor has an MMU and its translation is on (TC's bit 31):
+   stop, nothing changed. The program does not switch a translation off
+   that belongs to another program. (The MMU is found by trying an MMU
+   instruction with the program's own exception vectors, so a 68020 or a
+   68000 is told apart from a 68030.)
+2. Check the identification word again.
+3. Write `$5A01`: load on, **active off**. From here the ROM addresses
+   read the socket's ROM and write the image, so a reset from outside in
+   the middle of the load starts the socket's Kickstart.
+4. Write the file's long words to `$F80000` (a 256 KB file also to
+   `$FC0000`).
+5. Write `$5A02`: load off, active on. Read all 512 KB back and compare.
+   If one long word differs: write `$5A00`, return, and say where.
+6. VBR to zero, the caches off and cleared (CACR `$0808`), both
+   transparent translation registers off (68030), the stack pointer and
+   the start address from the image's first two long words, then the
+   RESET instruction and the jump, both in one long word that was fetched
+   before RESET ran. Active survives the RESET; the new Kickstart starts
+   cold.
+
+`OFF` is step 1 and 2, `$5A00`, and step 6 with the socket's ROM.
+
+Before step 1 the program waits 1.5 seconds (dos.library's Delay) so that
+its text is seen and the file systems have written what they hold. It does
+not ask "are you sure" (so that it can be used in a script) and it has no
+command that sets active without a load: an image can only be switched on
+right after it was compared.
+
+**Not done by the program:** it cannot see a WiFi ROM; it does not know
+which Amiga a Kickstart file is for; it loads nothing to `$E00000` or
+`$F00000`.
+
+**Tests** (all in simulation; `tb/maprom/README.md`): the file checks in
+vamos (`make -C tools/maprom test`); `core.s` itself on the whole design,
+both processors, with must-fail cases for each of its rules
+(`tb/maprom/core.sh`); the program itself, started by Kickstart 3.1 from
+the IDE board's card, loading Kickstart 3.2.2 (`tb/maprom/kick.sh`). The
+results are in `docs/LOG.md`, 27 December 2026.
 
 ## 12. SDRAM
 

@@ -59,11 +59,28 @@
 //     cardkind=K    0 a card that counts in blocks, 1 in bytes, 2 of the first version;  cardslow=N;  spid=N: the
 //                   flash's and the card's data arrive N clocks late (default 1)
 //     cardout=FILE  at the end: what the card holds then
+//     cardrom=FILE  a Kickstart file for a program to load from the card, without the file ever being on a disk
+//                   image: the card's image holds a stand-in file whose block N is the eight letters "MAPROMKS", N
+//                   as a long word, and zeros (tools/maprom/mkrom.py standin); every such sector is given block N
+//                   of FILE in the model's memory only, and cardout= writes the stand-in back
 //     idelog=FILE   every access to the board, one line each (equal ones that follow each other as one line with a
 //                   count): the clock, the address, the size, read or written, the data
 //     idestop=N     stop N clocks after the first sector written to the card (default 0: run to max=)
 //     fault2=N      (only in a build with FLT=1: B64_FAULTS) the board's fault bits, tb/ide/README.md; 33554432 (bit
 //                   25) is the board as it was on 26 December 2026, the must-fail case of tb/ide/kick.sh
+// MapROM (session M1, 27 December 2026; tb/maprom/kick.sh):
+//     mapimg=FILE   the MapROM image in the SDRAM holds this file (262,144 bytes: twice) and `active` is set, from the
+//                   start: the state that a program leaves which has loaded the file and set the bit with the keyed
+//                   write (those are tb/adapter's tests).  mapon=0 with it: the image is filled, `active` stays clear
+//     bootrep=1     a report (the map, the ROM's version words as the processor reads them, the cycles the socket's ROM
+//                   answered in this boot, exec's structures) before every RESET instruction and every reset the bench
+//                   pulls, not only at the end; implied by mapimg=, rstwr=, endboot=.  A "boot" is counted by the
+//                   RESET line's releases (1: the cold start)
+//     rstload=K,X   X clocks after MapROM's `load` bit has been set for the Kth time, the bench pulls RESET (a reset
+//                   in the middle of a load, wherever the program has got to by then)
+//     rstwr=B,X     (IDE build) in boot B, X clocks after the last sector written to the card, the bench pulls RESET
+//     endboot=B     with endexec=X: stop X clocks after ExecBase is there in boot B;  with endwr=X (IDE build): stop X
+//                   clocks after the last sector written to the card in boot B
 // With the board the end's report has: the boards of expansion.library's list (the public ConfigDev: flags, the
 // autoconfig bytes, the address, the driver), its mount list (the public BootNode and DeviceNode: the name, the
 // handler's task, the device and unit of the start-up message), the accesses to the board, the card's sectors read
@@ -135,7 +152,11 @@ static uint8_t mem8(uint32_t a) {
         uint32_t o = ((((a >> 20) - R(z2_base)) & 7) << 20) | (a & 0xFFFFF);
         uint16_t w = sd.word(o); return (a & 1) ? w : w >> 8;
     }
-    if (a >= 0xF80000) return m.rom[a & 0x7FFFF];
+    if (a >= 0xF80000) {
+        // (M1) with MapROM active the processor reads the image in the SDRAM, and so do the reports
+        if (R(maprom_on)) { uint16_t w = sd.word(0x800000u + (a & 0x7FFFF)); return (a & 1) ? w : w >> 8; }
+        return m.rom[a & 0x7FFFF];
+    }
     return 0;
 }
 static uint32_t mem(uint32_t a, int n) { uint32_t v = 0; for (int i = 0; i < n; i++) v = v << 8 | mem8(a + i); return v; }
@@ -218,7 +239,9 @@ int main(int argc, char **argv) {
     m.mirror = num("mirror", 1) != 0; m.xboard = num("xboard", 0) != 0; m.front = num("front", 0) != 0; m.unmapped_rnd = num("unmapped", 0) != 0;
     m.gary = num("gary", -1); m.gjit = num("gjit", 0); m.gmiss = (int)num("gmiss", 0); m.slot = num("slot", 60);
     static long n_len[8] = {0}, n_lost = 0;                    // cycles answered with DTACK by their length in clocks of 7M (4, 5, 6, more)
+    static long n_romc = 0, n_romw = 0, n_iackc = 0;           // (M1) in this boot: read and write cycles at the socket's ROM, acknowledges
     m.on_cycle = [&](const AmigaModel::Cyc &q) {
+        if ((q.a & 0xFFFFFF) >= 0xF80000) { if (q.fc == 7) n_iackc++; else if (q.we) n_romw++; else n_romc++; }
         if (q.how != 'D') return;
         n_len[q.n <= 4 ? 0 : q.n == 5 ? 1 : q.n == 6 ? 2 : 3]++;
         if (!q.we && m.slot_missed(m.now_t() - TCO + INS)) n_lost++;
@@ -258,6 +281,22 @@ int main(int argc, char **argv) {
     top->eval();
     if (num("refph", 0)) R(u_sdram__DOT__ref_cnt) = (uint32_t)num("refph", 0);
     long k = 0;
+    // ---- (M1) MapROM: the image filled by the bench, the reports per boot, a reset and an end in a chosen boot
+    if (kv.count("mapimg")) {
+        FILE *f = fopen(kv["mapimg"].c_str(), "rb"); if (!f) { perror(kv["mapimg"].c_str()); return 2; }
+        std::vector<uint8_t> d(0x80000); size_t n = fread(d.data(), 1, d.size(), f); fclose(f);
+        if (n != 0x80000 && n != 0x40000) { fprintf(stderr, "%s: not 262,144 or 524,288 bytes\n", kv["mapimg"].c_str()); return 2; }
+        for (uint32_t i = 0; i < 0x80000; i += 2) sd.word(0x800000u + i) = (uint16_t)(d[i % n] << 8 | d[(i + 1) % n]);
+        if (num("mapon", 1)) R(u_ctl__DOT__maprom_on) = 1;
+        printf("[clock 0] the bench has filled the MapROM image with %zu bytes%s%s\n", n, n == 0x40000 ? " (twice)" : "", num("mapon", 1) ? " and set `active`" : "");
+    }
+    const bool bootrep = num("bootrep", 0) != 0 || kv.count("mapimg") || kv.count("rstwr") || kv.count("rstload") || kv.count("endboot");
+    int rw_boot = 0; long rw_x = 0; bool rw_done = false;
+    int rl_k = 0, rl_n = 0; long rl_x = 0, rl_at = -1; bool rl_was = false;
+    if (kv.count("rstload")) { rl_k = atoi(kv["rstload"].c_str()); size_t c = kv["rstload"].find(','); rl_x = c == std::string::npos ? 1000000 : (long)strtod(kv["rstload"].c_str() + c + 1, 0); }
+    if (kv.count("rstwr")) { rw_boot = atoi(kv["rstwr"].c_str()); size_t c = kv["rstwr"].find(','); rw_x = c == std::string::npos ? 30000000 : (long)strtod(kv["rstwr"].c_str() + c + 1, 0); }
+    const int end_boot = (int)num("endboot", 0); const long end_exec = (long)num("endexec", 0), end_wr = (long)num("endwr", 0);
+    long exec_k = -1, last_wr_k = -1;                          // in this boot: when ExecBase was first there; the last sector written
 #ifdef TB_IDE
     SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem;
     const int spid = (int)num("spid", 1);
@@ -271,6 +310,18 @@ int main(int argc, char **argv) {
     if (kv.count("flashimg")) { auto d = slurp(kv["flashimg"]); flash.put(0, d.data(), d.size()); }
     if (kv.count("lide")) { auto d = slurp(kv["lide"]); flash.put(0x100000, d.data(), d.size()); }
     if (kv.count("card")) card_mem = slurp(kv["card"]);
+    std::vector<std::pair<size_t, uint32_t>> standin;     // (sector, block of the ROM file): see cardrom=
+    if (kv.count("cardrom")) {
+        auto d = slurp(kv["cardrom"]);
+        for (size_t o = 0; o + 512 <= card_mem.size(); o += 512) {
+            if (memcmp(&card_mem[o], "MAPROMKS", 8)) continue;
+            uint32_t n = card_mem[o + 8] << 24 | card_mem[o + 9] << 16 | card_mem[o + 10] << 8 | card_mem[o + 11];
+            if ((size_t)(n + 1) * 512 > d.size()) continue;
+            standin.push_back({o, n}); memcpy(&card_mem[o], &d[(size_t)n * 512], 512);
+        }
+        printf("cardrom: %zu sectors of the card stand for %s (%zu bytes)\n", standin.size(), kv["cardrom"].c_str(), d.size());
+        if (standin.size() * 512 != d.size()) { fprintf(stderr, "cardrom=: the card has no stand-in file of that size\n"); return 2; }
+    }
     const uint64_t card_n = card_mem.size() / 512;
     card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
     { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
@@ -279,7 +330,7 @@ int main(int argc, char **argv) {
     struct Run { long k; uint64_t a, b; int w; }; std::vector<Run> runs; long card_rd = 0, card_wr = 0, first_wr_k = -1;
     card.io = [&](uint64_t lba, uint8_t *sct, int w) {
         if (lba >= card_n) return 1;
-        if (w) { memcpy(&card_mem[lba * 512], sct, 512); card_wr++; if (first_wr_k < 0) first_wr_k = k; } else { memcpy(sct, &card_mem[lba * 512], 512); card_rd++; }
+        if (w) { memcpy(&card_mem[lba * 512], sct, 512); card_wr++; last_wr_k = k; if (first_wr_k < 0) first_wr_k = k; } else { memcpy(sct, &card_mem[lba * 512], 512); card_rd++; }
         if (!runs.empty() && runs.back().w == w && runs.back().b + 1 == lba) runs.back().b = lba; else runs.push_back({k, lba, lba, w});
         return 0;
     };
@@ -332,6 +383,13 @@ int main(int argc, char **argv) {
         printf("\n");
     };
 
+    auto report = [&](const char *why) {
+        printf("\n---- report (%s) at clock %ld (%.3f s), boot %d: MapROM %s%s; the ROM as the processor reads it has the version words %u.%u at $F8000C; "
+               "in this boot the socket's ROM answered %ld read cycles and %ld write cycles, and %ld interrupt acknowledges went to the socket\n",
+               why, k, k / 85.13e6, m.boots, R(maprom_on) ? "active" : "off", R(maprom_load) ? ", load" : "", mem(0xF8000C, 2), mem(0xF8000E, 2), n_romc, n_romw, n_iackc);
+        if (!diag) structures();
+        printf("---- end of report\n");
+    };
     long iack_at = (long)num("iackat", -1); const long iack_step = (long)num("iackstep", 13000077); const int iack_val = kv.count("iackval") ? (int)strtol(kv["iackval"].c_str(), 0, 16) : 0;
     uint32_t pct_lo = 0, pct_hi = 0; bool pct_in = false, pct_all = num("pctall", 0) != 0; long pct_k = 0; auto pct_seen = m.log_n;
     if (kv.count("pctrace")) { pct_lo = strtoul(kv["pctrace"].c_str(), 0, 16); size_t d = kv["pctrace"].find('-'); pct_hi = d == std::string::npos ? pct_lo + 0x200 : strtoul(kv["pctrace"].c_str() + d + 1, 0, 16); }
@@ -368,6 +426,24 @@ int main(int argc, char **argv) {
             }
         }
         double te = k * P;
+        for (auto &r : rsts) if (r.at == k && bootrep) report("the bench pulls RESET");
+        if (rl_k) {
+            const bool ld = R(maprom_load);
+            if (ld && !rl_was && ++rl_n == rl_k) rl_at = k + rl_x;
+            rl_was = ld;
+            if (k == rl_at) {
+                report("the bench pulls RESET, in the middle of a load");
+                m.pull_len = 2000; m.pull_with_halt = false; m.pull_at = te; printf("[clock %ld] the bench pulls RESET for 2000 clocks of 7M\n", k);
+            }
+        }
+        if (rw_boot && !rw_done && m.boots == rw_boot && last_wr_k >= 0 && k - last_wr_k >= rw_x) {
+            rw_done = true; report("the bench pulls RESET, after the boot's last write to the card");
+            m.pull_len = 2000; m.pull_with_halt = false; m.pull_at = te; printf("[clock %ld] the bench pulls RESET for 2000 clocks of 7M\n", k);
+        }
+        if (end_boot && m.boots == end_boot && stop_at < 0) {
+            if (end_exec && exec_k >= 0) { stop_at = exec_k + end_exec; printf("[clock %ld] ExecBase is there in boot %d: the run ends at clock %ld\n", k, end_boot, stop_at); }
+            else if (end_wr && last_wr_k >= 0 && k - last_wr_k >= end_wr) stop_at = k;
+        }
         for (auto &r : rsts) if (r.at == k) { m.pull_len = r.len; m.pull_with_halt = false; m.pull_at = te; printf("[clock %ld] the bench pulls RESET for %d clocks of 7M\n", k, r.len); }
         m.plain = m.cfgin_n();
         m.tick(te + INS);
@@ -486,11 +562,15 @@ int main(int argc, char **argv) {
             } else if (!in && pct_in) printf("[clock %ld, %.4f s] pctrace: out (the instruction at $%08X)\n", k, k / 85.13e6, last_pc);
             pct_in = in; pct_seen = m.log_n;
         }
+        if (R(reset_out) && !ro_was && bootrep) report("the RESET instruction");
         if (R(reset_out) && !ro_was) { n_resetinsn++; printf("[clock %ld, %.4f s] the RESET instruction (at $%08X)\n", k, k / 85.13e6, last_pc); if (stopae && stop_at < 0) { insns(48); cycles(48); stop_at = k + 1000; } }
         ro_was = R(reset_out);
         if (R(halted) && !R(core_rst)) { if (++halt_n == 100) { printf("[clock %ld] the processor has HALTED; the last instruction began at $%08X\n", k, last_pc); insns(24); cycles(24); stop_at = k + 1000; } } else halt_n = 0;
         m.pins(te + TCO, read_pins(top));
-        if (m.boots != boots_seen) { boots_seen = m.boots; printf("[clock %ld, %.4f s] the RESET line went high (%d)\n", k, k / 85.13e6, m.boots); }
+        if (m.boots != boots_seen) {
+            boots_seen = m.boots; printf("[clock %ld, %.4f s] the RESET line went high (%d)\n", k, k / 85.13e6, m.boots);
+            exec_k = -1; last_wr_k = -1; n_romc = n_romw = n_iackc = 0;
+        }
         if (!m.serial.empty()) {
             for (char c : m.serial) { if (c == '\n') { printf("serial: %s\n", serial_line.c_str()); serial_line.clear(); } else serial_line += c; }
             m.serial.clear();
@@ -498,7 +578,7 @@ int main(int argc, char **argv) {
         }
         if ((k & 0xFFFF) == 0 && !diag) {
             uint32_t e = execbase();
-            if (e != base_was) { printf("[clock %ld, %.4f s] ExecBase is now $%08X\n", k, k / 85.13e6, e); base_was = e; if (e && base_k < 0) base_k = k; }
+            if (e != base_was) { printf("[clock %ld, %.4f s] ExecBase is now $%08X\n", k, k / 85.13e6, e); base_was = e; if (e && base_k < 0) base_k = k; if (e && exec_k < 0) exec_k = k; }
             if (fast_k < 0 && Z2MAP) { fast_k = k; printf("[clock %ld, %.4f s] the fast RAM board is configured: base $%X00000, map $%04X\n", k, k / 85.13e6, (int)R(z2_base), (int)Z2MAP); }
         }
         if ((k & ((1L << prog) - 1)) == 0 && k)
@@ -526,7 +606,8 @@ int main(int argc, char **argv) {
     printf("cycles answered with DTACK: %ld of 4 clocks of 7M, %ld of 5, %ld of 6, %ld longer; chip bus reads %ld, of them taken after the slot's data had gone: %ld\n",
            n_len[0], n_len[1], n_len[2], n_len[3], m.n_slot_reads, n_lost);
     m.summary(stdout); sd.summary(stdout);
-    if (!diag && !num("quiet", 0)) structures();
+    if (bootrep) report("the end of the run");
+    else if (!diag && !num("quiet", 0)) structures();
 #ifdef TB_IDE
     acc_flush(); if (idelog) fclose(idelog);
     printf("IDE: flash %ld commands, %ld bytes read, %ld rule(s) broken; the loader says %d; the board is %s at $%02X0000; card %s%s\n", flash.n_cmd, flash.n_bytes, flash.errors,
@@ -538,6 +619,7 @@ int main(int argc, char **argv) {
            card.n_cmd, card_rd, card_wr, first_wr_k, card.n_13, card.n_13bad, card.errors);
     { int i = 0; for (auto &r : runs) { if (i++ >= 400) { printf("IDE:   ... %zu runs in all\n", runs.size()); break; }
         printf("IDE:   clock %ld (%.3f s): sectors %llu to %llu %s\n", r.k, r.k / 85.13e6, (unsigned long long)r.a, (unsigned long long)r.b, r.w ? "written" : "read"); } }
+    for (auto &x : standin) { memset(&card_mem[x.first], 0, 512); memcpy(&card_mem[x.first], "MAPROMKS", 8); for (int i = 0; i < 4; i++) card_mem[x.first + 8 + i] = (uint8_t)(x.second >> (24 - 8 * i)); }
     if (kv.count("cardout")) { FILE *f = fopen(kv["cardout"].c_str(), "wb"); if (f) { fwrite(card_mem.data(), 1, card_mem.size(), f); fclose(f); } }
 #endif
     if (kv.count("dump")) {
