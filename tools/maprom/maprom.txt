@@ -1,0 +1,95 @@
+maprom: the MapROM program of the Carol68k core on the Base64
+=============================================================
+
+What MapROM is
+--------------
+The board holds an image of 512 KB in its own memory.  When MapROM is active,
+the processor reads the Kickstart ($F80000 to $FFFFFF) from that image and no
+longer from the ROM in the Amiga's socket.  So the Amiga can run another
+Kickstart than the one in its socket, and runs it from fast memory.
+
+MapROM stays active through every reset, also Ctrl-Amiga-Amiga.  It ends when
+you switch it off with this program, or when the Amiga is switched off: the
+image is not kept without power.
+
+The commands
+------------
+Type them in the Shell (CLI).  Capitals do not matter.
+
+  maprom
+      Shows the state: the board, whether MapROM is active, and the version
+      of the Kickstart that runs.  Changes nothing.
+
+  maprom CHECK file
+      Looks at a Kickstart file and says what it is.  Changes nothing, and
+      works on any Amiga, also without the board.
+
+  maprom LOAD file
+      Checks the file, copies it into the image, compares the image with the
+      file, switches MapROM on and RESETS the Amiga.  The Amiga then starts
+      from the image.  If the image does not compare, MapROM is left off and
+      the program says where the difference is.
+
+  maprom OFF
+      Switches MapROM off and RESETS the Amiga.  It then starts from the ROM
+      in its socket.
+
+LOAD and OFF reset the Amiga about two seconds after you press Return.
+Close your programs first and wait until no disk light is on.
+
+Which files are taken
+---------------------
+A Kickstart for $F80000, as a plain ROM file:
+
+  524,288 bytes (512 KB): Kickstart 2.0 and newer;
+  262,144 bytes (256 KB): Kickstart 1.2 and 1.3 (loaded twice, as the ROM
+                          appears twice in a real Amiga).
+
+Refused, with a message that says why:
+
+  - any other size, also the ROM files of 1 MB;
+  - a file with the two bytes of every word exchanged ("byte-swapped");
+  - an encrypted ROM file (it begins with AMIROMTYPE1): decrypt it first;
+  - a file that does not begin as a ROM for the Kickstart's place does, or
+    that starts at another address than $F80000 to $FFFFFF (for example a
+    ROM for $F00000);
+  - a ROM for $F80000 that is not a Kickstart (DiagROM, for example);
+  - a file with a wrong checksum or a wrong length stored in it.
+
+Only the last two can be overruled: the word FORCE after the file's name,
+as in
+
+  maprom LOAD df0:diagrom.rom FORCE
+
+loads a ROM for $F80000 that is not a Kickstart, or a file whose checksum
+or stored length is wrong.  A damaged Kickstart loaded with FORCE will most
+likely not start; then switch the Amiga off and on.
+
+Rules
+-----
+1. The ROM in the socket stays in.  The Amiga still reads a few words from
+   it whenever an interrupt is answered, also while MapROM is active.
+
+2. Not together with a WiFi ROM or another ROM in the socket that is more
+   than a ROM.  Such a ROM answers by being read; with MapROM active the
+   reads no longer reach it.  The program cannot see what is in the socket:
+   use MapROM only with a plain Kickstart ROM there.
+
+3. Not while the 68030's MMU translates addresses (an MMU tool or a
+   program that uses the MMU is running).  The program sees that and does
+   nothing.  Start the Amiga without that tool and try again.
+
+4. A Kickstart loaded this way must be one for this Amiga (A500, A600 or
+   A2000 files; not a file for an A1200, A3000 or A4000).
+
+5. Extended ROMs (a second ROM at $E00000 or $F00000) are not supported.
+
+If it does not start
+--------------------
+Switch the Amiga off, wait ten seconds, and switch it on.  MapROM is off
+after power-on, always, and the Amiga starts from its own ROM.
+
+Return codes
+------------
+0 done or nothing to do, 5 wrong command, 10 file refused or image not
+taken, 20 no board (or no memory for the file).
