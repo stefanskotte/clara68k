@@ -88,6 +88,14 @@ module b64_ports (
     // cache control: the core's cache port, the mode, a change of the map of addresses to the SDRAM
     input  wire        strict,
     input  wire        cache_en, cache_frz, cache_clr, cache_clre,
+    // (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5): MOVEC has written CACR (one clock); the core executes the
+    // RESET instruction; and in the 68030 build CACR's ED and FD
+    input  wire        cache_wr,
+    input  wire        sw_rst,
+`ifdef CR68030
+    input  wire        cache_den, cache_dfrz,
+`endif
+    input  wire [10:0] fault_c,          // test bench only (tb/adapter/README.md, "The cache switch"); zero otherwise
     input  wire [31:0] cache_caar,
     input  wire        map_chg,
 `ifdef CR68030
@@ -106,7 +114,7 @@ module b64_ports (
     input  wire [28:0] fault,            // test bench only (tb/adapter/README.md); zero otherwise
     output wire        dbg_qf,           // debug channel: the Chip RAM queue is full,
     output wire [31:2] dbg_fa,           // ... and the address of the fetch taken last
-    output wire [9:0]  ev,               // test bench only: cache events, one clock each (see the end of this file)
+    output wire [10:0] ev,               // test bench only: cache events, one clock each (see the end of this file)
     input  wire        own,              // the adapter owns the Amiga bus (used by a fault bit only)
     // the SDRAM controller
     output reg         sd_rd_req,
@@ -231,7 +239,40 @@ module b64_ports (
     wire        d_beat  = sd_rd_beat && sd_rd_req && !sd_for_i;
     wire        i_beat  = sd_rd_beat && sd_rd_req && sd_for_i;
 `endif
-    wire        dc_ev_fast, dc_ev_hit, dc_ev_fill, dc_ev_upd;
+    wire        dc_ev_fast, dc_ev_hit, dc_ev_fill, dc_ev_upd, dc_ev_one;
+    wire [1:0]  dc_rd_n;
+
+    // ---- (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5).  Both caches are on after a reset and after a RESET
+    // instruction.  CACR rules from the first MOVEC that writes it (`cw`); in strict mode from the reset on.  The
+    // instruction cache is on with EI and frozen with FI.  The data cache takes the same two bits (the 68020 has
+    // one switch for both), and in the 68030 build its own, ED and FD, from the first write that sets ED (`edk`).
+    // Four registers go to the caches, which use them as they are: nothing of this is behind a compare.
+    reg         cw = 1'b0;
+    reg         ic_on = 1'b1, ic_frz = 1'b0, dc_on = 1'b1, dc_frz = 1'b0;
+    wire        sw_str  = strict && !fault_c[10];
+    wire        sw_rule = cw || cache_wr || sw_str || fault_c[6];
+    wire        sw_rr   = rst || (sw_rst && !fault_c[7]);
+`ifdef CR68030
+    reg         edk = 1'b0;
+    wire        sw_own  = (edk || (cache_wr && cache_den) || sw_str) && !fault_c[8];
+    wire        sw_den  = sw_own ? cache_den : cache_en;
+    wire        sw_dfz  = sw_own ? cache_dfrz : cache_frz;
+`else
+    wire        sw_den  = cache_en;
+    wire        sw_dfz  = cache_frz;
+`endif
+    always @(posedge clk) begin
+        if (cache_wr) cw <= 1'b1;
+        if (sw_rr) cw <= 1'b0;
+`ifdef CR68030
+        if (cache_wr && cache_den) edk <= 1'b1;
+        if (sw_rr) edk <= 1'b0;
+`endif
+        ic_on  <= !sw_rule || cache_en || sw_rr;
+        ic_frz <= sw_rule && cache_frz && !sw_rr;
+        dc_on  <= !sw_rule || sw_den || sw_rr;
+        dc_frz <= sw_rule && sw_dfz && !sw_rr;
+    end
     wire        ic_ev_fast, ic_ev_hit, ic_ev_fill, ic_ev_one, ic_ev_inv, ic_ev_poi;
     b64_dcache u_dc (
         .clk(clk), .rst(rst),
@@ -243,12 +284,12 @@ module b64_ports (
         .start(dc_start), .any(d_new && !away), .ack_nx(dc_ack_nx),
 `endif .wr_ok(dc_wr_ok), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
-        .rd_want(dc_rd_want), .rd_addr(dc_rd_addr), .rd_go(d_go), .rd_beat(d_beat), .rd_done(d_beat && sd_rd_done),
-        .rd_idx(sd_rd_idx), .rd_data(sd_rd_data),
+        .rd_want(dc_rd_want), .rd_addr(dc_rd_addr), .rd_n(dc_rd_n), .rd_go(d_go), .rd_beat(d_beat), .rd_done(d_beat && sd_rd_done),
+        .rd_idx(sd_rd_idx), .rd_data(sd_rd_data), .on(dc_on), .frz(dc_frz),
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .busy(dc_busy),
-        .ev_fast(dc_ev_fast), .ev_hit(dc_ev_hit), .ev_fill(dc_ev_fill), .ev_upd(dc_ev_upd),
-        .fault({fault[27:25], fault[19], fault[7]}));
+        .ev_fast(dc_ev_fast), .ev_hit(dc_ev_hit), .ev_fill(dc_ev_fill), .ev_upd(dc_ev_upd), .ev_one(dc_ev_one),
+        .fault({fault[27:25], fault[19], fault[7]}), .fault_c(fault_c[5:0]));
     assign d_rdata = dc_rsel ? dc_rot : d_od;
 
     wire        ib_want, ib_super;
@@ -268,7 +309,7 @@ module b64_ports (
         .clk(clk), .rst(rst),
         .i_req(i_req && !away), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .i_bus(i_bus), .i_sd(i_sd), .i_sda(i_sda),
-        .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
+        .on(ic_on), .frz(ic_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar), .map_chg(map_chg),
 `ifdef CR68030
         .i_pk(i_pk && !away), .i_pkf(i_pkf), .i_pke(i_pke), .pk_clr(pk_clr),
@@ -281,7 +322,7 @@ module b64_ports (
         .sn_ra(sn_ra), .s1_v(s1_v), .s1_la(s1_la), .s2_v(s2_v), .s2_la(s2_la), .s3_v(s3_v), .s3_la(s3_la),
         .ev_fast(ic_ev_fast), .ev_hit(ic_ev_hit), .ev_fill(ic_ev_fill), .ev_one(ic_ev_one), .ev_inv(ic_ev_inv),
         .ev_poi(ic_ev_poi),
-        .fault({fault[28], fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
+        .fault({fault_c[9], fault[28], fault[18], fault[17], fault[16], fault[14], fault[13], fault[6]}));
 
     // (A9) The autoconfig word through a register: the address stands from the clock before `x_acf`, and the
     // boards' state changes only at the end of a write's own `x_acf`, so that clock finds the right word in it.
@@ -351,7 +392,7 @@ module b64_ports (
 
         // ---------------------------------------------------- the read channel
         if (sd_rd_done) sd_rd_req <= 1'b0;
-        if (d_go) begin sd_rd_req <= 1'b1; sd_for_i <= 1'b0; sd_rd_addr <= dc_rd_addr; sd_rd_n <= 2'd3; end
+        if (d_go) begin sd_rd_req <= 1'b1; sd_for_i <= 1'b0; sd_rd_addr <= dc_rd_addr; sd_rd_n <= dc_rd_n; end
         if (i_go) begin sd_rd_req <= 1'b1; sd_for_i <= 1'b1; sd_rd_addr <= ic_rd_addr; sd_rd_n <= ic_rd_n; end
 `ifdef B64_IDE
         if (d_go || i_go) sd_for_x <= 1'b0;
@@ -444,8 +485,9 @@ module b64_ports (
     // cache events for the benches.  Instruction cache: [0] a 2-clock hit, [1] an ordinary hit,
     // [2] a line fill starts, [3] one long word is read past the cache, [4] a write marks a line
     // invalid, [5] a fill is thrown away because its line was written.  Data cache: [6] a 3-clock
-    // read hit, [7] an ordinary read hit (first line), [8] a line fill starts, [9] a write updates a line.
-    assign ev = {dc_ev_upd, dc_ev_fill, dc_ev_hit, dc_ev_fast, ic_ev_poi, ic_ev_inv, ic_ev_one, ic_ev_fill,
+    // read hit, [7] an ordinary read hit (first line), [8] a line fill starts, [9] a write updates a line,
+    // [10] (C1) one long word is read past the data cache (the cache off or frozen).
+    assign ev = {dc_ev_one, dc_ev_upd, dc_ev_fill, dc_ev_hit, dc_ev_fast, ic_ev_poi, ic_ev_inv, ic_ev_one, ic_ev_fill,
                  ic_ev_hit, ic_ev_fast};
     wire _unused = &{1'b0, dc_busy, fault, 1'b0};
 endmodule

@@ -60,6 +60,18 @@
 // core leaves a clock between two accesses, so in practice only a read of the
 // long word just written waits.
 //
+// The cache switch (C1; docs/ADAPTER_SPEC.md 13.5 and 13.3).  `on` and `frz` are two registers of b64_ports.v, made
+// there from CACR's bits; an access keeps what they said in the clock before its request (`offq`, `frzq`).
+//  - Off: a read gives no hit and fills nothing.  The entry of the recent lines goes into its register as "not
+//    there", so the 3-clock hit's compare fails without one more term behind it; from S_CHK the read goes
+//    straight to the SDRAM for one long word (`rd_n` 0), which goes to the core at once.  A read over two long
+//    words reads the first into `xa`, then the second.  Nothing is written: not the memory, not the tags, not
+//    the recent lines.
+//  - Frozen: hits as always.  At the first tag that is not the access's, the read starts again as one with the
+//    cache off.
+//  - Writes are as always in both: into the write buffer, and into the line if the cache holds it.  That is why
+//    a cache that is switched on again is never stale; it is not emptied.
+//
 // Why the cache cannot be stale: the SDRAM is written only through this
 // module, every write that hits updates the line, a line is read from the
 // SDRAM only when every write before it is in the memory (b64_sdram.v starts a
@@ -108,11 +120,13 @@ module b64_dcache (
     // the read channel (b64_ports.v shares it between the two caches)
     output wire        rd_want,
     output wire [22:0] rd_addr,
+    output wire [1:0]  rd_n,             // (C1) long words less one: a line, or one long word past the cache
     input  wire        rd_go,
     input  wire        rd_beat,
     input  wire        rd_done,
     input  wire [1:0]  rd_idx,
     input  wire [31:0] rd_data,
+    input  wire        on, frz,          // (C1) the cache switch, from registers
     // for the instruction cache: the tag read address and the write operations' stages
     output wire [9:0]  sn_ra,
     output wire        s1_v,
@@ -133,11 +147,16 @@ module b64_dcache (
                                          // knows to be mapped onto itself: go on with it as with any read
 `endif
     // test bench: events, and rules that can be taken away
-    output wire        ev_fast, ev_hit, ev_fill, ev_upd,
-    input  wire [4:0]  fault             // [0] reads do not wait for pending writes; [1] writes do not update the cache;
+    output wire        ev_fast, ev_hit, ev_fill, ev_upd, ev_one,
+    input  wire [4:0]  fault,            // [0] reads do not wait for pending writes; [1] writes do not update the cache;
                                          // [2] a line fill leaves the line it replaces among the recent ones;
                                          // [3] the second line's tag is not looked at; [4] a read over two long words
                                          // does not wait for pending writes
+    input  wire [5:0]  fault_c           // (C1) [0] the switch is ignored: always on; [1] a write does not update the
+                                         // cache while it is off; [2] a read past the cache writes its long word into
+                                         // the memory; [3] ... and its line into the tags and the recent lines;
+                                         // [4] freeze is ignored; [5] the second long word of a read past the cache
+                                         // is taken from the memory's register
 );
     localparam [3:0] S_IDLE = 4'd0, S_WR2 = 4'd1, S_CHK = 4'd2, S_T1 = 4'd3, S_T2 = 4'd4, S_T3 = 4'd5, S_XW = 4'd6,
                      S_FW = 4'd7, S_FILL = 4'd8, S_FT = 4'd9;
@@ -169,6 +188,7 @@ module b64_dcache (
     reg  [3:0]  be1_q;                    // the second operation of a write over two long words
     reg  [31:0] w1_q;
     reg  [31:0] xa;                       // the first long word of a read over two
+    reg         offq = 1'b0, frzq = 1'b0; // (C1) the access is one with the cache off; ... with the cache frozen
     wire [22:0] cur     = pass2 ? sda1 : sda0;
 
     // ---- the memories
@@ -221,7 +241,7 @@ module b64_dcache (
         s5_v <= s4_v & ~rst;    s5_l <= s4_l;
         wm   <= dt_qr == {1'b1, s2_a[22:12]};
     end
-    wire        upd = s3_v && wm && !fault[1];
+    wire        upd = s3_v && wm && !fault[1] && !(fault_c[1] && !on);
 
     // ---- the recent lines (A8): a table of 16 lines, in distributed RAM, addressed by the low bits of
     // the line.  It is read in the request's clock straight from the core's address register (those bits
@@ -276,41 +296,46 @@ module b64_dcache (
     // a read over two long words is complete: the first one is in `xa`, the second in the memory's register
     wire        x_hit   = (st == S_T2 && dt_mr && cross_q && !xl_q) || (st == S_T3 && (dt_mr || fault[3]));
     wire        fill1   = st == S_FILL && rd_beat && !cross_q && !acked;   // the long word wanted comes first
+    // (C1) past the cache, over two long words: the second one comes, the first is in `xa`
+    wire        fill2   = st == S_FILL && rd_beat && offq && pass2;
+    wire        keep    = !offq || fault_c[3];                             // the line read is put into the cache
     assign wr_ok   = can && wb_room && !d_cross;
     assign ack_nx  = (st == S_WR2 && ours) || chk_hit || (st == S_T2 && dt_mr && !cross_q) ||
-                     fill1 || x_hit;
-    assign ld      = fill1 || (st == S_T2 && cross_q) || st == S_T3;      // (more often than needed: only
+                     fill1 || fill2 || x_hit;
+    assign ld      = fill1 || fill2 || (st == S_T2 && cross_q) || st == S_T3;  // (more often than needed: only
                                                                           // the acknowledge makes it count)
-    wire [63:0] r64 = cross_q ? {xa, dc_qr} : {rd_data, 32'd0};
+    wire [63:0] r64 = cross_q ? {xa, (offq && !fault_c[5]) ? rd_data : dc_qr} : {rd_data, 32'd0};
     assign ld_data = r64 >> {~end_q, 3'b000};
     assign rot     = (end_q[1:0] == 2'd3) ? dc_qr :
                      (end_q[1:0] == 2'd2) ? {dc_qr[7:0],  dc_qr[31:8]}  :
                      (end_q[1:0] == 2'd1) ? {dc_qr[15:0], dc_qr[31:16]} : {dc_qr[23:0], dc_qr[31:24]};
     assign rd_want = st == S_FW;
     assign rd_addr = cur;
+    assign rd_n    = offq ? 2'd0 : 2'd3;
+    assign ev_one  = st == S_FW && rd_go && offq;
     assign busy    = st != S_IDLE || wb_push || s2_v || s3_v || flushing;
     assign ev_fast = chk_hit;
     assign ev_hit  = st == S_T2 && dt_mr && !again;
-    assign ev_fill = st == S_FW && rd_go;
+    assign ev_fill = st == S_FW && rd_go && !offq;
     assign ev_upd  = upd;
 
     // the memories' write ports: a line fill's long word, or a write operation's bytes; the tags:
     // the line just filled, or the clearing after a reset
     always @(*) begin
-        if (st == S_FILL && rd_beat) begin dc_we = 4'b1111; dc_wa = {cur[11:2], rd_idx}; dc_wd = rd_data; end
+        if (st == S_FILL && rd_beat && (!offq || fault_c[2])) begin dc_we = 4'b1111; dc_wa = {cur[11:2], rd_idx}; dc_wd = rd_data; end
         else begin dc_we = upd ? s3_be : 4'b0000; dc_wa = s3_a; dc_wd = s3_d; end
         if (flushing) begin dt_we = 1'b1; dt_wa = fl_cnt; dt_wd = 12'd0; end
-        else begin dt_we = st == S_FT; dt_wa = cur[11:2]; dt_wd = {1'b1, cur[22:12]}; end
+        else begin dt_we = st == S_FT && keep; dt_wa = cur[11:2]; dt_wd = {1'b1, cur[22:12]}; end
         // the recent lines: the line of an ordinary hit, or the line just filled
         // (in S_T2 `cur` may be the second line already; the hit is the first one's)
 `ifdef CR68030
         // (and the line of a read from a recent line that the block has brought, in the clock of its acknowledge:
         // the entry gets its mark, or the mark of another space, without waiting to leave the table and come back)
-        rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2]) || (ren && (pk_fl || rgo));
+        rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2] && keep) || (ren && (pk_fl || rgo));
         rl_wa = flushing ? fl_cnt[RB-1:0] : hl[RB-1:0];
         rl_wd = {spq, !flushing, hl[20:RB]};
 `else
-        rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2]);
+        rl_we = flushing || ((st == S_T2 || st == S_T3) && dt_mr) || (st == S_FT && !fault[2] && keep);
         rl_wa = flushing ? fl_cnt[RB-1:0] : hl[RB-1:0];
         rl_wd = {!flushing, hl[20:RB]};
 `endif
@@ -344,6 +369,10 @@ module b64_dcache (
             sda0 <= d_sda; be1_q <= d_be8[3:0]; w1_q <= d_w64[31:0]; lw1 <= d_addr[13:2] + 12'd1;
             end_q <= d_end; cross_q <= d_cross; xl_q <= d_cross && d_addr[3:2] == 2'b11;
             pass2 <= 1'b0; acked <= 1'b0; again <= 1'b0; rl_q <= rl_rd;
+            // (C1) the switch, as the access finds it.  Off: the recent line is "not there" in its register, so
+            // the hit's compare (rhit, in front of the acknowledge) has no term more.
+            offq <= !on && !fault_c[0]; frzq <= frz && !fault_c[4] && !fault_c[0];
+            if (!on && !fault_c[0]) rl_q[21-RB] <= 1'b0;
             if (take_w) wb_push <= 1'b1;
             // (A9) The state goes on for every access, and `ours` says in the next clock whether it is one
             // for this module; if not, the state comes back with nothing done.  So the address decoder is
@@ -366,6 +395,7 @@ module b64_dcache (
 `ifdef CR68030
             else if (pkq && !pk_go) st <= S_IDLE;                // answered in this clock (chk_hit), or left to the block
 `endif
+            else if (offq) st <= S_FW;                           // (C1) off: one long word from the SDRAM
             else if (cross_q) begin                                   // (the memories read the second long word now)
                 st <= conf_x ? S_XW : S_T1;
             end else if (!conf) st <= rhit ? S_IDLE : S_T1;      // (a recent line: acknowledged with `rot`)
@@ -375,17 +405,25 @@ module b64_dcache (
             xa <= dc_qr;                                         // (over two: the first long word, then the second tag)
             pass2 <= xl_q; st <= S_T2;
         end
+        // (C1) frozen: a line that is missing is not filled; the whole read is made past the cache
         S_T2:
-            if (!dt_mr) begin pass2 <= 1'b0; st <= S_FW; end
+            if (!dt_mr) begin pass2 <= 1'b0; offq <= frzq; st <= S_FW; end
             else if (xl_q) st <= S_T3;
             else st <= S_IDLE;                                   // acknowledged with `rot`, or over two with ld_data
-        S_T3: st <= (dt_mr || fault[3]) ? S_IDLE : S_FW;         // acknowledged with ld_data; or the second line's fill
+        S_T3:                                                    // acknowledged with ld_data; or the second line's fill
+            if (dt_mr || fault[3]) st <= S_IDLE;
+            else begin st <= S_FW; if (frzq) begin offq <= 1'b1; pass2 <= 1'b0; end end
 
         // a line fill: 4 long words, the one wanted first
         S_FW: if (rd_go) st <= S_FILL;
         S_FILL: begin
             if (rd_beat) acked <= 1'b1;
             if (rd_done) st <= S_FT;
+            // (C1) past the cache: the one long word has come.  Over two: the first is kept, the second is asked for.
+            if (offq && rd_beat) begin
+                if (cross_q && !pass2) begin xa <= rd_data; pass2 <= 1'b1; st <= S_FW; end
+                else st <= fault_c[3] ? S_FT : S_IDLE;
+            end
         end
         S_FT: begin                                              // the tag is written in this clock
             pass2 <= 1'b0; again <= 1'b1;

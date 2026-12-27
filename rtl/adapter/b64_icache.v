@@ -53,10 +53,13 @@
 // The core's cache control port (docs/INTERFACE.md):
 //   cache_clr   all tags invalid (1,024 clocks; fetches wait), always
 //   cache_clre  the line with cache_caar's index invalid, always
-//   cache_en    with `strict`: off means no hits and no fills; lines stay
-//   cache_frz   with `strict`: hits, but a miss fills no line
-//   Without `strict` (the default) enable and freeze are ignored.  A fetch
-//   that may not hit or fill is one long word read from the SDRAM.
+//   `on` and `frz` (C1, the cache switch; docs/ADAPTER_SPEC.md 13.5): two
+//   registers of b64_ports.v, made there from CACR's bits.  Off means no hits
+//   and no fills; lines stay.  Frozen: hits, but a miss fills no line.  A
+//   fetch that may not hit or fill is one long word read from the SDRAM.
+//   Everything that follows the data port's writes goes on whatever they say,
+//   so a line that is still here when the cache is switched on again holds
+//   what the SDRAM holds.
 // A reset of the core clears the cache as cache_clr does.
 //
 // Rules kept for the core: i_ack and i_berr are registers; i_rdata is a block
@@ -80,8 +83,8 @@ module b64_icache (
     input  wire        i_sd,
     input  wire [22:0] i_sda,
     // cache control
-    input  wire        strict,
-    input  wire        cache_en, cache_frz, cache_clr, cache_clre,
+    input  wire        on, frz,          // (C1) the cache switch, from registers
+    input  wire        cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
     input  wire        map_chg,          // the map of addresses to the SDRAM changes
 `ifdef CR68030
@@ -121,9 +124,10 @@ module b64_icache (
     input  wire [20:0] s3_la,
     // test bench: events, and rules that can be taken away
     output wire        ev_fast, ev_hit, ev_fill, ev_one, ev_inv, ev_poi,
-    input  wire [6:0]  fault             // [0] no snoop  [1] cache_clr ignored  [2] strict mode ignored
+    input  wire [7:0]  fault             // [0] no snoop  [1] cache_clr ignored  [2] the switch is ignored: always on
                                          // [3] a poisoned fill is kept  [4] hits are not held during a write
                                          // [5] cache_clre ignored  [6] a write does not stop the next line's look-up
+                                         // [7] (C1) writes are not followed while the cache is off
 );
     localparam [3:0] I_IDLE = 4'd0, I_TAG = 4'd1, I_T2 = 4'd2, I_NXT = 4'd3, I_FW = 4'd4, I_FILL = 4'd5, I_FT = 4'd6,
                      I_RW = 4'd7, I_R1 = 4'd8, I_BUS = 4'd9, I_ZERO = 4'd10, I_CLR = 4'd11, I_CLRE = 4'd12;
@@ -202,8 +206,9 @@ module b64_icache (
     end
 
     // ---- the modes
-    wire        hits_on  = !(strict && !cache_en) || fault[2];
-    wire        fills_on = !(strict && (!cache_en || cache_frz)) || fault[2];
+    wire        hits_on  = on || fault[2];
+    wire        fills_on = (on && !frz) || fault[2];
+    wire        nosn     = fault[0] || (fault[7] && !on);        // (a fault of the bench: no write is followed)
     wire        clr_p    = cache_clr && !fault[1];
     wire        clre_p   = cache_clre && !fault[5];
     wire        i_hold   = clr_pend || clre_pend || clr_p || clre_p || ist == I_CLR || ist == I_CLRE;
@@ -211,7 +216,7 @@ module b64_icache (
     wire [9:0]  drop_idx = (ist == I_CLRE) ? clre_idx : i_aq[13:4];   // a line that a fill replaces, or a cleared entry
     wire        drop_now = ((ist == I_FW || ist == I_FILL) && !fw_t) || ist == I_CLRE;
     // ---- a write that the cache has not yet followed
-    wire        wr_act_i = !fault[4] && !fault[0] &&
+    wire        wr_act_i = !fault[4] && !nosn &&
                            ((d_wlive && (d_wxl || d_widx == i_addr[7:4])) || (s1_v && s1_la[3:0] == i_addr[7:4]) ||
                             (s2_v && s2_la[3:0] == i_addr[7:4]) || (s3_v && s3_la[3:0] == i_addr[7:4]));
     wire        wr_act_p = (s1_v && s1_la[3:0] == nx_pre[3:0]) || (s2_v && s2_la[3:0] == nx_pre[3:0]) ||
@@ -225,7 +230,7 @@ module b64_icache (
     // for one clock and the snoop is told that it matched.
     reg         ftq = 1'b0, ftf2 = 1'b0, ftf3 = 1'b0;
     reg  [20:0] ftq_la;
-    wire        sn_wr    = s3_v && (is_m || ftf3) && !fault[0];
+    wire        sn_wr    = s3_v && (is_m || ftf3) && !nosn;
 
 `ifdef CR68030
     // The 68030's faster form.  Each of the five lines has a mark ("the block has brought a fetch to this line, its page
@@ -426,7 +431,7 @@ module b64_icache (
         // ---- the line of a hit joins the recent ones (see add_q), and the line just filled
         add_q  <= add_n;
         add_la <= i_la;
-        add_no <= rst || (s1_v && !fault[0] && im_la[im_next][9:0] == s1_la[9:0]);
+        add_no <= rst || (s1_v && !nosn && im_la[im_next][9:0] == s1_la[9:0]);
         if (add_f) begin im_la[im_nxq] <= i_aq[31:4]; im_v[im_nxq] <= 1'b1; end
         im_next <= im_nxq + {1'b0, add_f};
 `ifdef CR68030
@@ -442,7 +447,7 @@ module b64_icache (
 
         // ---- registers that must go (after the additions above, so that going wins)
         // a write's index (stage 1), the line a fill replaces, a cleared entry
-        if (s1_v && !fault[0]) begin
+        if (s1_v && !nosn) begin
             for (k = 0; k < 4; k = k + 1) if (im_la[k][9:0] == s1_la[9:0]) im_v[k] <= 1'b0;
             if (in_la[9:0] == s1_la[9:0]) in_v <= 1'b0;
         end
@@ -455,7 +460,7 @@ module b64_icache (
         // (the line that joins in this clock: its own index is compared, not the old one's)
         if (add_q) begin
             im_la[im_next] <= add_la;
-            im_v[im_next]  <= !add_no && !(s1_v && !fault[0] && s1_la[9:0] == add_la[9:0]) && !(drop_now && drop_idx == add_la[9:0]);
+            im_v[im_next]  <= !add_no && !(s1_v && !nosn && s1_la[9:0] == add_la[9:0]) && !(drop_now && drop_idx == add_la[9:0]);
 `ifdef CR68030
             im_pk[im_next] <= add_pk; im_sp[im_next] <= add_sp; im_wq[im_next] <= 1'b1;
 `endif
