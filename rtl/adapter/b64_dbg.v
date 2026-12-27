@@ -146,15 +146,17 @@ module b64_dbg #(
     end
 
     // ------------------------------------------------- time, refresh, watchdog
-    reg  [26:0] sc = 27'd0;
+    // (F1) three counters are a bit wider where a faster clock's numbers need it: at 12x they are as they were
+    localparam integer SCW = (SEC > 134217728) ? 28 : 27, RLW = (REF > 1023) ? 11 : 10, RCW = (BAUD > 1024) ? 11 : 10;
+    reg  [SCW-1:0] sc = 0;
     reg         sec = 1'b0;
     reg  [15:0] t = 16'd0;               // seconds, four decimal digits
-    reg  [9:0]  rl = 10'd0;
+    reg  [RLW-1:0] rl = 0;
     reg         late = 1'b0;
     reg  [WD:0] wd = 0;
     always @(posedge clk) begin
         sec <= sc == SEC - 1;
-        sc  <= (sc == SEC - 1) ? 27'd0 : sc + 27'd1;
+        sc  <= (sc == SEC - 1) ? {SCW{1'b0}} : sc + {{(SCW-1){1'b0}}, 1'b1};
         if (sec) begin
             if (t[3:0] != 4'd9) t[3:0] <= t[3:0] + 4'd1;
             else begin
@@ -167,7 +169,7 @@ module b64_dbg #(
                 end
             end
         end
-        if (!x_rdy || !x_ref) rl <= 10'd0; else if (rl != REF) rl <= rl + 10'd1; else late <= 1'b1;
+        if (!x_rdy || !x_ref) rl <= {RLW{1'b0}}; else if (rl != REF) rl <= rl + {{(RLW-1){1'b0}}, 1'b1}; else late <= 1'b1;
         if (x_crst || x_beg) wd <= 0; else if (!wd[WD]) wd <= wd + 1'b1;
     end
 
@@ -225,7 +227,7 @@ module b64_dbg #(
 
     // ----------------------------------------------------- the serial receiver
     reg  [2:0]  rs = 3'b111;
-    reg  [9:0]  rc = 10'd0;
+    reg  [RCW-1:0] rc = 0;
     reg  [3:0]  rn = 4'd0;               // 0: idle; 1: start bit; 2 to 9: data; 10: stop bit
     reg  [7:0]  rb = 8'd0;
     reg         rgot = 1'b0;
@@ -233,7 +235,7 @@ module b64_dbg #(
         rs <= {rs[1:0], rx}; rgot <= 1'b0;
         if (rn == 4'd0) begin
             if (rs[2:1] == 2'b10) begin rn <= 4'd1; rc <= BAUD / 2 - 1; end
-        end else if (rc != 10'd0) rc <= rc - 10'd1;
+        end else if (rc != {RCW{1'b0}}) rc <= rc - {{(RCW-1){1'b0}}, 1'b1};
         else begin
             rc <= BAUD - 1; rn <= rn + 4'd1;
             if (rn == 4'd1) begin if (rs[1]) rn <= 4'd0; end

@@ -38,6 +38,10 @@
 //   precharge -> activate 2, activate -> read/write 2, last write -> precharge 2,
 //   activate -> precharge at least 4 (5 here), refresh -> activate 6,
 //   mode register -> next command 2.
+// Above 14x (specification 3.2 and 12.5) the first two are T_RP and T_RCD clocks, refresh -> activate T_RC, and a
+// write is followed by T_WRX clocks more before anything else: the shortest way from an activate to a precharge
+// is through a write, T_RCD + 3 + T_WRX clocks, and that must be tRAS.  With the 12x values (2, 2, 6, 0) every
+// clock is as it was.
 //
 // Refresh: every REF_CLKS clocks, at the next idle moment: precharge all (if a
 // row is open), refresh.  It never stops; this module has no reset, because
@@ -49,7 +53,9 @@
 // Read data at the pins: `dq_i` is taken at the falling edge of this clock
 // (RD_EDGE = 0) or at the rising edge (RD_EDGE = 1), and is in `dq_p` in the
 // clock after that.  Which edge fits depends on the delays of the board
-// (specification 12.4); the state machine is the same for both.
+// (specification 12.4); the state machine is the same for both.  RD_EDGE = 2
+// (above 14x, specification 12.5): the falling edge one clock later than
+// RD_EDGE = 0 takes it; the state machine then counts as for a latency one higher.
 //
 // All pin outputs are registers.
 `default_nettype none
@@ -58,7 +64,11 @@ module b64_sdram #(
     parameter integer INIT_CLKS = 17100,  // 200 us at 85.13 MHz
     parameter integer REF_CLKS  = 640,
     parameter integer CL        = 2,      // CAS latency, 2 or 3
-    parameter         RD_EDGE   = 0
+    parameter         RD_EDGE   = 0,      // 0 falling, 1 rising, 2 falling a clock later
+    parameter integer T_RP      = 2,      // clocks: precharge to activate or refresh (tRP)
+    parameter integer T_RCD     = 2,      // ... activate to read or write (tRCD)
+    parameter integer T_RC      = 6,      // ... refresh to the next command (tRC)
+    parameter integer T_WRX     = 0       // ... more behind a write (for tRAS)
 ) (
     input  wire        clk,
     output reg         ready,
@@ -85,7 +95,9 @@ module b64_sdram #(
     (* syn_useioff *) output reg  [15:0] dq_o,
     output reg         dq_oe,
     input  wire [15:0] dq_i,
-    input  wire [2:0]  fault             // test bench only (b64_top.v); zero in a real build
+    input  wire [6:0]  fault             // test bench only (b64_top.v); zero in a real build.  [0] tRP a clock short, [1] refresh at half
+                                         // the rate, [2] reads overtake buffered writes; (F1) [3] tRCD a clock short, [4] tRC a clock
+                                         // short, [5] nothing more behind a write (tRAS), [6] with RD_EDGE 2: the data counted a clock early
 );
     localparam [2:0] C_NOP = 3'b111, C_BST = 3'b110, C_RD = 3'b101, C_WR = 3'b100,
                      C_ACT = 3'b011, C_PRE = 3'b010, C_REF = 3'b001, C_MRS = 3'b000;
@@ -96,7 +108,12 @@ module b64_sdram #(
     reg  [3:0]  st = S_INIT;
     reg  [15:0] init_cnt = 16'd0;
     reg  [2:0]  t = 3'd0;                 // clocks to wait
-    reg  [10:0] ref_cnt = 11'd0;
+    // (F1) the waits as what `t` is loaded with.  Where a wait has its 12x length the bench's fault for it is
+    // not built: the 12x and 14x controllers are then the text of before, cell for cell (syn/fast/isonet.py).
+    localparam [2:0] W_RP = T_RP - 1, W_RP_F = T_RP - 2, W_RCD = T_RCD - 1, W_RCD_F = T_RCD - 2,
+                     W_RC = T_RC - 3, W_RC_F = T_RC - 4, W_WRX = T_WRX;
+    localparam integer RW = (REF_CLKS > 1023) ? 12 : 11;   // (the bench's fault[1] counts to twice REF_CLKS)
+    reg  [RW-1:0] ref_cnt = 0;
     reg         ref_due = 1'b0;
     (* mem2reg *) reg  [12:0] open_row [0:3];   // registers: the two compares below each have their own read of them
     reg  [3:0]  row_open = 4'd0;
@@ -140,7 +157,9 @@ module b64_sdram #(
     // read data: pin, (falling-edge register,) rising-edge register; two words make a long word
     reg  [15:0] dq_n, dq_p, hi_r;
     always @(negedge clk) dq_n <= dq_i;
-    always @(posedge clk) begin dq_p <= RD_EDGE ? dq_i : dq_n; hi_r <= dq_p; end
+    always @(posedge clk) begin dq_p <= (RD_EDGE == 1) ? dq_i : dq_n; hi_r <= dq_p; end
+    // the read latency as the state machine counts it: 2, 3, or 4 (latency 3 taken a clock later)
+    localparam integer RL = CL + ((RD_EDGE == 2) ? 1 : 0);
     assign rd_data = {hi_r, dq_p};
 
     wire [1:0]  cur_b   = cur_a[9:8];
@@ -164,9 +183,9 @@ module b64_sdram #(
     reg         in_pre = 1'b0, in_ref = 1'b0, in_mrs = 1'b0, in_end = 1'b0;
     always @(posedge clk) begin
         in_pre <= init_cnt == INIT_CLKS - 1;
-        in_ref <= init_cnt == INIT_CLKS + 1 || init_cnt == INIT_CLKS + 7;
-        in_mrs <= init_cnt == INIT_CLKS + 13;
-        in_end <= init_cnt == INIT_CLKS + 15;
+        in_ref <= init_cnt == INIT_CLKS + T_RP - 1 || init_cnt == INIT_CLKS + T_RP + T_RC - 1;
+        in_mrs <= init_cnt == INIT_CLKS + T_RP + 2 * T_RC - 1;
+        in_end <= init_cnt == INIT_CLKS + T_RP + 2 * T_RC + 1;
     end
 
     // The address pins are set by the state and the row compare alone, also in a clock without a command: the
@@ -187,8 +206,8 @@ module b64_sdram #(
         {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_NOP;
         rd_beat <= 1'b0; rd_done <= 1'b0; dq_oe <= 1'b0; sdram_dqm <= 2'b00;
         if (t != 3'd0) t <= t - 3'd1;
-        if (ref_cnt == ((fault[1] ? 2 * REF_CLKS : REF_CLKS) - 1)) begin ref_cnt <= 11'd0; ref_due <= 1'b1; end
-        else ref_cnt <= ref_cnt + 11'd1;
+        if (ref_cnt == ((fault[1] ? 2 * REF_CLKS : REF_CLKS) - 1)) begin ref_cnt <= {RW{1'b0}}; ref_due <= 1'b1; end
+        else ref_cnt <= ref_cnt + {{(RW-1){1'b0}}, 1'b1};
         rc <= rc + 4'd1;
 
 `ifdef CR68020_FPU
@@ -199,7 +218,7 @@ module b64_sdram #(
 `endif
 
         case (st)
-        // 200 us without a command; precharge all; 2 clocks; refresh; 6; refresh; 6; mode register; 2
+        // 200 us without a command; precharge all; 2 clocks (T_RP); refresh; 6 (T_RC); refresh; 6; mode register; 2
         S_INIT: begin
             init_cnt <= init_cnt + 16'd1;
             if (in_pre) begin {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE; end
@@ -213,9 +232,9 @@ module b64_sdram #(
             if (ref_due) begin
                 if (row_open != 4'd0) begin
                     {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE;
-                    row_open <= 4'd0; t <= 3'd1; st <= S_PALL;
+                    row_open <= 4'd0; t <= W_RP; st <= S_PALL;
                 end else begin
-                    {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF; ref_due <= 1'b0; t <= 3'd3; st <= S_REF;
+                    {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF; ref_due <= 1'b0; t <= (T_RC == 6) ? W_RC : (fault[4] ? W_RC_F : W_RC); st <= S_REF;
                 end
             end else if (!wb_empty && !(fault[2] && rd_req)) begin
                 cur_we <= 1'b1; cur_a <= wb_head[58:36]; cur_be <= wb_head[35:32]; cur_d <= wb_head[31:0];
@@ -238,7 +257,7 @@ module b64_sdram #(
                 start;
             end else if (cur_bopen) begin
                 {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_PRE;       // (A10 low: this bank)
-                row_open[cur_b] <= 1'b0; t <= fault[0] ? 3'd0 : 3'd1; st <= S_PRE;
+                row_open[cur_b] <= 1'b0; t <= fault[0] ? W_RP_F : W_RP; st <= S_PRE;
             end else begin
                 activate;
             end
@@ -246,13 +265,14 @@ module b64_sdram #(
         S_PRE: if (t == 3'd0) activate;
         S_ACT: if (t == 3'd0) start;
 
-        // (CAS latency 2; with 3 every word is one clock later, and so is rc, but for the burst stop.)
+        // (CAS latency 2; with 3 every word is one clock later, and so is rc, but for the burst stop.  With
+        // RD_EDGE 2 one clock more: rc starts at 14, and the burst stop stands where latency 3 has it.)
         // The read command was at the pins in the clock in which rc was 0.  Word i of the burst is
         // in dq_p in the clock in which rc is 3 + i, so a long word is complete when rc is 4, 6, 8,
         // 10.  The burst stop goes to the pins when rc is 2 * cur_n + 2.
         S_RDW: begin
-            if (cur_n != 2'd3 && rc == ((CL == 3) ? {1'b0, cur_n, 1'b0} : {1'b0, cur_n, 1'b1})) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_BST;
-            if (rc[0] && rc >= 4'd3 && (CL != 3 || rc != 4'd15)) begin
+            if (cur_n != 2'd3 && rc == ((RL == 4) ? {1'b0, cur_n, 1'b0} - 4'd1 : (RL == 3) ? {1'b0, cur_n, 1'b0} : {1'b0, cur_n, 1'b1})) {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_BST;
+            if (rc[0] && rc >= 4'd3 && (RL == 2 || rc != 4'd15)) begin
                 rd_beat <= 1'b1; rd_idx <= cur_a[1:0] + bno; bno <= bno + 2'd1;
                 if (bno == cur_n) rd_done <= 1'b1;
             end
@@ -263,12 +283,14 @@ module b64_sdram #(
         S_WR1: begin
             {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR;
             dq_o <= cur_d[15:0]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[1:0];
+            if (T_WRX != 0) t <= fault[5] ? 3'd0 : W_WRX;
             st <= S_WRR;
         end
-        S_WRR: st <= S_IDLE;              // one clock: a precharge may follow two clocks after the last data
+        // one clock (and T_WRX more): a precharge may follow two clocks after the last data
+        S_WRR: if (T_WRX == 0) st <= S_IDLE; else if (t == 3'd0) st <= S_IDLE;
 
         S_PALL: if (t == 3'd0) begin
-            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF; ref_due <= 1'b0; t <= 3'd3; st <= S_REF;
+            {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_REF; ref_due <= 1'b0; t <= (T_RC == 6) ? W_RC : (fault[4] ? W_RC_F : W_RC); st <= S_REF;
         end
         S_REF: if (t == 3'd0) st <= S_IDLE;
         default: st <= S_IDLE;
@@ -277,7 +299,7 @@ module b64_sdram #(
 
     task activate; begin
         {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_ACT;
-        open_row[cur_b] <= cur_a[22:10]; row_open[cur_b] <= 1'b1; t <= 3'd1; st <= S_ACT;
+        open_row[cur_b] <= cur_a[22:10]; row_open[cur_b] <= 1'b1; t <= (T_RCD == 2) ? W_RCD : (fault[3] ? W_RCD_F : W_RCD); st <= S_ACT;
     end endtask
 
     // the read command, or the first word of a write
@@ -288,7 +310,7 @@ module b64_sdram #(
             st <= S_WR1;
         end else begin
             {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_RD;
-            rc <= (CL == 3) ? 4'd15 : 4'd0; bno <= 2'd0; st <= S_RDW;   // (rc is 0 in the clock in which the command is at the pins)
+            rc <= (RL == 4) ? (fault[6] ? 4'd15 : 4'd14) : (RL == 3) ? 4'd15 : 4'd0; bno <= 2'd0; st <= S_RDW;   // (rc is 0 in the clock in which the command is at the pins)
         end
     end endtask
 endmodule
