@@ -139,6 +139,7 @@ int main(int argc, char **argv) {
 #define MUL 12
 #endif
     const double P = MUL == 12 ? 11.75 : 140.97 / MUL;
+    const double sdd = num("sdd", 0);    // the SDRAM's clock and data delayed against the system clock (as tb_adapter's sdd)
     std::deque<std::pair<double, SdPins>> sd_edges;
     auto sd_dq = [&](double t) {
         while (!sd_edges.empty() && sd_edges.front().first <= t) { sd.edge(sd_edges.front().first, sd_edges.front().second); sd_edges.pop_front(); }
@@ -152,7 +153,7 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     Vcache_rt *top = new Vcache_rt;
-    top->clk = 0; top->rst = 1; top->i_req = 0; top->d_req = 0; top->amiga_rst = 0; top->fault = (uint32_t)num("fault", 0);
+    top->clk = 0; top->rst = 1; top->i_req = 0; top->d_req = 0; top->amiga_rst = 0; top->fault = (uint32_t)num("fault", 0); top->fault3 = (uint32_t)num("fault3", 0);
     top->eval();
 
     int errors = 0;
@@ -205,7 +206,7 @@ int main(int argc, char **argv) {
             SdPins q;
             q.a = top->sdram_a; q.ba = top->sdram_ba; q.cs_n = top->sdram_cs_n; q.ras_n = top->sdram_ras_n; q.cas_n = top->sdram_cas_n;
             q.we_n = top->sdram_we_n; q.cke = top->sdram_cke; q.dqm = top->sdram_dqm; q.dq = top->dq_o; q.dq_en = top->dq_oe ? 0xFFFF : 0;
-            sd_edges.push_back({te + P / 2, q});
+            sd_edges.push_back({te + P / 2 + sdd, q});
         }
         const In c = x;                  // the inputs of this clock
         if (k >= tr_from && k < tr_to) {

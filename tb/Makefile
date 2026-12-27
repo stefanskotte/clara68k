@@ -391,6 +391,8 @@ ide-mutants: $(IDEBIN)
 	$(MAKE) -C ide mutants
 	$(MAKE) -C ide rtl-mutants
 	cd $(ROOT) && sh tb/ide/top.sh mutants
+# the test speeds 16x, 20x and 22x (session F1): make MMU=1 fast
+include fast/fast.mk
 # Kickstart 3.1 on the whole design with the IDE board, lide.rom in the flash and a card with a bootable partition
 # (ide/kick.sh; session I1): always the 68030 with its MMU and the FPU.  About 45 minutes on one core.
 .PHONY: ide-kick

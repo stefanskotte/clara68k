@@ -33,7 +33,11 @@
 //     dbg=0         do not look at the debug channel at the end of the run (default 1)
 //     dbgtext=1     print what the debug channel sent
 //     cmds=1        send commands to the debug channel while the test ROM runs
-//     id=hhhh       the build's number the debug channel must show       (default 13C4; 83E5 at 14x)
+//     id=hhhh       the build's number the debug channel must show       (default 13C4; 83E5 at 14x; 34E6, 55E7 and 56CB
+//                   at 16x, 20x and 22x)
+//     fault3=N      (the build with B64_FAULTS) one rule of the test speeds broken: 1 tRCD a clock short, 2 tRC, 4 the
+//                   clock more behind a write (tRAS), 8 the late read a clock early, 16 the flash's clock at twice the
+//                   speed, 32 the card's clock at twice the speed, 64 the card's start-up at full speed
 //     b=hh          ... and its item `b`                                 (default 10; 11 with the FPU; 12 and 13 as a 68030)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
@@ -154,7 +158,7 @@ int main(int argc, char **argv) {
     m.iack500 = num("iack500", 0) != 0;
     m.init((uint32_t)num("seed", 1));
     SdramModel sd; sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
-    const double sdd = num("sdd", MUL == 12 ? 0 : 4);
+    const double sdd = num("sdd", MUL == 12 ? 0 : MUL == 14 ? 4 : 3);
     std::deque<std::pair<double, SdPins>> sd_edges;              // clock edges the SDRAM has not seen yet
     auto sd_dq = [&](double t) {                                 // the SDRAM's data pins at time t
         while (!sd_edges.empty() && sd_edges.front().first <= t) { sd.edge(sd_edges.front().first, sd_edges.front().second); sd_edges.pop_front(); }
@@ -182,9 +186,10 @@ int main(int argc, char **argv) {
     top->eval();
 #ifdef B64_FAULTS
     top->rootp->b64_top__DOT__tb_fault = (uint32_t)num("fault", 0);     // (after the first evaluation, which runs the initial values)
+    top->rootp->b64_top__DOT__tb_fault3 = (uint32_t)num("fault3", 0);   // (F1) the rules of the test speeds (b64_top.v)
     top->eval();
 #else
-    if (kv.count("fault")) { fprintf(stderr, "fault= needs the build with B64_FAULTS\n"); return 2; }
+    if (kv.count("fault") || kv.count("fault3")) { fprintf(stderr, "fault= and fault3= need the build with B64_FAULTS\n"); return 2; }
 #endif
 #ifdef TB_IDE
     SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem, lide_rom;
@@ -219,7 +224,7 @@ int main(int argc, char **argv) {
     // moves the refreshes against the program; with this a run can be given another run's refresh phase)
     if (num("refph", 0)) top->rootp->b64_top__DOT__u_sdram__DOT__ref_cnt = (uint32_t)num("refph", 0);
     m.power_up(read_pins(top));
-    long k = 0, hold_clk = -1, sdclk_bad = 0;
+    long k = 0, hold_clk = -1, sdclk_bad = 0, ld_clk = -1;     // ld_clk: the clock the flash loader was done at (IDE builds)
     bool blue = false;
 #if MUL != 12
     // the 12x clock, with the 7M pin, up to time t: half period j ends at j * P12 / 2 (even: a rising edge)
@@ -366,6 +371,9 @@ int main(int argc, char **argv) {
         }
         m.pins(te + TCO, read_pins(top));
         if (hold_clk < 0 && m.power_up_done()) hold_clk = k;
+#ifdef TB_IDE
+        if (ld_clk < 0 && top->rootp->b64_top__DOT__fl_done) ld_clk = k;
+#endif
         {   // the write queue, for the summary
             auto *r = top->rootp;
             int depth = (r->b64_top__DOT__u_ports__DOT__q_wp - r->b64_top__DOT__u_ports__DOT__q_rp) & 15;
@@ -482,7 +490,7 @@ int main(int argc, char **argv) {
 #endif
             sd_edges.clear(); sd.restart(T0 + k * P, 2);
             m.replug(T0 + k * P + TCO, read_pins(top)); m.n_e = k / (5 * MUL);
-            k_cfg = k; hold_clk = -1; h_ir = h_dr = d_was = false;
+            k_cfg = k; hold_clk = -1; ld_clk = -1; h_ir = h_dr = d_was = false;
             dbg.rn = 0; dbg.last = true; dbg.line.clear(); dbg.in_dump = false;
         }
         if (cmds) {                                          // characters that mean something and some that do not
@@ -516,6 +524,10 @@ int main(int argc, char **argv) {
 #ifdef TB_IDE
     // with the ROM in the flash the hold lasts until the loader is done (b64_reset.v); without it, as in every other build
     if (has_rom) { fprintf(stderr, "power-up hold of %ld clocks (the ROM was fetched from the flash)\n", hold_clk); if (hold_clk < 1048576) { fprintf(stderr, "FAIL: the hold ended before the ROM could be there\n"); bad = 1; } hold_clk = pwrup; }
+    // (F1) the hold's counter waits at its half for the loader (b64_reset.v).  Without a ROM the loader's look at the
+    // flash is over before that in a 12x build; with the flash's clock at half the speed (above 14x) it takes longer
+    // than the quick builds' half hold, and the hold is longer by what the loader was late
+    else if (ld_clk - k_cfg > pwrup / 2) { fprintf(stderr, "power-up hold of %ld clocks: %ld and the %ld clocks the flash loader took longer than half of it\n", hold_clk, pwrup, ld_clk - k_cfg - pwrup / 2); hold_clk -= ld_clk - k_cfg - pwrup / 2; }
 #endif
     if (hold_clk < pwrup || hold_clk > pwrup + 4) { fprintf(stderr, "FAIL: power-up hold of %ld clocks (expected %ld)\n", hold_clk, pwrup); bad = 1; }
 #ifdef TB_IDE
@@ -632,9 +644,9 @@ int main(int argc, char **argv) {
         wait([&] { return false; }, 25000);
         auto want = [&](const char *f, const std::string &v) { if (dbg.s[f] != v) dbg.err(std::string(f) + "=" + dbg.s[f] + " in the status line, expected " + v); };
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
-        want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "13C4" : "83E5");
+        want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "13C4" : MUL == 14 ? "83E5" : MUL == 16 ? "34E6" : MUL == 20 ? "55E7" : "56E8");
 #ifdef TB_IDE
-#define B_REV "6"
+#define B_REV (MUL > 14 ? "7" : "6")
 #else
 #define B_REV "1"
 #endif
@@ -652,7 +664,7 @@ int main(int argc, char **argv) {
 #define B_CPU "0"
 #endif
 #endif
-        want("b", kv.count("b") ? kv["b"] : B_REV B_CPU);
+        want("b", kv.count("b") ? kv["b"] : std::string(B_REV) + B_CPU);
 #ifdef TB_IDE
         {   // the IDE board's items at the end of the S line
             auto *q = top->rootp;

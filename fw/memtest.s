@@ -237,7 +237,18 @@ pass:   lea     STACK,%sp
         bsr     hex8
         SAY     ", time "
         move.l  %d5,%d0
+.ifdef FAST
+        | (F1) the clocks in a tenth of a second follow the speed: 16x, 20x, 22x of 7.0937 MHz
+        move.l  %d2,-(%sp)
+        move.l  BUILD(%a5),%d2
+        andi.l  #15,%d2
+        subq.l  #6,%d2
+        move.l  (tenths,%pc,%d2.l*4),%d2
+        divul.l %d2,%d1:%d0
+        move.l  (%sp)+,%d2
+.else
         divul.l #TENTH,%d1:%d0
+.endif
         divul.l #10,%d1:%d0
         bsr     dec
         SAY     "."
@@ -248,6 +259,9 @@ pass:   lea     STACK,%sp
         bra     pass
 
 toggle: .long   0xFFFF0000,0x0000FFFF,0xAAAA5555,0x5555AAAA
+.ifdef FAST
+tenths: .long   11350000,14188000,15607000
+.endif
 
 | which bitstream this is
 name:   move.l  %d0,-(%sp)

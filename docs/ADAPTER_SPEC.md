@@ -324,8 +324,11 @@ Written before any board has run them. **These are test files outside the design
 test if it works outside spec"): the core's own logic does not meet these periods in the tools' worst case, the
 ratio of worst path to period is reported with each file, and the board decides. What is not the core's logic
 is designed to its real limits here: the PLL, the crossing between the two clocks, the Amiga bus in
-nanoseconds, the SDRAM, the SD card, the flash and the serial line. 12x does not change: every 12x netlist is
-the one of before (`tb/fast/same12.sh` proves it).
+nanoseconds, the SDRAM, the SD card, the flash and the serial line. **12x does not change.** Everything
+of this section is built only with the define `B64_FAST`; without it the text that Yosys reads is the one of
+before, `b64_top.v` refuses a speed above 14x, and two proofs say that the 12x design is what it was:
+`tb/fast/same12.sh` (every changed module is formally the same machine as at commit b63066e) and
+`syn/fast/same12net.sh` (the four 12x netlists are the same circuits, compared without names).
 
 | | 12x | 16x | 20x | 22x |
 |---|---|---|---|---|
@@ -337,7 +340,7 @@ the one of before (`tb/fast/same12.sh` proves it).
 | `REF_STEP`, `M7_DLY`, `PHASE_OFS` (default) | | 5, 7, 3 | 5, 8, 5 | 3, 10, 5 |
 | `DTACK_LAT`: the look before the end of S4 | 3: 35.25 ns | 4: 35.25 ns | 5: 35.25 ns | 6: 38.45 ns |
 | SDRAM CAS latency | 2 | 3 | 3 | 3 |
-| SDRAM read data taken (12.5), first choice | falling or rising (both passed on the board) | rising | rising | falling, a clock later |
+| SDRAM read data taken (12.5), first choice | falling or rising (both passed on the board) | rising | rising | rising |
 | Last digit of the debug `id` (15.1) | 4 | 6 | 7 | 8 |
 
 (14x, section 3.1, is as it was and is not built in this session.)
@@ -411,11 +414,19 @@ for each speed so that its edge falls where the estimate of x is in the middle o
 | 22x | 4 steps (47 ns: seven clocks and 2.14 ns) | -5.34 ns | +1.07 ns | 2.3 and 1.6 ns |
 
 (`M7_DLY` is 6 more than the table's number where that keeps `PHASE_OFS` in one hexadecimal digit: `m7` then
-falls where it rose, which is the same edge for the PLL's clock.) What stays an estimate is the tree's 2 ns;
-if a board's tree were 2 ns shorter than that, x would reach the late end. The bench moves the new clock
-through the whole window and beyond it (`pll=`), and the routed design's r and D are read from each build
-(`syn/fast/cross.py`) and reported. A sample on the wrong side shows as bus timing one clock off, which the
-neighbours' table cannot repair: question O-381.
+falls where it rose, which is the same edge for the PLL's clock.) What stays an estimate is the tree's 2 ns.
+
+**What a sample on the other side would do, and what the bench shows.** If a board's x were beyond an end of
+the window, the sample would be taken one edge earlier or later and step 0 would stand one system clock away
+from where the formula above puts it. Because the window is one period wide, that is the same as the new
+clock standing a little later or earlier inside the next period: the bench moves the new clock through more
+than a whole period (`pll=`, twelve places and both ends of the window) and the Amiga side's checker, which
+measures every bus time in nanoseconds, passes at every place at all three speeds. **So no place of the
+clock gives wrong bus timing; the window's purpose is only to keep `m7`'s edge away from the sampling edge
+itself**, where jitter could take the sample differently from one 7M clock to the next. The grid would then
+see 7M move by a clock and say so (`slip=1` on the serial line, the red LED). The routed design's r is read
+from each build and checked against the window with the whole estimate of D (`syn/fast/paths.py`). Question
+O-381.
 
 **Every constant that is a time**, for each speed. A search of `rtl/adapter` for numbers that assumed 12x
 found the rows marked "new".
@@ -443,8 +454,9 @@ found the rows marked "new".
 | The IDE board, the caches, the ports | no times | | | | | unchanged |
 
 **What can't be stretched, and where it stands.** The SDRAM is inside its data sheet at all three speeds
-(section 12.5; at 22x the clock's high and low times have 0.4 ns to spare against the PLL's duty cycle, and
-the read window is the board's to find). The Amiga bus keeps its nanoseconds (the table of settings). The SD
+(section 12.5; at 22x the clock's high and low times have 0.4 ns to spare against the PLL's duty cycle; every
+register at an SDRAM pin is in the pin's own cell; which read edge fits is the board's to find, with the
+memory test). The Amiga bus keeps its nanoseconds (the table of settings). The SD
 card and the flash stay inside their own limits. The crossing is as above. Everything else, the core, the
 caches, the MMU block, the FPU, is a path from register to register that is too long on paper by the ratio
 each file states, and a fault there shows as a wrong result, a crash or a halt, not as damage.
@@ -1327,6 +1339,84 @@ memory test on the owner's board (session A7, both edges) has decided;
 it is one parameter. If neither edge has margin, one of the free PLLs
 can make a shifted SDRAM clock from the 85.13 MHz.
 
+### 12.5 The SDRAM at the test speeds 16x, 20x and 22x (session F1, 27 December 2026)
+
+The device's limits are kept at every speed (section 3.2 says why: this is not the core's logic). All three
+clocks are shorter than 10 ns, so the CAS latency is 3 (6 ns at least: 22x has 6.41 ns for PAL and 6.35 ns
+for NTSC). The mode register is `$233`.
+
+**The waits**, as parameters of `b64_sdram.v` (`T_RP`, `T_RCD`, `T_RC`, `T_WRX`; the top level's `SD_TRP`,
+`SD_TRCD`, `SD_TRC`, `SD_TWRX`), in clocks, with the time they give at the shorter (NTSC) period:
+
+| | Limit | 12x | 16x | 20x | 22x |
+|---|---|---|---|---|---|
+| Precharge to activate or refresh, `T_RP` | 18 ns | 2 | 3: 26.2 ns | 3: 21.0 ns | 3: 19.1 ns |
+| Activate to read or write, `T_RCD` | 18 ns | 2 | 3: 26.2 ns | 3: 21.0 ns | 3: 19.1 ns |
+| Refresh to the next command, `T_RC` | 60 ns | 6 | 7: 61.1 ns | 9: 62.9 ns | 10: 63.5 ns |
+| One clock more behind a write, `T_WRX` | | 0 | 0 | 1 | 1 |
+| Activate to the earliest precharge (`T_RCD` + 3 + `T_WRX`: the shortest way is a single write) | 42 ns | 5 | 6: 52.4 ns | 7: 48.9 ns | 7: 44.5 ns |
+| Last data in to precharge (2 + `T_WRX`) | 12 ns | 2 | 2: 17.5 ns | 3: 21.0 ns | 3: 19.1 ns |
+| Activate to activate in another bank | 12 ns | 2 | 3 | 3 | 3 |
+| Refresh every (`SD_REF`) | 7.81 us on average | 640 | 853 | 1,066 | 1,173 |
+
+At 20x the extra clock behind a write is needed by NTSC's period only (six clocks are 42.3 ns for PAL and
+41.9 ns for NTSC); one file serves both, so it is there. The values are checked three times: by
+`tools/fast/clkplan.py` when they are chosen, by the SDRAM model of the benches in nanoseconds on every
+command (also the clock's period against the latency that was set), and by `syn/fast/idcheck.py` from the
+parameters the synthesis reports for each file that is built.
+
+**The read data.** With L as in section 12.4 and T the period, the word that the SDRAM starts to drive at its
+edge in clock k can be taken at three places. The third is new: the falling edge one clock later, with one
+clock more before the state machine has the word (`RD_EDGE` 2, "late").
+
+| Capture | Works for L | 16x (8.81 ns) | 20x (7.05 ns) | 22x (6.41 ns) |
+|---|---|---|---|---|
+| Falling edge of clock k+1 (`RD_EDGE` 0) | up to T - 5.4 | up to 3.4 ns | up to 1.6 ns | up to 1.0 ns |
+| Rising edge of clock k+2 (`RD_EDGE` 1) | T/2 - 2.5 to 1.5 T - 5.4 | 1.9 to 7.8 ns | 1.0 to 5.2 ns | 0.7 to 4.2 ns |
+| Falling edge of clock k+2 (`RD_EDGE` 2) | T - 2.5 to 2 T - 5.4 | 6.3 to 12.2 ns | 4.6 to 8.7 ns | 3.9 to 7.4 ns |
+
+**The pins, by construction.** In the 12x files the registers of the SDRAM's address, command and data
+outputs are in the pins' own cells, but the register that takes the read data and the one that switches the
+data pins' outputs on are ordinary flip-flops with a routed wire to the pin: 0.9 to 2.4 ns to the capture
+register and 2.0 to 4.7 ns from the enable to the sixteen pins in the placements that were looked at, different
+for every pin and every placement. At 11.75 ns that has room (and is not changed: O-384). At 6.4 ns it has
+none: the SDRAM takes write data 3.2 ns after the FPGA's edge and wants them 1.5 ns earlier, which leaves
+1.7 ns for the enable. **So in a build with `B64_FAST` every register at an SDRAM pin is in that pin's own
+cell**: the 36 outputs as before, a data enable of its own for each of the sixteen data pins (`dq_t` of
+`b64_sdram.v`, through the pin's buffer cell itself, so that no inverter stands between), and the register
+that takes each data pin, at whichever edge. The clock pin is such a cell too. Then data, enable and clock
+leave their pins after the same delay, the SDRAM sees its inputs change half a period before its clock edge
+whatever the placement is, and L is only the delay of an output cell and its pin plus that of an input pin
+and its cell. `syn/fast/paths.py` checks it in every file that is built: 36, 16 and 16 pin cells and no routed
+net at an SDRAM pad; the script fails otherwise.
+
+**The estimate of L for this structure.** The FPGA's data sheet gives 4.1 ns at most from a clock to an
+output pin when the clock's tree is taken out, and 0.85 ns of set-up at an input pin's register: about 5 ns
+in the worst case, about 3 to 3.5 ns for a chip at room temperature. The owner's board agrees: at 12x both
+edges passed its memory test, which puts L plus that file's 0.9 to 2.4 ns of wire between 3.4 and 6.35 ns
+(section 12.4's table), so L itself between about 2.5 and 4 ns. **L is taken as 2.5 to 5 ns.** With that:
+
+- **16x: rising** (1.9 to 7.8 ns) covers all of it. Late is offered as the alternative.
+- **20x: rising** (1.0 to 5.2 ns) covers all of it. Late (from 4.6 ns) is the alternative if L is at the top.
+- **22x: rising** (0.7 to 4.2 ns) covers the estimate from the board; **late** (3.9 to 7.4 ns) covers the
+  upper part of the data sheet's range. Rising is the first choice, and the memory test is offered with both.
+- The plain falling edge (up to 3.4, 1.6 and 1.0 ns) is not built.
+
+These windows are the SDRAM's worst cases (5.4 ns to drive, 2.5 ns of hold); a real chip at room temperature
+drives sooner and holds longer, so a board usually passes somewhat outside them. **The memory test of a speed
+is run before a processor file of that speed**, and the processor file with the edge that passed is the one
+to load.
+
+**The memory test** (`rtl/fast/fast_sdram.v`, built by `syn/fast/memtest.sh` as `fast_sdram_NNx_edge`) is
+`a7_2_sdram`'s test (the small 68020 system on the module, without the Amiga's bus) with the new clock: the
+12x pin feeds the PLL as in a processor file, 7M is used only to make the reference, and the test starts when
+the PLL has locked. It prints `fast_sdram_NNx_edge` and its result on the serial line at 115,200 baud and
+shows it on the LEDs as `a7_2_sdram` does. If 7M is missing (the module outside the Amiga) the PLL does not
+lock and the test does not start: nothing is sent and the blue LED does not change.
+
+**The clock pin.** The SDRAM's clock is still the system clock through an output DDR cell. At 22x its high
+and low times are 2.9 ns at the PLL's worst duty cycle (45 %), against the 2.5 ns the device needs.
+
 ## 13. Caches and cache control
 
 ### 13.1 What is cached
@@ -1666,6 +1756,14 @@ meaning; a new letter) raises the number by one, in `b64_top.v` where `ID`
 is put together, and this section then describes both versions. A
 bitstream with another number must not be read by these tables.
 
+**The test speeds (session F1, a build with `B64_FAST`).** The last digit of `id` is 6, 7 and 8 at 16x, 20x and
+22x, and 9, A and B at the same speeds when the SDRAM's read data is taken a clock later (`SD_RD_EDGE` 2, 12.5).
+The first digit is `PHASE_OFS` and the second `DTACK_LAT`, as before; the third is `E` with the rising read edge
+and `C` otherwise. The files for the board are `id=34E6` (16x), `id=55E7` (20x) and `id=56E8` (22x); with the late
+read they are `34C9`, `55CA` and `56CB`. The lines are those of version 2: a reader uses the last digit only for
+the speed, and so for every number that is counted in system clocks. `syn/fast/idcheck.py` proves, from the
+synthesis log, that a file's name, its settings and these digits agree.
+
 **The item `b` (version 2).** `id` says how a build is set; `b` says which design it is, so that two
 bitstreams with the same settings can be told apart on the serial line.
 
@@ -1683,6 +1781,7 @@ bitstreams with the same settings can be told apart on the serial line.
 | 4 | the IDE board reads the card's status after every write (command 13) and reports a write that the card says failed as a failed write (`b64_sdspi.v`, `b64_ide.v`; the owner's answer to O-79; `docs/IDE_SPEC.md` sections 4 and 7), 21 December 2026 (`a19_*`): `b=40` without the FPU, `b=41` with it |
 | 5 | the IDE board takes the data port's inputs through registers: one clock more for every access to the board, nothing else changed (`b64_ide.v`; the owner's answer to O-100; `docs/IDE_SPEC.md` section 2), 22 December 2026: `b=50` without the FPU, `b=51` with it. Placed and measured; **no file of this revision has been handed over** (the tester's files are revision 4) |
 | 6 | the IDE board shows its ROM at every address from RESET until the first write to a register (`b64_ide.v`; `docs/IDE_SPEC.md` section 2, revision 6), 26 December 2026: `b=60` and `b=61` for the 68020 without and with the FPU, `b=62` and `b=63` for the 68030. The files `carol68k_*` of the folder `carol68k_1` are revision 5 (`b=53`, `b=51`): with them the disk does not start by itself |
+| 7 | the test speeds of 27 December 2026 (session F1; a build with `B64_FAST` and `MUL` above 14: 16x, 20x, 22x): the SDRAM's waits and pins of section 12.5, the clock of 3.2, the card's and the flash's clocks at half the rate. `b=73` for the 68030 with the FPU, `b=71` for the 68020 with it. The 12x builds are unchanged and stay revision 6 |
 
 **The `S` line of revision 2** (a build with `B64_IDE`; the text table is `fw/dbgtext_ide.hex`, made by
 `fw/dbgtext.py ide`) has four more items at its end. Everything before them is as in revision 1.
