@@ -27,7 +27,7 @@
 # MAX=520e6, the board as it was on 26 December 2026: points 1 to 6 fail.
 N=${1:-kick}
 KICK=${KICK:-$HOME/Devel/m68k-docs/rom/kick40063.rom}
-KSHA=8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee
+KSHA=${KSHA:-8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee}   # (another Kickstart: KICK= and KSHA= together)
 LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
 LSHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
 BOOT=${BOOT:-build/boot030fpuide}
@@ -37,7 +37,7 @@ IDESTOP=${IDESTOP:-30e6}
 sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }
 [ -f "$KICK" ] || { echo "ide-kick: SKIPPED, no Kickstart image at $KICK"; exit 0; }
 [ -f "$LIDE" ] || { echo "ide-kick: SKIPPED, no file $LIDE"; exit 0; }
-[ "$(sha "$KICK")" = $KSHA ] || { echo "ide-kick: FAIL, $KICK is not Kickstart 3.1 (40.63)"; exit 1; }
+[ "$(sha "$KICK")" = $KSHA ] || { echo "ide-kick: FAIL, $KICK is not the Kickstart image that KSHA names (the default: 3.1, 40.63)"; exit 1; }
 [ "$(sha "$LIDE")" = $LSHA ] || { echo "ide-kick: FAIL, $LIDE is not Release-40.12"; exit 1; }
 command -v rdbtool > /dev/null && command -v xdftool > /dev/null || { echo "ide-kick: SKIPPED, rdbtool and xdftool (amitools) are not installed"; exit 0; }
 [ -x $BOOT/tb_boot ] || { echo "ide-kick: FAIL, no $BOOT/tb_boot (make -C tb/boot MMU=1 FPU=1 IDE=1)"; exit 1; }

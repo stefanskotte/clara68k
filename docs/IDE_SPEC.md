@@ -635,6 +635,31 @@ stand-ins for the four exec calls they use and calls them directly. The driver's
 AmigaDOS do not run, so nothing reads a partition table. That needs Kickstart, which is the board's test. **Not
 shown either:** anything on hardware; the card's protocol against the SD Association's text (section 7).
 
+**Revision 6 (26 December 2026): what the board showed, why no check had seen it, and the checks since.**
+On the owner's board (Base64 Rev C in an A500, Kickstart 3.1, the file `carol68k_030_fpu_rise` of revision 5
+with its flash image) board 3 was offered and placed at `$EA0000`, and at every reset the ROM's loader showed
+its failure screen; the driver, loaded from a floppy and started by hand, found the card, mounted a
+partition and read and wrote 4 MB without an error. So the registers and the card's side worked, and the
+loader did not get the driver from the ROM. **Every check of the tables above passed on that RTL.** The
+reason is one wrong reading carried into the checks: the loader chooses odd or even addresses by the word at
+offset 26 of the board's ConfigDev record (the boot vector), and the two programs that play
+expansion.library's part (`tb/ide/lide_run.c` and `tb/ide/fw/idetest.c`) filled that record two bytes too
+far, so the word at 26 was the serial number's lower half, 1, which means "odd". The specification had the
+same error in words ("serial number 1 makes the loader read at odd addresses"). The emulator's run of the
+table's fourth row was of the emulator's own board, not of this one.
+
+| Check | Result |
+|---|---|
+| The two programs with the record filled by the public layout, **on the RTL and the model of revision 5** | Both fail as the board did. `make -C tb/ide lide`: 2 of 9 checks fail (no resident handed to `InitResident`; 0 bytes read at odd addresses). The acceptance program on the core: check 305 fails after 4,325,470 writes of the background colour |
+| **Kickstart 3.1 on the whole design** (`tb/ide/kick.sh`, new: the real Kickstart by its path on `b64_top` with the 68030, its MMU, the FPU and the board; `lide.rom` in the flash model; a card of 8,192 sectors with a partition table and one bootable partition whose start-up script writes a file), **on the RTL of revision 5** | Fails on six of its seven points, as the board: the background is the failure screen's purple 2,162,688 times (33 times 65,536), lide.device is not in exec's device list, the board's ConfigDev keeps "configure me" (flags `$02`, serial number 1 at offset 22, boot vector `$0008` at offset 26, as the board reported), no sector of the card is read |
+| The same on revision 6 | Passes all seven: no failure screen; the loader reads the driver at even addresses; the driver's first access is the write of `$E0` to `$1C00`, 4.341 s after power-up; lide.device is in exec's list and the ConfigDev is claimed; the partition table is read 29 ms later; AmigaDOS starts from `DH0` (the tasks `lide ata task`, `DH0` and `Initial CLI`); the script's file is on the card's image after the run (4 sectors written through the driver, the card's status read after each, no error). 5.04 s of the machine's time to the file |
+| `make -C tb/ide` (model), `lide`, `rtl`, revision 6 | The model's tests 33,274 and 25,771 checks (a new group for the rule). lide.rom's code on the model: 82 checks; the loader reads 25,236 bytes at even addresses, 2,048 of them inside `$2000` - `$2FFF`, none at an odd address. The RTL beside the model: no difference in 2,776,919, 2,198,410 and 2,127,235 accesses. `tb_ide_time.cpp`: 2,212 checks, among them the clocks of a ROM read at the registers' addresses before the first write, the first write in 5 clocks, and the same after RESET |
+| Must-fail: the model's mutants and the fault bits 25 (the ROM never at the registers' addresses: revision 5), 26 (a write does not end the state), 27 (RESET does not bring it back) | The model: 17 of 17 mutants found. The RTL beside the model: 23 of 23 fault bits found, and 2 of 2 by the count of clocks. The whole design (`sh tb/ide/top.sh mutants`, the 68030): 13 of 13 runs as they must be; bit 25 fails the acceptance program's check 210 (the ROM at `$2006`), bit 26 check 400 (the driver finds no drive), bit 27 check 638 (the ROM again after a RESET instruction) |
+| `make -C tb MMU=1 ide-top`, revision 6 | 27 of 27 runs. The clocks of the test ROM and of the profiler's loads with the board absent or idle are unchanged. The driver's routines: 300 sectors read at 1,174 KB/s and 258 written at 969 KB/s (the 68030 with the processor's caches off, as that program runs) |
+
+**Still not shown:** anything of revision 6 on hardware; Kickstart 1.3, 2.04 and 3.2 with the board (the
+Kickstart test runs 3.1 only: the other images were not run); a card with more than one partition booting.
+
 ## 12. Size and timing
 
 (The newest measurement, revision 5 with the board's inputs behind registers, is at the end of this section.)
@@ -798,3 +823,48 @@ A card that counts in bytes, with waits on the Amiga bus: 10,541,673 and 11,138,
 and 11,202,736 after. The whole acceptance run makes 677,290 accesses to the board and is 603,516 clocks
 longer (104,420,371 clocks before, 105,023,887 after): a clock for an access, and none where the driver waits
 for the card anyway. The card's clock still sets the speed, not the registers.
+
+**Revision 6 (26 December 2026): the ROM until the first write to a register.** One flip-flop (`rom_all`) and
+one term in the choice between the ROM and a register; three fault bits in the bench's build only. Placed as
+the files for a board are (`syn/carol/build.sh`, 12x, 11.75 ns, the bus timing pair 1 and 3, the SDRAM's read
+data at the rising edge, eight placements each):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, seeds 1 to 8 | The file |
+|---|---|---|---|---|---|---|
+| The 68030 with its MMU, the FPU and the board (`carol68k_030_fpu_rise`, `b=63`) | 23,433 of 24,288 (855 left) | 9,368 | 50 of 56 | 8 of 28 | 10.47, 11.34, 10.36, 10.26, 10.76, 11.05, 11.11, 10.87 ns | seed 4, 10.26 ns |
+| The 68020 with the FPU and the board (`carol68k_020_fpu_rise`, `b=61`) | 19,287 (5,001 left) | 8,057 | 48 | 8 | 10.07, 9.67, 10.11, 11.10, 10.79, 9.74, 10.03, 9.72 ns | seed 2, 9.67 ns |
+
+**All 16 placements meet 11.75 ns.** The 68020's slowest has 0.65 ns to spare. **The 68030's slowest (seed 2,
+11.34 ns) has 0.41 ns, less than the 0.5 ns the rule asks for**; its worst path runs from the core's
+instruction address into the instruction cache's control (`u_ports.u_ic`) and has nothing of the board on it
+(its first connection alone is 3.3 ns). The revision-5 build of the same design (`carol68k_1`) had 23,521 cells and a slowest
+placement of 11.24 ns (0.51 ns): the design is 96 % of the chip, and the change of a few cells moves every
+placement. The file that is built is seed 4, with 1.49 ns.
+
+**Speed, measured on the board and explained in simulation (26 and 27 December 2026).** The board (revision 5,
+the driver started by hand, the coordinator's test through the file system): 4 MB written at 642 KB/s and
+read back at 744 KB/s. The same test in simulation (Kickstart 3.1 on the whole design, the 68030, the driver
+loaded from a floppy and started by hand, 512 KB through the file system, the bench's card, which answers at
+once): **written at 731 KB/s, read at 720 KB/s.** So the card is not what limits it. From the log of every
+access to the board, for each block of four sectors, read or written alike:
+
+| Part of a block's 2.23 ms | Time |
+|---|---|
+| The driver polls the status 1,001 times; BSY is still set, because the block's 2,060 bytes take 0.78 ms on the card's clock | 0.31 ms |
+| **The driver then asks timer.device for 1 ms and sleeps; the machine comes back to it after 1.79 ms** | 1.79 ms |
+| The block is moved (4 sectors, 13 long words a `MOVEM`) | 0.13 ms |
+
+Four fifths of the time is one timer wait a block. The driver's rule (section 8 of the study: 1,000 reads of
+the status, then 1 ms) is made for drives that answer within its 1,000 reads; a block of four sectors over a
+card clocked at 21.28 MHz takes two and a half times as long as those reads last on this processor. The
+figure of 1.2 MB/s in the paragraphs above came from the acceptance program, whose stand-in for the timer
+waits exactly 1 ms (209 waits in 215 blocks, counted); the real timer.device takes 1.79 ms for it, and the
+file system splits a read of 128 KB into two commands. **Nothing was changed for it** (the task: measurement
+only). What would help, for the owner to choose (the log, O-352): the board can hold back its answer to a
+read of the status register while BSY is set, for a few microseconds a read, so that the driver's 1,000
+reads last as long as a block takes; a block then costs about 0.9 ms (0.78 and 0.13) and the speed is about
+2.2 MB/s, near the 2.5 MB/s of the card's clock. Four data lines (the later step) shorten the 0.78 ms
+themselves. A block of one sector (0.2 ms, inside the driver's 1,000 reads) would do the same on the bench's
+card and is not recommended: a real card that lets a few bytes pass before a block brings the wait back, for
+every sector then.
+
