@@ -353,7 +353,7 @@ int main(int argc, char **argv) {
     int col_was = -1;
     // (D1) the time of every access to the board (docs/IDE_SPEC.md section 2), the held reads of the status register,
     // the driver's timer waits, and interrupt requests that stood during a held read
-    long ide_tbad = 0, ide_held = 0, ide_held_clk = 0, ide_hold_max = 0, ide_long = 0, ide_polls = 0, ide_waits = 0, ide_bsy_k = -1;
+    long ide_tbad = 0, ide_held = 0, ide_held_clk = 0, ide_hold_max = 0, ide_long = 0, ide_polls = 0, ide_waits = 0, ide_gaps = 0, ide_bsy_run = 0, ide_bsy_k = -1;
     long ide_ipl_n = 0, ide_ipl_cur = 0, ide_ipl_max = 0, ide_ipl_pend = -1, ide_ipl_ack = 0, ide_ipl_after = 0, ide_marks = 0;
     auto acc_flush = [&]() {
         if (idelog && acc_cur.n) {
@@ -476,8 +476,10 @@ int main(int argc, char **argv) {
         if (ide_t0 >= 0 && R(ipl) != 0) ide_ipl_cur++;
         if (R(ctl_start) && R(ide_hit)) {
             ide_t0 = k; ide_a = R(d_addr) & 0xFFFF; ide_sz = R(d_size); ide_we = R(d_we); ide_wd = R(d_wdata); ide_ipl_cur = 0;
-            // a timer wait of the driver: the last read of the status said BSY, and nothing touched the board for half a millisecond
-            if (ide_bsy_k >= 0 && k - ide_bsy_k > 42565) ide_waits++;
+            // a timer wait of the driver: 1,000 reads of the status one after the other said BSY (lide.device's count before it
+            // asks timer.device for 1 ms), and then nothing touched the board for half a millisecond.  Such a pause after fewer
+            // reads is something else (an interrupt, another task) and is counted apart
+            if (ide_bsy_k >= 0 && k - ide_bsy_k > 42565) { if (ide_bsy_run >= 1000) ide_waits++; else ide_gaps++; ide_bsy_run = 0; }
             ide_bsy_k = -1;
         }
         else if (R(ide_ld) && ide_t0 >= 0) {
@@ -490,8 +492,8 @@ int main(int argc, char **argv) {
                     if (dur > 5) { ide_held++; ide_held_clk += dur - 5; if (dur - 5 > ide_hold_max) ide_hold_max = dur - 5;
                                    if (ide_ipl_cur > 0) { ide_ipl_n++; if (ide_ipl_cur > ide_ipl_max) ide_ipl_max = ide_ipl_cur; ide_ipl_pend = k; } }
                     if (dur < 5 || dur > 5 + 1023) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: a read of the status register was answered after %ld clocks\n", k, dur); }
-                    if ((d >> (ide_sz ? 8 : 0) & 0xFF) == 0x80) { ide_polls++; ide_bsy_k = k; }
-                } else if (tf_or_w && ide_sz != 3 && !(ide_sz && (ide_a & 1)) && dur != (one ? 5 : 8)) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: $%04X size code %d %s was answered after %ld clocks\n", k, ide_a, ide_sz, ide_we ? "written" : "read", dur); }
+                    if ((d >> (ide_sz ? 8 : 0) & 0xFF) == 0x80) { ide_polls++; ide_bsy_run++; ide_bsy_k = k; } else ide_bsy_run = 0;
+                } else if ((ide_bsy_run = 0), tf_or_w && ide_sz != 3 && !(ide_sz && (ide_a & 1)) && dur != (one ? 5 : 8)) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: $%04X size code %d %s was answered after %ld clocks\n", k, ide_a, ide_sz, ide_we ? "written" : "read", dur); }
                 if (dur > ide_long) ide_long = dur;
                 if (!reg && !ide_we && ide_sz == 0 && (ide_a & 1) && regs) { ide_marks++; printf("[clock %ld, %.4f s] IDE: mark %ld: a byte of the ROM read at $%04X; so far the driver waited %ld times in the timer, %ld reads of the status said BSY, %ld were held (%ld clocks); the card: %ld sectors read, %ld written\n",
                                                                                k, k / 85.13e6, ide_marks, ide_a, ide_waits, ide_polls, ide_held, ide_held_clk, card_rd, card_wr); }
@@ -645,8 +647,8 @@ int main(int argc, char **argv) {
            (int)R(fl_ok), R(ide_on) ? "configured" : "not configured", (int)R(ide_base), R(sdc_present) ? "there" : "not there", R(sdc_starting) ? " (starting)" : "");
     printf("IDE: accesses to the board %ld (the first at clock %ld): %ld to the registers' addresses, the ROM read %ld times at even and %ld times at odd addresses; the first register written at clock %ld\n",
            ide_n, ide_first, ide_nreg, ide_rom_even, ide_rom_odd, ide_first_w);
-    printf("IDE: time: %ld accesses were not answered in their fixed number of clocks; the longest access %ld clocks; reads of the status that said BSY %ld, held %ld (%ld clocks in all, the longest hold %ld clocks); the driver's timer waits %ld\n",
-           ide_tbad, ide_long, ide_polls, ide_held, ide_held_clk, ide_hold_max, ide_waits);
+    printf("IDE: time: %ld accesses were not answered in their fixed number of clocks; the longest access %ld clocks; reads of the status that said BSY %ld, held %ld (%ld clocks in all, the longest hold %ld clocks); the driver's timer waits %ld; other pauses of more than 0.5 ms after a read that said BSY %ld\n",
+           ide_tbad, ide_long, ide_polls, ide_held, ide_held_clk, ide_hold_max, ide_waits, ide_gaps);
     printf("IDE: interrupts: in %ld held reads a request stood on the IPL lines, for at most %ld clocks of a read; %ld of them were followed by an acknowledge before the next such read, the latest %ld clocks after the read's answer\n",
            ide_ipl_n, ide_ipl_max, ide_ipl_ack, ide_ipl_after);
     printf("IDE: the background colour became the failure screen's purple ($F0C) %ld times\n", n_purple);
