@@ -28,6 +28,12 @@
 |        715, 716: a fetch's bus error is not the data port's (a jump to where the bus answers with a bus error;
 |        a fetch ahead of the program that ends in one while a read waits for the bus).
 |        Its must-fail copies are tb/mmu30/mutants_s9b.sh.
+|   8xx  (P1) the block's last pages (docs/MMU_SPEC.md 12.5.3): a page that the block has found mapped onto itself
+|        is let through from then on as it is.  A write to such a page that only reads have passed sets the page's
+|        M (801 to 805) and is refused where the page may not be written (806 to 811); a change of the translation
+|        takes the pages away, for data (812 to 820) and for fetches (821 to 826); the page beside one of them is
+|        not one of them (827 to 834); an access over the end of one into a page mapped elsewhere (835 to 837); a
+|        page of the supervisor's is not the user's (838 to 846).  Its must-fail copies are tb/mmu30/mutants_p1.sh.
 | The failure code (register $F00004) is the number of the check that failed, counted in D7 from the group's base.
         .equ    BENCH,  0xF00000
         .equ    CIAA,   0xBFE001
@@ -62,6 +68,32 @@
         cmp.l   #\val,%d0
         bne     bad
         .endr
+        .endm
+        | (group 8) one read, and one call, each a check
+        .macro  RD1 addr, val
+        addq.w  #1,%d7
+        move.l  \addr,%d0
+        cmp.l   #\val,%d0
+        bne     bad
+        .endm
+        .macro  CALL1 addr, n
+        addq.w  #1,%d7
+        jsr     \addr
+        cmp.l   #\n,%d0
+        bne     bad
+        .endm
+        .macro  PLANT addr, n           | moveq #n,d0 ; rts
+        move.l  #0x70004E75+(\n<<16),\addr
+        .endm
+        | a write that must end in a bus error (the handler of group 7 counts it in D5)
+        .macro  WRBAD addr, count
+        addq.w  #1,%d7
+        lea     1f(%pc),%a6
+        move.l  %d7,\addr
+        nop
+        bra     bad
+1:      cmp.w   #\count,%d5
+        bne     bad
         .endm
         | the page's routine called three times: it returns the page's number
         .macro  CALL page, n
@@ -555,6 +587,135 @@ start:  move.w  #0x2700,%sr
         move.l  #PR+PD,ER
         move.l  #0x0A000000+PD,TA+0x0A*4
         pflusha
+        lea     exc(%pc),%a0
+        move.l  %a0,8.w
+
+        | ---- 8 (P1): the block's last pages.  A page gets among them when an access to it finds its entry in the
+        | translation cache (not at the end of a search), so each case reads, writes or calls three different lines
+        | of the page first: a search, an entry found (the page is now one of the last), and one let through.
+        move.w  #0x800,%d7
+        lea     berr7(%pc),%a0
+        move.l  %a0,8.w
+        move.l  #0x81818181,PX+0x440
+        move.l  #0x82828282,PX+0x480
+        move.l  #0x83838383,PX+0x4C0
+        move.l  #0x85858585,PX+0x4C4
+        move.l  #0x91919191,PZ+0x440
+        move.l  #0x92929292,PZ+0x480
+        move.l  #0x93939393,PZ+0x4C0
+        move.l  #0x95959595,PZ+0x4C4
+        move.l  #0xA1A1A1A1,PY+0x440
+        PLANT   PX+0x200,0x31
+        PLANT   PX+0x240,0x32
+        PLANT   PX+0x280,0x33
+        PLANT   PX+0x2C0,0x34
+        PLANT   PY+0x200,0x41
+        PLANT   PY+0x240,0x42
+        PLANT   PY+0x280,0x43
+        PLANT   PY+0x2C0,0x44
+        PLANT   PZ+0x200,0x51
+        | 801 to 805: a write behind reads sets M
+        move.l  #PX+0x09,EX             | X with U and without M
+        pflusha
+        RD1     PX+0x440,0x81818181
+        RD1     PX+0x480,0x82828282
+        RD1     PX+0x4C0,0x83838383
+        move.l  #0x8A8A8A8A,PX+0x4C4
+        addq.w  #1,%d7                  | 804
+        btst    #4,EX+3
+        beq     bad
+        RD1     PX+0x4C4,0x8A8A8A8A
+        | 806 to 811: a page that may not be written
+        move.l  #PZ+PD+4,EZ
+        pflusha
+        RD1     PZ+0x440,0x91919191
+        RD1     PZ+0x480,0x92929292
+        RD1     PZ+0x4C0,0x93939393
+        WRBAD   PZ+0x4C4,8              | 809
+        WRBAD   PZ+0x4C4,9
+        move.l  #PZ+PD,EZ
+        pflusha
+        RD1     PZ+0x4C4,0x95959595     | 811: nothing was written
+        | 812 to 820: the pages go when the translation changes (data).  Z is written three times, then it may not
+        | be written and its entry alone is removed; and X after a load of a root pointer
+        move.l  #0x96969696,PZ+0x440
+        move.l  #0x97979797,PZ+0x480
+        move.l  #0x98989898,PZ+0x4C0
+        RD1     PZ+0x440,0x96969696
+        RD1     PZ+0x480,0x97979797
+        RD1     PZ+0x4C0,0x98989898
+        move.l  #PZ+PD+4,EZ
+        lea     PZ,%a0
+        pflush  #0,#0,(%a0)
+        WRBAD   PZ+0x4C0,10             | 815
+        move.l  #PZ+PD,EZ
+        pflusha
+        RD1     PZ+0x4C0,0x98989898
+        RD1     PX+0x440,0x81818181
+        RD1     PX+0x480,0x82828282
+        RD1     PX+0x4C0,0x83838383
+        move.l  #PY+PD,EX               | X is now Y
+        lea     root(%pc),%a0
+        pmove   (%a0),%crp
+        RD1     PX+0x440,0xA1A1A1A1     | 820
+        move.l  #PX+PD,EX
+        pflusha
+        | 821 to 826: the same for fetches
+        CALL1   PX+0x200,0x31
+        CALL1   PX+0x240,0x32
+        CALL1   PX+0x280,0x33
+        move.l  #PY+PD,EX
+        lea     PX,%a0
+        pflush  #0,#0,(%a0)
+        CALL1   PX+0x2C0,0x44           | 824: a line that was never fetched, so nothing but the page could answer
+        CALL1   PX+0x280,0x43
+        move.l  #PX+PD,EX
+        pflusha
+        CALL1   PX+0x2C0,0x34
+        | 827 to 834: the page beside one of the last pages is mapped elsewhere
+        move.l  #PZ+PD,EY               | Y is now Z
+        pflusha
+        RD1     PX+0x440,0x81818181
+        RD1     PX+0x480,0x82828282
+        RD1     PX+0x4C0,0x83838383
+        RD1     PY+0x440,0x96969696     | 830
+        CALL1   PX+0x200,0x31
+        CALL1   PX+0x240,0x32
+        CALL1   PX+0x280,0x33
+        CALL1   PY+0x200,0x51           | 834
+        | 835 to 837: a long word over the end of X, which is one of the last pages, into Y, which is Z
+        RD1     PX+0x480,0x82828282
+        RD1     PX+0x4C0,0x83838383
+        RD1     PX+0xFFE,0xA3A4C1C2     | 837
+        move.l  #PY+PD,EY
+        pflusha
+        | 838 to 846: the supervisor's X is not the user's (the user's tables of group 5: X is Y)
+        lea     rootu(%pc),%a0
+        pmove   (%a0),%crp
+        lea     tc_sre(%pc),%a0
+        pmove   (%a0),%tc
+        lea     0x3F000,%a0
+        move.l  %a0,%usp
+        CALL1   PX+0x200,0x31
+        CALL1   PX+0x240,0x32
+        CALL1   PX+0x280,0x33
+        RD1     PX+0x440,0x81818181
+        RD1     PX+0x480,0x82828282
+        RD1     PX+0x4C0,0x83838383
+        lea     9f(%pc),%a6             | to user state
+        clr.w   -(%sp)
+        pea     10f(%pc)
+        clr.w   -(%sp)
+        rte
+10:     CALL1   PX+0x2C0,0x44           | 844
+        RD1     PX+0x440,0xA1A1A1A1
+        trap    #0
+9:      move.w  #0x2700,%sr
+        CALL1   PX+0x2C0,0x34           | 846
+        lea     root(%pc),%a0
+        pmove   (%a0),%crp
+        lea     tc_on(%pc),%a0
+        pmove   (%a0),%tc
         lea     exc(%pc),%a0
         move.l  %a0,8.w
 

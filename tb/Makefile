@@ -477,7 +477,7 @@ kick:
 #   mmu30     the two probes of the owner's chip, their sources unchanged behind an OS stand-in, and the comparison
 #             of every group with the chip's files (since S6 also F, and the second probe's Q, R and F), and
 #             group Z's times (tb/mmu30; about 25 minutes each); and, since S9f, tb/mmu30/us.s on the whole design
-#             with FAST 3 and with FAST 1 (tb/mmu30/us_whole.sh: one page with other code for user and supervisor)
+#             as it is, with FAST 3 and with FAST 1 (tb/mmu30/us_whole.sh: one page with other code for user and supervisor)
 #   mmu-top-mutants  the rules around the block in the whole design, broken on purpose (after MMU=1 IDENT=1 adapter and mmu30; two of them with tb/mmu30/gw.s)
 #             and the must-fail runs of tb/mmu30/fl.s on core and block (tb/mmu30/mutants_fl.sh; after mmu30)
 #             and those of tb/mmu30/fr.s, the frames and the stream of session S6 (tb/mmu30/mutants_s6.sh)
@@ -497,7 +497,7 @@ mmu-ref:
 mmu30:
 	cd $(ROOT) && sh tb/mmu30/build.sh
 	cd $(ROOT) && sh tb/mmu30/run.sh
-	cd $(ROOT) && sh tb/mmu30/us_whole.sh fast3 fast1
+	cd $(ROOT) && sh tb/mmu30/us_whole.sh fast3 nolast fast1
 mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_top.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_fl.sh

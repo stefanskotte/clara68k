@@ -92,7 +92,7 @@ module b64_ports (
     input  wire        map_chg,
 `ifdef CR68030
     // the 68030's faster form of translation (docs/MMU_SPEC.md 12.5): from the MMU block to the two caches
-    input  wire        d_pk, d_pkf, i_pk, i_pkf, i_pke, pk_clr,
+    input  wire        d_pk, d_pkf, d_pkg, i_pk, i_pkf, i_pke, pk_clr,
     // (S9b, O-242; docs/MMU_SPEC.md 12.7) The answers of the data port as the core may see them, in registers of this
     // module's own.  The MMU block lets d_ack and d_berr through to the core or not (a table search's accesses and the
     // first part of an access over a page's end are not the core's) and adds its own bus error; that gate stood behind
@@ -238,7 +238,7 @@ module b64_ports (
         .d_addr(d_addr), .d_size(d_size), .d_we(d_we), .d_wdata(d_wdata), .d_sda(d_sda),
 `ifdef CR68030
         .start(dc_start || (d_pk && d_sd && !away)), .any((d_new || d_pk) && !away),
-        .pk(d_pk), .pk_sp({d_fc[2], d_fc[0]}), .pk_fl(d_pkf), .pk_clr(pk_clr), .ack_nx(dc_ack_nx),
+        .pk(d_pk), .pk_sp({d_fc[2], d_fc[0]}), .pk_fl(d_pkf), .pk_go(d_pkg), .pk_clr(pk_clr), .ack_nx(dc_ack_nx),
 `else
         .start(dc_start), .any(d_new && !away), .ack_nx(dc_ack_nx),
 `endif .wr_ok(dc_wr_ok), .rsel(dc_rsel), .rot(dc_rot), .ld(dc_ld), .ld_data(dc_ld_data),

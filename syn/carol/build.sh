@@ -36,7 +36,7 @@ case $N in
   *) echo "unknown bitstream $N"; exit 1 ;;
 esac
 case ${CPU:-$WANT} in $WANT|68$WANT) ;; *) echo "$N is a file of the 68$WANT and CPU=$CPU says another processor: refused (the name decides)"; exit 1 ;; esac
-[ -z "$PAR$TOPPAR$BUSDEF_OK$FAST" ] || { echo "$N: PAR, TOPPAR, FAST and BUSDEF_OK are not for a file that goes to a board (the default bus timing pair and FAST 3, and nothing else): refused"; exit 1; }
+[ -z "$PAR$TOPPAR$BUSDEF_OK$FAST" ] || { echo "$N: PAR, TOPPAR, FAST and BUSDEF_OK are not for a file that goes to a board (the default bus timing pair and the default FAST, and nothing else): refused"; exit 1; }
 CPU=$WANT
 . syn/cpu.sh
 O=$ROOT/$N; mkdir -p "$O"

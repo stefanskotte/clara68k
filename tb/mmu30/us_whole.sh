@@ -7,9 +7,10 @@
 # of the block's own).  It is repaired in rtl/mmu/cr_mmu.v, and the program is part of the passing set:
 # `make -C tb mmu30` runs `fast3 fast1`, `make -C tb mmu-top-mutants` runs `mutants`.
 #
-#   sh tb/mmu30/us_whole.sh [fast3] [fast1] [mutants | NAME ...]     (default: fast3 fast1)   from the repository root
+#   sh tb/mmu30/us_whole.sh [fast3] [nolast] [fast1] [mutants | NAME ...]   (default: fast3 nolast fast1)   from the repository root
 #
-#   fast3   rtl/ as it is                                             must pass
+#   fast3   rtl/ as it is (since session P1 that is FAST 15: the marks and the last pages; the name is kept)   must pass
+#   nolast  a copy with FAST 3 (the marks without the last pages of session P1: the way back from them)        must pass
 #   fast1   a copy with FAST 1 (no marks for fetches: the way back)   must pass
 #   mutants the must-fail copies below, each a copy of rtl/ with one text changed; each must FAIL
 #     nofix          the repair of O-280 taken out (the line of pi_fl in rtl/mmu/cr_mmu.v as it was)
@@ -46,7 +47,7 @@ W=build/usw
 mkdir -p $W
 MUT="nofix nofix_prog super_late6 mark_no_space"
 WHAT=""
-for a in ${*:-fast3 fast1}; do [ $a = mutants ] && WHAT="$WHAT $MUT" || WHAT="$WHAT $a"; done
+for a in ${*:-fast3 nolast fast1}; do [ $a = mutants ] && WHAT="$WHAT $MUT" || WHAT="$WHAT $a"; done
 USJ=${USJ:-6}
 
 # the program, for the ROM socket of the bench: 0 the caches as they start, 1 strict and off, 2 strict and on
@@ -69,7 +70,8 @@ FB = (B, "assign pi_fl    = F_I && tc_e && (!i_st[3] || (x_iid && ci_super == il
          "assign pi_fl    = F_I && tc_e && (!i_st[3] || x_iid);")
 M = {
  'fast3': [],
- 'fast1': [('mmu/cr030_mmu.v', "parameter FAST = 3 ", "parameter FAST = 1 ")],
+ 'nolast': [('mmu/cr030_mmu.v', "parameter FAST = 15 ", "parameter FAST = 3 ")],
+ 'fast1': [('mmu/cr030_mmu.v', "parameter FAST = 15 ", "parameter FAST = 1 ")],
  'nofix': [FB], 'nofix_prog': [FB],
  'super_late3': [(C, "assign i_super = sr_s;", "reg [2:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[1:0], sr_s}; assign i_super = sr_s_late[2];")],
  'super_late6': [(C, "assign i_super = sr_s;", "reg [5:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[4:0], sr_s}; assign i_super = sr_s_late[5];")],
@@ -128,7 +130,7 @@ for b in $WHAT; do
     [ "$(cut -d' ' -f2 $W/$b/res$r 2>/dev/null)" -gt 0 ] 2>/dev/null && prog=$((prog + 1))
   done
   case $b in
-    fast3|fast1) [ $p = 3 ] && echo "ok    $b: passes its three runs" || { echo "ERROR $b: fails (see the lines above)"; bad=1; } ;;
+    fast3|nolast|fast1) [ $p = 3 ] && echo "ok    $b: passes its three runs" || { echo "ERROR $b: fails (see the lines above)"; bad=1; } ;;
     nofix_prog)  [ $prog -gt 0 ] && echo "ok    $b: noticed by the program in $prog of 3 runs" || { echo "ERROR $b: the program does NOT notice it"; bad=1; } ;;
     *)           [ $f -gt 0 ] && echo "ok    $b: noticed in $f of 3 runs ($prog by the program)" || { echo "ERROR $b: NOT noticed"; bad=1; } ;;
   esac

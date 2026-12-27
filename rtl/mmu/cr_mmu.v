@@ -34,8 +34,11 @@
 
 module cr_mmu #(
     parameter SPEC_NOSEARCH = 1,    // a guessed fetch (ci_spec) that misses is answered as a bus error, not searched for (11.3)
-    parameter FAST = 3              // the faster form (12.5, S9): [0] the data cache answers a read of a page mapped onto itself
-                                    //   from its recent lines, [1] the instruction cache a fetch; 0: the simple form of S5
+    parameter FAST = 15,            // the faster form (12.5, S9): [0] the data cache answers a read of a page mapped onto itself
+                                    //   from its recent lines, [1] the instruction cache a fetch; 0: the simple form of S5.
+                                    //   (P1, 12.5.3) the last pages: [2] of the data port, [3] of the instruction port
+    parameter LDN = 2,              // the last pages the data port keeps (12.5.3)
+    parameter LIN = 2               // ... and the instruction port
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -110,6 +113,8 @@ module cr_mmu #(
     output wire        pi_req,      // the same for a fetch (ai_addr is the core's address then)
     output wire        pi_fl,       // the fetch at the adapter's port is of such a page (always, while pi_req can be high)
     output wire        pi_en,       // pi_req without the core's request: from registers only, so early in the clock
+    output wire        pd_go,       // (P1) the read that was shown with pd_req in the clock before is of one of the last
+                                    //   pages (12.5.3): the data cache goes on with it as with a read of the 68020
     // (S9b, O-242) for an adapter that keeps registers of its own for the answers the core may see (12.7): the parts
     // of the gate on cd_ack and cd_berr, each from registers.  cd_nak: the adapter's acknowledge is not the core's
     // (a search's access, or the first part of an access in two).  ad_walk: its bus error is the search's.  cd_fnx:
@@ -279,6 +284,30 @@ module cr_mmu #(
     reg        x_iid = 1'b0;                // the fetch at the adapter's port is of a page mapped onto itself
     reg        cw_q = 1'b0;                 // a write of the core was at the data port in the clock before
     reg        nopk = 1'b0;                 // a command is being carried out: the marks of the caches are not to be used
+    // (P1) The last pages (12.5.3; form L of 12.5.1).  The block keeps, in flip-flops, the last pages whose
+    // translation it has looked up and found mapped onto themselves: the page, the function code (data port) or the
+    // supervisor bit (instruction port) that asked, and for data "a write has passed" (so the page is not protected
+    // and its M is set).  An access of the core to one of them is let through as it is, as one that a transparent
+    // translation register lets through: from its second clock, where the look-up's way takes it to the adapter in its
+    // fourth.  A read that the data cache was shown in its first clock (pd_req) goes on there in the second with no
+    // clock lost (pd_go).  Every one of them goes when the translation changes (where x_chg is made).
+    localparam F_LD = (FAST & 4) != 0, F_LI = (FAST & 8) != 0;
+    reg [26:0]    ld_k [0:LDN-1];           // the function code and the page's address bits 31 to 8
+    reg [LDN-1:0] ld_v = {LDN{1'b0}}, ld_w = {LDN{1'b0}}, ld_hq = {LDN{1'b0}};
+    reg [24:0]    li_k [0:LIN-1];           // the supervisor bit and the page's address bits 31 to 8
+    reg [LIN-1:0] li_v = {LIN{1'b0}};
+    reg [3:0]     ld_p = 4'd0, li_p = 4'd0; // the place that the next new page takes
+    reg           lg = 1'b0;                // the core's access passes as one to such a page
+    reg [LDN-1:0] ld_h;
+    reg [LIN-1:0] li_h;
+    integer       lx;
+    always @* begin
+        for (lx = 0; lx < LDN; lx = lx + 1)
+            ld_h[lx] = ld_v[lx] && ld_k[lx][26:7] == {cd_fc, cd_addr[31:15]} && ((ld_k[lx][6:0] ^ cd_addr[14:8]) & ~pgm) == 7'd0;
+        for (lx = 0; lx < LIN; lx = lx + 1)
+            li_h[lx] = li_v[lx] && li_k[lx][24:7] == {ci_super, ci_addr[29:13]} && ((li_k[lx][6:0] ^ ci_addr[12:6]) & ~pgm) == 7'd0;
+    end
+    wire          x_idp  = x_addr[31:8] == wla[31:8];                       // the block's address is the logical one: mapped onto itself
 
     // ---- the data port, combinational -----------------------------------------------------------------------
     wire        d_fc7   = cd_fc == 3'd7;
@@ -297,6 +326,9 @@ module cr_mmu #(
     endfunction
     wire [31:0] d_wsh   = d_n2 == 3'd1 ? {8'd0, cd_wdata[31:8]} : d_n2 == 3'd2 ? {16'd0, cd_wdata[31:16]} : {24'd0, cd_wdata[31:24]};
     wire        d_new   = m_idle && !d_gate && cd_req && tc_e;              // the first clock of a request to be translated
+    // (P1) one of the last pages, in one part, and a write only where a write has passed
+    wire        ld_use  = F_LD && |(ld_h & ((cd_we || cd_rmw) ? ld_w : {LDN{1'b1}})) && !d_crossp;
+    wire        li_use  = F_LI && |li_h && !nopk;                           // (not while a command is carried out: rule 7 of 12.5.2)
 
     // the compare with the address in hand, in registered parts: valid in the clock after the memory's answer
     wire        eq_p    = q_tag[2:0] == wla[19:17];
@@ -543,6 +575,7 @@ module cr_mmu #(
     assign pd_req   = F_D && pd_a && cd_req && !cd_we && !cd_rmw && (cd_fc[1] ^ cd_fc[0]);
     assign pi_en    = F_I && tc_e && i_st == I_IDLE && !cw_q && !nopk && !x_chg;
     assign pi_req   = pi_en && ci_req;
+    assign pd_go    = lg;
     // (S9f, O-280, repair b) A mark belongs to the address space of the translation it came from.  The block's own
     // request stands at the adapter beside the core's supervisor bit, and that bit can change under it (MOVE to SR,
     // RTE, an exception: the block then drops the request in the next clock, but in this one it still stands).  So a
@@ -568,7 +601,7 @@ module cr_mmu #(
                 if (ci_req && !(F_I && ai_ack)) begin           // (with ai_ack: the request the cache has just answered)
                     il_addr <= ci_addr; il_super <= ci_super; il_spec <= ci_spec;
                     if (d_wpend) ;                              // (a write of the core goes first)
-                    else if (tt_i) begin x_iaddr <= ci_addr; x_iid <= 1'b1; x_ireq <= 1'b1; i_st <= I_OWN; end
+                    else if (tt_i || li_use) begin x_iaddr <= ci_addr; x_iid <= 1'b1; x_ireq <= 1'b1; i_st <= I_OWN; end
                     else if (i_grant) i_st <= I_RD;
                 end
             end
@@ -585,7 +618,13 @@ module cr_mmu #(
             I_CHK: begin                                // with a hit the request is with the adapter in this clock
                 i_try <= 1'b0;
                 if (!i_same) i_st <= I_IDLE;
-                else if (iv_go) begin x_ireq <= 1'b1; iok <= 1'b1; i_st <= I_OWN; end
+                else if (iv_go) begin
+                    x_ireq <= 1'b1; iok <= 1'b1; i_st <= I_OWN;
+                    if (F_LI && x_iid) begin                    // (P1) the page is mapped onto itself: one of the last pages now
+                        li_k[li_p] <= {il_super, il_addr[29:6]}; li_v[li_p] <= 1'b1;
+                        li_p <= li_p == LIN - 1 ? 4'd0 : li_p + 4'd1;
+                    end
+                end
                 // (S5) a guess is refused only while it still is one: the core may have found it right since the
                 // request was first seen, and then the fetch is the program's and its page is searched for
                 else if (i_hit) begin i_fsp <= 1'b0; i_st <= I_FLTP; end
@@ -609,15 +648,18 @@ module cr_mmu #(
         case (m_st)
             S_IDLE: begin
                 if (d_gate && cd_req) begin                         // the core's access is on its way as it is
-                    if (ad_ack || ad_berr) d_gate <= !tc_e;
+                    if (ad_ack || ad_berr) begin d_gate <= !tc_e; lg <= 1'b0; end
                 end else if (cd_req && !tc_e) begin
                     d_gate <= 1'b1;                                 // it waited for a search: now it passes
                 end else if (cd_req) begin                          // d_new: the first clock of a request to be translated
                     p2 <= 1'b0; x_part <= 2'd0;
                     wla <= cd_addr; wfc <= cd_fc; wwr <= cd_we; wrmw <= cd_rmw;
                     src <= SRC_D; upd <= 1'b1; level <= 3'd7;
+                    ld_hq <= ld_h;
                     if (d_ident && !(d_cross16 && !d_fc7)) begin
                         d_gate <= 1'b1;                             // function code 7, or transparent: as it is
+                    end else if (ld_use && !d_ident) begin
+                        d_gate <= 1'b1; lg <= 1'b1;                 // (P1) one of the last pages: as it is
                     end else begin
                         split <= d_ident ? d_cross16 : d_crossp;
                         if (d_ident) begin                          // transparent, and its second part in another 16 MB
@@ -628,7 +670,7 @@ module cr_mmu #(
                             m_st <= S_DRD;
                     end
                 end else begin
-                    d_gate <= !tc_e;
+                    d_gate <= !tc_e; lg <= 1'b0;
                     if (k_req && !k_rdy) begin
                         // (the operands' first two clocks)
                     end else if (k_req) begin
@@ -695,8 +737,18 @@ module cr_mmu #(
             // with a hit the request is with the adapter in this clock (x_try && v_go) and stays (x_req)
             S_DCHK: begin
                 x_try <= 1'b0;
-                if (v_go) begin x_req <= 1'b1; m_st <= S_DOWN; end
-                else begin
+                if (v_go) begin
+                    x_req <= 1'b1; m_st <= S_DOWN;
+                    // (P1) the page is mapped onto itself, the access is in one part and of data or program space:
+                    // one of the last pages now, or, if it is one already, one that a write has passed
+                    if (F_LD && !split && x_idp && (wfc[1] ^ wfc[0])) begin
+                        if (|ld_hq) ld_w <= ld_w | (ld_hq & {LDN{wr_w}});
+                        else begin
+                            ld_k[ld_p] <= {wfc, wla[31:8]}; ld_v[ld_p] <= 1'b1; ld_w[ld_p] <= wr_w;
+                            ld_p <= ld_p == LDN - 1 ? 4'd0 : ld_p + 4'd1;
+                        end
+                    end
+                end else begin
                     x_ownr <= 1'b0; x_lowr <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
                     if (v_flt) begin x_dberr <= 1'b1; m_st <= S_DFLT; end
                     else m_st <= W_INIT;
@@ -742,6 +794,7 @@ module cr_mmu #(
             end
             S_KDONE: begin
                 x_chg <= chg; nopk <= 1'b0;
+                if (chg) begin ld_v <= {LDN{1'b0}}; li_v <= {LIN{1'b0}}; end    // (P1) the last pages go with the marks
                 if (tc_e) begin i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b0; i_try <= 1'b0; end  // no fetch goes on with what was
                 m_st <= S_IDLE;
             end
@@ -884,6 +937,7 @@ module cr_mmu #(
             x_dberr <= 1'b0; x_part <= 2'd0; x_bs <= 3'd0; x_try <= 1'b0; fx <= 2'd0;
             i_st <= I_IDLE; x_ireq <= 1'b0; x_iflt <= 1'b0; iok <= 1'b1; i_try <= 1'b0;
             k_done <= 1'b0; x_chg <= 1'b1; nopk <= 1'b0;
+            ld_v <= {LDN{1'b0}}; li_v <= {LIN{1'b0}}; lg <= 1'b0;
         end
     end
 

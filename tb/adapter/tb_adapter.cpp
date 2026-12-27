@@ -167,6 +167,11 @@ int main(int argc, char **argv) {
     const bool iprof = num("iprof", 0) != 0;                     // the profile of iprof=1
     static long pf_n[256], pf_c[256], pf_pre[256], pf_busy[256]; int pf_cur = -1, pf_set = 0; bool pf_seen = false, pf_any = false;
     long h_i[16] = {0}, h_d[16] = {0}, h_w[16] = {0}, h_i0 = 0, h_d0 = 0; bool h_ir = false, h_dr = false; uint32_t h_ia = 0;
+    // (P1, for estimates only; nothing of it is in the design) what other shapes of the data cache's fast path would
+    // have answered of the timed pass's reads from the SDRAM: a table of recent lines with 16, 32, 64 or 128 places
+    // (the design has 16), and a store of the last long words read or written, with 16 or 32 places.
+    uint32_t e_rl[4][128]; uint32_t e_l0[2][32]; long e_rd = 0, e_rlh[4] = {0}, e_l0h[2] = {0};
+    memset(e_rl, 0xFF, sizeof e_rl); memset(e_l0, 0xFF, sizeof e_l0);
     if (!m.load_rom(argv[1])) { perror(argv[1]); return 2; }
     const double P = m.period7 / MUL, P12 = m.period7 / 12.0;
     double T0 = 0;                                               // clock 0
@@ -334,6 +339,21 @@ int main(int argc, char **argv) {
                 bool dr = r->b64_top__DOT__d_req;
                 if (dr && !h_dr) h_d0 = k;
                 if (dr && r->b64_top__DOT__d_ack && bc_on) (r->b64_top__DOT__d_we ? h_w : h_d)[std::min(k - h_d0 + 1, 15L)]++;
+                if (dr && r->b64_top__DOT__d_ack && bc_on && (r->b64_top__DOT__d_addr >> 24) == 8) {
+                    uint32_t a = r->b64_top__DOT__d_addr, sz = r->b64_top__DOT__d_size;
+                    uint32_t nb = sz == 0 ? 1 : sz == 1 ? 2 : sz == 2 ? 4 : 3; bool one = (a & 3) + nb <= 4, wr = r->b64_top__DOT__d_we;
+                    if (!wr) e_rd++;
+                    for (int j = 0; j < 4; j++) {                   // the recent lines: a read's line gets its place
+                        uint32_t ln = a >> 4, ix = ln & ((16u << j) - 1);
+                        if (!wr) { if (one && e_rl[j][ix] == ln) e_rlh[j]++; e_rl[j][ix] = ln; }
+                    }
+                    for (int j = 0; j < 2; j++) {                   // the last long words: a read's
+                        uint32_t lw = a >> 2, ix = lw & ((16u << j) - 1);
+                        if (!wr) { if (one && e_l0[j][ix] == lw) e_l0h[j]++; if (one) e_l0[j][ix] = lw; }
+                        else if (one) { if (e_l0[j][ix] != lw) e_l0[j][ix] = ~0u; }     // (a write keeps its own long word's place and empties another's)
+                        else { if (e_l0[j][ix] == lw) e_l0[j][ix] = ~0u; uint32_t i2 = (lw + 1) & ((16u << j) - 1); if (e_l0[j][i2] == lw + 1) e_l0[j][i2] = ~0u; }
+                    }
+                }
                 h_dr = dr;
             }
             if (bc_on) for (int e = 0; e < 10; e++) if (r->b64_top__DOT__cache_ev & (1u << e)) bc_ev[e]++;
@@ -583,6 +603,8 @@ int main(int argc, char **argv) {
             for (int c = 2; c < 16; c++) if (h[j][c]) fprintf(stderr, " %d%s: %ld", c, c == 15 ? "+" : "", h[j][c]);
             fprintf(stderr, "\n");
         }
+        if (prof_on) fprintf(stderr, "  estimates (no part of the design): of %ld reads from the SDRAM a table of 16, 32, 64, 128 recent lines would hold %ld, %ld, %ld, %ld; "
+                                     "a store of the last 16 or 32 long words %ld or %ld\n", e_rd, e_rlh[0], e_rlh[1], e_rlh[2], e_rlh[3], e_l0h[0], e_l0h[1]);
     }
     fprintf(stderr, "caches, whole run: instruction %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away; "
                     "data %ld fast read hits, %ld ordinary, %ld fills, %ld writes into lines\n",
