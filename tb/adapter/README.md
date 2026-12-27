@@ -382,9 +382,9 @@ switch away (`docs/ADAPTER_SPEC.md` 13.5).
 | 0 | 1 | The data cache ignores its switch: always on, never frozen | random test (a hit or a fill with the cache off); the test ROM (`$1A25`: the 24 reads were not single reads) |
 | 1 | 2 | While the data cache is off, writes are not followed into its lines | random test (old bytes after it is on again); the test ROM (`$1A2B`) |
 | 2 | 4 | A read past the data cache writes the cache's memory | random test (another line's bytes); the test ROM (`$1B04`: the first area holds the second area's long words) |
-| 3 | 8 | A read past the data cache writes the tag and the recent lines | random test; the test ROM (it does not finish: its stack is read from lines that were never filled) |
+| 3 | 8 | A read past the data cache writes the tag and the recent lines | random test; the test ROM (wrong data, `$1A2B`, or it does not finish: its stack is read from lines that were never filled) |
 | 4 | 16 | The data cache ignores freeze | random test (a fill while frozen); the test ROM (`$1A47`) |
-| 5 | 32 | A read over two long words past the data cache takes its second long word from the cache's memory | random test (wrong bytes); the test ROM (`$1A29`) |
+| 5 | 32 | A read over two long words past the data cache takes its long words from the cache's memory, not from the SDRAM | random test (wrong bytes); the test ROM (`$1A29`) |
 | 6 | 64 | CACR rules from the reset on, without a write | random test (a cache is off before CACR was written); the test ROM (`$1A03`: after the start, CACR 0, the cache is off) |
 | 7 | 128 | The RESET instruction does not give the caches back | random test; the test ROM (`$1AC3`) |
 | 8 | 256 | 68030: the data cache never gets its own bits (ED and FD), it follows EI and FI for good | the test ROM of the 68030 build (`$1A6B`); the random test has no 68030 form of the switch |

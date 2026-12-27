@@ -8,8 +8,11 @@ instruction, and where they go by kind.  The 68030 is run three times: translati
 mapping of tb/adapter/rom/ident.s (one table, early termination), and its library-shaped mapping
 (--defsym LIBMAP=1: three levels, pages of 4 KB, a root each for supervisor and user).
 
-    python3 tb/adapter/speed.py [-o FILE] [--fpu] [--loads a,b,...] [--cfg 020,030,030id,030lib]
+    python3 tb/adapter/speed.py [-o FILE] [--fpu] [--loads a,b,...] [--cfg 020,030,030id,030lib] [--cacr LIST]
         --fpu     the benches with the FPU (tb_adapter_fpu), and the fp load with them
+        --cacr    (session C1, the cache switch) each build is run once for every entry of LIST: `none` (CACR is
+                  never written: both caches on), or what the ROM writes to CACR before the load, in hex, one
+                  value or two with `>` between them (101>1: the 68030's data cache switched on, then off alone)
         -o FILE   the table also as tab-separated text
 The ROMs are assembled into build/speed/.
 """
@@ -29,19 +32,20 @@ def sh(*a, **k):
     return subprocess.run(a, cwd=ROOT, check=True, **k)
 
 
-def rom(cfg, load):
-    d = os.path.join(ROOT, "build/speed", cfg, load)
+def rom(cfg, load, cacr="none"):
+    d = os.path.join(ROOT, "build/speed", cfg + ("" if cacr == "none" else "_c" + cacr.replace(">", "_")), load)
     os.makedirs(d, exist_ok=True)
     sh("cp", "build/loads/%s.bin" % load, d + "/load.bin")
-    sh("m68k-elf-as", "-m68020", *CFG[cfg][1], "-I", d, "-I", "tb", "tb/adapter/rom/prof.s", "-o", d + "/prof.o")
+    sw = [] if cacr == "none" else sum((["--defsym", "CACR%d=0x%s" % (i + 1, v)] for i, v in enumerate(cacr.split(">"))), [])
+    sh("m68k-elf-as", "-m68020", *CFG[cfg][1], *sw, "-I", d, "-I", "tb", "tb/adapter/rom/prof.s", "-o", d + "/prof.o")
     sh("m68k-elf-ld", "-T", "tb/adapter/rom/rom.ld", d + "/prof.o", "-o", d + "/prof.elf")
     sh("m68k-elf-objcopy", "-O", "binary", d + "/prof.elf", d + "/prof.bin")
     return d + "/prof.bin"
 
 
-def run(cfg, load, fpu):
+def run(cfg, load, fpu, cacr="none"):
     exe = os.path.join(ROOT, CFG[cfg][0], "tb_adapter_fpu" if fpu else "tb_adapter")
-    p = subprocess.run([exe, rom(cfg, load), "prof=1"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.run([exe, rom(cfg, load, cacr), "prof=1"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     t = p.stdout
     m = re.search(r"instructions (\d+), clocks (\d+)", t)
     if not m:
@@ -64,15 +68,19 @@ def main():
     out = a[a.index("-o") + 1] if "-o" in a else None
     loads = a[a.index("--loads") + 1].split(",") if "--loads" in a else INT + (["fp"] if fpu else [])
     cfgs = a[a.index("--cfg") + 1].split(",") if "--cfg" in a else list(CFG)
+    cacrs = a[a.index("--cacr") + 1].split(",") if "--cacr" in a else ["none"]
     sh("make", "-s", "-C", "bench/loads", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rows = []
     for l in loads:
         base = None
         for c in cfgs:
-            r = run(c, l, fpu)
-            if base is None:
-                base = r
-            rows.append((l, c, r, base))
+            if len(cacrs) > 1:
+                base = None                 # with a list of CACR values: each build against its own first entry
+            for v in cacrs:
+                r = run(c, l, fpu, v)
+                if base is None:
+                    base = r
+                rows.append((l, c + ("" if cacrs == ["none"] else " CACR " + v), r, base))
     hdr = ["load", "build", "insn", "clocks", "cpi", "over"] + [k for k, _ in GROUPS] + ["rd/i", "wr/i", "cof/i", "d0"]
     lines = ["\t".join(hdr)]
     for l, c, r, b in rows:

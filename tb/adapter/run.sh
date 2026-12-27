@@ -104,7 +104,7 @@ echo "~%data_cache_does_not_follow_writes_while_off n=3000000 seed=5 faultc=2 ex
 echo "~%read_past_the_data_cache_writes_its_memory n=3000000 seed=5 faultc=4 expect=fail" >> $L
 echo "~%read_past_the_data_cache_writes_its_tags n=3000000 seed=5 faultc=8 expect=fail" >> $L
 echo "~%data_cache_ignores_freeze n=3000000 seed=5 faultc=16 expect=fail" >> $L
-echo "~%read_over_two_past_the_data_cache_takes_its_second_word_from_the_cache n=3000000 seed=5 faultc=32 expect=fail" >> $L
+echo "~%read_over_two_past_the_data_cache_takes_its_words_from_the_cache n=3000000 seed=5 faultc=32 expect=fail" >> $L
 echo "~%CACR_rules_without_being_written n=3000000 seed=5 faultc=64 expect=fail" >> $L
 echo "~%RESET_instruction_does_not_give_the_caches_back n=3000000 seed=5 faultc=128 expect=fail" >> $L
 echo "~%instruction_cache_does_not_follow_writes_while_off n=3000000 seed=5 faultc=512 expect=fail" >> $L
@@ -128,7 +128,7 @@ echo "%rom_data_cache_does_not_follow_writes_while_off phase=0 fault3=2 expect=r
 echo "%rom_read_past_the_data_cache_writes_its_memory phase=0 fault3=4 expect=romfail" >> $L
 echo "%rom_read_past_the_data_cache_writes_its_tags phase=0 fault3=8 expect=any max=16000000" >> $L
 echo "%rom_data_cache_ignores_freeze phase=0 fault3=16 expect=romfail" >> $L
-echo "%rom_read_over_two_past_the_data_cache_takes_its_second_word_from_the_cache phase=0 fault3=32 expect=romfail" >> $L
+echo "%rom_read_over_two_past_the_data_cache_takes_its_words_from_the_cache phase=0 fault3=32 expect=romfail" >> $L
 echo "%rom_CACR_rules_without_being_written phase=0 fault3=64 expect=romfail" >> $L
 echo "%rom_RESET_instruction_does_not_give_the_caches_back phase=0 fault3=128 expect=romfail" >> $L
 case $A in *030*) echo "%rom_68030_data_cache_never_gets_its_own_bits phase=0 fault3=256 expect=romfail" >> $L ;; esac
