@@ -1515,6 +1515,15 @@ one of the last pages in each run with the caches' answers, holds every one to t
 `pd_go` stands only beside the core's own access as it is. The whole design: `xlat.s` group 8 (46 checks), and
 the 11 must-fail copies, each noticed by the check written for it.
 
+**An older test that the last pages made weaker, and its repair.** Group `48x` of `xlat.s` (a write into code
+and a jump to that word at once) is the test of the rule that a fetch is not shown to the instruction cache
+while a write of the core is inside the block (12.5.2). With the last pages its write passed in one clock and
+the must-fail copy of that rule (`blk_peek_beside_write`) was no longer noticed. The rule stands as it was: a
+write to a page that is not among the last pages is inside the block for the whole look-up. The group now
+writes to a third page before each call, which takes the code page's place among the last pages, and the copy
+is noticed again (check `$483`). Whoever changes the number of last pages (`LDN`) has to keep this group
+reaching the full look-up.
+
 ### 12.6 Size
 
 **The block alone, as built in S4** (`syn/mmu/run.sh`, the mapper settings of the adapter's builds, placed
@@ -2208,6 +2217,7 @@ default build), a log entry and a commit. Sizes are estimates.
 | S9f | **(done, 25 December 2026; see its log entry)** The repair of O-280: a mark of the instruction cache belongs to the address space of its translation | one line of `rtl/mmu/cr_mmu.v` (12.5.2 rule 5; `docs/ARCH.md` section 31): the block's own request gives the leave to mark only while the core's supervisor bit is the bit it was looked up with (repair (b); (a) was built beside it, placed and taken back by the timing rule). The unit bench's traffic with a mapping that depends on the supervisor bit and the check of a mark's space (13.2); the same check in every clock of the whole design's bench, and `us.s` on the whole design in `make -C tb mmu30` with four must-fail copies and one named as not noticed (13.4). The data cache has no such fault (read, and checked in every clock) | before the repair every one of 100 seeds of the unit bench finds the fault, in about 10,000 clocks, in both directions; after it all pass. All 32 placements of four builds meet 11.75 ns, **with less margin than S9c's** (`FAST` 3: 0.32 ns with the FPU, 0.13 without; `FAST` 1: 0.33 and 0.61; the repair is on no worst path; O-290). The five loads to the clock, translation off and on |
 | S9g | **(done, 25 December 2026; see its log entry)** A timing round by structure, judged by 16 seeds a build (O-290) | two registers in `rtl/mmu/cr_mmu.v` for the data port's request and the data cache's leave (12.7's last point; `docs/ARCH.md` section 32), with a check in every clock and must-fail copies; `syn/a20/place.sh`, `fam.py`, `lev.py`; `syn/a20/build.sh` takes parameters of the top level | 16 seeds of both `FAST` 3 builds with 0.68 ns of margin or more; 8 seeds of `FAST` 1 and of the two bus timing pairs, all meeting; no clock moves (the check, the five loads to the clock) |
 | S10 | **(the files and the folder: done, 26 December 2026; see its log entry and `docs/PLAN.md`, "A20, session S10". The board's runs are the owner's and have not begun)** The board | bitstreams and a complete hand-over folder: `syn/carol/build.sh` and `deliver.sh`; `carol68k_030_fpu_rise` and `_fall` (the 68030 with its MMU, the FPU, the IDE board; `b=53`), `carol68k_020_fpu_rise` and `_fall` as the comparison; `build/handover/carol68k_1/`; `tools/mmu/board_compare.py` for the probes' results from a board. No RTL | the owner's runs of 13.5's second list |
+| P1 | **(done in simulation, 27 December 2026; see its log entry and `docs/SPEED12_STUDY.md`)** More speed at 12x for the 68030 build (row A22 of `docs/PLAN.md`) | form L of 12.5.3, the last pages (`FAST` bits 2 and 3, default 15; `pd_go`); group 8 of `xlat.s`, group `48x` extended; `tb/mmu30/mutants_p1.sh`; `us_whole.sh` with the way back | the whole regression of S8's second part for both processors; eight placements of each build |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
 holes (step 7) are a session after S10, if `memory.library` is ever wanted.
