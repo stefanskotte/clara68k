@@ -36,9 +36,9 @@ refused "5. a file without the FPU" "O-321" -- env STEP=synth CAROL_OUT=$M/x syn
 rm -rf $M/$A; copy $B $A
 refused "6a. the 68020's build under the 68030's name: pack" "another processor" -- env STEP=pack CAROL_OUT=$M syn/carol/build.sh $A
 refused "6b. the same: hand-over" "another processor" -- env CAROL_OUT=$M syn/carol/deliver.sh prove $A
-echo 030 > $M/$A/cpu.txt; sed -i '' "s/$B/$A/; s/b=61/b=63/; s/the 68020;/the 68030 with its MMU;/" $M/$A/id.txt
-refused "6c. the same with cpu.txt and id.txt forged: pack" "b is 61, not 63" -- env STEP=pack CAROL_OUT=$M syn/carol/build.sh $A
-refused "6d. the same: hand-over" "b is 61, not 63" -- env CAROL_OUT=$M syn/carol/deliver.sh prove $A
+echo 030 > $M/$A/cpu.txt; sed -i '' "s/$B/$A/; s/b=71/b=73/; s/the 68020;/the 68030 with its MMU;/" $M/$A/id.txt
+refused "6c. the same with cpu.txt and id.txt forged: pack" "b is 71, not 73" -- env STEP=pack CAROL_OUT=$M syn/carol/build.sh $A
+refused "6d. the same: hand-over" "b is 71, not 73" -- env CAROL_OUT=$M syn/carol/deliver.sh prove $A
 # 7. the 68030 synthesised with another bus timing pair (DTACK_LAT 2), under the right name
 rm -rf $M/$A; copy $A $A
 ( . syn/synth.sh; synth $M/$A/net b64_top "chparam -set SD_RD_EDGE 1 b64_top; chparam -set DTACK_LAT 4'd2 b64_top;" -DB64_IDE -DCR68030 -DCR68020_FPU \

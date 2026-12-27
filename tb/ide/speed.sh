@@ -1,0 +1,98 @@
+#!/bin/sh
+# The disk's speed through the file system, under Kickstart 3.1 on the whole design (session D1, 27 December
+# 2026), from the repository root:
+#   sh tb/ide/speed.sh [NAME]
+# The machine is tb/ide/kick.sh's: b64_top with the 68030, its MMU, the FPU and the IDE board (tb/boot, built with
+# MMU=1 FPU=1 IDE=1), the real Kickstart by its path, lide.rom in the flash model, an SD card of 4 MB with one
+# bootable partition DH0.  AmigaDOS starts from the card, and the start-up script runs this project's `dspeed`
+# (tools/ide/dspeed) from the card: a file of KB kilobytes (default 512) is written through the file system, read
+# back and compared.  With RESET=1 the bench then pulls the Amiga's RESET line, the machine starts from the card
+# a second time, and `dspeed CHECK` reads the file again and compares it: what was written is still there.
+# The program leaves marks in the bench's log of the board (a byte of the ROM read at an odd address); the bench
+# prints at each mark its clock, how often the driver has waited in timer.device so far (a read of the status
+# that said BSY, then half a millisecond without an access to the board), how many reads of the status were held
+# and for how long (docs/IDE_SPEC.md section 2, revision 7).  What is judged:
+#   1. the program's text is on the card and says that no long word was wrong (also after the reset);
+#   2. no access to the board took another number of clocks than the specification gives it, and no read of the
+#      status was held for more than 1,023 clocks;
+#   3. with WMAX=N: the driver waited in the timer at most N times between the first and the last mark of boot 1
+#      (revision 6 waits once for every block of four sectors: about 500 times for 512 KB written and read);
+#   4. the card model's rules were kept.
+# Reported: KB/s written and read (from the marks' clocks, at 85.13 MHz), the waits, the held reads, and the
+# interrupt requests that stood during a held read.
+#   KICK= KSHA= LIDE_ROM= BOOT= MAX= KB= RESET=1 WMAX= ARGS="more settings of tb_boot" (cardfirst= cardeach=
+#   cardbusy= cardirr=: a card that is slow as real ones are; mapimg=: Kickstart from the fast RAM)
+#   JUDGE=1: no run, the verdict on what build/ide/speed/NAME holds from an earlier run
+# Time: about 70 minutes on one core without RESET=1, about 2 hours with it.  Not part of `make -C tb ide`.
+N=${1:-speed}
+KICK=${KICK:-$HOME/Devel/m68k-docs/rom/kick40063.rom}
+KSHA=${KSHA:-8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee}
+LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
+LSHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
+BOOT=${BOOT:-build/boot030fpuide}
+KB=${KB:-512}
+O=build/ide/speed/$N
+sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }
+[ -f "$KICK" ] || { echo "ide-speed: SKIPPED, no Kickstart image at $KICK"; exit 0; }
+[ -f "$LIDE" ] || { echo "ide-speed: SKIPPED, no file $LIDE"; exit 0; }
+[ "$(sha "$KICK")" = $KSHA ] || { echo "ide-speed: FAIL, $KICK is not the Kickstart image that KSHA names (the default: 3.1, 40.63)"; exit 1; }
+[ "$(sha "$LIDE")" = $LSHA ] || { echo "ide-speed: FAIL, $LIDE is not Release-40.12"; exit 1; }
+command -v rdbtool > /dev/null && command -v xdftool > /dev/null || { echo "ide-speed: SKIPPED, rdbtool and xdftool (amitools) are not installed"; exit 0; }
+[ -x $BOOT/tb_boot ] || { echo "ide-speed: FAIL, no $BOOT/tb_boot (make -C tb/boot MMU=1 FPU=1 IDE=1)"; exit 1; }
+[ -f build/dspeed/dspeed ] || { echo "ide-speed: FAIL, no build/dspeed/dspeed (make -C tools/ide/dspeed)"; exit 1; }
+if [ -z "$JUDGE" ]; then
+mkdir -p $O || exit 1
+for f in card.hdf after.hdf part_after.hdf out.txt err.txt; do [ ! -e $O/$f ] || mv $O/$f $O/$f.old; done
+cat > $O/ss.txt <<END
+if exists DH0:s2
+  DH0:dspeed CHECK $KB >DH0:log2.txt
+  echo "end" >DH0:end.txt
+else
+  echo "2" >DH0:s2
+  DH0:dspeed $KB >DH0:log1.txt
+  echo "end" >DH0:end1.txt
+endif
+END
+cp build/dspeed/dspeed $O/dspeed || exit 1
+( cd $O && { [ ! -e rdb.hdf ] || mv rdb.hdf rdb.hdf.old; } && { [ ! -e part.hdf ] || mv part.hdf part.hdf.old; } &&
+  rdbtool rdb.hdf create size=4Mi + init + add size=100% name=DH0 bootable=true dostype=DOS1 > mk.txt 2>&1 &&
+  xdftool part.hdf create size=4177920 + format Carol ffs + makedir s + write ss.txt s/startup-sequence + write dspeed dspeed >> mk.txt 2>&1 &&
+  ( head -c 16384 rdb.hdf; cat part.hdf ) > card.hdf ) || { echo "ide-speed: FAIL, the card's image could not be made"; cat $O/mk.txt; exit 1; }
+[ "$(wc -c < $O/card.hdf | tr -d ' ')" = 4194304 ] || { echo "ide-speed: FAIL, the card's image has the wrong size"; exit 1; }
+if [ -n "$RESET" ]; then RUN="rstwr=1,60000000 endboot=2 endwr=60000000 max=${MAX:-1500e6}"; else RUN="endboot=1 endwr=60000000 max=${MAX:-900e6}"; fi
+nice -n 19 $BOOT/tb_boot "$KICK" gary=56 lide="$LIDE" card=$O/card.hdf cardout=$O/after.hdf $RUN $ARGS > $O/out.txt 2> $O/err.txt
+rc=$?
+[ $rc = 0 ] || { echo "ide-speed: FAIL, the bench ended with status $rc"; tail -3 $O/err.txt; exit 1; }
+fi
+# ---- the verdict
+bad=0
+say() { if [ "$1" = 0 ]; then echo "pass  $2"; else echo "FAIL  $2"; bad=1; fi; }
+file() { xdftool $O/part_after.hdf type "$1" 2> /dev/null; }
+[ -f $O/after.hdf ] && tail -c 4177920 $O/after.hdf > $O/part_after.hdf
+grep '^clocks ' $O/out.txt | tail -1
+echo "---- the program's text on the card (boot 1):"; file log1.txt
+file log1.txt | grep -q '^0 long words wrong: good'; say $? "1. the file was written, read back and compared: no long word wrong"
+if [ -n "$RESET" ]; then
+  echo "---- after the reset (boot 2):"; file log2.txt
+  file log2.txt | grep -q '^0 long words wrong: good' && file end.txt | grep -q end; say $? "1b. after RESET and a second start from the card the file is still what was written"
+fi
+tl=$(grep '^IDE: time:' $O/out.txt | tail -1); echo "$tl"
+echo "$tl" | grep -q '^IDE: time: 0 accesses were not answered'; say $? "2. every access to the board took the clocks the specification gives it; no read of the status was held longer than 1,023 clocks"
+grep '^IDE: interrupts:' $O/out.txt | tail -1
+# the marks: clock, waits, polls, held, held clocks
+grep 'IDE: mark ' $O/out.txt | sed -e 's/^\[clock \([0-9]*\),.*mark \([0-9]*\):.*waited \([0-9]*\) times.*timer, \([0-9]*\) reads.*BSY, \([0-9]*\) were held (\([0-9]*\) clocks).*/\2 \1 \3 \4 \5 \6/' > $O/marks.txt
+nm=$(wc -l < $O/marks.txt | tr -d ' ')
+if [ "$nm" -ge 4 ]; then
+  awk -v kb=$KB '
+    { k[$1] = $2; w[$1] = $3; p[$1] = $4; h[$1] = $5; c[$1] = $6 }
+    function part(name, a, b) { printf "%s %d KB in %.1f ms: %.0f KB/s; the driver waited in the timer %d times; %d reads of the status said BSY, %d were held, %.1f ms in all\n",
+                                name, kb, (k[b] - k[a]) / 85130.0, kb * 85130000.0 / (k[b] - k[a]), w[b] - w[a], p[b] - p[a], h[b] - h[a], (c[b] - c[a]) / 85130.0 }
+    END { part("written:  ", 1, 2); part("read back:", 3, 4); if (6 in k) part("checked after the reset:", 5, 6) }' $O/marks.txt
+  wt=$(awk '$1 == 1 { a = $3 } $1 == 4 { b = $3 } END { print b - a }' $O/marks.txt)
+  if [ -n "$WMAX" ]; then [ "$wt" -le "$WMAX" ]; say $? "3. the driver waited in the timer $wt times between the first and the last mark of boot 1 (at most $WMAX allowed)"
+  else echo "note  3. the driver waited in the timer $wt times between the first and the last mark of boot 1 (no limit asked for: WMAX=)"; fi
+else say 1 "3. the program's four marks are not in the bench's log ($nm found)"; fi
+grep '^IDE: card:' $O/out.txt | tail -1
+grep '^IDE: card:' $O/out.txt | tail -1 | grep -q ' 0 rule(s) broken'; say $? "4. the card model's rules were kept"
+if [ $bad = 0 ]; then echo "ide-speed: PASS"; else echo "ide-speed: FAIL"; fi
+exit $bad

@@ -51,6 +51,15 @@ struct SdCard {
     int slow = 2;               // the most bytes the card lets pass before an answer, a block or the end of busy
     uint32_t rs = 12345;
     bool dead_after_init = false;   // answers nothing more once the start-up is over (a card that fails)
+    // A card that is slow as real ones are (session D1, 27 December 2026; a byte is 32 system clocks, 0.376
+    // microseconds, at the card's 21.28 MHz).  All zero: the card of the benches until then.
+    int rd_first = 0;           // bytes more before the first block of a read stream (the card's access time)
+    int rd_each = 0;            // bytes more before every later block of a stream
+    int wr_busy = 0;            // bytes more of busy after every written block
+    int irr = 0, irr_n = 0;     // irregular: about one block in `irr`, read or written, takes `irr_n` bytes more
+    bool rd_new = false;
+    long n_irr = 0;
+    int extra(int base) { int e = base; if (irr > 0 && rnd() % (unsigned)irr == 0) { e += irr_n; n_irr++; } return e; }
 
     // ---- state
     long errors = 0, n_cmd = 0, n_rd = 0, n_wr = 0, n_13 = 0, n_13bad = 0;   // n_13: status reads; n_13bad: those that showed an error
@@ -101,8 +110,8 @@ struct SdCard {
         r[15] = (uint8_t)((crc7(r, 15) << 1) | 1);
     }
     void answer(std::initializer_list<int> b) { for (int i = gap(); i > 0; i--) fifo.push_back(0xff); for (int x : b) fifo.push_back(x); }
-    void data_block(const uint8_t *d, int n) {
-        for (int i = gap(); i > 0; i--) fifo.push_back(0xff);
+    void data_block(const uint8_t *d, int n, int more = 0) {
+        for (int i = gap() + more; i > 0; i--) fifo.push_back(0xff);
         fifo.push_back(0xfe);
         for (int i = 0; i < n; i++) fifo.push_back(d[i]);
         uint16_t c = crc16(d, n); fifo.push_back(c >> 8); fifo.push_back(c & 0xff);
@@ -111,7 +120,7 @@ struct SdCard {
         uint8_t s[512];
         if (pos >= sectors || io(pos, s, 0)) { for (int i = gap(); i > 0; i--) fifo.push_back(0xff); fifo.push_back(0x09); stream = 3; return; }
         n_rd++; pos++;
-        data_block(s, 512);
+        data_block(s, 512, extra(rd_new ? rd_first : rd_each)); rd_new = false;
     }
     uint64_t addr() {
         uint32_t a = ((uint32_t)cmd[1] << 24) | (cmd[2] << 16) | (cmd[3] << 8) | cmd[4];
@@ -159,7 +168,7 @@ struct SdCard {
         case 18:
             if (!inited) bad("a read before the start-up is over");
             if (dead_after_init) break;
-            pos = addr(); answer({0x00}); stream = 1;
+            pos = addr(); answer({0x00}); stream = 1; rd_new = true;
             break;
         case 25:
             if (!inited) bad("a write before the start-up is over");
@@ -195,7 +204,7 @@ struct SdCard {
                             n_wr++; pos++; fifo.push_back(0xE5);
                         }
                     }
-                    busy = 1 + gap();
+                    busy = 1 + gap() + extra(wr_busy);
                 }
             } else if (in == 0xFC) nblk = 0;
             else if (in == 0xFD) { if (wfail) bad("the stop token after a refused block: CMD12 is wanted"); fifo.push_back(0xff); busy = 1 + gap(); stream = 0; stuck = stick; stick = false; need13 = !stuck; }

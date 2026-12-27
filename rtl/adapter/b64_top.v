@@ -105,7 +105,7 @@ module b64_top #(
     wire [31:0] tb_fault = 32'd0;
 `endif
 `ifdef B64_IDE
-    // the same for the IDE board (tb/ide/README.md): [13:1] and [24:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v,
+    // the same for the IDE board (tb/ide/README.md): [13:1] and [31:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v,
     // [19:18] b64_flash.v
 `ifdef B64_FAULTS
     reg  [31:0] tb_fault2 = 32'd0;
@@ -412,7 +412,7 @@ module b64_top #(
         .sd_starting(sdc_starting), .sd_present(sdc_present), .sd_sectors(sdc_sectors),
         .sd_req(sdc_req), .sd_kind(sdc_kind), .sd_lba(sdc_lba), .sd_slot(sdc_slot), .sd_ack(sdc_ack), .sd_err(sdc_err),
         .sd_sess(sdc_sess), .cb_we(sdc_bw), .cb_addr(sdc_ba), .cb_wd(sdc_bwd), .cb_rd(sdc_brd),
-        .dbg(ide_dbg), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[27:23]));
+        .dbg(ide_dbg), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[31:23]));
     b64_sdspi #(.MS(SDC_MS)) u_sdc (
         .clk(clk), .starting(sdc_starting), .present(sdc_present), .sectors(sdc_sectors),
         .req(sdc_req), .kind(sdc_kind), .lba(sdc_lba), .slot(sdc_slot), .ack(sdc_ack), .err(sdc_err), .sess(sdc_sess),
@@ -520,8 +520,10 @@ module b64_top #(
     // 5: the IDE board's inputs behind registers, one clock more per access to it (b64_ide.v; O-100), 22 December 2026.
     // 6: the IDE board shows its ROM at every address from RESET until the first write to a register (b64_ide.v),
     //    26 December 2026: the board of revision 5 did not boot by itself.
+    // 7: the IDE board holds a read of the status register while BSY is set, 1,023 clocks at most (b64_ide.v;
+    //    docs/IDE_SPEC.md section 2, revision 7), 27 December 2026: the driver no longer sleeps once for every block.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd6;
+    localparam [3:0] DBG_REV = 4'd7;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif

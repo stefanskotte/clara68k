@@ -45,6 +45,16 @@
 // the state is the driver's first access to the board, a byte written to a
 // device register; that write is taken as any other.  Reads change nothing.
 //
+// The held read of the status register (specification 2, revision 7, 27 December
+// 2026).  The driver reads the status 1,000 times for a block and then sleeps a
+// millisecond in timer.device; on this processor its 1,000 reads were over long
+// before the card had a block, so it slept once for every block.  While BSY is
+// set, the step of a one-step read of the status (a byte at an even address or
+// a word; drive 0, a card that has started) is therefore repeated until BSY
+// ends, 1,023 times at most (`hcnt`); the answer is the status of the step's
+// last clock.  Nothing else is held, and no access answers anything it would
+// not have answered before: only later.
+//
 // The disk.  Status: $80 while busy and nothing else with it; otherwise $50
 // with DRQ ($08), ERR ($01) and DF ($20).  A flag changes in the clock of the
 // step that causes it.  The sector buffer is one block RAM of 1,024 words; the
@@ -98,9 +108,11 @@ module b64_ide (
     // debug channel: {commands refused (4), the last one refused (8), the last command (8)}
     output wire [19:0] dbg,
     input  wire [13:1] fault,            // test bench only (tb/ide/README.md); zero in a real build
-    input  wire [27:23] fault_q          // ... the same, for the input registers (23, 24) and for the ROM until the
+    input  wire [31:23] fault_q          // ... the same, for the input registers (23, 24) and for the ROM until the
                                          // first write: 25 it is never shown, 26 a write does not end it, 27 RESET
-                                         // does not bring it back
+                                         // does not bring it back; and for the held read of the status: 28 it is
+                                         // not held, 29 the hold has no end but BSY's, 30 the answer is the status
+                                         // of the step's first clock, 31 every read of the task file is held
 );
     // ------------------------------------------------------------ the data port, behind registers
     // (the names without `p_` are what the board works from: one clock after the port)
@@ -243,6 +255,11 @@ module b64_ide (
     wire [15:0] s_word = in_ch2 ? 16'hFFFF : tf;
     wire [15:0] w_word = a_byte ? {d_wdata[7:0], 8'hFF} : (d_size == 2'd2 && !second) ? d_wdata[31:16] : d_wdata[15:0];
     wire        s_reg  = hs == H_STEP && !s_rom && in_tf;             // a step at the task file, in this clock
+    // the step of a read of the status is repeated while the disk is busy (looked at only where !s_rom, so a byte
+    // at an odd address and the ROM's time are not here; a long word's two steps are never held)
+    reg  [9:0]  hcnt = 10'd0;            // how often this access's step has been repeated
+    wire        s_hold = in_tf && !d_we && ((rn == 3'd7 && d_size != 2'd2) || fault_q[31]) &&
+                         present && !starting && !drv1 && bsy && !(&hcnt && !fault_q[29]) && !fault_q[28];
     wire        d_step = s_reg && rn == 3'd0 && present && !drv1 && drq && !starting;
     wire        d_rd   = d_step && !d_we && dir_in && d_ok;          // a word leaves the buffer
     wire        d_wrw  = d_step && d_we && !dir_in;                  // a word comes
@@ -382,15 +399,20 @@ module b64_ide (
 
         // ---- an access
         case (hs)
-        H_IDLE: if (start) begin oa <= {d_addr[15:1], d_addr[0] && (d_size == 2'd0)}; second <= 1'b0; hs <= H_STEP; end
+        H_IDLE: begin
+            hcnt <= 10'd0;
+            if (start) begin oa <= {d_addr[15:1], d_addr[0] && (d_size == 2'd0)}; second <= 1'b0; hs <= H_STEP; end
+        end
         H_STEP: begin
             if (s_rom) begin
                 if (d_we) hs <= H_GAP;
                 else begin x_want <= 1'b1; hs <= H_ROM; end
             end else begin
-                hs <= H_GAP;
+                if (s_hold) hcnt <= hcnt + 10'd1;                    // the status, and the disk is busy: this step once more
+                else hs <= H_GAP;
                 if (d_we && !fault_q[26]) rom_all <= 1'b0;           // a write to a register of either channel: the registers from now on
-                res <= a_byte ? {24'd0, s_word[15:8]} : {res[15:0], (fault[2] && second) ? res[15:0] : s_word};
+                if (!(fault_q[30] && hcnt != 10'd0))
+                    res <= a_byte ? {24'd0, s_word[15:8]} : {res[15:0], (fault[2] && second) ? res[15:0] : s_word};
                 // the data register: a word leaves or comes; the last one ends DRQ
                 if ((d_rd || d_wrw) && !(fault[2] && second)) begin
                     bpos <= bpos + 10'd1;
