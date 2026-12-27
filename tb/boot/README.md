@@ -84,6 +84,17 @@ Added to find the alert that a board showed while it started from a floppy (`doc
   `XCF=-DOLD_Z2`, `ARTL=` its file list, `VPAR="-GPHASE_OFS=1 -GDTACK_LAT=3"`; run it from that tree (the
   microcode is loaded by relative path).
 
+## The interrupt behind the access that takes its request away (session Q1, 27 December 2026)
+
+Every run checks the rule of `docs/ADAPTER_SPEC.md` 6.1 with `tb/adapter/irq_check.h`, as the adapter's bench
+does, and its last lines count the interrupts that were decided at the end of the instruction whose access to
+INTENA, INTREQ or a CIA then followed, in such an access's first three clocks, and later (an error). `late=N`
+prints the first N of them in full (default 6), each with `latecyc=N` bus cycles from the access on (default
+18; 400 show what a ROM's handler does and when the request is served). `strict=1` is the rule as it was
+before the session: every acknowledge that finds the lines changed is an error. A build of the 68030
+(`make MMU=1`) is compiled with `TB_MMU`, so that the access's first clock is the core's own request in front
+of the MMU block. The printed bus cycles hold the data of a ROM's fetches: such output stays in `build/`.
+
 ## The Amiga's answer in step with 7M (`gary=`, `slot=`)
 
 The adapter bench's model answers a fixed time after AS and keeps read data

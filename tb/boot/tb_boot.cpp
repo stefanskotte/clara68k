@@ -53,7 +53,8 @@
 //     node=HEX      at the end: the name of the exec node at this address
 //     late=N        (session Q1) print the first N interrupts in full that were decided around an access that takes
 //                   their request away (tb/adapter/irq_check.h, docs/ADAPTER_SPEC.md 6.1): the clocks, and the bus
-//                   cycles from the access to 14 cycles behind the acknowledge (default 6)
+//                   cycles from the access to 14 cycles behind the acknowledge (default 6);  latecyc=N: N bus
+//                   cycles in all (default 18)
 //     strict=1      ... and every such acknowledge is an error, as before session Q1
 //     iack=0        interrupt acknowledges are answered with VPA, as in the adapter's bench (default 1: as an A500
 //                   does, with DTACK and the vector number from the ROM's last words; boot_model.h)
@@ -324,7 +325,7 @@ int main(int argc, char **argv) {
     long base_k = -1, fast_k = -1; uint32_t base_was = 0;
     std::string serial_line;
     // (session Q1) interrupts around the access that takes the request away: the rule of irq_check.h
-    IrqCheck chk; long late_seen = 0, late_print = -1, late_iack_k = 0; const long late_max = (long)num("late", 6);
+    IrqCheck chk; long late_seen = 0, late_print = -1, late_iack_k = 0; const long late_max = (long)num("late", 6); const int late_cyc = (int)num("latecyc", 18);
     m.iack_late_ok = [&](int l) { return chk.late_ok(l); };
     if (num("strict", 0) != 0) m.iack_late_ok = nullptr;
     m.on_iack = [&](int l) {
@@ -332,7 +333,7 @@ int main(int argc, char **argv) {
             if (late_seen++ < late_max) {
                 printf("[clock %ld, %.4f s] an interrupt of level %d decided at clock %ld, %+ld clocks from the core's request (clock %ld) for an access that takes requests away; acknowledged now, "
                        "the lines ask for level %d; the instruction before it began at $%08X\n", k, k / 85.13e6, l, chk.k_take, chk.k_take - chk.T, chk.T, m.level(), last_pc);
-                late_print = m.log_n + 15; late_iack_k = k;
+                late_print = m.log_n + late_cyc - 3; late_iack_k = k;
             }
         }
         chk.iack();
@@ -513,7 +514,7 @@ int main(int argc, char **argv) {
         if (R(reset_out) && !ro_was) { n_resetinsn++; printf("[clock %ld, %.4f s] the RESET instruction (at $%08X)\n", k, k / 85.13e6, last_pc); if (stopae && stop_at < 0) { insns(48); cycles(48); stop_at = k + 1000; } }
         ro_was = R(reset_out);
         if (R(halted) && !R(core_rst)) { if (++halt_n == 100) { printf("[clock %ld] the processor has HALTED; the last instruction began at $%08X\n", k, last_pc); insns(24); cycles(24); stop_at = k + 1000; } } else halt_n = 0;
-        if (late_print >= 0 && m.log_n >= late_print) { printf("      the bus cycles around the acknowledge at clock %ld (the access, the acknowledge, what the handler did):\n", late_iack_k); cycles(18); late_print = -1; }
+        if (late_print >= 0 && m.log_n >= late_print) { printf("      the bus cycles around the acknowledge at clock %ld (the access, the acknowledge, what the handler did):\n", late_iack_k); cycles(late_cyc); late_print = -1; }
         {   // (session Q1) the rule of irq_check.h
 #ifdef TB_MMU
             const bool c_req = R(c_d_req), tr_on = R(mmu_tr_on), walk = R(d_walk);
