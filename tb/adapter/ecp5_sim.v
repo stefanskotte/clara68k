@@ -8,6 +8,11 @@ module ODDRX1F (input wire D0, input wire D1, input wire SCLK, input wire RST, o
     always @(negedge SCLK) q1n <= q1;
     assign Q = SCLK ? q0 : q1n;
 endmodule
+// (session F1) the pin's bidirectional buffer: T high switches the output off
+module BB (input wire I, input wire T, output wire O, inout wire B);
+    assign B = T ? 1'bz : I;
+    assign O = B;
+endmodule
 `default_nettype wire
 
 // (row A12) The cell through which a design drives the configuration flash's clock after configuration.

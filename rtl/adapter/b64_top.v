@@ -43,7 +43,7 @@ module b64_top #(
     parameter integer SD_REF = (160 * MUL) / 3,   // ... between two refreshes (7.52 us)
     parameter integer SD_CL = (MUL == 12) ? 2 : 3,   // ... CAS latency (2 needs a period of 10 ns)
     // b64_sdram.v: read data taken at the falling (0) or rising (1) edge, or (2) at the falling edge a clock later
-    parameter         SD_RD_EDGE = (MUL == 22) ? 2 : (MUL != 12),
+    parameter         SD_RD_EDGE = (MUL != 12),
     // ... its waits in clocks (specification 3.2 and 12.5): tRP and tRCD (18 ns), tRC (60 ns), and a clock more behind a write (tRAS, 42 ns)
     parameter integer SD_TRP = (MUL > 14) ? 3 : 2,
     parameter integer SD_TRCD = (MUL > 14) ? 3 : 2,
@@ -179,6 +179,7 @@ module b64_top #(
     wire [15:0] sd_dq_o;
     wire        dbg_ref;
 `ifdef B64_FAST
+    wire [15:0] sd_dq_t, sd_dq_in;
     b64_sdram #(.INIT_CLKS(SD_INIT), .REF_CLKS(SD_REF), .CL(SD_CL), .RD_EDGE(SD_RD_EDGE),
                 .T_RP(SD_TRP), .T_RCD(SD_TRCD), .T_RC(SD_TRC), .T_WRX(SD_TWRX)) u_sdram (
 `else
@@ -191,8 +192,18 @@ module b64_top #(
         .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
         .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
         .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+`ifdef B64_FAST
+        .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_t(sd_dq_t), .dq_i(sd_dq_in), .fault({tb_fault3[3:0], tb_fault[10:8]}));
+    // each data pin's enable from its own register in the pin's cell (b64_sdram.v), through the pin's buffer
+    // itself, so that nothing stands between the pin and its three registers (out, enable, in)
+    genvar gdq;
+    generate for (gdq = 0; gdq < 16; gdq = gdq + 1) begin : g_dq
+        BB u_bb (.I(sd_dq_o[gdq]), .T(sd_dq_t[gdq]), .O(sd_dq_in[gdq]), .B(sdram_dq[gdq]));
+    end endgenerate
+`else
         .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_i(sdram_dq), .fault({tb_fault3[3:0], tb_fault[10:8]}));
     assign sdram_dq = sd_dq_oe ? sd_dq_o : 16'bz;
+`endif
 
     // -------------------------------------------------------------- grid, E
     wire tick_r, tick_f, tick_s, locked, slip_g, e_q, e_vma, e_end;

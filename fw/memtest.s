@@ -252,11 +252,34 @@ toggle: .long   0xFFFF0000,0x0000FFFF,0xAAAA5555,0x5555AAAA
 | which bitstream this is
 name:   move.l  %d0,-(%sp)
         move.l  BUILD(%a5),%d0
+.ifdef FAST
+        | (F1) the test speeds (rtl/fast/fast_sdram.v; fw/memtest_fast.hex is this file with FAST set): the number
+        | is the speed, 6, 7 or 8 for 16x, 20x or 22x of 7M, and bit 5 the falling edge a clock later
+        SAY     "fast_sdram_"
+        move.l  %d1,-(%sp)
+        moveq   #15,%d1
+        and.l   %d0,%d1
+        cmpi.b  #6,%d1
+        bne.s   5f
+        SAY     "16x_"
+        bra.s   7f
+5:      cmpi.b  #7,%d1
+        bne.s   6f
+        SAY     "20x_"
+        bra.s   7f
+6:      SAY     "22x_"
+7:      move.l  (%sp)+,%d1
+        btst    #5,%d0
+        beq.s   2f
+        SAY     "late"
+        bra.s   4f
+.else
         btst    #1,%d0
         bne.s   1f
         SAY     "a7_0_sdram_"
         bra.s   2f
 1:      SAY     "a7_2_sdram_"
+.endif
 2:      btst    #4,%d0
         bne.s   3f
         SAY     "fall"

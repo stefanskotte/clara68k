@@ -94,6 +94,12 @@ module b64_sdram #(
     output wire        sdram_cke, sdram_cs_n,
     (* syn_useioff *) output reg  [15:0] dq_o,
     output reg         dq_oe,
+`ifdef B64_FAST
+    // (F1) the same as !dq_oe, once for each data pin, so that the enable's register is in the pin's own cell
+    // as the data's is and both leave the pin together; with one register for all sixteen the enable comes a
+    // routed wire later than the data (specification 12.5)
+    (* syn_useioff *) output reg [15:0] dq_t,
+`endif
     input  wire [15:0] dq_i,
     input  wire [6:0]  fault             // test bench only (b64_top.v); zero in a real build.  [0] tRP a clock short, [1] refresh at half
                                          // the rate, [2] reads overtake buffered writes; (F1) [3] tRCD a clock short, [4] tRC a clock
@@ -155,9 +161,28 @@ module b64_sdram #(
     end
 
     // read data: pin, (falling-edge register,) rising-edge register; two words make a long word
+`ifdef B64_FAST
+    // (F1) the register that takes the pin is in the pin's own cell, whichever edge it is
+    wire [15:0] dq_p;
+    reg  [15:0] hi_r;
+    initial dq_t = 16'hFFFF;
+    generate if (RD_EDGE == 1) begin : g_rise
+        (* syn_useioff *) reg [15:0] cap;
+        always @(posedge clk) cap <= dq_i;
+        assign dq_p = cap;
+    end else begin : g_fall
+        (* syn_useioff *) reg [15:0] cap;
+        reg [15:0] p;
+        always @(negedge clk) cap <= dq_i;
+        always @(posedge clk) p <= cap;
+        assign dq_p = p;
+    end endgenerate
+    always @(posedge clk) hi_r <= dq_p;
+`else
     reg  [15:0] dq_n, dq_p, hi_r;
     always @(negedge clk) dq_n <= dq_i;
     always @(posedge clk) begin dq_p <= (RD_EDGE == 1) ? dq_i : dq_n; hi_r <= dq_p; end
+`endif
     // the read latency as the state machine counts it: 2, 3, or 4 (latency 3 taken a clock later)
     localparam integer RL = CL + ((RD_EDGE == 2) ? 1 : 0);
     assign rd_data = {hi_r, dq_p};
@@ -202,9 +227,15 @@ module b64_sdram #(
                           ({13{a_mode}} & MODE) | {2'b00, a_pall, 10'd0};
     always @(posedge clk) sdram_a <= a_nx;
 
+`ifdef B64_FAST
+    (* keep *)                           // (the sixteen registers of dq_t are the same and must stay sixteen)
+`endif
     always @(posedge clk) begin
         {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_NOP;
         rd_beat <= 1'b0; rd_done <= 1'b0; dq_oe <= 1'b0; sdram_dqm <= 2'b00;
+`ifdef B64_FAST
+        dq_t <= 16'hFFFF;
+`endif
         if (t != 3'd0) t <= t - 3'd1;
         if (ref_cnt == ((fault[1] ? 2 * REF_CLKS : REF_CLKS) - 1)) begin ref_cnt <= {RW{1'b0}}; ref_due <= 1'b1; end
         else ref_cnt <= ref_cnt + {{(RW-1){1'b0}}, 1'b1};
@@ -283,6 +314,9 @@ module b64_sdram #(
         S_WR1: begin
             {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR;
             dq_o <= cur_d[15:0]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[1:0];
+`ifdef B64_FAST
+            dq_t <= 16'h0000;
+`endif
             if (T_WRX != 0) t <= fault[5] ? 3'd0 : W_WRX;
             st <= S_WRR;
         end
@@ -307,6 +341,9 @@ module b64_sdram #(
         if (cur_we) begin
             {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_WR;
             dq_o <= cur_d[31:16]; dq_oe <= 1'b1; sdram_dqm <= ~cur_be[3:2];
+`ifdef B64_FAST
+            dq_t <= 16'h0000;
+`endif
             st <= S_WR1;
         end else begin
             {sdram_ras_n, sdram_cas_n, sdram_we_n} <= C_RD;
