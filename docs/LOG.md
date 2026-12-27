@@ -1,5 +1,301 @@
 # Carol68k: log (newest first)
 
+## 27 December 2026: the interrupt that is taken just after interrupts were switched off: not a fault, the rule written down and checked (row A21, session Q1; branch a21-irq)
+
+**Goal (the coordinator's task).** Session M1 (branch `a13-maprom`, not merged) ran a real Kickstart 3.1 on the
+whole design and its bus checker reported three errors: right behind exec's write to INTENA that switches all
+interrupts off, the core took an interrupt whose acknowledge came for a level the IPL lines no longer asked
+for, which section 6 of `docs/ADAPTER_SPEC.md` said must not happen. In this order, each its own commit: (1)
+make the case small: a directed test on the whole design, both processors, with a request of level 1 to 6
+around a write that disables it, at every phase, from fast RAM with warm caches; count how often an interrupt
+is taken after the write's bus cycle has ended and what happens next; (2) say what a real 68020 and 68030 do
+in an Amiga in the same place; (3) repair it if it is a fault or a window clearly wider than a real machine's,
+otherwise correct the specification and the checker so that they say exactly what is allowed and still fail
+for everything else; (4) O-361 of M1: only write down where the repair belongs and what it would cost; (5)
+the regressions for what changed, placements only if RTL changed, then M1's run of Kickstart 3.1 again with
+the bus checker clean. Also: say whether this finding could lead to the guru 8000 0000 seen now and then at
+start-up on the owner's A500 with 68020 builds, without assuming it. Not in this session: speed (P1), higher
+clocks (F1), MapROM's program.
+
+**The answer in short.** It is not a fault, and no RTL was changed. The core decides to take the interrupt
+before it asks for the write: at the end of the instruction that makes the write (that is where a 68000 takes
+it too), or at the end of one short register instruction behind it. It never decides later, and never after
+the write's bus cycle has ended: **0 of 143,520 trials in each of the three builds**. A real 68020 or 68030
+has the same window and a wider one, by its manual. The specification's section 6.1 now says what is allowed,
+and the benches check exactly that in every run; four runs that must fail show that the check still bites.
+M1's run passes with the checker at 0/0.
+
+**What was read.**
+- This repository: `docs/ADAPTER_SPEC.md` section 6, `docs/INTERFACE.md` (interrupts), `rtl/adapter/b64_bus.v`,
+  `b64_ports.v`, `b64_top.v`, `b64_decode.v`, `b64_dcache.v`, the interrupt logic of `rtl/cr68020.v`, the
+  benches under `tb/adapter`, `tb/boot`, `tb/irqt`, `tb/restart`; of branch `a13-maprom`: its log entry and
+  `tb/maprom/kick.sh` (through `git show` and a scratch clone, below).
+- The MC68020 User's Manual (`~/Devel/m68k-docs/MC68020UM.pdf`): section 6.1.9 (interrupt exceptions, pages
+  6-11 to 6-16), section 5.6 (bus synchronization, page 5-62) and section 8.1.4 (page 8-3).
+- The MC68030 User's Manual, third edition (`~/Devel/m68k-docs/MC68030UM_3ed_NXP.pdf`): section 8.1.9 (pages
+  8-14 to 8-18) and section 7.6 (page 7-95). The second edition was not opened: the third edition's text was
+  clear in these sections.
+- The MC68000 User's Manual (`~/Devel/m68k-docs/adapter/M68000UM.pdf`): section 6.3.2 (interrupts, page 6-12
+  and the pages behind it).
+- The three manuals' text was extracted into the gitignored `build/man/` to search it; the extracts were
+  deleted at the end of the session. Nothing of their text is in this repository: section 6.1 describes the
+  behaviour in our words.
+- **No oracle was run** (Musashi, cputest): the core did not change.
+- Black boxes, by path, nothing copied: Kickstart 3.1 (`~/Devel/m68k-docs/rom/kick40063.rom`) and, as M1's run
+  does, Kickstart 3.2 as the file its program loads (`kick47111_a500.rom`), and
+  `~/Devel/m68k-docs/ide/lide-release-40.12/lide.rom`. **Neither Kickstart was disassembled.** What is said
+  about exec below is what its bus cycles show (addresses of the chip set, the CIAs and the vectors, and how
+  many fetches lie between them); the bench prints the data of the bus cycles, ROM fetches too, into `build/`
+  only, and those files were deleted at the end of the session.
+- Nothing of another 68000-family HDL core or of another accelerator's gateware was opened or searched for.
+  No text about `~/Devel/base64_gateware020` was met.
+
+**1. The case made small** (`tb/adapter/rom/irqoff.s`, `tb_adapter irqoff=1`, `tb/adapter/irq_check.h`).
+A small ROM copies itself to fast RAM and runs there with warm caches and nothing else on the bus. A trial
+tells the model to raise a request a number of system clocks after a bus cycle that fixes the phase; a stretch
+of code then sets at which of the twelve clocks of 7M the disabling write is asked for (48 stretches: a stub
+of 0 to 3 register instructions, then 0 to 11 more; the bench checks that every form met all twelve clocks);
+then comes one of eight forms of code. The request's time is swept clock by clock from before the write to behind its bus
+cycle's end. The handler sorts each interrupt by its return address; the bench notes for every trial when the
+request was on the pins, when the adapter showed it to the core, when the core decided (its `evt_take` with a
+pending interrupt), when the write's bus cycle ended and when the acknowledge came.
+
+| Form of the code | Level | Trials | Taken behind the disabling write: 68020, and 68030 with translation off | The same, 68030 with translation on | Return address, in words from the write's instruction |
+|---|---|---|---|---|---|
+| 0: exec's form of Disable() and Enable() (`MOVE.W #,abs.L`, then `ADDQ.B` to memory) | 1 to 6 | 57,600 | 2,376 (396 at each level) | 2,124 (354 at each level) | 4: right behind the MOVE |
+| 1: `MOVE.W Dn,(An)`, then register instructions | 3 | 9,600 | 156 | 156 | 1 or 2 |
+| 2: `MOVE.W #,d16(An)`, then a read of INTREQR | 1 | 9,600 | 408 | 408 | 3 |
+| 3: a MOVEM whose first word is the write | 5 | 9,600 | 0 | 0 | |
+| 4: a divide in front of the write, a multiply behind it | 2 | 9,600 | 388 | 426 | 3 |
+| 5: CIA-A's mask (`MOVE.B #,abs.L`) | 2 | 15,840 | 456 | 402 | 4 or 5 |
+| 6: CIA-B's mask | 6 | 15,840 | 456 | 402 | 4 or 5 |
+| 7: two Chip RAM writes still in the queue, then `MOVE.W Dn,(An)` | 4 | 15,840 | 216 | 318 | 1 or 2 |
+| **All** | | **143,520** | **4,456** | **4,236** | |
+
+- **Decided after the write's bus cycle had ended: 0.** Decided inside the access later than its third clock:
+  0. Trials the bench could not sort: 0. The numbers are the same for the 68020 and for the 68030 with
+  translation off (the two run this program clock for clock alike: 294,203,661 clocks each); the 68030 with
+  translation on (`MMU=1 IDENT=1`, 307,419,681 clocks) has its own column.
+- **Where the decision falls.** Let T be the first clock in which the core asks its data port for the write.
+  3,652 of the 4,456 were decided before T, none earlier than T - 1: the core ends a writing instruction,
+  commits the write and asks for it one clock later. 550 at T, 180 at T + 1, 74 at T + 2, none later. (With
+  translation on: 3,508 before T, 500, 152 and 76, none later.)
+- **Where the request was.** On the IPL pins 16 to 36 system clocks before T (0.19 to 0.42
+  microseconds), shown to the core 2 to 11 clocks before T. A request that reaches the pins later
+  is not taken until the interrupts are on again.
+- **What happens next.** The write's bus cycle ends; the acknowledge follows 204 to 312 clocks after
+  that end (an ordinary acknowledge cycle, answered with VPA); the handler runs and, where it reads INTENAR,
+  always finds the master bit clear (the ROM's check `$103` never fired); it returns; the request is served
+  exactly once after the enabling write. The return address is the instruction behind the write in the forms
+  whose next instruction reads or writes memory or is long (exec's form, the read of INTREQR, the multiply),
+  and at most one instruction further where a short register instruction follows.
+- A MOVEM whose first word is the write to INTENA was never interrupted behind it (0 of 9,600): the rest of
+  the instruction keeps the core busy.
+- Three more runs of a quarter of the sweep each (35,880 trials): the IPL lines 60 ns apart at random, lines
+  that follow the chips after 280 ns, random wait clocks with a second master taking the bus (195,725 grants):
+  1,066, 1,000 and 1,026 interrupts behind the write (1,315, 1,270 and 1,118 with translation on, 204,782
+  grants), all by the rule, checker errors 0.
+
+**2. What a real 68020 and 68030 do there** (the manuals' sections above, in our words; `docs/ADAPTER_SPEC.md`
+6.1 has the full account).
+- The IPL lines are sampled at every falling clock edge; a level that is the same at two edges in a row is
+  valid and, if above the mask, makes an interrupt pending. A pending interrupt is looked at once per
+  instruction, whatever the bus does, and taken at an instruction boundary.
+- The processor overlaps instructions with bus cycles: while a write is on the bus, instructions that need no
+  bus cycle are executed. Only NOP waits for pending cycles. The manual itself says that a write that clears an
+  interrupt request must be followed by a NOP before the mask is lowered.
+- So on a real 68020 or 68030 in an Amiga, a request that is pending before the write's bus cycle has had its
+  effect is taken at any instruction boundary until then: the write to INTENA is a bus cycle of at least four
+  clocks of 7M (0.56 microseconds), then the chip set takes its own time to change the lines (not documented;
+  open point O-13), and the register instructions behind the write run meanwhile. A 68000 takes pending
+  interrupts between instructions and has the case at the end of its MOVE to INTENA (20 clocks of 7M).
+- **Against here:** this design's window closes three system clocks (35 ns) after the core asks for the write,
+  long before the write's bus cycle even starts, because the adapter hides the level from then on and holds
+  the access until the lines have settled. The window is the 68000's own case plus one short register
+  instruction. It is narrower than a real 68020's or 68030's, so software that runs on a real accelerator sees
+  nothing new here.
+- The order of effects is kept: the write's bus cycle, then the acknowledge, then the handler.
+
+**3. Not a fault: the specification and the checker corrected.**
+- `docs/ADAPTER_SPEC.md`, new section 6.1: what the design does (cases (a) and (b), never later), what a real
+  processor does, what Kickstart 3.1's bus cycles show, and what is allowed and what is not.
+- `tb/adapter/irq_check.h`, used by `tb_adapter` and `tb_boot` in every run: a decision to take an interrupt of
+  level 1 to 6 in the fourth or a later clock of an access that can take a request away (a write to
+  `$DFx098`-`$DFx09F`, any CIA access), up to that access's acknowledge, is an error. `amiga_model.h`: an
+  acknowledge for a level the lines do not ask for is allowed only when the lines asked for that level until
+  such an access took it away and the core had decided no later than two clocks after it asked for that
+  access; every other such acknowledge is the error it was. Every run prints the counts.
+- **Runs that must fail, and do:** the level not hidden during such an access (`fault=4`: the core decides 7
+  clocks after its request, 12 with translation on; 101 such decisions before the run stops); no settling
+  (`fault=2`: the acknowledge error, and 200 interrupts decided after the write's bus cycle had ended); the
+  rule as it was before this session (`strict=1`): the run fails with M1's message; and **the first clock of a
+  data access not hidden (`fault=32768`)**: the core decides in the access's fourth clock and the ROM reports
+  an interrupt further behind the write than allowed (`$104`). This fault bit was noticed by no test until now
+  (session A6 wrote that down), so the first clock's hiding is now shown to be needed, not only margin, **in
+  the 68020 and in the 68030 with translation off. With translation on it cannot be shown:** `b64_top.v`'s
+  `ipl_blk` hides the level from the core's own request to the clock in which the port takes over, the first
+  clock is covered twice, and the full sweep passes with the fault (tried). The run is therefore left out of
+  the translation-on list, with that reason in `run.sh`.
+- **Interrupt latency: unchanged**, because no RTL changed. For the record, from the sweep: a request is
+  shown to the core 14 to 25 system clocks after it reaches the pins (the two looks one clock of 7M apart),
+  and reaches the core's decision three clocks after that.
+
+**4. O-361 of M1 (not repaired here, by the task: session P1 is changing the caches).** A multi-byte write
+that begins in the last bytes of the 8 MB Zorro II memory (`$9FFFFD` to `$9FFFFF`) reaches the first bytes of
+the MapROM image.
+- **Why.** The SDRAM holds the Zorro II board at 0, the image of `$F80000` at 8 MB and the 32-bit region at
+  16 MB (`b64_decode.v`, `sd_addr`). The data cache splits an access that crosses a long word; the second long
+  word's SDRAM address is the first's plus one (`rtl/adapter/b64_dcache.v`, `sda0 + 23'd1`, the state `S_WR2`
+  with the byte enables `be1_q`), and nothing asks whether that is still the same region.
+- **Where the repair belongs:** in `b64_dcache.v`, at the second half of a crossing write: no byte enables for
+  the second long word (`be1_q` forced to zero for the push and for the cache's own line) when the registered
+  first address `sda0` is the last long word of a region. It is taken from a register, so it is not in the
+  decoder's path and costs no clock.
+- **A second boundary found while looking:** the last long word of the SDRAM (`sda0` = `$7FFFFF`, the end of
+  the 32-bit region, `$08FFFFFD` to `$08FFFFFF`): plus one wraps to SDRAM address 0, the first long word of the
+  Zorro II board. The same repair covers it with one more comparison. Not run in a test here.
+- **Cost:** two 23-bit comparisons with constants and a gate on four byte enables: about 10 to 12 LUT4. No
+  block RAM, no clock. Reads change no memory and need no repair for that (the bytes read beyond the end are
+  another region's; on a real Zorro II board the bytes beyond `$9FFFFF` are not the board's either).
+- **Tests it needs:** a directed case in the test ROM (a long word written at `$9FFFFD`, `$9FFFFE`,
+  `$9FFFFF` and at `$08FFFFFD` to `$08FFFFFF`, then the image's and the board's first long word read back),
+  the same addresses in `tb_cache_rt`'s address mix, and a fault bit that takes the rule away.
+- It belongs to the files session P1 is changing; this session did not touch them (question O-392).
+
+**5. Regressions** (no RTL changed, so no placements; the core did not change, so no reference vectors).
+- `make -C tb adapter` (68020): **253 of 253 runs pass.** `make -C tb MMU=1 adapter` (68030): **259 of 259.**
+  Both were run with the directed test's first ROM (three stubs, 107,640 trials: 3,552 interrupts behind the
+  write in both builds, 0 against the rule). The ROM's stubs were then changed (below), and the eight runs of
+  the directed test were run again in each build (`ONLY=irq_behind`): 8 of 8 pass with the 68030, and the
+  same eight pass with the 68020 (the tables of the two are equal line for line). **A mistake of this session
+  in that last run:** `tb/adapter/run.sh` was edited while the 68020's list was running, and taken back at
+  once; the shell had read part of the file, and after the eighth run it ended with a syntax error instead of
+  the line "8 of 8 runs pass". The eight results had been written and are all "pass"; the run list as
+  committed was then run in part in both builds (`ONLY=first_clock` with the 68020, `ONLY=hidden` with
+  translation on) and ends properly.
+- `make -C tb MMU=1 IDENT=1 ONLY=irq_behind adapter` (the 68030 with translation on): the full sweep, the
+  three shorter runs and three runs that must fail pass (the table's column). **Two things had to be put
+  right first, both in the test and neither in the design.** (1) The first run failed on the test's own
+  check of coverage: two forms (the CIAs' masks) met only 8 of the 12 clocks of 7M with the first stubs
+  (nothing, a multiply, a divide). Every instruction between the bus cycle that fixes the phase and the write
+  takes an even number of clocks; an odd step comes only from where the second stretch is entered (two
+  entries in eight), and what a multiply or a divide adds to that differs between the builds. A read of fast
+  RAM in the multiply's place did not help either (a second failed run). The stubs are now 0 to 3 register
+  instructions, which move the odd entries through the phases; all eight forms meet all twelve clocks in all
+  three builds. The sweep grew from 107,640 to 143,520 trials. (2) The run "first clock not hidden" did not
+  fail there, and cannot (item 3); it is left out of that build's list. The whole regression of the
+  translation-on build was not run (it is not one of the task's regressions).
+- `make -C tb irqt` and `make -C tb late`, for the 68020 and with `CPU=030`: irqt 900 runs, 5,264,741
+  interrupts, 0 with a failure, both processors; late 40 runs, 0 with a failure, both (the 68030's with its
+  known one record of vector 8 for 11 in 21 runs).
+- `make -C tb restart` and `make -C tb MMU=1 restart`: the results equal `tb/restart/expect.txt` (1,488 lines);
+  its must-fail handlers fail.
+- **M1's run of a real Kickstart 3.1 again** (`tb/maprom/kick.sh program` of branch `a13-maprom`, the 68030
+  with the FPU and the IDE board, lide.rom, three boots: 3.1 from the socket, `maprom LOAD` of a 3.2 image,
+  3.2 from the image, `maprom OFF`, 3.1 again). Branch `a13-maprom` has the same RTL as this branch's base
+  (`git diff a13-maprom b63066e -- rtl fw` is empty). It was run in a scratch clone under `build/m1` (this
+  branch with `a13-maprom` merged into it; the clone is not part of the repository and nothing of it was
+  committed; in the merge only `docs/LOG.md` and `docs/PLAN.md` conflict, as they do between `a13-maprom` and
+  `main` anyway). **Result: `maprom-kick program: PASS`, all 17 lines pass, the bus checkers' errors 0/0** (the
+  Amiga bus / the SDRAM), 1,537,788,740 clocks (18.06 s of the machine's time), LastAlert none (`$FFFFFFFF`) in all three boots.
+  The bench's line: 1,284 interrupts taken, 92,316 accesses that can take a request away; **3 decided at the
+  end of the instruction whose such access then followed**, 0 in such an access's first clocks, 0 later; 3
+  acknowledges found the lines changed by that access. They are M1's three: at 5.18 s, 5.65 s and 5.83 s of
+  the first boot, levels 2, 3 and 2, each decided one clock before the core asked for a write of `$4000` to
+  INTENA.
+- **What Kickstart did with them** (a second, short run of the same boot to 500 million clocks with 400 bus
+  cycles printed behind each; `tb_boot latecyc=N`). Each time: the write's bus cycle, the acknowledge, the
+  vector, a read of INTENAR (bit 14 clear), no other access to the chip set or a CIA, about 30 fetches, the
+  program again; its later write of `$C000` to INTENA; four bus cycles behind it the same level acknowledged
+  again, INTENAR (bit 14 set) and INTREQR read, and the request served. So Kickstart 3.1's handlers for
+  levels 2 and 3 treat such an interrupt as one that is not enabled, and the request is served once after
+  Enable().
+
+**Could this lead to the guru 8000 0000 on the owner's A500? Not as far as anything here shows; it is not
+ruled out either.** What is shown:
+- The situation itself is not special to this design: a 68000 gives exec the same interrupt behind the MOVE
+  of Disable(), and a real 68020 or 68030 a wider one.
+- In two full runs of Kickstart 3.1 (M1's and this session's) it happened three times in the boot, the
+  handlers returned without doing anything, the requests were served after Enable(), and the system went on
+  to boot from the disk three times with no alert.
+- In the directed test nothing else went wrong around it in 3 x 143,520 trials: no interrupt taken twice, no
+  spurious acknowledge, never a handler that saw the master bit still set, never a wrong return address.
+- The acknowledge of such an interrupt comes when the lines no longer ask for the level. In an A500 the
+  acknowledge is answered with VPA whatever the lines say, so the processor takes the autovector and no
+  spurious interrupt exception arises; the benches answer it that way and count 0 spurious ones.
+What is **not** shown: only levels 2 and 3 met the case in the boot, so exec's handlers for levels 1, 4, 5
+and 6 were not seen with the master bit clear (the directed test uses its own handler); the ROM was not
+disassembled, so nothing is known about what its handlers would do in a case the run did not bring up; the
+runs were of the 68030 build with Kickstart 3.1 from a model of the A500, not of a 68020 build on the
+owner's machine; and that machine has a CIA that failed its test, which the model does not have. An alert
+number `$800000nn` is a processor exception with vector nn as far as the public documentation of exec's
+alerts goes; nn = 0 is no exception's vector, so the number by itself does not point at an interrupt.
+Question O-393 says what would narrow it down.
+
+**What was produced** (commits on `a21-irq`).
+- `tb/adapter/rom/irqoff.s` (new), `tb/adapter/irq_check.h` (new), `tb/adapter/amiga_model.h` (the timed
+  request, the allowed acknowledge, bench registers `$F00060` to `$F00066`), `tb/adapter/tb_adapter.cpp`
+  (`irqoff=`, `strict=`, the checker in every run, the summary line), `tb/adapter/run.sh` (eight runs, four of
+  them must fail), `tb/Makefile`.
+- `tb/boot/tb_boot.cpp` and `tb/boot/Makefile`: the same checker in every run of a real ROM, `late=N` and
+  `latecyc=N` to print such interrupts with the bus cycles behind them, `strict=1`, `TB_MMU` for the 68030.
+- `docs/ADAPTER_SPEC.md` section 6.1; `tb/adapter/README.md` (the checker's rule, the runs, the registers, the
+  fault table's row of bit 15); `docs/PLAN.md` row A21; this entry.
+- **No RTL, no firmware, no tool changed. No bitstream was built.**
+
+**Not done.**
+- No placements (no RTL changed) and no reference vectors (the core did not change), as the task allows.
+- The whole regression of the translation-on build (`MMU=1 IDENT=1 adapter`) beyond the directed test's runs.
+- No run of a 68020 build with a real Kickstart: M1's run is of the 68030 build, and the directed test showed
+  the 68020 and the 68030 to behave alike clock for clock here.
+- O-361 was not repaired (by the task), and its second boundary was not run in a test.
+- The chip set's real delay from the write to the IPL lines (O-13) is still not known; the model's 100 ns and
+  280 ns were both run.
+- Nothing ran on a board.
+
+**The machine.** The load was above 7 for much of the session (other sessions). Jobs were run with
+`nice -n 19`, each in its own build directory, at most three at a time and started only when the load was
+under 7; when it rose above 20 while three of mine ran, two were stopped by their PIDs (SIGSTOP) and
+continued or replaced later; twice a job of mine ran on while the load was above 7. `build/` stayed at about 3 GB. No process was killed by name.
+
+**Open questions, each with a recommendation.**
+- **O-390. Is the rule of section 6.1 accepted as the specification?** An interrupt whose request reached the
+  IPL pins before the core asked for the disabling access may still be taken at that instruction's end or one
+  short register instruction behind it, and its acknowledge may find the lines changed. *Recommendation: yes.
+  It is the 68000's own case, narrower than a real 68020's or 68030's, and Kickstart 3.1 handles it.*
+- **O-391. Should case (b), the one register instruction behind the write, be closed in RTL anyway?** It would
+  mean taking the pending interrupt away inside the core when such an access is asked for, in the core's
+  interrupt path, which session P1 is changing and which is among the paths that decide the clock.
+  *Recommendation: no. Nothing needs it; a real 68020 runs more instructions than one there.*
+- **O-392. O-361's repair (item 4): who and when?** *Recommendation: session P1, or the session after it, in
+  `b64_dcache.v` once its cache changes are in, with both boundaries (the end of the Zorro II board and the
+  end of the SDRAM), the three tests named above, and placements, since it is RTL.*
+- **O-393. The guru 8000 0000 on the owner's A500.** Nothing here explains it. *Recommendation: when it
+  appears again, note the whole alert line (both numbers), the bitstream and whether the caches were on; try
+  the same build with the failed CIA exchanged, since the CIAs drive levels 2 and 6 and the E clock cycles;
+  and read the debug channel's trace (specification 15.1: the last 512 bus cycles) once the alert is on the
+  screen. A session can then look for that sequence in simulation.*
+- **O-394. O-13 again: the chip set's delay from the write to the IPL lines.** The test passes with 100 ns
+  and with 280 ns; the settling of 3 clocks of 7M (0.42 microseconds) stays the margin. *Recommendation: keep
+  `IPL_SETTLE` = 3 until a board measurement says otherwise; nothing in this session asks for a change.*
+- **O-395. The directed test's time in the regression.** The eight runs add about half an hour of processor
+  time to `make adapter` per build (the full sweep alone about a quarter of an hour on a free machine). *Recommendation:
+  keep them in; `sel=1` runs a third if a session needs a quick look.*
+- **O-396. The order of merging with `a13-maprom`.** M1's log says its run's three checker errors are an open
+  fault of section 6. *Recommendation: merge this branch first, then `a13-maprom`; its run then passes with
+  the checker clean (shown here in the scratch clone), and its log entry's note can point to section 6.1.
+  `tb/boot/tb_boot.cpp` merges without a conflict.*
+- **O-397. Fault bit 15 (the first clock of every data access hidden) is now a tested rule.** Session A6 kept
+  it as untested margin. *Recommendation: none needed; recorded so that no later session removes the first
+  clock's hiding to save a path.*
+- **O-398. Should `tb_boot` run a 68020 build with a real Kickstart as part of a regression?** Today only the
+  68030 build has such a run (M1's and I1's). *Recommendation: yes, once, when `a13-maprom` is merged: a
+  boot of Kickstart 3.1 on the 68020 build with the FPU and the IDE board, to have the checker's counts for
+  both processors with a real ROM.*
+- **O-399. The translation-on build's whole regression (`MMU=1 IDENT=1 adapter`) was not run here,** only the
+  directed test in it. *Recommendation: the next session that changes RTL (P1) runs it in full, as the
+  sessions of row A20 did.*
+
 ## 26 and 27 December 2026: the IDE board did not boot by itself on the Amiga: the cause, the repair, and the test that would have found it (row A12, session I1; branch a12-i1)
 
 **Goal (the coordinator's task).** The IDE board does not start the disk by itself on the real Amiga. Repair
