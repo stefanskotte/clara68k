@@ -473,16 +473,19 @@ Written at the end of session F1, from what building three fixed speeds showed.
   again, and the gate opens. 12x itself needs no PLL: a switch between the pin's clock and the PLL's (DCSC)
   is the second cell.
 - **The SDRAM must not see the change.** Its controller has no reset and its refresh must go on. So before
-  the gate closes: the write buffer empty, all rows closed, one refresh just done. The gate may then be
-  closed for 64 ms / 8,192 x some rows at most: a lock wait of 1 ms loses about 130 refreshes' worth of
-  time, which the first refreshes afterwards make good if they come in a burst (a rule to add to the
-  controller: "n refreshes owed").
+  the gate closes: the write buffer empty, all rows closed, one refresh just done. The chip wants 8,192
+  refreshes in every 64 ms: a lock wait of 1 ms is the time of about 130 of them, which the first refreshes
+  afterwards make good if they come in a burst (a rule to add to the controller: "n refreshes owed").
   The mode register does not change if every speed uses latency 3 (12x would lose one clock a burst).
 - **Every row of the table above becomes a register or a multiplexer**: the grid's length and its three
   compare values, `PHASE_OFS`, `DTACK_LAT`, the SDRAM's four waits, its refresh interval, the read edge, the
   card's and the flash's quarters, the millisecond, the baud divider, the second. Session F1 made each of them
   a parameter with one place of use, so the list is complete; none is in a path that decides the timing
   except the grid's compares and the SDRAM's wait counter, which would be loaded from registers.
+- **The read edge is in the pins.** At the test speeds the register that takes the read data is in each data
+  pin's own cell (12.5), and a pin's cell has one such register: a file has one read edge. A file that
+  switches speeds needs the edge that fits its fastest speed to fit the slower ones too (the rising edge
+  does, by the windows of 12.5, if the loop delay is under 4.2 ns), or the pin cell's two-edge input.
 - **Timing closes for the fastest speed in the file**, so a file that can switch to 22x is a 22x file by its
   ratio whatever speed it runs at; the gain of a switch is only that one file serves.
 - **The caches and the core keep their state** across the switch if the core is only held (not reset) while
