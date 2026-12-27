@@ -84,18 +84,18 @@ static void kick_say(const char *name, const u8 *b, u32 n, int k, u32 sum)
     case 1: str("an encrypted ROM file (it begins with AMIROMTYPE1).\nIt must be decrypted before it can be loaded.\n"); break;
     case 2: dec(n); if (n > 0x80000) str(" or more");
             str(" bytes.\nA Kickstart for this board is 262144 or 524288 bytes long");
-            if (n > 0x80000) str(";\na ROM of 1 MB has a half for $E00000, which this board does not replace");
+            if (n > 0x80000) str(";\na ROM of 1 MB has a half for $E00000,\nwhich this board does not replace");
             str(".\n"); break;
-    case 3: str("the two bytes of every word are exchanged (an image for EPROMs?).\nIt is not loaded.\n"); break;
-    case 4: str("not a ROM for the Kickstart's place: it does not begin with $11xx and an even\nstart address.\n"); break;
+    case 3: str("the two bytes of every word are exchanged\n(an image for EPROMs?). It is not loaded.\n"); break;
+    case 4: str("not a ROM for the Kickstart's place:\nit does not begin with $11xx and an even start address.\n"); break;
     case 6: dec(n); str(" bytes, a ROM that starts at "); hexn(be32(b + 4), 8);
-            str(", but not a Kickstart:\nthere is no jump ($4EF9) in its first long word.\n"); break;
+            str(",\nbut not a Kickstart: there is no jump ($4EF9)\nin its first long word.\n"); break;
     case 5: str("a ROM that starts at "); hexn(be32(b + 4), 8);
             str(", not one for $F80000 to $FFFFFF.\nIt cannot run from the Kickstart's place.\n"); break;
     default:
         dec(n); str(" bytes, a Kickstart, version "); ver(be16(b + 12), be16(b + 14));
-        str(", starts at "); hexn(be32(b + 4), 8); str(".\n");
-        if (k == 7) { str("Its checksum is wrong (the sum is "); hexn(sum, 8); str(", not $FFFFFFFF): the file is damaged or changed.\n"); }
+        str(",\nstarts at "); hexn(be32(b + 4), 8); str(".\n");
+        if (k == 7) { str("Its checksum is wrong (the sum is "); hexn(sum, 8); str(", not $FFFFFFFF):\nthe file is damaged or changed.\n"); }
         if (k == 8) { str("The length stored in it ("); hexn(be32(b + n - 0x14), 8); str(") is not the file's length.\n"); }
         if (k == 0) str("Checksum and length are right.\n");
     }
@@ -132,7 +132,7 @@ static u32 find_board(void)             /* the control board's address, or 0; sa
     cd = libcall(x, -72, 5194, 14, 0, 0, 0, 0);                    /* FindConfigDev(none, manufacturer, product) */
     if (cd) base = *(u32 *)(cd + 32);                              /* cd_BoardAddr */
     libcall(EXEC, -414, 0, 0, 0, 0, 0, (u32)x);                    /* CloseLibrary() */
-    if (!base) { str("No Carol68k control board (manufacturer 5194, product 14) in this Amiga:\nMapROM needs the Base64 with the Carol68k core.\n"); return 0; }
+    if (!base) { str("No Carol68k control board in this Amiga\n(manufacturer 5194, product 14).\nMapROM needs the Base64 with the Carol68k core.\n"); return 0; }
     if (*(volatile u16 *)(base + 0xF000) != 0x544D) {
         str("The board at "); hexn(base, 8); str(" does not answer as a control board.\n"); return 0;
     }
@@ -147,31 +147,31 @@ static void state(u32 base)
     u32 mmu = 0, tc;
     str("Carol68k control board at "); hexn(base, 8); str(", version "); ver(v >> 8, v & 255); str(".\n");
     str("MapROM is ");
-    if (c & 2) str("ACTIVE: the Kickstart is read from the image in the board's memory.\n");
-    else str("off: the Kickstart is read from the ROM in the socket.\n");
-    if (c & 1) str("(The load bit is set: writes to $F80000-$FFFFFF go to the image.)\n");
+    if (c & 2) str("ACTIVE:\nthe Kickstart is read from the image in the board's memory.\n");
+    else str("off:\nthe Kickstart is read from the ROM in the socket.\n");
+    if (c & 1) str("(The load bit is set:\nwrites to $F80000-$FFFFFF go to the image.)\n");
     str("The Kickstart that runs: version "); ver(be16((const u8 *)rom + 12), be16((const u8 *)rom + 14));
     str(", exec "); ver(be16(eb + 20), be16(eb + 22)); str(".\n");
     tc = sv_tc(EXEC, &mmu);
-    if (mmu && (tc & 0x80000000)) str("The 68030's MMU translates addresses now: LOAD and OFF will do nothing.\n");
+    if (mmu && (tc & 0x80000000)) str("The 68030's MMU translates addresses now:\nLOAD and OFF will do nothing.\n");
 }
 
 static void usage(void)
 {
     str("maprom             the state\n"
         "maprom CHECK file  looks at a Kickstart file, changes nothing\n"
-        "maprom LOAD file   loads it, compares, switches MapROM on, RESETS the Amiga\n"
+        "maprom LOAD file   loads it, compares, switches MapROM on,\n                   RESETS the Amiga\n"
         "maprom OFF         switches MapROM off, RESETS the Amiga\n"
-        "FORCE after the file's name takes a file with a wrong checksum, or a ROM\nfor $F80000 that is not a Kickstart.\n");
+        "FORCE after the file's name takes a file with a wrong\nchecksum, or a ROM for $F80000 that is not a Kickstart.\n");
 }
 
 static void refused(void)
 {
     if (mr_blk.res == 1)
         str("Nothing was done: the 68030's MMU translates addresses now.\n"
-            "Start the Amiga without the program that uses the MMU, then try again.\n");
+            "Start the Amiga without the program that uses the MMU,\nthen try again.\n");
     else if (mr_blk.res == 2) {
-        str("The image does not read back as it was written: at "); hexn(mr_blk.at, 8); str(" the file has ");
+        str("The image does not read back as it was written:\nat "); hexn(mr_blk.at, 8); str(" the file has ");
         hexn(mr_blk.want, 8); str(", the image "); hexn(mr_blk.got, 8); str(".\nMapROM is off. Nothing else was changed.\n");
     } else str("Nothing was done: the control board did not answer.\n");
 }
@@ -193,7 +193,7 @@ int maprom_main(void)
         if (!base) rc = 20;
         else if (!(ctl(base) & 3)) str("MapROM is off already. Nothing was done.\n");
         else {
-            str("MapROM off: the Amiga resets now and starts from the ROM in its socket.\n"); flush();
+            str("MapROM off: the Amiga resets now\nand starts from the ROM in its socket.\n"); flush();
             libcall(dos, -198, 0, 75, 0, 0, 0, 0);                 /* Delay(): 1.5 s, for the text and the disks */
             mr_blk.op = 2; mr_blk.base = base;
             sv_load(EXEC);
@@ -214,12 +214,12 @@ int maprom_main(void)
         k = kick_check(buf, n, &sum);
         kick_say(words[1], buf, n, k, sum);
         if (k && !(k >= 6 && force)) {
-            if (k >= 6) str("It is not loaded. (FORCE after the name loads it all the same.)\n");
+            if (k >= 6) str("It is not loaded.\n(FORCE after the name loads it all the same.)\n");
             rc = 10; goto freeit;
         }
         if (!load) goto freeit;
         if (k) str("FORCE: it is loaded all the same.\n");
-        str("Loading it into the MapROM image. The Amiga RESETS when the image has been compared\nwith the file, and starts from it.\n");
+        str("Loading it into the MapROM image.\nThe Amiga RESETS when the image has been compared\nwith the file, and starts from it.\n");
         flush();
         libcall(dos, -198, 0, 75, 0, 0, 0, 0);                     /* Delay(): 1.5 s, for the text and the disks */
         mr_blk.op = 1; mr_blk.base = base; mr_blk.buf = buf; mr_blk.len = n;

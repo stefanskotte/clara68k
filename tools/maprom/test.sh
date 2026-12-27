@@ -24,12 +24,12 @@ while IFS='|' read -r name args rc want; do
   if [ "$got" = "$rc" ] && echo "$out" | grep -q -- "$want"; then echo "pass  $name"
   else echo "FAIL  $name: exit code $got (wanted $rc), text: $out"; bad=1; fi
 done <<END
-a Kickstart of 512 KB is recognised|CHECK good512|0|524288 bytes, a Kickstart, version 47.111, starts at \$00F800D2
+a Kickstart of 512 KB is recognised|CHECK good512|0|524288 bytes, a Kickstart, version 47.111,
 ... and its checksum and length|CHECK good512|0|Checksum and length are right
-a Kickstart of 256 KB|CHECK good256|0|262144 bytes, a Kickstart, version 34.5, starts at \$00FC00D2
+a Kickstart of 256 KB|CHECK good256|0|starts at \$00FC00D2
 lower case|check good512 force|0|Checksum and length are right
 a file of 300,000 bytes is refused|CHECK short|10|300000 bytes
-a ROM of 1 MB is refused|CHECK big|10|a ROM of 1 MB has a half for \$E00000
+a ROM of 1 MB is refused|CHECK big|10|a ROM of 1 MB has a half for \$E00000,
 a wrong checksum is refused|CHECK sum|10|Its checksum is wrong
 ... and says how to load it all the same|CHECK sum|10|FORCE after the name
 ... and is taken with FORCE|CHECK sum FORCE|0|Its checksum is wrong

@@ -68,15 +68,16 @@ Write down what you see at each step, also where it is what is expected.
    Switch on.  The Amiga boots from the floppy and a Shell window shows:
 
      Carol68k control board at $00E90000, version 1.0.
-     MapROM is off: the Kickstart is read from the ROM in the socket.
+     MapROM is off:
+     the Kickstart is read from the ROM in the socket.
      The Kickstart that runs: version 40.63, exec 40.10.
 
    (The versions are those of your ROM.  The address can be another one.)
    If it says "No Carol68k control board": stop, and report that.
 
 2. CHECK.  Type:      maprom CHECK DF0:kick.rom
-   Expected: one or two lines that end with "Checksum and length are
-   right."  If the file is refused, the text says why; report it.
+   Expected: the file's size, version and start address, and the line
+   "Checksum and length are right."  If the file is refused, the text says why; report it.
 
 3. LOAD.  Type:       maprom LOAD DF0:kick.rom
    Expected: "Loading it into the MapROM image. ..." and, about two seconds
@@ -89,7 +90,8 @@ Write down what you see at each step, also where it is what is expected.
 4. VERSION.  The Amiga boots from the floppy again.  The Shell window now
    shows:
 
-     MapROM is ACTIVE: the Kickstart is read from the image in the board's memory.
+     MapROM is ACTIVE:
+     the Kickstart is read from the image in the board's memory.
      The Kickstart that runs: version (your file's), exec (your file's).
 
    Also look at the look of the screen: it is the other Kickstart's.
@@ -102,7 +104,7 @@ Write down what you see at each step, also where it is what is expected.
    window must show the same as in step 4 (ACTIVE, your file's version).
 
 7. OFF.  Type:        maprom OFF
-   Expected: "MapROM off: the Amiga resets now ..." and a restart.  After
+   Expected: "MapROM off: the Amiga resets now" and a restart.  After
    it the window shows the same as in step 1 (off, the socket ROM's
    version).
 
