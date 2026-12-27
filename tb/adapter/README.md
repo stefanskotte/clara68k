@@ -20,6 +20,8 @@ step 3 and a bitstream loaded in the middle of a run.
 | `rom/rom.exp` | The text the test ROM must print |
 | `link_check.h`, `rom/link.s` | The ROM link (specification 8.1): a small ROM that reads a window of the ROM space in every way a program does, with interrupts arriving, and the list the bus cycles must equal |
 | `rom/fputime.s` | A small ROM for the build with the FPU: the timing loops of the 68882 probe, run from fast RAM; the bench counts each instruction's clocks (`iprof=1`). Not part of the regression: `tb/fpu/chiptime.sh` runs it (`docs/FPU_ARCH.md` 10.6) |
+| `irq_check.h` | The rule for an interrupt around an access that takes its request away (specification 6.1), checked in every run of `tb_adapter` and `tb_boot` |
+| `rom/irqoff.s` | A small ROM for that rule (session Q1): from fast RAM with warm caches, an interrupt request at every clock around the write that disables it; the bench notes for every trial when the request reached the pins and the core, when the core decided and when it acknowledged (`irqoff=1`) |
 | `rom/dbg.s` | A small ROM that brings the machine into the situations that stop the debug channel's trace |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
 | `tb_cache_rt.cpp`, `cache_rt.v` | The random test of the caches: the two ports without the core (section below) |
@@ -105,7 +107,7 @@ specification, section 12.4.
 | Second bus master | A device as the 68000's manual describes one: BR low, waits for BG and for AS and DTACK high, BGACK low, BR high, its cycles (4 clocks of 7M each, not modelled pin by pin), BGACK high. Started by the test ROM (it writes `$A500`+n to `$034010`+2n), or at random moments through the whole run (`brrand=N`: about every N clocks of 7M; it then counts up the word at `$034000`). One random request in eight is withdrawn without BGACK. `brearly=1` makes it take the bus without waiting for BG (a must-fail run) |
 | Expansion board | A board of the model's own behind the adapter in the autoconfig chain: it answers at `$E80000` while the adapter's `cfgout_n` is low and it is neither configured nor shut up (type `$C1`, product `$42`, manufacturer `$07DB`). Configured, it reads `$B64A` at its base and has a writable word at base+2. A cycle on the bus to `$E8xxxx` while `cfgout_n` is high is an error (the adapter's own registers must not appear on the bus) |
 | RESET, HALT | Open drain with pull-ups. A low RESET resets the CIAs and custom chip registers and makes the second master let go. The model can pull RESET (and HALT) itself, HALT alone, and HALT together with BERR |
-| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word `$F0003A` r: the bench's setting `sel`, for the small ROM. `$F0003C` w: the ROM link's phase (small ROM `link.s`; 0: the end of one). `$F00038` r: read cycles the ROM has answered (low 16 bits; the MapROM test sees that there are none while the image is active) |
+| The bench's registers | `$F00000` r: times the RESET line went high. `$F00002` w: pull RESET for n clocks of 7M, 40 clocks from now (bit 15: HALT too). `$F00004` w: the test is over, with this result. `$F00008` r: length of the last RESET pulse the adapter drove, in clocks of 7M. `$F0000A` r: checker errors so far. `$F0000C` r: 1 once the adapter has driven HALT after power-up. `$F00010` w: how the acknowledge cycle is answered (0 VPA, 1 vector, 2 BERR); r: last acknowledged level and the count. `$F00012` w: the vector number. `$F00014` w: a forced interrupt level. `$F00018` r: edges of E so far. `$F00020` w: start the second master (bits 7-0 cycles, 14-8 clocks of 7M from now, 15 withdraw the request); r: its tenures. `$F00022` w: watch the read-modify-write pair at `$034200`. `$F00024` w: random requests, about every n clocks. `$F00026` r: withdrawn requests. `$F00028` w: pull HALT alone for n clocks, 8 clocks from now; r: tenures that ended while HALT was low. `$F0002C` w: bus errors come with HALT low too. `$F00030` w: note the word Chip RAM holds at `$03441E` now; r: that word `$F0003A` r: the bench's setting `sel`, for the small ROM. `$F0003C` w: the ROM link's phase (small ROM `link.s`; 0: the end of one). `$F00060` w: make the request of `$F00062` appear n quarters of a system clock after this bus cycle's end. `$F00062` w: which request (bit 15 set: these bits of `INTREQ`; else 1: CIA-A's timer A flag, 2: CIA-B's). `$F00064`, `$F00066` w: a trial's result and what it was, for the bench's table (small ROM `irqoff.s`). `$F00038` r: read cycles the ROM has answered (low 16 bits; the MapROM test sees that there are none while the image is active) |
 
 ## What the bus checker checks
 
@@ -165,7 +167,21 @@ Interrupts:
   both data strobes low, and its level (A3-A1) is the level the IPL
   lines ask for at that moment. So an acknowledge for a level that was
   only seen while the lines changed, or for a request the program had
-  already taken away, is an error.
+  already taken away, is an error. One case is allowed since session Q1
+  (specification 6.1): the lines asked for the level until a write to
+  `INTENA`/`INTREQ` or a CIA access took the request away, and the core
+  had decided to take it no later than two clocks after the first clock
+  in which it asked for that access.
+- The same rule from the core's side (`irq_check.h`, in every run): a
+  decision to take an interrupt of level 1 to 6 in the fourth or a later
+  clock of such an access, up to its acknowledge, is an error. The
+  decision is the core's `evt_take` with a pending interrupt; the
+  access's first clock is the core's own request (in front of the MMU
+  block in the 68030). Every run prints how many interrupts were decided
+  at the end of the instruction whose such access then followed, how
+  many in each of the access's first three clocks, and how many
+  acknowledges found the lines changed by that access. `strict=1` is the
+  rule as it was before session Q1.
 
 Bus arbitration:
 - BG falls only while BR is low and no cycle runs, within 100 clocks of
@@ -196,6 +212,43 @@ clock; the red LED (core halted, grid slipped) is off at the end.
   grid is one system clock early.
 - Interrupts: the IPL lines 60 and 120 ns apart at random, one after the
   other in 60 ns steps, and slow lines (280 ns).
+- An interrupt request around the access that takes it away
+  (`rom/irqoff.s`, session Q1; specification 6.1). The program runs from
+  fast RAM with warm caches and with nothing else on the bus. A trial
+  asks the model for a request a number of system clocks after a bus
+  cycle that fixes the phase, runs a stretch of register instructions
+  whose length sets the phase of 7M at which the write falls (48
+  lengths: a stub of 0 to 3 register instructions, then 0 to 11 more;
+  every instruction there takes an even number of clocks and an odd
+  step comes only from where the second stretch is entered, so the
+  stubs are needed to reach all twelve phases; the bench checks that
+  every variant met all twelve),
+  and then one of eight forms of code: exec's own form of Disable() and
+  Enable() (levels 1 to 6), the write from a register with register
+  instructions behind it, the write and a read of `INTREQR`, a MOVEM
+  whose first word is the write, a divide in front and a multiply
+  behind, the masks of CIA-A and CIA-B, and two Chip RAM writes still in
+  the queue in front of it. The request moves clock by clock from before
+  the write to behind its bus cycle's end. The handler sorts every
+  interrupt by its return address: before the disabling write, behind it
+  (it then reads `INTENAR` and the distance from the write's
+  instruction), or behind the enabling one. An interrupt behind the
+  disabling write must be within the variant's limit of words and must
+  find the master bit clear. With `irqoff=1` the bench notes for every
+  trial when the request reached the pins and the core, when the core
+  decided, when the write's bus cycle ended and when the acknowledge
+  came, prints the table per variant and fails on a trial it cannot
+  sort and on a decision after the write's bus cycle has ended. Four
+  runs: the full sweep (143,520 trials), and shorter ones (`sel=1`, a
+  quarter)
+  with the lines 60 ns apart, with lines that follow after 280 ns, and
+  with random wait clocks and a second master. Four runs that must
+  fail: the level not hidden (`fault=4`), no settling (`fault=2`), the
+  first clock not hidden (`fault=32768`), and the checker's rule as it
+  was before the session (`strict=1`). The third is not in the list of
+  the 68030 with translation on (`MMU=1 IDENT=1`): there `b64_top.v`
+  hides the level from the core's own request on, the port's first
+  clock is covered twice, and the full sweep passes with the fault.
 - A second master that asks for the bus at random moments through the
   whole ROM: about every 6, 20 and 90 clocks of 7M, with wait clocks and
   with a slow DTACK. One run that must fail: a master that takes the bus
@@ -368,7 +421,7 @@ the constant zero and costs nothing.
 | 29 | 536870912 | A data read over two long words in two lines is answered without looking at the second line's tag (session A8) | random test (the second part comes from another line) |
 | 30 | 1073741824 | Only data reads over two long words do not wait for pending writes (session A8) | random test (a read gives old bytes) |
 | 31 | 2147483648 | A write does not stop the instruction cache's look-up of the next line (session A8) | random test (a fetch gives the old word) |
-| 15 | 32768 | The interrupt level is not hidden in the first clock of a data access (only from the second, through the registered decode) | **nobody: every run passes.** The first clock is margin that no test can show with this core (session A6); the bit is kept so that this stays visible. It is in no run of the regression |
+| 15 | 32768 | The interrupt level is not hidden in the first clock of a data access (only from the second, through the registered decode) | `irqoff.s` since session Q1: the core decides in the access's fourth clock (the checker), and a register instruction further behind the write than the table allows is interrupted (the ROM's code `$104`). Until then nobody objected (session A6). With the 68030's translation on nobody does: `ipl_blk` covers that clock too |
 
 ## The random test of the caches (`tb_cache_rt`)
 
@@ -453,7 +506,8 @@ answers (`$F00038`).
 - The second master's own cycles pin by pin: the checker only sees that
   the adapter drives nothing meanwhile.
 - The real delay from a write to `INTENA`/`INTREQ` or a CIA to the IPL
-  lines: the model's is a setting (100 ns, 280 ns in one run).
+  lines: the model's is a setting (100 ns, 280 ns in one run and in one
+  of `irqoff.s`).
 - An interrupt acknowledge with writes still in the queue is not a test
   of its own (it takes the same way as every other bus access).
 - The SDRAM's input set-up and hold times at its pins (commands,

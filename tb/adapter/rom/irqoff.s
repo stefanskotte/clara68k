@@ -14,7 +14,8 @@
 | A trial is right when the request was served exactly once with the interrupts on, at most once behind the
 | disabling write, never with `bad`, and never further behind the write than the variant's limit (the table).
 | The request's time is swept in steps of one system clock from before the write to after its acknowledge, at
-| each of the twelve places of the write against 7M (behind a bus read: one of three stubs, then a sled of 0 to
+| each of the twelve places of the write against 7M (behind a bus read: one of four stubs of 0 to 3
+| register instructions, then a sled of 0 to
 | 11 register instructions) and for levels 1 to 6 (all six in variant 0, one each in the others).  The bench (tb_adapter irqoff=1) notes for every trial when the request reached the pins
 | and the core, when the core decided, and when it acknowledged; its table is the measurement.
 |
@@ -87,7 +88,7 @@ link:   lea     FDATA,%a2
         move.b  #0x81,ICRB
         st      NEST(%a2)
         clr.w   FAIL(%a2)
-        move.w  #36,PADN(%a2)           | all three stubs, or (the bench's sel=1) the first only: a third of the trials
+        move.w  #48,PADN(%a2)           | all four stubs, or (the bench's sel=1) the first only: a quarter of the trials
         tst.w   0x3A(%a4)
         beq.s   1f
         move.w  #12,PADN(%a2)
@@ -220,15 +221,21 @@ run1:   clr.l   (%a2)
         moveq   #1,%d3
         movea.l PFXA(%a2),%a1
         jmp     (%a1)                   | ... and the write below comes at any of 7M's twelve clocks: one of
-p0:     lea     back(%pc),%a1           | three stubs, then 0 to 11 instructions of the sled
-        jmp     sled(%pc,%d2.w)
-p1:     lea     back(%pc),%a1
-        mulu.w  %d5,%d3
+p0:     lea     back(%pc),%a1           | four stubs (0 to 3 register instructions), then 0 to 11 instructions
+        jmp     sled(%pc,%d2.w)         | of the sled.  Every instruction here takes an even number of clocks,
+p1:     lea     back(%pc),%a1           | and an odd step comes only from where the sled is entered (two
+        addq.l  #1,%d3                  | entries in eight): the stubs move those entries through the phases
         jmp     sled(%pc,%d2.w)
 p2:     lea     back(%pc),%a1
-        divu.w  %d5,%d3
+        addq.l  #1,%d3
+        addq.l  #1,%d3
         jmp     sled(%pc,%d2.w)
-ptab:   .long   p0-link, p1-link, p2-link
+p3:     lea     back(%pc),%a1
+        addq.l  #1,%d3
+        addq.l  #1,%d3
+        addq.l  #1,%d3
+        jmp     sled(%pc,%d2.w)
+ptab:   .long   p0-link, p1-link, p2-link, p3-link
 sled:   .rept   11
         addq.l  #1,%d3
         .endr
@@ -358,7 +365,7 @@ iend:   movem.l (%sp)+,%d0-%d1
         | (first, last), its number, the first request time in clocks, the kind, the limit, the number of
         | request times.  The limit is the furthest place, in words from the write's instruction, at which the
         | interrupt may still be taken (docs/ADAPTER_SPEC.md 6.1): behind the write's instruction; and behind
-        | the instruction after it only where that one is a register instruction of one clock (variants 1, 3, 5,
+        | the instruction after it only where that one is a short register instruction (variants 1, 3, 5,
         | 6 and 7), not where it reads or writes memory (0, 2) or takes several clocks (4).
         .macro  VAR n, lo, hi, kind, lim, base, cnt
         .long   v\n-link, v\n\()wr-link, v\n\()en-v\n\()wr

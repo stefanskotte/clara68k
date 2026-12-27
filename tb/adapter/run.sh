@@ -182,7 +182,10 @@ echo "irq_behind_the_disabling_write_lines_follow_after_280ns phase=4 ipl=280 ip
 echo "irq_behind_the_disabling_write_random_waits_second_master phase=10 waits=2 brrand=20 seed=53 rom=irqoff irqoff=1 sel=1 max=400000000" >> $L
 echo "%irq_behind_the_disabling_write_level_not_hidden phase=0 fault=4 rom=irqoff irqoff=1 sel=1 expect=fail max=40000000" >> $L
 echo "%irq_behind_the_disabling_write_no_settling phase=0 fault=2 rom=irqoff irqoff=1 sel=1 expect=fail max=40000000" >> $L
-echo "%irq_behind_the_disabling_write_first_clock_not_hidden phase=0 fault=32768 rom=irqoff irqoff=1 sel=1 expect=fail max=300000000" >> $L
+# (not with the 68030's translation on, make MMU=1 IDENT=1: there b64_top.v's ipl_blk hides the level from the core's
+# own request to the clock in which the port's hiding takes over, so this clock is covered twice and taking the
+# port's away shows nothing: the full sweep with fault=32768 passes there, tried in session Q1)
+[ -n "$IDENT" ] || echo "%irq_behind_the_disabling_write_first_clock_not_hidden phase=0 fault=32768 rom=irqoff irqoff=1 sel=1 expect=fail max=300000000" >> $L
 echo "!irq_behind_the_disabling_write_by_the_rule_before_session_q1 phase=0 strict=1 rom=irqoff irqoff=1 sel=1 expect=fail max=40000000" >> $L
 # 14x (b64_clk.v, the bench is the PLL): the phases of 7M with and without random waits, the new clock's
 # place against the reference (pll=), DTACK, interrupts, another master, the SDRAM's loop delay, a start under
