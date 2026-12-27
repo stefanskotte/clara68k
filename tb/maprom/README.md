@@ -56,6 +56,13 @@ a real A500 makes it (the bench pulls the RESET line for 2,000 clocks of 7M); po
 set. Kickstart 3.1 starts from the socket, and the points of boot 1 fail (`active`, the version, exec, the cycles
 at the socket).
 
+## A point of `kick.sh program` that fails today, and is not MapROM's
+
+The run ends with "the bus checkers' errors: 3/0": three interrupt acknowledges for a level the IPL lines no
+longer ask for, all in boot 1 with MapROM off, each right after the instruction of exec that switches the
+interrupts off (`docs/LOG.md`, 27 December 2026, section 3.1; question O-366). The script counts it, so its
+verdict is FAIL until that is decided. All of MapROM's own points pass.
+
 ## Results
 
 See `docs/LOG.md`, 27 December 2026.
