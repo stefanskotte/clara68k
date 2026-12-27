@@ -535,6 +535,36 @@ the faulted one"; the frame's word is one more than that for a data fault inside
 off again when the frame's cycle is a read that is to be made again. The layout is this core's and no software
 reads it; `tb/mmu30/rc.s` and the restart sweep do.
 
+**What a board showed first (session T1, 26 December 2026).** On the owner's board the two probes ran to END,
+and ten of their cases were not the chip's and not the bench's. In six the frame of a read is `$B008` as on
+the chip with the special status word `$1145` where the chip and the bench have `$0145` (S046d, S048d, S056d,
+S057d and A60 of the first probe; F49 of both). In three the frame of a write is the long one of D-17 with
+RB, or RC and RB (F13 of both probes: `$1122`; A62 of the first and Q06.3 of the second: `$3105`). The tenth
+(Q02.3) was the comparison's own error with a data value and no difference of a frame.
+
+**The cause is where the probe's slot lay.** The probes run each case from a slot in their own data. On the
+board it lay at `$0803053C` (first probe) and `$0803047C` (second): the last long word of a line of 16 bytes of
+the instruction cache. The words behind the slot's instruction are in the next line, which the SDRAM fills in
+twelve clocks or more (the bench of core and block gives the board's frames from fills of 12 clocks on), and a data fault that the MMU decides at once (an entry of the translation cache that
+refuses, or the root pointer's limit) is taken before that line has arrived. The words behind the instruction
+are then not held, and the rule above sets their rerun bits. The bench of core and block answers every fetch
+in the next clock (or after up to three), so it never showed this; the bench of the whole design had not run
+the probes. Both do now (13.3, 13.4).
+
+**It is not a fault.** By the manual (MC68030UM, section 8.2.1, pages 8-28 and 8-29, and the table of 8.4,
+pages 8-33 and 8-34) a rerun bit that is set without its fault bit says that the word was not fetched and that
+RTE fetches it; a handler is to take any combination of the two rerun bits with DF; and software is not to
+expect a certain frame format for a certain fault. A handler that repairs and returns, and one that completes
+the cycle (the data input buffer, DF cleared) and returns, both continue: RTE fetches the words whose rerun
+bit is set. Never RC without RB, never a rerun bit for a word that is held, never FC or FB in these frames.
+`tb/mmu30/lf.s` proves the continuation in exactly this state, on core and block and on the whole design:
+a read repaired, a read completed, a read beyond the root's limit, a write, a read-modify-write of a
+write-protected page, MOVES, and a long write over a page's end, each at all eight word places of a line,
+with an empty translation cache and with the entry loaded, and behind each the following instructions run
+once and only once. On the whole design a read in a line's last long word gives `$1145` and in its last word
+`$3145`, as the board's frames. The chip differs only in when it takes the fault: it has the two words
+before it stacks the frame (every data fault of the probes). Section 14, D-24.
+
 The data output buffer of a read's frame is the value last written by anything (the chip has 1 there: F23).
 
 ### 9.3 Which frame, and which PC
@@ -1853,6 +1883,18 @@ register for one clock (12.5.2's state bit without TC's E).
   of 12.5.2's rule 5, O-280. Since the repair it passes with `FAST` 3 and `FAST` 1 and is part of
   `make -C tb mmu30` (13.4).
 
+- **(T1, 26 December 2026) Fetches that wait for a line** (`tb/mmu30/lf.s`, `lf.sh`; in `make -C tb mmu30`).
+  `tb_p30 -l N` gives the instruction port the behaviour it has behind an instruction cache with lines of 16
+  bytes: a fetch from a line that is not held waits N clocks, a data write drops the line. `lf.s` puts a
+  faulting instruction at each of the eight word places of such a line (seven kinds of fault, the translation
+  cache empty and loaded: 112 frames), checks every frame (format, the fault bits, DF, never RC without RB,
+  the cycle, the fault address, each image whose rerun bit is clear) and that every instruction behind the
+  fault runs once and only once. It passes with fills of 0, 4, 8, 12, 16 and 24 clocks and with fills of 12
+  under random waits; with fills of 12 or more a read that the block refuses at once in the line's last long
+  word has `$1145` and in its last word `$3145`. Three must-fail copies (`lf.sh mutants`: RB never set, RC
+  never set, RTE keeping an image whose rerun bit is set) are all noticed, with fills and without (a write's
+  frame has rerun bits without fills too; what the earlier benches did not have is a read's).
+
 ### 13.4 The whole design
 
 - `make -C tb adapter`, `a7`, `ide` and the FPU's benches in the 68030 build, with translation off and under
@@ -1936,6 +1978,14 @@ search; since S5b they do not, and the two must-fail builds for them (`blk_no_or
 Without `IDENT` the ROM is byte for byte what it was. The designs of `make -C tb a7` are the first
 bitstreams' own top levels and have no MMU block; with `MMU=1` they are built with the core as a 68030 with
 the stub inside, so they run only without translation.
+
+**(T1, 26 December 2026) The probes and `lf.s` on the whole design** (`tb/mmu30/whole.sh`). `shim.s` with
+`WHOLE=1` starts from the ROM's place, copies the program to the fast RAM and sends the result file's text to
+the serial port. `whole.sh lf` runs `lf.s` at three bus phases (in `make -C tb mmu30`). `whole.sh p1 p2` runs
+both probes with their slot where the owner's board had it (`make -C tb mmu30-whole`: 2,383 and 3,277
+million clocks, about two and two and a half hours, so not in `mmu30`), and compares each text with the chip's file and with the board's own file
+(`tests/mmu/board/`). Both give the board's answers: the same eight and three cases with rerun bits, 539 of 539
+and 232 of 233 cases the same as the board's file (the one is R00, the registers as the probe found them).
 
 ### 13.5 The acceptance list
 
@@ -2035,6 +2085,7 @@ matter to the target set; each is checked against it on the board.
 | D-21 | A bus error on a write of MOVEM or FSAVE to −(A7) in supervisor state (S7) | not asked of the chip | the frame lies over the writes already made, and they are not made again (10.11) | 10.8: the supervisor stack must be valid. O-201 |
 | D-16 | The stacked SR's condition codes in a `$B` frame | the chip's internal state | the codes at the fault | not defined; after TAS, CAS and CAS2 taken as done both leave the codes as the handler leaves them (Q03.1 to Q03.7), and a last write's `$A` frame has the instruction's result on both (Q18.1, Q18.2) |
 | D-23 | A used bit that software clears in the tables without a flush (S9) | set again when the chip next searches for the page, which is when the page has left its 22 entries: not at a time software can know | not set again by reads and fetches that a marked line of the caches answers (12.5.2), for as long as no register is written and nothing is flushed or loaded, even after another page has taken the translation cache's place of this one | a mark is made only behind a search that ended well; every flush, load and register write drops all marks. Software that samples used bits flushes, on the chip as here. O-243: accepted (the owner's answer, as the task of session S9b gives it on 25 December 2026) |
+| D-24 | The rerun bits in a data fault's frame (T1, 26 December 2026; 9.2) | RC and RB clear in every data fault of the probes: the chip has the two words behind the instruction before it stacks the frame | RB, or RC and RB, set when those words have not arrived (a line of the instruction cache still being filled). With them a last write's frame is the long one of D-17. Never RC without RB, never with FC or FB | allowed by the manual (8.2.1, 8.4): RTE fetches a word whose rerun bit is set, and a handler is to take any combination. Waiting for the words before the exception would cost clocks in every fault and a state in the exception's entry for nothing a program can use. The comparison does not excuse these cases as a whole: it takes RB, or RC and RB, off this core's status word only when DF is set and FC and FB are clear, compares all else as before, and the cases must be the ones listed for the run (`tb/mmu30/cmp_chip.py -p -P`; `tests/mmu/board/`) |
 
 ## 15. What the second probe answered
 
@@ -2118,12 +2169,13 @@ default build), a log entry and a commit. Sizes are estimates.
 | S9f | **(done, 25 December 2026; see its log entry)** The repair of O-280: a mark of the instruction cache belongs to the address space of its translation | one line of `rtl/mmu/cr_mmu.v` (12.5.2 rule 5; `docs/ARCH.md` section 31): the block's own request gives the leave to mark only while the core's supervisor bit is the bit it was looked up with (repair (b); (a) was built beside it, placed and taken back by the timing rule). The unit bench's traffic with a mapping that depends on the supervisor bit and the check of a mark's space (13.2); the same check in every clock of the whole design's bench, and `us.s` on the whole design in `make -C tb mmu30` with four must-fail copies and one named as not noticed (13.4). The data cache has no such fault (read, and checked in every clock) | before the repair every one of 100 seeds of the unit bench finds the fault, in about 10,000 clocks, in both directions; after it all pass. All 32 placements of four builds meet 11.75 ns, **with less margin than S9c's** (`FAST` 3: 0.32 ns with the FPU, 0.13 without; `FAST` 1: 0.33 and 0.61; the repair is on no worst path; O-290). The five loads to the clock, translation off and on |
 | S9g | **(done, 25 December 2026; see its log entry)** A timing round by structure, judged by 16 seeds a build (O-290) | two registers in `rtl/mmu/cr_mmu.v` for the data port's request and the data cache's leave (12.7's last point; `docs/ARCH.md` section 32), with a check in every clock and must-fail copies; `syn/a20/place.sh`, `fam.py`, `lev.py`; `syn/a20/build.sh` takes parameters of the top level | 16 seeds of both `FAST` 3 builds with 0.68 ns of margin or more; 8 seeds of `FAST` 1 and of the two bus timing pairs, all meeting; no clock moves (the check, the five loads to the clock) |
 | S10 | **(the files and the folder: done, 26 December 2026; see its log entry and `docs/PLAN.md`, "A20, session S10". The board's runs are the owner's and have not begun)** The board | bitstreams and a complete hand-over folder: `syn/carol/build.sh` and `deliver.sh`; `carol68k_030_fpu_rise` and `_fall` (the 68030 with its MMU, the FPU, the IDE board; `b=53`), `carol68k_020_fpu_rise` and `_fall` as the comparison; `build/handover/carol68k_1/`; `tools/mmu/board_compare.py` for the probes' results from a board. No RTL | the owner's runs of 13.5's second list |
+| T1 | **(done, 26 December 2026; see its log entry)** The ten frames a board gave differently | nothing in `rtl/`: `tb_p30 -l`, `tb/mmu30/lf.s` and `lf.sh` with three must-fail copies, `shim.s` with `WHOLE=1` and `whole.sh`, `cmp_chip.py -p -P`, `board_compare.py` (page patterns in data values, the rerun lists, `--strict`), `tests/mmu/board/` | the cause shown on core and block and on the whole design; the continuation proven in that state; the board's files compare with none differing and fail without the list; D-24 |
 
 S3 and S4 do not depend on each other and can run at once. S6 can run beside S5. The repair-and-return
 holes (step 7) are a session after S10, if `memory.library` is ever wanted.
 
 ## 17. Questions for the owner
 
-In the log entry of this session, with a recommendation each (O-110 and up). Session S10 (26 December 2026): O-330 to O-335, in its log entry; O-320 to O-326 were not answered and S10 went by their recommendations. Session S8's second part (26 December 2026): O-320 to O-326, in its log entry. Session S9g: O-300 to O-304, in its log entry (O-290's part about a timing session was answered by the owner on 25 December 2026; O-291, O-292, O-252, O-271 and O-282 wait). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S9c: O-260 to O-262, in its log entry; answered by the owner on 25 December 2026 (O-252 waits). Session S9d: O-270 to O-272, in its log entry. They wait (25 December 2026); S9e went on by their recommendations. Session S9e: O-280 to O-283, in its log entry; O-280, O-281 and O-283 (with it O-270) were answered by the owner on 25 December 2026 (repair (b), with (a) beside it if the placements allow; yes; yes), and O-271 and O-282 wait (S9f went on by their recommendations). Session S9f: O-290 to O-292, in its log entry. Session S4's questions are
+In the log entry of this session, with a recommendation each (O-110 and up). Session T1 (26 December 2026): O-340 to O-345, in its log entry. Session S10 (26 December 2026): O-330 to O-335, in its log entry; O-320 to O-326 were not answered and S10 went by their recommendations. Session S8's second part (26 December 2026): O-320 to O-326, in its log entry. Session S9g: O-300 to O-304, in its log entry (O-290's part about a timing session was answered by the owner on 25 December 2026; O-291, O-292, O-252, O-271 and O-282 wait). Session S5's questions are O-180 to O-184, in its log entry; O-180 and O-183 were answered on 23 December 2026. Session S5b's questions are O-185 to O-189, in its log entry. Session S6's questions are O-190 to O-194, in its log entry. Session S7's questions are O-200 to O-207, in its log entry. Session S8's first part: O-210 to O-216, in its log entry. Session S9: O-240 to O-245, in its log entry; all six were answered as recommended (the answers are under S9's table in the log). Session S9b: O-250 to O-252, in its log entry. Session S9c: O-260 to O-262, in its log entry; answered by the owner on 25 December 2026 (O-252 waits). Session S9d: O-270 to O-272, in its log entry. They wait (25 December 2026); S9e went on by their recommendations. Session S9e: O-280 to O-283, in its log entry; O-280, O-281 and O-283 (with it O-270) were answered by the owner on 25 December 2026 (repair (b), with (a) beside it if the placements allow; yes; yes), and O-271 and O-282 wait (S9f went on by their recommendations). Session S9f: O-290 to O-292, in its log entry. Session S4's questions are
 O-150 to O-152, in its log entry. The session of the second probe's answers (22 December
 2026): O-170 and O-171, in its log entry.

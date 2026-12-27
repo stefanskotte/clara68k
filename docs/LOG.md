@@ -1,5 +1,259 @@
 # Carol68k: log (newest first)
 
+## 26 and 27 December 2026: the 68030's first run on a board; ten fault frames unlike the chip's explained (no fault, no RTL change); the comparison corrected (row A20, session T1; branch a20-t1)
+
+**Goal (the coordinator's task).** A board gave ten answers of the 68030's fault frames differently from the
+real MC68030 and from our simulation. In this order: (1) reproduce them in simulation and find the difference
+between board and bench that causes them; (2) decide for each, with the manual and the chip's answers, whether
+the board's frame is correct, and prove the continuation in exactly that state; (3) repair what is wrong, or
+record what is only unlike the chip, without a blanket exception; (4) correct the comparison program for the
+RAM's base in data values, with must-fail cases; (5) measurement only: why the 68030 build is about 9 % slower
+in xSysInfo; (6) record the board's results, and add the name Carol68k to `CLAUDE.md`. Questions O-340 to
+O-349. Not in this session: the CACR bits, MapROM, higher clocks, branch a7-cia, O-321's register.
+
+**The short answer.** The cause is where the probe's slot lay: in the last long word of a line of the
+instruction cache. It is not a fault. **No RTL changed** (`git diff d007eb8 -- rtl` is empty). The cause is
+shown on core and block and on the whole design; the first probe on the whole design, with its slot where the
+board had it, gives the board's text line for line. The comparison is corrected and the board's files pass:
+505 the same and 34 explained of 539, 182 and 51 of 233, none differs.
+
+### 1. The board's facts, and where they come from
+
+Measured by the coordinator on the owner's Base64 Rev C in an A500 (PAL) with Kickstart 3.1 on 26 December
+2026, with `carol68k_030_fpu_rise` (seed 7; the source of commit `bd8fcaa`); given to this session in its
+task, and read from the files in `~/Devel/cleanroom-68020-bitstreams/carol68k_1_results/` (read only). It is
+the first run of the 68030 with its MMU and the FPU on hardware.
+
+- Kickstart 3.1 boots; floppies boot; 24 MB of fast RAM. Amiga Test Kit names a 68030; xSysInfo and AIBB 6.5
+  name a 68030, a 68882 and an MMU.
+- `fpucheck`: 111 of 111 as the real 68882, the FSAVE frame `1F38`, `AttnFlags` `$8037`, END.
+- Both MMU probes ran twice to END without a hang; the two runs agree case for case.
+- With the hand-over folder's `compare.py` 83 and 25 cases differed; with the page values rewritten by hand
+  9 and 4, of which one each is a data value (S079d, Q02.3). The frames: S046d, S048d, S056d, S057d (their
+  reads), A60 and F49 have `$B008` as the chip and the special status word `$1145` for the chip's `$0145`; F13
+  has `$B008` `$1122` for `$A008` `$0122`; A62 and Q06.3 have `$B008` `$3105` for `$A008` `$0105`; Q02.3 has
+  `$B008` `$0115` for `$A008` `$0115`.
+- xSysInfo 0.12.0: 29,980 Dhrystones, 17.06 MIPS, 5.55 MFLOPS; memory 2.03, 23.83 and 2.66 MB/s. The 68020
+  build without FPU and IDE: 32,946, 18.75; 2.04, 26.19 and 2.71. xSysInfo says "MMU 68030 (In use)" from
+  its own disk (which runs TinySetPatch 0.3); AIBB from its own disk says "MMU Status: OFF".
+- **Read from the board's own file by this session:** the first probe's line of the MMU registers as it
+  found them has TC `$02A08680` and TT0 and TT1 `$FFFF0777`: both enable bits clear, so under the probe's
+  disk translation was off when the probe started. CACR was `$00002001`, VBR 0, exec version 40.
+
+### 2. What was read
+
+- `CLAUDE.md`; `docs/LOG.md` (the entries of a20-s10 and a20-s8b in full); `docs/PLAN.md` rows A7 and A20;
+  `docs/MMU_SPEC.md` sections 9, 10, 13 (parts), 14, 16, 17; `tools/mmu/board_compare.py`,
+  `tb/mmu30/cmp_chip.py`, `run.sh`, `build.sh`, `us_whole.sh`, `shim.s`, `fr.s`, `us.s` (parts),
+  `tb_p30.cpp`; `rtl/cr68020.v` (the exception's entry and the rerun bits), the head of
+  `rtl/adapter/b64_icache.v`; `tb/adapter/tb_adapter.cpp` and `amiga_model.h` (parts);
+  `tools/mmu/probe/harness.s` (parts).
+- **The manual:** MC68030 User's Manual, third edition (`~/Devel/m68k-docs/MC68030UM_3ed_NXP.pdf`), PDF
+  pages 294 to 303: sections 8.2.1 (the special status word; pages 8-28 and 8-29), 8.2.2 and 8.2.3 (the
+  handler's ways; 8-29 to 8-31), 8.4 with its table of the two frames' fields (8-32 to 8-34), and the first
+  pages of section 9. `pdftotext` was used only to find the page numbers; nothing of it was stored. Nothing
+  of the manual's text or figures is in the repository.
+- **Oracles:** none run. Musashi's source and WinUAE were not read. The probes' sources (ours) were run
+  unchanged. No target program's source, nothing forbidden, nothing under `~/Devel/base64_gateware020/`.
+- The board's result files (above), read only; two of them are copied into the repository (below).
+
+### 3. Item 1: the cause, and how it was found
+
+What did **not** reproduce it: the probes on the bench of core and block with random waits of 0 to 3 clocks
+on every access (S046d and S048d stay `$0145`).
+
+What does: a wait of the length of a line fill, at the right place. `b64_icache` holds lines of 16 bytes (four
+long words) and a data write drops a line. The probes run each case from a slot in their own data, so the
+slot's line is dropped and filled for every case. On the board the slot lay at `$0803053C` (first probe) and
+`$0803047C` (second): **the last long word of a line.** The instruction is in one line, the words behind it
+in the next, which the SDRAM delivers twelve clocks or more later. A data fault that the MMU block decides at
+once (an entry of the translation cache that refuses, after an earlier access or a PLOAD; the root pointer's
+limit) is taken before that. The core then does not hold the words behind the instruction and sets their
+rerun bits, as `docs/MMU_SPEC.md` 9.2 has said since S6: RB (`$1145`) when the instruction's last word is the
+long word's first word, RC and RB (`$3105`) when the stacked PC is the long word's second word. The bench of
+core and block answers a fetch in the next clock, so no read's frame there ever had a rerun bit.
+
+Shown three ways:
+
+| Where | What | Result |
+|---|---|---|
+| Core and block, `tb_p30 -l N` (a fetch from a line not held waits N clocks; a data write drops the line) | `tb/mmu30/lf.s`: a faulting instruction at each of the eight word places of a line | without fills every read's frame is `$0145`; with fills of 12, 16 and 24 clocks a read refused at once has `$1145` in the line's last long word and `$3145` in its last word. With fills of 8 only where the entry was loaded before |
+| Core and block, the probes with fills of 12 | the probes' own cases | A60 becomes `$1145` and F13 `$B008` `$1122`, as on the board (the slot of this link is not the board's, so not all ten) |
+| **The whole design** (`b64_top` with its caches and the SDRAM model; `tb/mmu30/whole.sh`) | the first probe, linked so that its slot is at `$0803053C` and its tables at `$08040000` as on the board; 2,382,822,285 clocks | **the board's text.** With `--strict` 499 the same, 32 explained, 8 differ: the board's numbers, in the board's eight cases (S046d, S048d, S056d, S057d, A60, A62, F13, F49). Every compared line is the board's. What differs: the lines of the machine (memory list, stack, VBR, CACR, the registers as found, exec's version), group Z's times, and in 24 of 31 frame dumps three internal fields (+`$14`, +`$3A`, +`$54` to +`$58`: stale values) |
+
+The second probe on the whole design, its slot at `$0803047C` (3,276,854,469 clocks): the same. With
+`--strict` 181 the same, 49 explained, 3 differ: the board's three cases (F13, F49, Q06.3). All 815 lines of
+its cases are the board's.
+
+`whole.sh` compares each text with the chip's file as a board's is compared (with the board's list of rerun
+cases) and, case by case, with the board's own file: the first probe 539 of 539 the same as the board; the
+second 232 of 233, and the one is R00, "the MMU registers as found": the machine's state before the probe
+starts (the board's registers held what earlier software had left, the bench's are 0). The script allows that
+line and no other; a status word changed in a copy of the text (`$3105` to `$1105` in Q06.3) shows as a second
+difference. **Both probes were run twice** (the first texts were lost by this session's own error, section
+9): the same clock counts and the same results both times.
+
+### 4. Item 2: is it a fault? No
+
+By the manual (8.2.1, pages 8-28 and 8-29; 8.4's table, 8-33 and 8-34): a rerun bit that is set without its
+fault bit means the word was not fetched and RTE fetches it; a handler is to take any combination of RC and
+RB with DF; the long frame is for a fault inside an instruction and the short one for a fault at an
+instruction's boundary, and software is not to count on one of them for a kind of fault.
+
+| Cases | Board | Chip | Verdict |
+|---|---|---|---|
+| S046d, S048d, S056d, S057d (reads), A60, F49 | `$B008`, `$1145` | `$B008`, `$0145` | correct. The same frame, with RB: stage B's word had not arrived; RTE fetches it. D-24 |
+| F13 | `$B008`, `$1122` | `$A008`, `$0122` | correct. The long frame of a last write taken when the next instruction has started (D-17, known since S6), with RB. D-17 and D-24 |
+| A62, Q06.3 | `$B008`, `$3105` | `$A008`, `$0105` | correct. The same, with RC and RB: the stacked PC is the second word of the line's last long word. D-17 and D-24 |
+| Q02.3 | `$B008`, `$0115` | `$A008`, `$0115` | the frame is D-17's, as on the bench. What differed was a data value: the comparison's error (item 4) |
+
+**Would software that looks at the frame see something the manual rules out? No.** RB, or RC and RB, with DF
+and without FC and FB; never RC without RB; never a rerun bit for a word the frame holds; the fault address,
+the cycle's bits and the data buffers as before. A handler that tests the format word for `$A` or `$B` sees
+`$B` where the chip has `$A` in the cases of D-17: known since S6 and allowed by the manual, and not new on
+the board.
+
+**The continuation, proven in exactly that state** (`tb/mmu30/lf.s`): seven kinds of fault (a read repaired
+by the handler; a write; ADDQ.L to a write-protected page, which must add once; MOVES.W; a long write three
+bytes before a page's end; a read completed through the data input buffer with DF cleared; a read beyond the
+root pointer's limit, completed), each with the translation cache empty and with the entry loaded, at each of
+the eight word places of a line: 112 frames a run. The handler checks the format, the fault bits and DF, never
+RC without RB, the cycle against what the instruction does, the fault address, a read's PC, and each image
+whose rerun bit is clear against memory; behind the slot the program checks one exception and that each of
+the four instructions behind the faulting one ran once and only once, and the result. It passes on core and
+block with fills of 0, 4, 8, 12, 16 and 24 clocks and with fills of 12 under random waits (three seeds), and
+**on the whole design at bus phases 0, 3 and 7** (RB in `$36`, RC in `$29`, the short frame in `$40` of 112
+frames; a read in the line's last long word `$1145`, in its last word `$3145`).
+
+### 5. Item 3: nothing repaired; D-24, and a test that would have found a real fault
+
+No RTL change is proposed: making the core wait for the two words before it takes a data fault would cost
+clocks in every fault and logic in the exception's entry, for bits a program cannot use (question O-340).
+Recorded as **D-24** in `docs/MMU_SPEC.md` section 14, with 9.2's paragraph of what the board showed.
+
+It is not a blanket exception. `tb/mmu30/cmp_chip.py -p` takes RB, or RC and RB, off **this core's** status
+word only when DF is set and FC and FB are clear, then compares the whole case as before; `-P LIST` demands
+that the cases are exactly the listed ones. Must-fail (all fail as they must): a status word with another
+function code, a write for a read, RC without RB, FC with RC and RB, a case not in the list, and with
+`--strict` any rerun bit.
+
+The test that would have found a wrong frame here is `lf.s` with line fills. Three must-fail copies of the
+core (`tb/mmu30/lf.sh mutants`): RB never set (noticed: status `$1CF` with fills, `$110F` without), RC never
+set (`$1EE`, `$100E`), RTE keeping an image whose rerun bit is set (`$1C3`, `$EEBC`).
+
+### 6. Item 4: the comparison
+
+`tools/mmu/board_compare.py` (the hand-over's `compare.py`) moved addresses to the chip's machine's places but
+not the **values** read from the probe's pages. The probe fills a page with a pattern: a long word holds its
+own address xor `$5A5A5A58`, so the value depends on where the fast RAM is (`$08000000` on the board,
+`$78000000` on the chip's machine). Now a value that is the pattern of an address in the probe's tables and
+pages is written as the pattern of that address on the chip's machine; and in a long word shown by its place
+(`P+$x=value`) each byte that still is the pattern's byte is carried over (Q02.3: a long write that faults
+part way leaves `52112233` on the board for the chip's `22112233`). A value that is moved wrongly shows as a
+case that differs: the rule cannot hide a difference.
+
+| Check | Result |
+|---|---|
+| The board's first probe, both runs, with its list (`tests/mmu/board/owner_a500/rerun1.txt`) | PASS: 539 cases, 505 the same, 34 explained, none differs; rerun bits in 8 |
+| The board's second probe, both runs' complete files, with `rerun2.txt` | PASS: 233 cases, 182 the same, 51 explained, none differs; rerun bits in 3 (F13, F49, Q06.3) |
+| The same with the other probe's list, and with `--strict` | FAIL, as it must |
+| The simulation's own text of both probes (`--image-base 0`), with `--strict` | PASS: 505 and 34; 182 and 51 |
+| `--selftest` on the board's two files, the chip's two files and the bench's two texts: each rewritten as two other boards would have it; then not moved back; a page value one bit wrong; the status words of the list above | pass; every must-fail fails |
+
+Kept in the repository, unchanged: the board's two result files of the first runs (91,678 and 135,494 bytes;
+SHA-256 in `tests/mmu/board/README.md`), with the two lists.
+
+### 7. Item 5: the 9 % of xSysInfo (numbers only; session P1 measures it in full)
+
+The coordinator took this item out during the session (P1, branch `a22-speed12`, O-370 to O-379); these
+numbers were measured before that. `make -C tb prof`, the second pass of each load in the whole design:
+
+| Load | 68020 | 68030, translation off | 68030, everything transparent by TT0 | 68030, an identity mapping by tables (4 KB pages) |
+|---|---|---|---|---|
+| bench_c | 32,659 | 32,659 | 32,659 | 37,913 (+16.1 %) |
+| cc | 86,708 | 86,708 | 86,708 | 96,743 (+11.6 %) |
+| copy | 33,851 | 33,851 | 33,851 | 39,952 (+18.0 %) |
+| os | 129,940 | 129,940 | 129,940 | 138,850 (+6.9 %) |
+| fp | 60,413 | 60,413 | not run | 61,214 (+1.3 %) |
+
+So the 68030 costs no clock by itself, and transparent translation costs none; translation by tables costs 7
+to 18 % on integer loads. The caches do not follow CACR by default in either build (`b64_ctl`'s mode bit is
+0). That fits "MMU 68030 (In use)" under xSysInfo's disk if TinySetPatch turns table translation on; it is not
+proven: the three board numbers are each 9.0 % lower, which is more even than the loads above. The TT0 column
+rests on the clocks being the same; the run did not check by itself that TT0 was enabled.
+
+### 8. Item 6, and the documents
+
+- `CLAUDE.md`: a section "The name: Carol68k" (the owner's decision of 24 December 2026, passed on by the
+  coordinator; `cr68020` and the other internal names stay). O-332 is answered by it.
+- `docs/MMU_SPEC.md`: 9.2 (what the board showed, the cause, why it is no fault), 13.3 and 13.4 (the new
+  tests), section 14 (D-24), section 16 (row T1), section 17.
+- `docs/PLAN.md`: rows A7 and A20, and "A20, session T1" with the board's results.
+- `syn/carol/deliver.sh`: the README's lines on what `compare.py` has met. **The folder was not built again.**
+
+### 9. What was produced
+
+`tb/mmu30/tb_p30.cpp` (`-l N`, `-la X`), `tb/mmu30/lf.s`, `lf.sh`, `whole.sh`, `shim.s` (`WHOLE=1`),
+`cmp_chip.py` (`-p`, `-P`), `tools/mmu/board_compare.py`, `tests/mmu/board/`, `tb/Makefile` (`mmu30` runs
+`lf.sh` and `whole.sh build lf`; `mmu30-whole`; `mmu-top-mutants` runs `lf.sh mutants`), the documents above.
+
+**A fault of this session's own, found by its regression and repaired:** commit `ad59605` added a counter
+to `shim.s` in both builds, which moved the plain build's image by 4 bytes; `make -C tb mmu30` then failed
+in 46 and 74 cases of the probes (every address in the image 4 too high). The counter is now only in the
+whole-design build; the plain build's code is byte for byte `d007eb8`'s. `ad59605` alone does not pass
+`mmu30`; `70c88c7` does.
+
+**A second error, of handling:** when the comparison step was added to `whole.sh`, one failed edit command let
+the script start both probes again, and the two finished texts were overwritten by empty files. Their results
+had been read and are the numbers of section 3, but the files were gone, so both probes were run again (over
+three hours). The second runs give the same clock counts and the same comparisons, and the script now keeps
+the text of the run before (`out.prev.txt`) and has `PKEEP=1` to judge finished texts without running. The
+texts of the second runs are in `build/whole/probe/out.txt` and `build/whole/probe2/out.txt` (SHA-256 of the
+first: `027a2d34e36d09e167d5718afddae9cac7e8c7705b41e4e8bae193ad1055c42d`), with copies in `build/whole/keep/`.
+
+### 10. Tests run (RTL unchanged, so: the tests the changed benches and tools belong to)
+
+| Test | Result |
+|---|---|
+| `git diff d007eb8 -- rtl` | empty |
+| `tb/mmu30/build.sh`, `run.sh` (c1, fl, gw, fr, rc, us at their wait settings; both probes against the chip and against the model) | all pass: 539 cases, 505 the same, 34 explained; 233: 182 and 51; against the model 1,227 the same, 0 differ; its must-fail fails |
+| `tb/mmu30/lf.sh` | all pass (section 4 to 6 above) |
+| `tb/mmu30/us_whole.sh fast3 fast1` | PASS (six runs) |
+| `tb/mmu30/whole.sh build lf` | pass at phases 0, 3 and 7 (713,853, 713,832 and 713,860 clocks), by the script before the coordinator's limit of four jobs and once more after it with the three phases one after the other by hand |
+| `tb/mmu30/whole.sh p1`, `p2` (`make -C tb mmu30-whole`) | section 3 |
+| `lf.sh mutants`, `mutants_fl.sh`, `mutants_s6.sh`, `mutants_s7.sh`, `mutants_s8.sh` (they use the changed bench) | every copy noticed: 3, 5, 6, 17, 7 |
+| `make -C tb prof`, `MMU=1 prof`, `MMU=1 IDENT=1 prof` | section 7 |
+
+**Not run, and why:** the rest of a20-s8b's regression and the placements (no RTL changed); `mutants_top.sh`,
+`mutants_s9.sh`, `mutants_s9b.sh` and `us_whole.sh mutants` (they use the adapter's benches and builds that
+this session did not change). `syn/carol/deliver.sh` was not run (syntax checked only).
+
+### 11. What was not done
+
+- Nothing was changed in `rtl/`, and no bitstream was built.
+- The hand-over folder was not built again: the `compare.py` the tester has is the old one (O-343).
+- `make -C tb mmu30` and `mmu30-whole` were run as their steps (the table above), not by the one command each: the long runs were under way and the limit of jobs changed during the session.
+- Item 5 beyond the table above.
+- The second runs of the board's files are not in the repository (they agree with the first case for case;
+  the first probe's two files differ in one line of a frame dump, the second's in internal words of dumps).
+
+### 12. The machine
+
+At most 8 heavy jobs with `nice` until the coordinator's message, 4 after it. The two probes on the whole
+design ran detached for 1 h 45 min and 2 h 25 min the first time, 2 h 6 min and 3 h 11 min the second (the machine was fuller); every job was waited for and nothing is left running. `build/`
+holds about 1.8 GB at the end.
+
+### 13. Questions for the owner, each with a recommendation
+
+| | Question | Recommendation |
+|---|---|---|
+| O-340 | **The rerun bits in a data fault's frame (D-24): leave the core as it is?** The frames are correct by the manual and continue; the chip's differ only because it has the two words before it stacks the frame | **Leave it.** Matching the chip means holding a data fault until two more words have arrived (clocks in every fault, a state in the exception's entry, and a fetch that may itself fault). If a program of the target set is ever found that needs RB clear, that is the time |
+| O-341 | **Is translation on under xSysInfo's disk?** xSysInfo says "In use", AIBB from its own disk says "OFF", and the probe's disk found both enable bits clear. In simulation table translation costs 7 to 18 %, transparent translation and the 68030 itself nothing | **Ask the board, in P1's session:** AIBB's Dhrystone on both builds from AIBB's disk (translation off: the two should then be equal), and xSysInfo on the 68030 build from a disk without TinySetPatch. If equal there, the 9 % is the price of table translation and belongs to P1 |
+| O-342 | **The probes on the whole design take about two and two and a half hours**, so they are `make -C tb mmu30-whole` and not a part of `mmu30` (which has `lf.s` on the whole design: a minute) | **Keep it so**, and run `mmu30-whole` before a hand-over when the core, the MMU block or the caches have changed |
+| O-343 | **The tester's folder (`carol68k_1`) has the old `compare.py`**, which prints FAIL for a correct board (83 and 25 cases) | **The coordinator sends the new `compare.py` and `cmp_chip.py`** (two text files beside the old ones) or builds the folder again with `deliver.sh`; the README's lines are already corrected in the script |
+| O-344 | **The board's result files are kept in the repository** (227 kB of text, with provenance and SHA-256), because the comparison's test needs them | **Keep them**, unchanged, as `tests/mmu/chip/` is kept; a second board's files go beside them with their own lists |
+| O-345 | **Which cases have rerun bits depends on where the program is loaded**, so another board, another Kickstart or another boot gives another list. Without `--rerun-list` the comparison allows them anywhere (and names them); with it, exactly the listed | **For a tester: without the list** (the README says the line is normal). **For our own files: with the list**, so a change shows |
+
 ## 26 December 2026: the first Carol68k bitstreams of the 68030 with its MMU and the FPU for a board, and their hand-over folder (row A20, session S10; branch a20-s10)
 
 **Goal (the coordinator's task).** In this order, each its own commit: (1) first the one file the owner is

@@ -3,6 +3,17 @@
 Every session in this repository loads this file. Read it fully before
 doing anything.
 
+## The name: Carol68k
+
+**The core's name is Carol68k** (the owner's decision of 24 December 2026,
+passed on by the coordinator on 26 December 2026; it answers O-332). A
+build with the MC68030 and its MMU is Carol68k 030, a build with the
+MC68020 is Carol68k 020. The name is used in `README.md`, in the titles
+of the documents and in the names of the files that are handed over
+(`carol68k_...`, `syn/carol/`). **`cr68020` and the other internal names
+stay as they are:** module, file and signal names in the source, the
+directory names and the test commands are not renamed.
+
 ## Why this repository exists, and the clean-room rule
 
 The goal is a 68020-compatible CPU core, written from scratch, that owes
