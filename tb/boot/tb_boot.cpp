@@ -181,6 +181,7 @@ static void list(const char *what, uint32_t l, bool addr = false) {
     printf("%s\n", k ? "" : " (none)");
 }
 static uint32_t node_at = 0;
+static long sw_n = 0, sw_ei0 = 0, sw_ioff = 0, sw_doff = 0;     // (C1) the cache switch
 static void structures() {
     uint32_t e = execbase();
     printf("the long word at 4 is $%08X; at $100: $%08X $%08X; overlay %s\n", mem(4, 4), mem(0x100, 4), mem(0x104, 4), m.overlay() ? "on" : "off");
@@ -457,6 +458,10 @@ int main(int argc, char **argv) {
         top->cfgin_n = m.cfgin_n();
         top->sdram_dq = sd_dq(te);
         top->clk_12x = 1; top->eval();
+        // (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5): the writes of CACR, and the clocks a cache is off
+        if (R(cache_wr)) { sw_n++; if (!R(cache_en)) sw_ei0++; }
+        if (!R(u_ports__DOT__ic_on)) sw_ioff++;
+        if (!R(u_ports__DOT__dc_on)) sw_doff++;
 #ifdef TB_IDE
         // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
         flash.pins(top->flash_cs_n, R(u_mclk__DOT__mclk), top->flash_mosi, te + TCO);
@@ -605,6 +610,9 @@ int main(int argc, char **argv) {
     printf("red LED %d (halted or grid slipped); SDRAM clock wrong %ld times\n", (int)top->led_r, sdclk_bad);
     printf("cycles answered with DTACK: %ld of 4 clocks of 7M, %ld of 5, %ld of 6, %ld longer; chip bus reads %ld, of them taken after the slot's data had gone: %ld\n",
            n_len[0], n_len[1], n_len[2], n_len[3], m.n_slot_reads, n_lost);
+    printf("cache switch: CACR written %ld times, %ld of them with EI clear; clocks with the instruction cache off %ld, with the data cache off %ld; "
+           "at the end the instruction cache is %s, the data cache is %s\n", sw_n, sw_ei0, sw_ioff, sw_doff,
+           R(u_ports__DOT__ic_on) ? "on" : "off", R(u_ports__DOT__dc_on) ? "on" : "off");
     m.summary(stdout); sd.summary(stdout);
     if (bootrep) report("the end of the run");
     else if (!diag && !num("quiet", 0)) structures();
