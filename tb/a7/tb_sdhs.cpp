@@ -34,7 +34,10 @@
 //   tout=PS, tin=PS   the pins' delays (3000, 1000)
 //   flake=PS,N  for PS after the output has become valid in high speed mode, one bit in N is wrong
 //   badcrc=S,K  sector S comes with a wrong check sum the Kth time it is sent in a read of several sectors
+//   baddata=S,K sector S comes with one wrong bit and a check sum that fits it, the Kth time it is sent so
 //   blank=1     the card is all zeros
+//   letgo=1     chip select raised inside a command is expected (the guard cuts a command short): said, not counted
+//   phlead=1    the two phase clocks come 63 and 117 degrees BEFORE the system clock (a wrong PLL setting)
 //   busy=N      command 41 answers "not yet" N times (3)            lat=N   bytes of $FF before a block (2)
 //   stuck=1     the card never leaves its start-up state
 //   pull=N      the card is taken out after it has sent N blocks, and put back at the next RESULT line
@@ -111,8 +114,8 @@ struct Line {
 
 struct Card {
     // settings
-    int kind = 3, busy = 3, lat = 2; uint32_t sectors = 31116288; bool stuck = false, hs_has = true, nocmd6 = false, refuse = false, blank = false;
-    long odly = 6000, ohold = 2500, dsdly = 5000, flake_ps = 0, flake_n = 0, badcrc = -1, badk = 1, pull = -1;
+    int kind = 3, busy = 3, lat = 2; uint32_t sectors = 31116288; bool letgo = false; int nlet = 0; bool stuck = false, hs_has = true, nocmd6 = false, refuse = false, blank = false;
+    long odly = 6000, ohold = 2500, dsdly = 5000, flake_ps = 0, flake_n = 0, badcrc = -1, badk = 1, pull = -1, baddata = -1, baddk = 1, baddseen = 0;
     int serial = 1;
     // state
     bool present = true, idle = true, crc_on = false, acmd = false, multi = false, seen0 = false, hs = false, hs_next = false;
@@ -142,12 +145,13 @@ struct Card {
     }
     void queue_sector() {
         uint8_t p[512]; sector((uint32_t)multi_sector, p);
+        if (multi_sector == baddata && ++baddseen == baddk) p[100] ^= 0x01;
         bool spoil = multi_sector == badcrc && ++badseen == badk;
         block(p, 512, spoil); multi_sector++;
     }
     void csd(uint8_t *p) {
         memset(p, 0, 16);
-        int ccc = 0x5B5 | (nocmd6 ? 0 : 0x400);
+        int ccc = 0x1B5 | (nocmd6 ? 0 : 0x400);
         if (kind == 3) { uint32_t c = sectors / 1024 - 1; p[0] = 0x40; p[5] = 0x09; p[7] = (c >> 16) & 0x3F; p[8] = c >> 8; p[9] = c; }
         else { uint32_t c = sectors / 512 - 1; p[5] = 0x09; p[6] = (c >> 10) & 3; p[7] = c >> 2; p[8] = (c & 3) << 6; p[9] = 3; p[10] = 0x80; }
         p[3] = hs ? 0x5A : 0x32;
@@ -256,7 +260,7 @@ struct Card {
     void pins(long t, bool cs_n, bool sck, bool mosi) {
         bool sel = !cs_n && present && kind != 0;
         if (cs_q && !cs_n) { rises = 0; fn = 0; cur = 0xFF; if (sel) dout.put(t, L1); }
-        if (!cs_q && cs_n) { dout.put(t, L1); if (fn) bad("the card was let go inside a command", fn); }
+        if (!cs_q && cs_n) { dout.put(t, L1); if (fn) { if (letgo) { if (!nlet++) printf("BENCH: the card was let go inside a command (%d), as this run expects\n", fn); } else bad("the card was let go inside a command", fn); } }
         if (sck && !sck_q) {
             if (last_rise >= 0) {
                 long per = t - last_rise;
@@ -300,7 +304,10 @@ int main(int argc, char **argv) {
     long swap = arg(argc, argv, "swap", -1), odly2 = arg(argc, argv, "odly2", card.odly);
     if (const char *s = sarg(argc, argv, "flake")) { card.flake_ps = strtol(s, 0, 0); const char *c = strchr(s, ','); card.flake_n = c ? strtol(c + 1, 0, 0) : 1000; }
     if (const char *s = sarg(argc, argv, "badcrc")) { card.badcrc = strtol(s, 0, 0); const char *c = strchr(s, ','); card.badk = c ? strtol(c + 1, 0, 0) : 1; }
+    if (const char *s = sarg(argc, argv, "baddata")) { card.baddata = strtol(s, 0, 0); const char *c = strchr(s, ','); card.baddk = c ? strtol(c + 1, 0, 0) : 1; }
     if (card.kind == 1) card.nocmd6 = true;
+    card.letgo = arg(argc, argv, "letgo", 0);
+    bool phlead = arg(argc, argv, "phlead", 0);
 
     // the design's three outputs on their way to the card, and the clock on its way back to the design
     struct Out { long t; bool cs_n, sck, mosi; };
@@ -308,6 +315,7 @@ int main(int argc, char **argv) {
     Line ckback; ckback.cur = 0;
     bool o_cs = true, o_sck = false, o_mosi = true;
     static const int edge_step[6] = {0, 7, 13, 20, 27, 33};
+    static const int lead_v[6] = {-1, 21, 30, -1, 20, 31};          // phlead: c2 high from step 33 to 13, c3 from 27 to 7 (2: c2, 3: c3; tens: which, units: level)
     int leds = 0; bool swapped = false;
     top->clk_25m = 0; top->sd_d0 = 1; top->sd_d1 = 1; top->sd_d2 = 1; top->sd_clk = 0;
     top->eval();
@@ -319,11 +327,10 @@ int main(int argc, char **argv) {
             r->a7_0f_sdhs__DOT__u_ck__DOT__pin = ckback.at(t);
             switch (e) {
             case 0: top->clk_25m = 1; break;
-            case 1: r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c2 = 1; break;
-            case 2: r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c3 = 1; break;
             case 3: top->clk_25m = 0; break;
-            case 4: r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c2 = 0; break;
-            case 5: r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c3 = 0; break;
+            default:
+                if (!phlead) { (e == 1 || e == 4 ? r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c2 : r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c3) = e < 3; }
+                else { (lead_v[e] / 10 == 2 ? r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c2 : r->a7_0f_sdhs__DOT__u_clk__DOT__u_pll__DOT__c3) = lead_v[e] % 10; }
             }
             top->eval();
             if (e == 0) {

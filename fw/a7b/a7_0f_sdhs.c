@@ -185,6 +185,7 @@ static int row(const u8 *ok, int n, int *a, int *b) {
     }
     return best;
 }
+#define ORDER "the sampling phases are not in order (a fault of this test or of the FPGA's PLL: please report it)"
 static void fail(const char *s) { put("RESULT: FAILED: "); put(s); put("\n"); }
 static void mhz(int h) { put(h == 1 ? "42.50 MHz" : "21.25 MHz"); }
 /* sector 0 at every point of clock h: the marks, the row of right points, its middle */
@@ -203,6 +204,7 @@ static int scan(int h, int *lo, int *hi) {
     if (gone || !row(ok, np, &a, &b)) return 0;
     *lo = a - np / 2; *hi = b - np / 2;
     put("      right from "); ns(t_of(*lo)); put(" to "); ns(t_of(*hi)); put(" ns (points "); sdec(*lo); put(" to "); sdec(*hi); put(")");
+    for (i = 0; i < np; i++) if (ok[i] && (i < a || i > b)) return 2;      /* a right point outside the row: the points are not in order of time */
     return 1;
 }
 
@@ -222,8 +224,8 @@ static void try_it(void) {
     for (i = 0; i < 80; i++) spi(0xFF);
 #elif TRY == 3                                   /* a command hidden in the argument of another, chip select raised between */
     spi(0xFF); spi(0x51); spi_cs(0); spi_cs(1);
-    spi(0x60); spi(0x00); spi(0x00); spi(0x00); spi(0x00);     /* command 32 (erase from sector 0), as the card would count */
-    spi(0xFF);
+    spi(0x60); spi(0x00); spi(0x00); spi(0x00); spi(0x11);     /* command 32 (erase from sector 17), as the card would count; */
+    spi(0xFF);                                                 /* its check sum happens to be $FF */
     for (i = 0; i < 10; i++) spi(0xFF);
 #else                                            /* a data token alone */
     spi(0xFE);
@@ -294,6 +296,7 @@ static int run(void) {
     } else if ((buf[0] >> 6) == 1) {
         size = ((((u32)(buf[7] & 0x3F) << 16) | ((u32)buf[8] << 8) | buf[9]) + 1) << 10;
     } else { fail("a layout of the size register that this test does not know"); return 2; }
+    if (!size) { fail("the card's register of sizes says 0 sectors"); return 2; }
     p = (buf[4] >> 6) & 1;                       /* class 10, the switch command */
     hs_field = buf[3];
     put(" 2 the card: ");
@@ -338,7 +341,7 @@ static int run(void) {
     }
     spi_cfg(SAFE_H, 0, 0);
     if (n != 2 || ck_a < 1 || k < 10 || k > 13) {
-        put("\n"); fail("the sampling phases are not in order (a fault of this test or of the FPGA's PLL: please report it)"); return 2;
+        put("\n"); fail(ORDER); return 2;
     }
     put("\n      it rises between "); ns(t_of(ck_a - 1)); put(" and "); ns(t_of(ck_a)); put(" ns\n");
 
@@ -350,7 +353,9 @@ static int run(void) {
     if ((nsec + ch - 1) / ch > MAXCH) nsec = ch * MAXCH;
     nq = (CFG >> 8) & 0xFF ? (CFG >> 8) & 0xFF : 32;
     put(" 5 "); mhz(2); put(", the mode the card starts in, points -24 to 23 (o: sector 0 read rightly):\n");
-    if (!scan(2, &lo, &hi)) { if (!gone) { fail("no sampling point reads sector 0 at 21.25 MHz"); return 2; } goto away; }
+    k = scan(2, &lo, &hi);
+    if (!k) { if (!gone) { fail("no sampling point reads sector 0 at 21.25 MHz"); return 2; } goto away; }
+    if (k == 2) { put("\n"); fail(ORDER); return 2; }
     refp = (lo + hi) / 2;
     put("; used: point "); sdec(refp); put("\n");
     area(2, refp, nsec, ch, 1, e);
@@ -399,7 +404,8 @@ static int run(void) {
 
     /* ---- high speed mode at the old clock: where the card's output lies now */
     put(" 9 "); mhz(2); put(", high speed mode, points -24 to 23:\n");
-    if (scan(2, &lo, &hi)) {
+    if ((k = scan(2, &lo, &hi)) == 2) { put("\n"); fail(ORDER); return 2; }
+    if (k) {
         long mid = (t_of(ck_a - 1) + t_of(ck_a)) / 2;
         put("\n      so the card's output is right from about "); ns(t_of(lo) + 4706 - mid); put(" ns after its clock rises until about ");
         ns(t_of(hi) - mid); put(" ns after the next rise (give or take 2 ns)\n");

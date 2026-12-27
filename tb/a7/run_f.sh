@@ -1,0 +1,91 @@
+#!/bin/sh
+# The simulations of bench test 0f (docs/SDHS_TEST.md; an SD card read at 42.5 MHz), from the repository root
+# (make -C tb a7f; also the third part of make -C tb a7).  The words are those of tb/a7/run_b.sh:
+#   good NAME BINARY "TEXT|TEXT..." settings   the card sees nothing wrong and every text is in the output
+#   found NAME BINARY "TEXT|..." settings      a fault of the card: the test must SAY so (the texts), and the
+#                                              card still sees nothing wrong
+#   mutant NAME BINARY "TEXT|..." settings     a deliberate fault of the design or the program: a run that
+#                                              would be good without it must not be good
+# The card's delays (tb/a7/tb_sdhs.cpp): the pins add 4,000 ps (tout=3000 tin=1000) unless set; in high
+# speed mode the data of a bit is right from odly after the clock edge before its own until ohold after
+# its own.  The sampling points lie at 0, 2,058, 3,822, 5,880, 7,938 and 9,702 ps of every 11,760; point 0
+# is the system clock edge that raises the card's clock, points -12 to 11 are tried at 42.5 MHz.
+A=${A7DIR:-build/a7}
+n=0; t=0
+ok()  { t=$((t + 1)); n=$((n + 1)); echo "pass  $1"; }
+no()  { t=$((t + 1)); echo "FAIL  $1"; }
+has() {
+  f=$1; rest=$2
+  while [ -n "$rest" ]; do
+    one=${rest%%|*}; [ "$one" = "$rest" ] && rest="" || rest=${rest#*|}
+    grep -q -F -- "$one" "$f" || { missing=$one; return 1; }
+  done
+  return 0
+}
+good() {
+  name=$1; bin=$2; texts=$3; shift 3
+  if $A/$bin "$@" > $A/f_$name.out 2>&1 && has $A/f_$name.out "$texts"; then ok "$name"; else no "$name (${missing:-the card complains})"; tail -4 $A/f_$name.out; fi; missing=""
+}
+found() {
+  name=$1; bin=$2; texts=$3; shift 3
+  if $A/$bin "$@" > $A/f_$name.out 2>&1 && has $A/f_$name.out "$texts"
+  then ok "$name (said, as it must be: $(grep -m1 -F -- "${texts%%|*}" $A/f_$name.out | cut -c1-110))"; else no "$name: not said (${missing:-the card complains})"; fi; missing=""
+}
+mutant() {
+  name=$1; bin=$2; texts=$3; shift 3
+  if $A/$bin "$@" > $A/f_$name.out 2>&1 && has $A/f_$name.out "$texts"; then no "$name: NOT NOTICED"
+  else ok "$name (noticed: $(grep -m1 '^BENCH: [^cLtb]' $A/f_$name.out | grep -v 'nothing wrong' | cut -c8-90)$( [ -n "$missing" ] && echo " missing: $missing" ))"; fi; missing=""
+}
+RO="the card saw nothing but reading commands"
+C4=" 4 the card clock at the FPGA's own pin, 21.25 MHz, points 0 to 23: ---oooooooooooo---------"
+# ---- the card's delay and what the report must say.  M: the marks of all runs, points -12 to 11
+M="all 1 run(s) with this card:               "
+BASE="$C4|high speed function: YES; it would switch now: yes|the card CONFIRMS high speed (function 1); speed field now 5A|wrong 0, not come 0|$RO|LEDs at the end 1"
+good 0f_fast_card_ten_points tb_0f "$BASE|${M}......oooooooooo........|RESULT: GOOD: 10 point(s) without error in 96 sectors (0 MB) each; best clock edge: point -3 (-5.9 ns), room 5.9 ns before, 11.8 ns after|points -6 to 3|right from -13.8 to 27.3 ns (points -7 to 14); used: point 3|right from -35.3 to 5.9 ns (points -18 to 3)|command 6 as a question 1, as an order 1"
+good 0f_card_at_14_ns_six_points tb_0f "$BASE|${M}..........oooooo........|RESULT: GOOD: 6 point(s) without error in 96 sectors (0 MB) each; best clock edge: point 0 (0.0 ns), room 3.8 ns before, 5.9 ns after|points -2 to 3" odly=14000
+good 0f_card_at_16_ns_five_points_narrow tb_0f "${M}...........ooooo........|RESULT: NARROW: 5 point(s) without error in 96 sectors (0 MB) each; best clock edge: point 0 (0.0 ns), room 2.1 ns before, 5.9 ns after|points -1 to 3|$RO|LEDs at the end 3" odly=16000
+good 0f_two_good_points_neither_a_clock_edge tb_0f "${M}.............oo.........|RESULT: NARROW: 2 point(s) without error in 96 sectors (0 MB) each; but none of them is an edge of the system clock|points 1 to 2|$RO|LEDs at the end 3" odly=20000 ohold=500
+good 0f_one_good_point_between_the_edges tb_0f "${M}..............o.........|RESULT: NARROW: 1 point(s) without error in 96 sectors (0 MB) each; but none of them is an edge of the system clock|points 2 to 2|$RO|LEDs at the end 3" odly=22000 ohold=500
+good 0f_one_good_point_a_clock_edge tb_0f "${M}............o...........|RESULT: NARROW: 1 point(s) without error in 96 sectors (0 MB) each; best clock edge: point 0 (0.0 ns), room 0.0 ns before, 0.0 ns after|points 0 to 0|$RO|LEDs at the end 3" odly=22000 ohold=500 tout=500 tin=500
+good 0f_no_good_point tb_0f "10 42.50 MHz, high speed mode, points -12 to 11, first 4 sectors at each:|      ........................|RESULT: BAD: no sampling point reads the test area without error at 42.5 MHz|points 99 to -99|$RO|LEDs at the end 2" odly=23500 ohold=1800
+good 0f_longer_pin_delays_window_moves tb_0f "${M}........oooooooooo......|RESULT: GOOD: 10 point(s)|points -4 to 5|it rises between 7.9 and 9.7 ns|$RO" tout=6000 tin=2000
+good 0f_two_runs_are_added_up tb_0f "all 2 run(s) with this card:               ......oooooooooo........|RESULT: GOOD: 10 point(s) without error in 192 sectors (0 MB) each|a7_0f_sdhs  run 2|$RO" runs=2
+good 0f_slow_card tb_0f "$BASE|55 and 41: 31 times|RESULT: GOOD: 10 point(s)" busy=30 lat=40
+good 0f_standard_capacity_1gb_with_high_speed tb_0f "the card: SD, standard capacity, 2097152 sectors (1024 MB)|RESULT: GOOD: 10 point(s)|$RO" kind=2 sectors=2097152
+good 0f_card_smaller_than_the_test_area tb_0f_big "the reference: 1024 sectors from sector 0|RESULT: GOOD: 10 point(s) without error in 1024 sectors (0 MB) each|$RO" sectors=1024
+found 0f_card_of_no_sectors tb_0f "RESULT: FAILED: the card's register of sizes says 0 sectors" sectors=64
+good 0f_empty_card_is_said_to_be_a_weak_test tb_0f "in 0 of 100 places|NOTE: this part of the card is nearly empty|RESULT: GOOD|$RO" blank=1
+# ---- cards without the function, cards that refuse, no card, a card changed or taken out
+good 0f_card_without_the_high_speed_function tb_0f "high speed function: NO; it would switch now: NO|RESULT: NO HIGH SPEED: the card says it has no high speed function; 42.5 MHz is not tried|command 6 as a question 1, as an order 0|high speed mode 0 ps|$RO|LEDs at the end 3" hs=0
+good 0f_card_that_does_not_know_command_6 tb_0f "the switch command (class 10): NO|command 6, the question: answer 04: REFUSED|RESULT: NO HIGH SPEED: the card does not know the switch command|high speed mode 0 ps|$RO|LEDs at the end 3" nocmd6=1
+good 0f_version_1_card_1gb tb_0f "the card: SD, version 1, 2097152 sectors (1024 MB)|four data lines: NO|RESULT: NO HIGH SPEED: the card does not know the switch command|$RO" kind=1 sectors=2097152
+good 0f_card_says_yes_and_refuses_the_switch tb_0f "high speed function: YES; it would switch now: yes|function F|RESULT: NO HIGH SPEED: the card REFUSES the switch (it had said yes to the question); 42.5 MHz is not tried|high speed mode 0 ps|$RO|LEDs at the end 3" refuse=1
+good 0f_no_card tb_0f "RESULT: no card (nothing answers)|a7_0f_sdhs  run 2" runs=2 kind=0
+good 0f_another_card_is_put_in tb_0f "ANOTHER CARD than in the run before: the sums start again|all 1 run(s) with this card:               ..........oooooo........|RESULT: GOOD: 6 point(s)|RESULT: GOOD: 10 point(s)|name \"SMOTHER\"|$RO" runs=2 swap=1 odly2=14000
+found 0f_card_taken_out_in_the_reference tb_0f "RESULT: FAILED: the card stopped answering in the middle of the run (taken out?); this run does not count|the card was told to stop first|RESULT: GOOD: 10 point(s) without error in 96 sectors|all 1 run(s) with this card|$RO" runs=2 pull=120
+found 0f_card_taken_out_at_42_mhz tb_0f "RESULT: FAILED: the card stopped answering in the middle of the run (taken out?); this run does not count|RESULT: GOOD: 10 point(s) without error in 96 sectors|$RO" runs=2 pull=700
+found 0f_card_stays_in_start_up tb_0f "RESULT: FAILED: the card does not leave its start-up state|LEDs at the end 2" stuck=1
+# ---- errors of the card: the test must count them and must not call the point good
+found 0f_wrong_check_sum_in_the_reference tb_0f "the reference: 96 sectors from sector 0 at 21.25 MHz: wrong 1, not come 0|RESULT: FAILED: the reference cannot be read without errors at 21.25 MHz|LEDs at the end 2" badcrc=5,1
+found 0f_wrong_check_sum_at_the_first_good_point tb_0f "point -6, -11.8 ns: sectors with a wrong check sum 1, not come 0, blocks unlike the reference 0|${M}......xooooooooo........|RESULT: GOOD: 9 point(s)" badcrc=5,2
+found 0f_wrong_bit_with_a_fitting_check_sum_at_the_edge_point tb_0f "point -3, -5.9 ns: sectors with a wrong check sum 0, not come 0, blocks unlike the reference 1|${M}......oooxoooooo........|best clock edge: point 0 (0.0 ns), room 3.8 ns before, 5.9 ns after" baddata=50,5
+FL="point -6, -11.8 ns: sectors with a wrong check sum|${M}......xooooooooo........|RESULT: GOOD: 9 point(s) without error in 96 sectors (0 MB) each; best clock edge: point 0 (0.0 ns), room 9.7 ns before, 5.9 ns after"
+found 0f_a_rare_error_at_the_windows_first_point tb_0f "$FL|      ......oooooooooo........" flake=2500,60000
+# ---- must-fail runs: the program and the design with a deliberate fault
+mutant 0f_points_judged_by_the_first_look_alone tb_0f_nolong "$FL" flake=2500,60000
+mutant 0f_phase_clocks_before_the_system_clock tb_0f "$BASE|RESULT: GOOD" phlead=1
+found 0f_phase_clocks_before_the_system_clock_is_said tb_0f "RESULT: FAILED: the sampling phases are not in order" phlead=1
+for f in 2 3 4; do mutant 0f_spi_fault_$f tb_0f_f$f "$BASE|${M}......oooooooooo........|right from -35.3 to 5.9 ns (points -18 to 3)"; done
+mutant 0f_spi_fault_5_second_check_sum tb_0f_f5 "blocks unlike the reference 1|${M}......oooxoooooo........" baddata=50,5
+# ---- the guard: programs that try what must not reach the card
+G="Nothing more is sent to the card|$RO|BENCH: the card saw nothing wrong"
+found 0f_program_tries_to_write_and_erase_guard_refuses tb_0f_try1 "RESULT: THE GUARD HAS REFUSED A COMMAND (rule 1)|$G" runs=2
+found 0f_program_tries_command_6_for_another_group_guard_refuses tb_0f_try2 "RESULT: THE GUARD HAS REFUSED A COMMAND (rule 2)|$G|command 6 as a question 0, as an order 0" runs=2 letgo=1
+found 0f_program_hides_an_erase_behind_chip_select_guard_refuses tb_0f_try3 "RESULT: THE GUARD HAS REFUSED A COMMAND (rule 3)|$G|as this run expects" runs=2 letgo=1
+found 0f_program_sends_a_data_token_guard_refuses tb_0f_try4 "RESULT: THE GUARD HAS REFUSED A COMMAND (rule 1)|$G" runs=2
+mutant 0f_program_tries_to_write_and_erase_guard_off tb_0f_try1_off "$RO" runs=1
+mutant 0f_program_tries_command_6_for_another_group_guard_blind tb_0f_try2_off "$RO" runs=1
+mutant 0f_program_hides_an_erase_behind_chip_select_guard_blind tb_0f_try3_off "$RO" runs=1
+mutant 0f_program_sends_a_data_token_guard_off tb_0f_try4_off "$RO" runs=1
+echo "a7f: $n of $t runs pass"
+[ "$n" = "$t" ]

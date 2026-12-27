@@ -156,6 +156,9 @@ $(A7)/tb_0f: $(B0F)
 	$(call a7f_sim,tb_0f,)
 $(A7)/tb_0f_f%: $(B0F)
 	$(call a7f_sim,tb_0f_f$*,-GSPI_FAULT=$*)
+# the whole test area of the real file (32,768 sectors), for a card that is smaller than it
+$(A7)/tb_0f_big: $(B0F)
+	$(call a7f_sim,tb_0f_big,-GCFG="32'h08000401")
 $(A7)/tb_0f_nolong: $(B0F) $(A7)/fw/a7_0f_nolong.hex
 	$(call a7f_sim,tb_0f_nolong,-GFW='"build/$(A7D)/fw/a7_0f_nolong.hex"')
 # the programs that try what the guard must refuse, with the guard as it is and with the fault that lets each through
@@ -169,7 +172,7 @@ $(A7)/tb_0f_try3_off: $(B0F) $(A7)/fw/a7_0f_try3.hex
 	$(call a7f_sim,tb_0f_try3_off,-GFW='"build/$(A7D)/fw/a7_0f_try3.hex"' -GSPI_FAULT=7)
 $(A7)/tb_0f_try4_off: $(B0F) $(A7)/fw/a7_0f_try4.hex
 	$(call a7f_sim,tb_0f_try4_off,-GFW='"build/$(A7D)/fw/a7_0f_try4.hex"' -GSPI_FAULT=1)
-A7F := $(A7)/tb_0f $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/tb_0f_nolong \
+A7F := $(A7)/tb_0f $(A7)/tb_0f_big $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/tb_0f_nolong \
        $(foreach t,1 2 3 4,$(A7)/tb_0f_try$(t) $(A7)/tb_0f_try$(t)_off)
 .PHONY: a7f
 a7f: $(A7F)

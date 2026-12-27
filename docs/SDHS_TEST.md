@@ -39,7 +39,10 @@ For the card in the socket, in every run (a run repeats for as long as the modul
    check sum was wrong, sectors that did not come, and blocks of 256 sectors whose second check sum differs
    from the reference's.
 5. **The clock itself**, as the FPGA sees it at its own pin through the same kind of sampling: where its
-   rising edge falls. This takes the FPGA's own output and input delay out of the figures.
+   rising edge falls (taken at 21.25 MHz, with no card selected). This takes the FPGA's own output and input
+   delay out of the figures. It is also a check of the test itself: if the clock does not show as one rise
+   and one fall, or a row of right points has a gap in it, the sampling points are not in the order of time
+   the report assumes, and the run ends with `RESULT: FAILED: the sampling phases are not in order`.
 
 **A sampling point** is a moment at which the level of the card's data line is taken, counted from the system
 clock edge at which the FPGA raises the card's clock for that bit. The points lie 1.8 to 2.1 ns apart, six in
@@ -74,7 +77,9 @@ An error that happens once in a thousand million bits shows as a count that is n
   `RESULT: FAILED: ...` or `RESULT: no card`, as in section 3, with the numbers in the same line.
 - The table of sampling points at 42.5 MHz: one line of 24 marks (`o` no error, `x` errors, `.` wrong in the
   first 32 sectors already) and one line for each point with its time in nanoseconds and its error counts.
-- `since this card was put in: N runs, ...`: the sums.
+- `all N run(s) with this card:` the same 24 marks over all runs since the card was put in (a point counts
+  as good only if it never had an error); the `RESULT:` line is made from these, and says how many sectors
+  were read at each point in all.
 
 LEDs: blue, a run is going on; green, GOOD; green and red together, NARROW or NO HIGH SPEED; red, BAD or
 FAILED; blue blinking, no card.
@@ -86,7 +91,8 @@ FAILED; blue blinking, no card.
 how the card times its output until the card is next started; it is let through only as the question and the
 order for the high speed function (arguments `$00FFFFF1` and `$80FFFFF1`). This is enforced by the logic and
 not by the program: a guard in the SPI master looks at every byte before it is sent, refuses anything else,
-then lets the card go and sends nothing more until the module is loaded again. The simulation shows it with
+then lets the card go and sends nothing more until the module is loaded again. The guard also refuses chip
+select raised in the middle of a command, so that no command can be hidden in the bytes of another. The simulation shows it with
 programs that try to write, and its card model lists every command it has seen in every run.
 
 Writing at 42.5 MHz is a different test with a different bitstream, for a spare card only (section 6).
