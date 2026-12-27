@@ -62,7 +62,7 @@ M = {
  'dc_no_clear':             (DC, "if (pk_clr || rst) rl_pk <= 16'd0;", "if (rst) rl_pk <= 16'd0;"),
  'ic_no_clear':             (IC, "if (pk_clr || rst) begin\n            im_pk <= 4'd0;", "if (rst) begin\n            im_pk <= 4'd0;"),
  'blk_no_clear_tt':         (B, "x_chg <= chg; nopk <= 1'b0;", "x_chg <= chg && !(k_op == OP_REG && (k_reg == R_TT0 || k_reg == R_TT1)); nopk <= 1'b0;"),
- 'dc_peek_two_lines':       (DC, "&& rhit && !cross_q && (!pkq || pk_ok);", "&& rhit && (!cross_q || pkq) && (!pkq || pk_ok);"),
+ 'dc_peek_two_lines':       (DC, "&& rhit && !cross_q && (!pkq || pk_ok || pk_go);", "&& rhit && (!cross_q || pkq) && (!pkq || pk_ok || pk_go);"),
  'ic_next_line_any':        (IC, "nx_pkr <= nx_pkp && nx_pre[3:0] != 4'd0;", "nx_pkr <= nx_pkp;"),
  'dc_no_space':             (DC, "pk_ok <= rl_pk[d_addr[3+RB:4]] && rl_rd[21-RB+RLX:22-RB] == pk_sp;", "pk_ok <= rl_pk[d_addr[3+RB:4]];"),
  'ic_no_space':             (IC, "wire [3:0]  im_q    = {4{!i_pke}} | (im_pk & ~(im_sp ^ {4{i_super}}));\n    wire        in_q    = !i_pke || (in_pk && in_sp == i_super);",

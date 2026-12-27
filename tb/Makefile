@@ -486,6 +486,7 @@ kick:
 #             and those of the data port's registers, the core's late load and the flash loader's compares of session S9b
 #             (tb/mmu30/mutants_s9b.sh; its two flash copies after MMU=1 IDENT=1 ide)
 #             and those of the marks' address space on the whole design of session S9f (tb/mmu30/us_whole.sh mutants)
+#             and those of the block's last pages of session P1 (tb/mmu30/mutants_p1.sh)
 .PHONY: mmu-ref mmu30 mmu-top-mutants
 MSRC := rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v
 mmu-ref:
@@ -506,6 +507,7 @@ mmu-top-mutants:
 	cd $(ROOT) && sh tb/mmu30/mutants_s8.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s9.sh
 	cd $(ROOT) && sh tb/mmu30/mutants_s9b.sh
+	cd $(ROOT) && sh tb/mmu30/mutants_p1.sh
 	cd $(ROOT) && sh tb/mmu30/us_whole.sh mutants
 
 # ---------------------------------------------------------------------------

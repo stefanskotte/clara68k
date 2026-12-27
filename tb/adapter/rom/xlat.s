@@ -325,12 +325,14 @@ start:  move.w  #0x2700,%sr
         lea     PQ+0x200,%a2
         moveq   #7,%d6
 2:      move.w  #0x7004,%d1             | once to bring the lines in (and their marks), then with a new word
-        jsr     (%a2)
-        addq.w  #1,%d7
+        move.w  %d6,PQ+0x7F0            | (P1) a write to a third page before each: with the stack's it takes the
+        jsr     (%a2)                   | place of X among the block's last pages (12.5.3), so the write to X is
+        addq.w  #1,%d7                  | looked up in full and is inside the block when the jump's fetch comes
         cmp.l   #4,%d0
         bne     bad
         move.w  #0x7030,%d1
         add.w   %d6,%d1
+        move.w  %d6,PQ+0x7F0
         jsr     (%a2)
         addq.w  #1,%d7
         moveq   #0x30,%d2
