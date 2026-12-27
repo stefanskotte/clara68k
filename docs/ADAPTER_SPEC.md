@@ -1444,6 +1444,14 @@ so.
 - Fetches and reads from the Amiga bus were never cached and do not
   change.
 
+**What off costs** (simulation, the six loads of `tb/adapter/speed.py`
+from fast RAM; the table is `docs/CACHE_SWITCH.md` section 2): with
+both caches off a program needs 2.0 to 2.5 times the clocks. In the
+68030 build the data cache off alone costs 41 to 65 % more clocks, the
+instruction cache off alone 31 to 91 %. With the caches on, written or
+never written, the clocks are those of the design before this session
+in every row.
+
 **What stays on, and why** (question O-402 and O-403):
 
 - **The write buffer.** A write to the SDRAM is acknowledged in 2 clocks
@@ -1507,7 +1515,26 @@ joins the two paths that S9 and S9g had to restructure (the fetch's
 acknowledge, the data port's request), so it is a timing round of its
 own. Question O-405.
 
-Decision D-4. Tests: `tb/adapter/README.md` ("The cache switch").
+**How it is built.** `b64_ports.v` holds the switch: one flip-flop for
+"CACR has been written", one in the 68030 build for "ED has been set",
+and four that go to the caches as they are (each cache's "on" and
+"frozen"), so that nothing of the rule stands in front of a hit. The
+instruction cache had the path of a fetch past the cache already
+(strict mode). The data cache got one: from its first state behind the
+request a read goes to the SDRAM for one long word, which is
+acknowledged as a line fill's first long word is. A read over two long
+words takes each of the two through the register behind the cache's
+memory, and from there the way of a hit; a first form with a choice of
+its own in front of the aligner cost 310 cells in the 68030 build for
+120 gates of logic, because the mapper answered the longer read path by
+building the adapter wider (`docs/LOG.md`, 27 December 2026). As built:
+84 gates, 45 lookup tables, 8 flip-flops in the adapter and 1 in the
+core; the 68030 build with FPU and IDE has 23,482 cells (62 more, 806
+left), the 68020 build 19,003.
+
+Decision D-4. Tests: `tb/adapter/README.md` ("The cache switch"). The
+owner's guide and the open questions (O-400 to O-409):
+`docs/CACHE_SWITCH.md`.
 
 ### 13.6 The 68030 build: answers before the translation (session S9 of row A20)
 
