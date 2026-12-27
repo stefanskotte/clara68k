@@ -45,6 +45,7 @@ module b64_top #(
     parameter integer DBG_SEC = (85130000 / 12) * MUL + 85130000 % 12, // ... clocks per second
 `ifdef B64_IDE
     parameter integer SDC_MS = (85130 * MUL) / 12,          // b64_sdspi.v: system clocks in a millisecond
+    parameter integer LED_BIT = 19,      // the disk light's frame is a period of this bit of the green LED's divider
 `endif
     parameter integer DBG_WD = 26        // ... its watchdog: 2^26 clocks without a bus cycle
 ) (
@@ -107,6 +108,7 @@ module b64_top #(
 `ifdef B64_IDE
     // the same for the IDE board (tb/ide/README.md): [13:1] and [24:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v,
     // [19:18] b64_flash.v
+    // [31:29] the disk light (b64_led below; tb/led/README.md)
 `ifdef B64_FAULTS
     reg  [31:0] tb_fault2 = 32'd0;
 `else
@@ -505,7 +507,12 @@ module b64_top #(
     reg [22:0] blink = 23'd0;
     always @(posedge clk) if (tick_r && locked) blink <= blink + 23'd1;
     assign led_g = blink[22];
+`ifdef B64_IDE
+    // red is the disk light as well (specification 15.2; b64_led is at the end of this file): it only listens
+    b64_led u_led (.clk(clk), .ph(blink[LED_BIT]), .act(sdc_req), .steady(halted | slipped), .led(led_r), .fault(tb_fault2[31:29]));
+`else
     assign led_r = halted | slipped;
+`endif
     assign led_b = ~core_rst;
 
     // ------------------------------------------------------- debug channel
@@ -565,3 +572,44 @@ module b64_top #(
 `endif dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire
+
+`ifdef B64_IDE
+// b64_led: the disk light (docs/ADAPTER_SPEC.md section 15.2; session L1, 28 December 2026).  Only in a build
+// with B64_IDE.  Written from scratch for this project (clean-room rule in CLAUDE.md).
+//
+// The module's red LED, which is steady while the core is halted or the grid has slipped (`steady`), flashes
+// besides while the disk asks the card for something (`act`: the request line from b64_ide.v to b64_sdspi.v, a
+// register's output).  `ph` is a bit of the divider that blinks the green LED; a frame is one period of it and
+// begins where it falls.  Activity is remembered (`seen`) until the frame ends; at the start of a frame it is
+// taken over (`show`) and the light is on for the frame's first half, the half in which `ph` is low, here
+// counted on `ph_q` so that the half begins with what was taken over and not one clock before.  So one access
+// of any length gives a flash of half a frame, and activity without end gives half a frame on and half a frame
+// dark.  `steady` wins in every clock.
+//
+// It only listens: nothing reads its registers but the LED's pin.  Three flip-flops.
+`default_nettype none
+module b64_led (
+    input  wire       clk,
+    input  wire       ph,
+    input  wire       act,
+    input  wire       steady,
+    output wire       led,
+    input  wire [2:0] fault              // test bench only (the constant zero in every build for a board): 1 the light
+                                         // is always on, 2 never on, 3 a flash hides the steady light, 4 the light
+                                         // follows the request line itself (no fixed length), 5 it does not go dark
+                                         // in the second half, 6 activity in the first clock of a frame is lost,
+                                         // 7 activity is never forgotten
+);
+    reg  ph_q = 1'b0, seen = 1'b0, show = 1'b0;
+    wire nf = ph_q & ~ph;                // the first clock of a frame
+    always @(posedge clk) begin
+        ph_q <= ph;
+        if (nf) begin show <= seen | (act && fault != 3'd6); seen <= fault == 3'd7 ? (seen | act) : 1'b0; end
+        else if (act) seen <= 1'b1;
+    end
+    wire flash = show & ~ph_q;
+    assign led = fault == 3'd1 ? 1'b1 : fault == 3'd2 ? 1'b0 : fault == 3'd3 ? (show ? ~ph_q : steady) :
+                 fault == 3'd4 ? (steady | act) : fault == 3'd5 ? (steady | show) : (steady | flash);
+endmodule
+`default_nettype wire
+`endif
