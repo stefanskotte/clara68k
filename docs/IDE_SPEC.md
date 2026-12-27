@@ -47,6 +47,14 @@ section 1 (which number decides odd or even), section 2 (the rule now has one st
 address from RESET until the first write to a register), section 11 (the checks that were wrong, and the new
 ones). `docs/STUDY_IDE.md` section 8 has the corrected reading.
 
+**Revision 7, 27 December 2026** (session D1; the owner asked for more disk speed after the board's first
+start from the card, and O-352's recommendation is taken): **a read of the status register is held back while
+BSY is set**, for at most 1,023 clocks (12 microseconds), so that the driver's own 1,000 reads of the status
+last as long as the card needs for a block, and the driver does not go to sleep in timer.device for every
+block. No access answers anything it would not have answered before; only the moment of the answer changes.
+Section 2 ("The held read of the status register") has the rule, section 11 the checks, section 12 the size,
+the timing and the speed.
+
 ## 1. The board in the autoconfig chain
 
 | | Board 3: IDE |
@@ -179,6 +187,72 @@ to O-100). The data port waits for the board's answer however long it takes, and
   in which the core's reset is active is not taken (the start's register is held clear by it), as before. A
   register of the task file is written in the clock of its step, which is now the second clock after the
   port's start and was the first: a reset that falls before that clock leaves the register as it was.
+
+**The held read of the status register** (revision 7, 27 December 2026; the answer to O-352) [L, M].
+
+*Why.* For every block the driver reads the status up to 1,000 times, one read after the other, and if DRQ has
+not come by then it asks timer.device for 1 ms and sleeps (`docs/STUDY_IDE.md` section 8.2). On this
+processor the 1,000 reads last 0.31 ms; a block of four sectors takes the card 0.78 ms at its clock and a
+real card longer, so the driver slept once for every block, and the machine came back to it 1.79 ms later:
+four fifths of a block's time (measured, the log of 26 and 27 December 2026). The board cannot make the
+card faster, but it can make the 1,000 reads last longer: while the disk is busy it answers a read of the
+status late.
+
+*The rule.*
+
+- **Which access is held.** A **read** of the **status register** (offsets `$1E00` - `$1FFF`: a byte at an
+  even address, or a word), in the state in which registers are read (after the first write to a register),
+  with a card that has started, drive 0 selected, and **BSY set**. Nothing else.
+- **For how long.** The step of the access (section 2's table: the clock in which a register is read) is
+  repeated while BSY is set, **at most 1,023 times**. The access is then answered as always, with the status
+  as it stands in the step's **last** clock. So a held read is answered `5 + h` clocks after its start, with
+  `h` from 0 to 1,023: **at most 1,028 clocks, 12.08 microseconds**, whatever the card does. The count starts
+  anew with every access. 1,000 such reads and the driver's own instructions between them last 12.3 ms.
+- **When it ends early.** In the clock after BSY ends, for whatever reason: DRQ for a block, the end of a
+  command, an error, a time-out of the card's side, the RESET line (which drops the command). The read then
+  gives the new status (`$58`, `$50`, `$51`, `$71`; after RESET `$50`, or the ROM's byte if the answer is
+  made after the RESET: see below). **A read never gives `$80` when BSY has ended before its last step**, and
+  never gives anything but what a read without the hold, begun five clocks before the answer, would give:
+  the model has no clock and is not changed.
+- **The core's reset** drops a held access as it drops any other (no answer). **The RESET line** ends BSY and
+  with it the hold; in the whole design the core is in reset then, too.
+- **What is never held:** a write of any kind; a read of the data register, of the error register, of sector
+  count, of the three LBA registers and of the device register; a **long word** read that covers the status
+  register (its two steps are taken as before, three clocks apart: the driver uses four of them as a short
+  delay before a command and they must stay short); every access to the second channel and to the ROM
+  (also the status register's address while "the ROM is everywhere", and a byte at its odd address); the
+  status with drive 1 selected (`$01`), with no card (`$FF`), and while the card starts after power-up
+  (`$80`: nothing is gained there, and the driver's 10 s wait for a new drive, which reads 100 times and
+  then sleeps, would last longer for nothing).
+- **Where it helps.** The driver's wait for DRQ before each block of a read and of a write, and its wait for
+  "ready" before a command (after a write BSY stays until the card has stored the last block and its status
+  has been read; after a read the stream is closed in the background and the next command waits with BSY).
+  Both loops are "1,000 reads, then 1 ms".
+- **The length, and why 1,023.** With `h` at most 1,023 the driver's 1,000 reads cover 12.3 ms. The bench's
+  card needs 0.78 ms for a block of four sectors. A real card needs longer and is not regular: some hundreds
+  of microseconds before the first block of a read, and after each written sector a busy time of 0.1 to a
+  few milliseconds, with now and then a pause of tens of milliseconds. The owner's card wrote at 642 KB/s
+  where the bench's wrote at 731 with the same timer wait: about one written block in five missed the first
+  wait (2.1 ms) and took a second one. 12 ms covers four written sectors of 2.8 ms each. A block that takes
+  longer still costs what every block cost before revision 7: one sleep, then the next 1,000 reads. A shorter
+  hold (2 microseconds, O-352's first figure) would cover the bench's card and not a real one's writes. A
+  longer one buys nothing but latency (next point).
+- **What it costs: the processor is held in the access**, as it is in every access that waits (a cycle on
+  the Amiga's bus is 0.56 microseconds and more). An interrupt is taken between two instructions, so **an
+  interrupt that arrives during a held read is taken up to 1,023 clocks (12.02 microseconds) later than
+  without the hold**, once: the next read of the driver's loop is a new instruction. That is the worst added
+  interrupt latency, and it is fixed. For scale: a 68000 at 7.09 MHz takes 22 microseconds for a signed
+  division. While the driver polls it does not sleep, so other tasks run less during a transfer than they
+  did (they ran during the 1.79 ms of every block); that is how a driver that polls behaves on a drive that
+  answers within its 1,000 reads.
+- **What does not wait.** The held access is the data port's, to the adapter's own board; it is not on the
+  Amiga's bus. The SDRAM's refresh, the queue of Chip RAM writes, instruction fetches and a second bus
+  master's request for the bus go on during it as during any access to the adapter's boards (tested, section
+  11).
+- **The driver's own time limits** count rounds of "1,000 reads and 1 ms", not time, so a round that is
+  held lasts up to 14 ms and not 2: its 5 s for a block's DRQ would be 70 s, its 3 s for "ready" 42 s. Neither
+  can be reached through the board: the card's side gives up a read's block after 200 ms and a write's busy
+  time after 1 s (section 7) and ends BSY with an error then.
 
 ## 3. The task file
 
