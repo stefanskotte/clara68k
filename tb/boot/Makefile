@@ -27,12 +27,15 @@ ifdef MMU
 ARTL  := rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v $(ARTL)
 XDEF  += +define+CR68030
 endif
+BDEP  :=
+BCF   :=
+ifdef MMU
+BCF   += -DTB_MMU
+endif
 ifdef FPU
 ARTL  += rtl/cr_fpu.v
 XDEF  += +define+CR68020_FPU
 endif
-BDEP  :=
-BCF   :=
 ifdef IDE
 ARTL  += rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_flash.v
 XDEF  += +define+B64_IDE
@@ -102,7 +105,7 @@ $(B)/inc/amiga_model_boot.h: $(MODEL) Makefile
 	    -e 's/^    void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) {/    virtual void as_fall(double t, const AdapterPins \&p, bool a_vis, bool rw) {/' \
 	    -e 's/^    uint16_t amiga_data(double t) {/    virtual uint16_t amiga_data(double t) {/' $(MODEL) > $@
 
-$(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(addprefix $(SRC)/,$(ARTL)) $(BDEP)
+$(B)/tb_boot: tb_boot.cpp boot_model.h $(B)/inc/amiga_model_boot.h $(SRC)/tb/adapter/sdram_model.h $(SRC)/tb/adapter/irq_check.h $(addprefix $(SRC)/,$(ARTL)) $(BDEP)
 	mkdir -p $(B)/obj
 	cd $(SRC) && verilator --cc --exe --build -j $(VJ) $(AVF) -CFLAGS "-O2 -std=c++17 $(XCF) $(BCF) -I$(B)/inc -I$(SRC)/tb/adapter -I$(ROOT)/tb/boot" $(XDEF) \
 	  -GPWRUP_BIT=10 $(VPAR) --top-module b64_top $(ARTL) $(ROOT)/tb/boot/tb_boot.cpp --Mdir $(B)/obj -o ../tb_boot >/dev/null

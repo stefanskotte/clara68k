@@ -98,6 +98,15 @@ public:
     int    sel = 0;                                           // what the small ROM is to do (register $3A)
     // the ROM link's check (link_check.h): told of every cycle's end, and of the program's phases (register $3C)
     std::function<void(const Cyc&)> on_cycle; std::function<void(int)> on_phase;
+    // (session Q1) Interrupts around the access that takes the request away (irq_check.h, rom/irqoff.s):
+    //  - iack_late_ok: asked when an acknowledge's level is not the one the lines ask for, and the level is the one
+    //    they asked for until an access to INTENA, INTREQ or a CIA took it away (acc_from).  The bench knows when
+    //    the core decided; without the function every such acknowledge is an error, as before session Q1.
+    //  - bench registers $F00060 (w: in this many quarters of a system clock from the end of this cycle, make the
+    //    request of $F00062), $F00062 (w: bit 15 set: these bits of INTREQ; clear: bit 0 CIA-A's timer A flag, bit 1
+    //    CIA-B's), $F00064 and $F00066 (w: passed to the bench with the time; a trial's result and its description)
+    std::function<bool(int)> iack_late_ok; std::function<void(int)> on_iack; std::function<void(int, uint16_t, double)> on_irqoff; std::function<void(const Cyc&, double)> on_end;
+    int acc_from = 0; long n_iack_late = 0; double arm_at = -1; uint16_t arm_what = 0;
     uint16_t link_n = 0;                                      // reads of the windows so far
     bool   bus_away() const { return bgack_low; }
     void   bench_err(double t, const char *msg) { err(t, "%s", msg); }
@@ -242,9 +251,10 @@ public:
                 if (e_high_with_vma) cia_read_setup(t);
             } else {                                       // E falls: the transfer of a VPA cycle
                 cia_tick();                                  // the timers count E
+                const bool cia_x = vma_l && s_as && cyc_vpa && e_high_with_vma && cyc_kind == K_CIA;
                 if (vma_l && s_as && cyc_vpa && e_high_with_vma) { e_xfer_t = t; if (cyc_kind == K_CIA) cia_transfer(t); }
                 e_high_with_vma = false;
-                irq_update(t);
+                irq_update(t, cia_x);                        // (a CIA's request changes here, when the transfer is made)
             }
         }
         // ---- VMA
@@ -301,6 +311,11 @@ public:
     void tick(double t) {
         run_to(t);
         master(t);
+        if (arm_at >= 0 && t >= arm_at) {                      // the request of the directed test (rom/irqoff.s)
+            if (arm_what & 0x8000) intreq |= arm_what & 0x7FFF;
+            else { if (arm_what & 1) cia_icr[0] |= 1; if (arm_what & 2) cia_icr[1] |= 1; }
+            double ta = arm_at; arm_at = -1; irq_update(ta);
+        }
         if (pull_at > 0 && t >= pull_at) {
             AdapterPins p = cur; pull_reset = true; pull_halt = pull_with_halt; pull_until = t + pull_len * period7; pull_at = 0;
             pins(t, p);
@@ -482,9 +497,11 @@ private:
         }
         return l > force_ipl ? l : force_ipl;
     }
-    void irq_update(double t) {
+    // acc: called at the end of a cycle that can take a request away (a write to INTENA or INTREQ, a CIA cycle)
+    void irq_update(double t, bool acc = false) {
         int l = level_now();
         if (l == ipl_goal) return;
+        if (acc && l < ipl_goal) acc_from = ipl_goal; else if (l >= acc_from) acc_from = 0;
         ipl_goal = l;
         for (int i = 0; i < 3; i++) {
             ipl_next[i] = l >> i & 1;
@@ -569,9 +586,16 @@ private:
             // the 68000's interrupt acknowledge: the level on A3-A1, every other address line high, a read
             int lvl = (p.a >> 1) & 7;
             n_iack++; last_iack = lvl;
+            if (on_iack) on_iack(lvl);
             if ((p.a & 0xFFFFF0) != 0xFFFFF0) err(t, "interrupt acknowledge: A23-A4 are not all high");
             if (!rw) err(t, "interrupt acknowledge: R/W is low");
-            if (lvl != ipl_goal) err(t, "interrupt acknowledge for level %d while the lines ask for level %d", lvl, ipl_goal);
+            if (lvl != ipl_goal) {
+                // (session Q1) allowed in one case: the core decided on this interrupt in the first clocks of the
+                // access that then took the request away (irq_check.h, docs/ADAPTER_SPEC.md 6.1)
+                if (lvl == acc_from && iack_late_ok && iack_late_ok(lvl)) n_iack_late++;
+                else err(t, "interrupt acknowledge for level %d while the lines ask for level %d", lvl, ipl_goal);
+            }
+            acc_from = 0;
             if (iack_mode == 0 && iack500) n_iack500++;      // (answered below as a read of the ROM's last words)
             else if (iack_mode == 0) { cyc_vpa = true; n_avec++; }
             else if (iack_mode == 2) { cyc_berr = true; n_spur++; }
@@ -664,6 +688,7 @@ private:
         if (log.size() >= 2048) { log.erase(log.begin(), log.begin() + 1024); log_base += 1024; }
         log.push_back(q); log_n++;
         if (on_cycle) on_cycle(q);
+        if (on_end) on_end(q, t);
         kn[q.how == 'X' ? 5 : q.fc == 7 ? 3 : q.how == 'B' ? 4 : q.how == 'V' ? 2 : q.we ? 1 : 0]++;
         if (q.how == 'D' && !q.we && (q.fc & 3) == 2) kn_pf++;
         if (q.how == 'B' && q.fc != 7) last_berr = q.a;
@@ -674,7 +699,7 @@ private:
         record(t);
         t_as_rise = t; t_release = t + 30.0; cyc_done = true;
         if (cyc_vpa && vpa_low) t_release = t + 60.0;
-        irq_update(t);
+        irq_update(t, cyc_kind == K_CIA || (cyc_kind == K_CUSTOM && s_write && (cyc_a & 0x1F8) == 0x098));
     }
 
     // ------------------------------------------------------- VPA cycles
@@ -791,6 +816,9 @@ private:
             case 0x24: br_rom = v & 0xFF; break;
             case 0x28: halt_at = now + 8 * period7; halt_until = halt_at + ((v & 0xFF) ? (v & 0xFF) : 1) * period7; break;   // HALT alone
             case 0x2C: berr_halt = v & 1; break;             // the next bus errors come with HALT low as well
+            case 0x60: arm_at = now + v * period7 / 48.0; if (on_irqoff) on_irqoff(0x60, v, now); break;
+            case 0x62: arm_what = v; break;
+            case 0x64: case 0x66: if (on_irqoff) on_irqoff(a & 0xFFFE, v, now); break;
             default: break;
             }
             break;
