@@ -24,7 +24,7 @@ for l in open(LPF):
 table['clk_25m'] = 'P6'
 if name.startswith('a7_0c'):                     # the configuration flash's pins (Lattice's pin list; syn/a7/a7_0c_flash.lpf)
     table.update({'flash_cs_n': 'N8', 'flash_mosi': 'T8', 'flash_miso': 'T7'})
-if name.startswith(('a7_0d', 'a7_0e')):          # the card's data lines have names of their own in this design
+if name.startswith(('a7_0d', 'a7_0e', 'a7_0f')): # the card's data lines have names of their own in this design
     for i in range(4): table['sd_d%d' % i] = table.pop('sd_d[%d]' % i)
 port_of = {b: p for p, b in table.items()}
 
@@ -71,6 +71,7 @@ for c in top['cells'].values():
 for p, v in top['ports'].items():
     if v['direction'] != 'inout': continue
     for i, b in enumerate(v['bits']):
+        if name.startswith('a7_0f') and p == 'sd_clk': continue     # 0f: always driven, and read back from the pin
         if en.get(b, '0') in ('0', '1', 'x', 'z'): bad.append('%s[%d]: a two-way pin without an output enable' % (p, i))
 for p, d in sorted(want.items()):
     b = table.get(p)
@@ -86,7 +87,7 @@ for p, d in sorted(want.items()):
 for b, d in sorted(used.items()):
     if port_of.get(b) not in want: bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), d))
 
-own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e') + A19) else ())
+own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e', 'a7_0f') + A19) else ())
 module = lambda p: p.startswith(own) or p in ('uart_tx', 'clk_25m')
 driven = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d != {'INPUT'} and not module(p))
 inputs = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d == {'INPUT'} and not module(p))
@@ -94,6 +95,9 @@ if name.startswith('a7_0') and (driven or inputs): bad.append('carrier pins in u
 if name.startswith(('a7_0d', 'a7_0e')):          # the card: clock, data in and chip select are outputs, the other three lines inputs
     for p, d in (('sd_clk', 'OUTPUT'), ('sd_cmd', 'OUTPUT'), ('sd_d3', 'OUTPUT'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT')):
         if want.get(p) != d: bad.append('%s is not an %s' % (p, d.lower()))
+if name.startswith('a7_0f'):                     # as 0d, but the clock's pin is also read (a two-way pad that is always driven)
+    for p, d in (('sd_clk', 'BIDIR'), ('sd_cmd', 'OUTPUT'), ('sd_d3', 'OUTPUT'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT')):
+        if want.get(p) != d: bad.append('%s is not %s' % (p, d.lower()))
 if name.startswith('a7_0c') and (want.get('flash_miso') != 'INPUT' or want.get('flash_cs_n') != 'BIDIR' or want.get('flash_mosi') != 'BIDIR'):
     bad.append('the flash pins: chip select and data in must be two-way (let go between readings), data out an input')
 if name.startswith(('a7_1', 'a7_2')):

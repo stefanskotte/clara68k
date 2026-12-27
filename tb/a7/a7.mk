@@ -66,7 +66,7 @@ BCC   := m68k-elf-gcc -m68020 -Os -fomit-frame-pointer -ffreestanding -fno-built
 CFG0C := 32'h10000001
 CFG0D := 32'h00080401
 .PHONY: a7b a7b-fw
-a7b-fw: $(ROOT)/fw/a7_0c_flash.hex $(ROOT)/fw/a7_0d_sd.hex $(ROOT)/fw/a7_0e_sdwrite.hex
+a7b-fw: $(ROOT)/fw/a7_0c_flash.hex $(ROOT)/fw/a7_0d_sd.hex $(ROOT)/fw/a7_0e_sdwrite.hex $(ROOT)/fw/a7_0f_sdhs.hex
 # $(1): the program's name; $(2): where the hex file goes; $(3): more compiler flags
 define a7b_prog
 	mkdir -p $(A7)/fw
@@ -132,6 +132,51 @@ $(A7)/tb_0e_out1: $(B0E) $(A7)/fw/a7_0e_out.hex
 	$(call a7b_sim,tb_0e_out1,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/$(A7D)/fw/a7_0e_out.hex"' -GSPI_FAULT=1)
 $(A7)/tb_0e_nor: $(B0E) $(A7)/fw/a7_0e_nor.hex
 	$(call a7b_sim,tb_0e_nor,SDW,a7_0e_sdwrite,-GCFG="$(CFG0E)" -GFW='"build/$(A7D)/fw/a7_0e_nor.hex"')
+# ---- bench test 0f, an SD card read at half the system clock (docs/SDHS_TEST.md; rtl/a7/a7_0f_sdhs.v,
+# fw/a7b/a7_0f_sdhs.c): its own SPI master and system (six sampling phases), its own bench with a card that
+# has the high speed function and a settable output delay (tb/a7/tb_sdhs.cpp, tb/a7/run_f.sh).
+#   make a7f       its runs and must-fail runs; part of `make a7`
+FRTL  := rtl/cr68020.v $(A7S) rtl/a7/a7_uart_tx.v rtl/a7/a7_sdhs_spi.v rtl/a7/a7_sdhs_sys.v rtl/a7/a7_clk85p.v rtl/a7/a7_0f_sdhs.v tb/a7/ecp5_sdhs_sim.v
+FDEP  := a7/a7.mk a7/tb_sdhs.cpp $(addprefix $(ROOT)/,$(FRTL))
+# CFG: bit 0 short waits; bits 7-4: sectors in a block of the second check sum (2^n); 15-8: sectors of the first look; 31-16: the test area
+CFG0F := 32'h00600431
+$(ROOT)/fw/a7_0f_sdhs.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,)
+$(A7)/fw/a7_0f_try%.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DTRY=$*)
+$(A7)/fw/a7_0f_nolong.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOLONG)
+# $(1): the binary's name; $(2): more settings
+define a7f_sim
+	mkdir -p $(A7)
+	cd $(ROOT) && verilator $(A7VF) $(BQ) -GCFG="$(CFG0F)" $(2) --top-module a7_0f_sdhs $(FRTL) tb/a7/tb_sdhs.cpp --Mdir build/$(A7D)/obj_$(1) -o ../$(1) >/dev/null
+endef
+B0F := $(FDEP) $(ROOT)/fw/a7_0f_sdhs.hex
+$(A7)/tb_0f: $(B0F)
+	$(call a7f_sim,tb_0f,)
+$(A7)/tb_0f_f%: $(B0F)
+	$(call a7f_sim,tb_0f_f$*,-GSPI_FAULT=$*)
+# the whole test area of the real file (32,768 sectors), for a card that is smaller than it
+$(A7)/tb_0f_big: $(B0F)
+	$(call a7f_sim,tb_0f_big,-GCFG="32'h08000401")
+$(A7)/tb_0f_nolong: $(B0F) $(A7)/fw/a7_0f_nolong.hex
+	$(call a7f_sim,tb_0f_nolong,-GFW='"build/$(A7D)/fw/a7_0f_nolong.hex"')
+# the programs that try what the guard must refuse, with the guard as it is and with the fault that lets each through
+$(A7)/tb_0f_try%: $(B0F) $(A7)/fw/a7_0f_try%.hex
+	$(call a7f_sim,tb_0f_try$*,-GFW='"build/$(A7D)/fw/a7_0f_try$*.hex"')
+$(A7)/tb_0f_try1_off: $(B0F) $(A7)/fw/a7_0f_try1.hex
+	$(call a7f_sim,tb_0f_try1_off,-GFW='"build/$(A7D)/fw/a7_0f_try1.hex"' -GSPI_FAULT=1)
+$(A7)/tb_0f_try2_off: $(B0F) $(A7)/fw/a7_0f_try2.hex
+	$(call a7f_sim,tb_0f_try2_off,-GFW='"build/$(A7D)/fw/a7_0f_try2.hex"' -GSPI_FAULT=6)
+$(A7)/tb_0f_try3_off: $(B0F) $(A7)/fw/a7_0f_try3.hex
+	$(call a7f_sim,tb_0f_try3_off,-GFW='"build/$(A7D)/fw/a7_0f_try3.hex"' -GSPI_FAULT=7)
+$(A7)/tb_0f_try4_off: $(B0F) $(A7)/fw/a7_0f_try4.hex
+	$(call a7f_sim,tb_0f_try4_off,-GFW='"build/$(A7D)/fw/a7_0f_try4.hex"' -GSPI_FAULT=1)
+A7F := $(A7)/tb_0f $(A7)/tb_0f_big $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/tb_0f_nolong \
+       $(foreach t,1 2 3 4,$(A7)/tb_0f_try$(t) $(A7)/tb_0f_try$(t)_off)
+.PHONY: a7f
+a7f: $(A7F)
+	cd $(ROOT) && sh tb/a7/run_f.sh
 # (faults 3 and 6, the CRC and the burst's length, cannot show in the flash test: it compares two CRCs of its own)
 A7B := $(A7)/tb_0c $(A7)/tb_0d $(foreach f,2 4 5,$(A7)/tb_0c_f$(f)) $(foreach f,2 3 4 5 6,$(A7)/tb_0d_f$(f)) \
        $(A7)/tb_0c_wr $(A7)/tb_0c_wr1 $(A7)/tb_0d_wr $(A7)/tb_0d_wr1 \
@@ -139,7 +184,7 @@ A7B := $(A7)/tb_0c $(A7)/tb_0d $(foreach f,2 4 5,$(A7)/tb_0c_f$(f)) $(foreach f,
 a7b: $(A7B)
 	cd $(ROOT) && sh tb/a7/run_b.sh
 
-a7: $(A7)/tb_hello $(A7)/tb_pins $(A7)/mt_fall $(A7)/mt_rise $(A7)/mt_s2 $(A7)/mt_wd $(A7B)
-	cd $(ROOT) && sh tb/a7/run.sh && sh tb/a7/run_b.sh
+a7: $(A7)/tb_hello $(A7)/tb_pins $(A7)/mt_fall $(A7)/mt_rise $(A7)/mt_s2 $(A7)/mt_wd $(A7B) $(A7F)
+	cd $(ROOT) && sh tb/a7/run.sh && sh tb/a7/run_b.sh && sh tb/a7/run_f.sh
 a7full: $(A7)/mt_full
 	cd $(ROOT) && $(A7)/mt_full passes=1 sdd=5 baud=738

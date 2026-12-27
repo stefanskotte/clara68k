@@ -1,5 +1,157 @@
 # Carol68k: log (newest first)
 
+## 27 December 2026: bench test 0f, an SD card read at 42.5 MHz: built, simulated, placed; not run on a module (row A12, session H1; branch a12-sdhs)
+
+**Goal (the coordinator's task).** The owner asked what 10 MB/s from the SD card would need and answered the
+study's steps with "All good proceed". Before any lasting logic for a doubled card clock: a throw-away
+bitstream in the manner of 0d that shows on the board whether a card can be read reliably at half the system
+clock, at which sampling points, and with how much room. In this order: its specification; the bitstream,
+which only reads; simulation with a card model that has the high speed function and a settable delay;
+placements; a hand-over folder; the plan and this entry. Not in the session: `rtl/adapter/b64_sdspi.v`,
+`b64_ide.v` and `tb/ide` (session D1's), the second buffer, four data lines as a feature, the 68030 build.
+
+**What was read.**
+- `CLAUDE.md`, `docs/PLAN.md` (row A12, the steps 0c, 0d, 0e), this log's newest entries.
+- Session D1's draft study, `~/Devel/cr-disk/build/d1/study.md`, sections 9.1 to 9.6 (read only).
+- This repository's bench tests: `rtl/a7/a7_spi.v`, `a7_bench.v`, `a7_0d_sd.v`, `a7_clk85.v`, `fw/a7b/`
+  (`a7b.h`, `a7b.ld`, `crt0.s`, `a7_0d_sd.c`), `tb/a7/a7.mk`, `run_b.sh`, `tb_bench.cpp`, `ecp5_pll_sim.v`,
+  `syn/a7/build.sh`, `pick.py`, `pincheck.py`, `a7_0d_sd.lpf`, and 0d's hand-over README
+  (`~/Devel/cleanroom-68020-bitstreams/a7/a7_0d_sd/README.txt`) as the pattern for the new one.
+- The SD Association's Physical Layer Simplified Specification 9.10
+  (`~/Devel/m68k-docs/Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf`): its text was
+  extracted into the gitignored `build/h1/`, searched, and **the extract deleted in this session**. Read:
+  the switch function command and its status block (sections 4.3.10 and 4.3.11 with their tables), the SPI
+  chapter's parts on the same command and on bus speed (7.2.13, 7.2.14), and the fields used of the
+  registers of sizes (speed field, command classes), of configuration (version, bus widths) and of the
+  maker. Nothing of its text, tables or figures is in the repository. As CLAUDE.md says, this edition has no
+  bus timing figures: the card's delay in high speed mode is not taken from it, the test measures it.
+- Lattice's ECP5 sysCLOCK guide (TN1263) and the ECP5 family data sheet's PLL table
+  (`~/Devel/m68k-docs/adapter/`): the phase settings of the PLL's outputs, the least frequency at the phase
+  detector (10 MHz, which is why there are three clocks of 85 MHz and not six), the outputs' phase accuracy.
+  Extracts in `build/h1/`, deleted. Their example HDL was not used.
+- Tool runs: `ecppll` once, to see how it writes phase parameters. **No oracle was run** (nothing of the
+  core changed). **Nothing forbidden was opened**; no other SD or SPI implementation was read.
+
+**What was produced.**
+- `docs/SDHS_TEST.md`: the specification (what is measured, what counts as good, the report, that it only
+  reads, what it does not do).
+- `rtl/a7/a7_0f_sdhs.v` (top), `a7_clk85p.v` (85.00 MHz three times: 0, 63 and 117 degrees),
+  `a7_sdhs_spi.v` (the SPI master, its sampler and its guard), `a7_sdhs_sys.v` (0d's small system with that
+  master), `syn/a7/a7_0f_sdhs.lpf`, `fw/a7b/a7_0f_sdhs.c` and `fw/a7_0f_sdhs.hex` (11,286 bytes of 12,288).
+- `tb/a7/tb_sdhs.cpp` (the bench: time in steps of 294 ps; a card with the high speed function, settable
+  output delay and hold time, pin delays, and faults), `tb/a7/ecp5_sdhs_sim.v`, `tb/a7/run_f.sh`, the 0f
+  part of `tb/a7/a7.mk` (`make -C tb a7f`; also run by `make -C tb a7`).
+- `syn/a7/sdhs.sh` and `sdhs_check.py` (the build and its checks); `syn/a7/pincheck.py` knows the new top
+  level (its card clock is a two-way pad that always drives, so that the pin can be read back).
+- `build/handover/a7_0f_sdhs/` (not in the repository): `a7_0f_sdhs.bit`, `README.txt`, `SHA256.txt`.
+- Changed files of others' making: `tb/a7/a7.mk` and `syn/a7/pincheck.py` only, both by additions for 0f.
+  `rtl/a7/a7_spi.v` and everything of the adapter and the core are untouched.
+
+**How it works, in short.** The card's data pin goes to six flip-flops, one on each edge of three clocks of
+85 MHz; the program picks which one, of which system clock, is the bit (register 1 of the master), so a bit
+can be taken at 24 points 1.8 to 2.1 ns apart at 42.5 MHz, from one bit before to one bit after the edge at
+which the FPGA raises the card's clock. Points 0, 3, 6 and so on are the system clock's own rising and
+falling edges: those a lasting design can use with the register in the pad cell. The card clock's pin is read
+back through a second set of six. A run: start-up at 400 kHz; the reference (32,768 sectors at 21.25 MHz in
+the starting mode, CRC-16 of each sector, a CRC-32 of each 256 sectors kept); command 6 as question and
+order; the points at 21.25 MHz in high speed mode; then at 42.5 MHz 32 sectors at every point and the whole
+area at every point that read those. The verdict is made from the sums of all runs with the same card.
+
+**Results in simulation** (`make -C tb a7`, the whole list, on the final tree: the 15 runs of the earlier bench steps, the 76 of 0c, 0d and 0e, and the 42 of 0f all pass).
+- 0f: 42 runs, all pass. 19 good: with the card's output delay set from 6 to 23.5 ns the report's good
+  points are exactly those the settings give (ten points -6 to 3; six, -2 to 3, GOOD with 3.8 and 5.9 ns of
+  room; five, NARROW; two and one between the clock edges, NARROW and said to be no clock edge; one at a
+  clock edge; none, BAD); longer pin delays move the window by the same amount; cards without the function,
+  without command 6, of version 1, or refusing the switch give NO HIGH SPEED and are **not clocked above
+  21.25 MHz** (the bench measures the shortest clock period in each mode: 47.04 ns before the switch, 23.52
+  after, 3,010 ns in start-up); no card; another card put in starts the sums again.
+- 13 faults the test must say and does: a card taken out in either part, a card that stays in start-up,
+  wrong check sums in the reference and at a good point, a wrong bit whose CRC-16 fits (caught by the second
+  check sum), an error once in 60,000 bits at the window's first point (shown as x, the point not counted),
+  a card of no sectors, the phase clocks in the wrong order, and four programs that try to write and erase,
+  to send command 6 for another function group, to hide an erase command behind a raised chip select, and to
+  send a data token: the guard refuses each, and the card saw nothing but reading commands.
+- 10 deliberate faults, all noticed: points judged by the first 4 sectors alone (the rare error is then
+  missed: this is why the whole area is read); the sampler one phase off; a wrong CRC polynomial; the
+  bit-slip ignored; the second check sum leaving out a bit; the guard off or blind under the four programs
+  (the card model then sees the write, the other switch, the hidden erase and the token).
+- **Found by the bench in this session and repaired:** the clock picture was first taken at 42.5 MHz with
+  the card in its starting mode (the model's clock check objected; now at 21.25 MHz); a card whose register
+  says 0 sectors hung the run; phase clocks before instead of after the system clock gave a GOOD with wrong
+  times (now any row of right points with a gap ends the run as "the sampling phases are not in order").
+- In simulation 16 MB would take 7 s at 21.25 MHz (2,347 KB/s) and 3.8 s at 42.5 MHz (4,335 KB/s): these
+  are this test program's speeds with its processor in the loop, not the disk's.
+
+**Placement** (`syn/a7/sdhs.sh`, seeds 1 to 8, yosys `synth_ecp5 -abc9`, nextpnr at 85.13 MHz):
+
+| Seed | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| Slowest path (ns) | 9.94 | 9.67 | 9.75 | 9.51 | 10.02 | 9.85 | 9.72 | 9.48 |
+| Data pin's six wires differ by (ns) | 0.26 | 0.84 | 0.74 | 0.25 | 0.55 | 0.73 | 0.74 | 0.76 |
+| Clock pin's six wires differ by (ns) | 0.37 | 0.44 | 0.38 | 0.39 | 0.52 | 0.79 | 0.32 | 0.83 |
+
+All eight meet 11.75 ns; the least to spare is 1.73 ns. **Packed: seed 1**, 9.94 ns, 1.81 ns to spare.
+7,371 cells of 24,288 (16,917 left), 2,813 flip-flops, 25 block RAMs, 4 multipliers, one PLL. SHA-256 of
+`a7_0f_sdhs.bit` (275,612 bytes): `c79d85af49184071cd4eb7e9edb931035d28220200c7ee63703620b7fd200158`. The
+pin check on the bitstream itself: 11 pins of the module, none of the carrier, "pins ok".
+
+**How the sampling point is kept the same between builds.** The three outputs to the card (clock, data out,
+chip select) are registers in the pad cells (the router's log says so and the check requires it), so the
+moment the clock leaves is fixed. The twelve sampling flip-flops cannot be in a pad cell (a pad has one
+input register, and six are needed). `sdhs_check.py` therefore reads, from the router's detailed timing
+report, the wire from each pin to each of its six flip-flops, and a seed may only be packed if every wire is
+between 0.8 and 2.0 ns, the six of one pin differ by 0.45 ns or less, and the 24 wires that hand the samples
+to the system clock are under 3.0 ns. Seeds 1 and 4 qualified; seed 1 has the smaller difference over all
+twelve (data pin 1.06 to 1.32 ns, clock pin 1.40 to 1.77 ns). So a point's time is right to about 0.3 ns
+from placement; the PLL's own phase accuracy (the data sheet gives 5 % of a period, 0.6 ns) is the larger
+uncertainty, which is why the report says "give or take 2 ns" where it turns points into the card's delay,
+and why the verdict wants 3.5 ns of room. **This is a check, not a fixed placement**: a later build is
+refused if it differs, it is not forced to be the same (O-424).
+
+**Not done, and why.**
+- **Not run on a module or a card.** The verdict belongs to the board.
+- **Four data lines:** only the card's own statement is printed. Seeing the card alive on four lines needs
+  SD mode (a two-way command line, another start-up, check sums on commands): a second interface and a
+  second guard, not cheap (O-420).
+- **Writing at 42.5 MHz:** not built. It does not follow easily: it needs a guard that allows writes to
+  chosen sectors as 0e's does, 0e's restore logic and a card model that writes, on top of this sampler
+  (O-421).
+- The hand-over folder is `build/handover/a7_0f_sdhs` in this worktree; nothing was copied to
+  `~/Devel/cleanroom-68020-bitstreams` or to a USB drive.
+
+**Open questions, each with a recommendation.**
+- **O-420. A test of four data lines.** Recommendation: its own bench test when the SD-mode interface is
+  designed (the study's last step), not before; 0f's line 3 already says which cards claim four lines.
+- **O-421. A write test at 42.5 MHz.** Recommendation: build it after 0f has run on real cards, as 0e with
+  this test's clock setting, for a spare card. The card takes the host's data on the same clock edge at
+  both speeds and the outputs are pad registers, so it is the smaller risk; 0f's result decides whether it
+  is worth building at all.
+- **O-422. A gap in the guard of 0d and 0e (`rtl/a7/a7_spi.v`), found while writing this one.** That guard
+  has no rule about chip select being raised inside a command, so a program written to do so could start a
+  command, raise chip select, and send the bytes of a forbidden command as the "argument". The programs of
+  0d and 0e do not do this, so the bitstreams that were handed over are sound; the statement "whatever the
+  program does" in their READMEs is a little stronger than the logic. 0f's guard has the rule, with a
+  must-fail run for it. Recommendation: add the same rule to `a7_spi.v` the next time 0d or 0e is built;
+  no rebuild for this alone. `a7_spi.v` was not changed here.
+- **O-423. How much reading is enough.** One run reads 16 MB (134 million bits) at each good point; the
+  README asks for five runs a card (670 million bits a point). Recommendation: keep that for the round of
+  cards, and ask for one run of half an hour on one card that is GOOD before lasting logic is written.
+- **O-424. The sampling flip-flops are checked, not fixed in place.** Recommendation: accept for this test
+  (0.3 ns against a spacing of 2 ns). The lasting logic should take the card's data in the pad cell's own
+  register on a system clock edge, which is this test's points 0 and 3 exactly.
+- **O-425. The direction of the PLL's phase settings on the real chip.** That the second and third clock
+  come after the first rests on my reading of Lattice's guide; the simulation's PLL is my own model. The
+  test checks itself on the board (the clock picture and the gap rule) and says "the sampling phases are not
+  in order" if it is the other way round. Recommendation: nothing now; if a board says so, the two phase
+  settings are mirrored and the test rebuilt.
+- **O-426. Who runs it first, and on which cards.** Recommendation: the owner on the owner's module with
+  the spare cards (several makers, 2 GB to 64 GB and more), then the tester; cards that 0d has read.
+- **O-427. If cards turn out right only between the system clock's edges** (NARROW with good points that are
+  not multiples of 3). Recommendation: decide then; the choices would be a shifted clock from the PLL for the
+  card's input register, or the system clock divided by 3 (28.4 MHz) as a smaller step.
+- **O-428. 85.00 against 85.13 MHz.** The test runs from the module's oscillator; in the Amiga a bit at half
+  the system clock is 0.03 ns shorter. Recommendation: no action.
+
 ## 27 December 2026: the interrupt that is taken just after interrupts were switched off: not a fault, the rule written down and checked (row A21, session Q1; branch a21-irq)
 
 **Goal (the coordinator's task).** Session M1 (branch `a13-maprom`, not merged) ran a real Kickstart 3.1 on the
