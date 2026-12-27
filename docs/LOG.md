@@ -1,5 +1,298 @@
 # Carol68k: log (newest first)
 
+## 26 and 27 December 2026: the IDE board did not boot by itself on the Amiga: the cause, the repair, and the test that would have found it (row A12, session I1; branch a12-i1)
+
+**Goal (the coordinator's task).** The IDE board does not start the disk by itself on the real Amiga. Repair
+it, and build the test that would have found it. In this order, each its own commit: (1) the test first: both
+benches' ConfigDev corrected and shown to fail as the board does, then the missing test, a real Kickstart 3.1
+on the whole design with lide.rom and a card with a bootable partition; (2) the repair, chosen by facts, with
+the documents corrected and must-fail cases; (3) where the 4,980 ms of the driver's start go; (4) why 744 KB/s
+where about 1.2 MB/s was expected (measurement and a recommendation, no change); (5) the regressions and the
+placements of the 68030 and the 68020 with the FPU and the board, eight seeds each; (6) `carol68k_030_fpu_rise`
+with its flash image into `build/` of this worktree; (7) the board's results recorded here and in
+`docs/PLAN.md`. Not in this session: the 68030's fault frames (session T1: the core's RTL, `tools/mmu` and
+`tb/mmu30` were not touched), the CACR bits, MapROM, higher clocks, a faster SD mode.
+
+**Facts from the board, recorded here as the task and the coordinator's file give them** ("measured by the
+coordinator on the owner's board, 26 December 2026": the owner's Base64 Rev C in an A500, PAL, Kickstart 3.1,
+the file `carol68k_030_fpu_rise_flash.bit` of the folder `carol68k_1`, which is revision 5 of the board;
+`~/Devel/cleanroom-68020-bitstreams/carol68k_1_results/ide/README.txt`, texts copied by hand from the screen):
+
+- **The iCELink drive takes the flash image (1.1 MB) as an ordinary drop** (no `FAIL.TXT`), and `lide.rom`
+  arrives at `$100000` of the flash: board 5194/7 is offered and Kickstart places it at `$EA0000`. This answers
+  the first half of O-334 and the first question of bench test 0c.
+- **The disk does not start by itself.** At every reset the screen shows purple and black stripes, then
+  Kickstart goes on without lide.device: it is not in exec's device list, and the board's ConfigDev keeps its
+  flags `$02`. The ConfigDev has `er_SerialNumber` (offset 22, a long word) `$00000001` and `er_InitDiagVec`
+  (offset 26, a word) `$0008`.
+- **The hardware works.** Read only (the coordinator's `ideprobe`): the registers `$1200` to `$1E00` read 01 01
+  01 00 00 00 50; a card of 15,954,944 sectors; sector 0 `RDSK` and sectors 1 and 2 `PART` (TDH0 bootable,
+  TDH1) with good sums; sectors 0 to 15 read. lide.device taken from the ROM file, loaded from a floppy and
+  started by hand through the current binding (the coordinator's `idetest`): it runs, **4,980 ms until
+  `InitResident` returned**; TDH0 mounted (validated), its root listed; **4 MB written at 642 KB/s and read
+  back at 744 KB/s**, 0 long words wrong, the file deleted.
+- The coordinator's findings, given to this session to check: the stripes are the boot image's own failure
+  screen; the boot image takes the word at offset 26 of the ConfigDev (the boot vector, not the serial
+  number), 1 or `$0100` meaning "the ROM at odd addresses" and anything else "at even ones"; with our vector 8
+  it reads `$2000`, `$2002`, ..., where our board answers `$FF`; `docs/STUDY_IDE.md` section 8 and
+  `docs/IDE_SPEC.md` sections 1 and 2 say "serial number" wrongly; `tb/ide/lide_run.c` and
+  `tb/ide/fw/idetest.c` fill the ConfigDev two bytes too far. **One of the coordinator's statements comes from
+  lide.device's published source** (a comment that the first access to the drive's select register turns the
+  ROM off for a board with these numbers). **This session did not read that source** (it is not an allowed
+  source for a session, `CLAUDE.md`) and took nothing from it but that sentence of the task; what it checked,
+  it checked in the disassembly of `lide.rom`.
+
+**The result in one paragraph.** **The cause is confirmed, in the disassembly and by a simulation that fails as the board did.** The loader in `lide.rom` reads the driver at the even addresses of the whole ROM (the ConfigDev's boot vector word is `$0008`, not 1 or `$0100`), and revision 5 answered `$FF` from `$2000` on. **The repair is revision 6:** the board shows its ROM at every address from RESET until the first write to a register. **The missing test is built** (`tb/ide/kick.sh`: Kickstart 3.1 on the whole design with the 68030): it fails on revision 5 in six of seven points and passes on revision 6, where AmigaDOS starts from the card and writes a file; Kickstart 3.2 passes too. All of `tb/ide`'s sets and the adapter's benches pass (251 of 251 runs with the 68030, 245 of 245 with the 68020). All 16 placements meet 11.75 ns; the 68030 has 23,433 cells and 0.41 ns of margin on its slowest placement (O-350). The file is built: `build/carol/carol68k_030_fpu_rise/carol68k_030_fpu_rise_flash.bin`, seed 4, 10.26 ns, SHA-256 `57c2fd17…a5ab`. **The 4,980 ms** are, as far as simulation shows, the file systems starting inside the driver's start and reading every bitmap block (not a wait, not the board's; O-353). **The 744 KB/s** are one timer wait of 1.8 ms for every block of four sectors; the simulation gives 720 KB/s with a card that answers at once (O-352 has the recommendation). **Nothing of revision 6 has run on a board.**
+
+**What was read (provenance).** `CLAUDE.md` in full. `docs/LOG.md`: the entry of a20-s10 and the entries of
+row A12 (21 and 22 December 2026). `docs/PLAN.md`: rows A7, A12, A19 and A20. `docs/IDE_SPEC.md` in full,
+`docs/STUDY_IDE.md` section 8, `tb/ide/README.md`, `tb/boot/README.md`'s head, `docs/ADAPTER_SPEC.md` 15.1 (the
+debug channel's revisions). The coordinator's file of the board's results and the source of the two test
+programs beside it (`~/Devel/cleanroom-68020-bitstreams/carol68k_1_results/ide/`: `README.txt`, `source/`),
+which are this project's own. **`lide.rom` of Release-40.12** (SHA-256 `e151f10b...3b37`, checked), disassembled
+again as `docs/STUDY_IDE.md` section 8 describes (a throw-away split and `m68k-elf-objdump`, into `build/i1/dis/`
+of this worktree, deleted at the session's end; no listing and no part of the file is in the repository): the
+boot image whole; of the driver the start-up for a board of manufacturer 5194 and product 7, the three places
+that ask the timer for 250 ms and what surrounds them (the probe for a second channel on other boards, and two
+retry loops of the packet code for ATAPI drives), the places that ask it for whole seconds (the ATAPI
+"becoming ready" loop), and the read routine's polling. **lide.device's source was not read; RIPPLE's CPLD
+source was not read.** Commodore's `ConfigDev`, `ExpansionRom`, `ExpansionBase`, `BootNode`, `DeviceNode` and
+`FileSysStartupMsg` layouts from general knowledge of the public include files (no file of Commodore's was
+opened); the offsets were checked against what the board reported (22 and 26) and against what Kickstart
+itself builds in the simulation. No manual of Motorola's was opened. No web page was fetched. **Oracles and
+black boxes run:** Kickstart 3.1 (`~/Devel/m68k-docs/rom/kick40063.rom`, SHA-256 `8c8a0cf0...c5ee`) and
+Kickstart 3.2 (`kick47111_a500.rom`, SHA-256 `4d4f2aac...d9b4`), by path, never copied, not disassembled;
+Musashi as the processor of `tb/ide/lide_run.c`, as before; amitools' `rdbtool` and `xdftool` to make card and
+floppy images (nothing of Commodore's on them). Musashi's source was not read. Nothing under
+`~/Devel/base64_gateware020` and no other 68k core or accelerator gateware was opened.
+
+### 1. The cause, confirmed
+
+The boot image of `lide.rom` (1,000 bytes, stored as nibbles) was disassembled again. Its configuration
+routine keeps the board's base and the address of its ConfigDev. Its loader (the init routine of the resident
+inside the image) takes **the word at offset 26 of that ConfigDev**. In Commodore's public layout the record
+begins with a node of 14 bytes, then the flags and a pad byte, and from offset 16 the sixteen bytes of the
+board's autoconfig data: type, product, flags, a reserved byte, the manufacturer (20), **the serial number
+(22, a long word), the boot vector (26, a word)**. So the word is the boot vector, as the coordinator found.
+If it is 1 or `$0100` the loader reads the ROM at odd addresses, otherwise at even ones; its upper four bits
+times `$1000` are added to every offset. Ours is `$0008`: even. It then reads an AmigaDOS load file from board
+offset `$2000`, a byte from every second address. On revision 5 a byte read at an even address inside
+`$2000` to `$2FFF` is the second channel, which answers `$FF`, so the first long word is not a load file's and
+the loader goes to its failure path: it writes `$0F0C` and `$0000` in turn to the background colour, 33 times
+65,536 times, and returns. That is the purple and black stripes.
+
+**Why every check had passed.** The first reading of the disassembly (21 December 2026) took the tested word
+for the serial number's lower half, and the two programs that play expansion.library's part were written
+with that reading: they put the serial number at offset 24 and the boot vector at 28. The loader, run on the
+model and on the core, so found the value 1 at offset 26 and read at odd addresses, which the board served.
+The specification said the same in words. Nothing ran the loader under a real expansion.library: the bench
+had no Kickstart with the board in it. (The emulator's run of 21 December 2026 was of the emulator's own
+board.)
+
+### 2. The tests first (commit `84e4b6e`)
+
+- `tb/ide/lide_run.c` and `tb/ide/fw/idetest.c` fill the ConfigDev by the public layout (flags 2; the
+  autoconfig bytes from offset 16, in `idetest.c` the very bytes the board gave during autoconfig; the
+  address, the size, the slot fields) and check it. **On the RTL and model of revision 5 both fail as the
+  board does:** `make -C tb/ide lide` fails 2 of 9 checks (no resident handed to `InitResident`; the loader
+  read 0 bytes at odd addresses); the acceptance program on the 68030 fails check 305 after 4,325,470 writes
+  of the background colour (313,853,169 clocks).
+- **The test that was missing: `tb/ide/kick.sh`** (`make -C tb MMU=1 ide-kick`). The real Kickstart 3.1, by
+  its path, on `b64_top` with the 68030, its MMU, the FPU and the board. `tb/boot` builds it with `MMU=1 FPU=1
+  IDE=1`: the flash model with `lide.rom` and the SD card model on the pins, a log of every access to the
+  board (`idelog=`), counts of the ROM's reads at even and odd addresses and of the loader's purple, and in
+  the end's report expansion.library's board list and mount list. The card is made by amitools: 8,192
+  sectors, a partition table and one bootable partition DH0 (FFS) whose start-up script writes a file to the
+  partition. Seven points are judged: no failure screen; lide.device in exec's list; the board's ConfigDev
+  claimed; the partition table read and DH0 made from it; sectors of the partition read; the file system's
+  task there; the script's file on the card afterwards (required with `FULL=1`).
+- **On the RTL of revision 5 it fails on points 1 to 6** (800 million clocks): the background is the failure
+  screen's purple 2,162,688 times, lide.device is not in the list, the ConfigDev has flags `$02`, serial
+  number `$00000001` and boot vector `$0008` (what the board reported), the loader made 4 reads at the
+  registers' addresses and gave up, and no sector of the card is read.
+
+### 3. The repair (commit `f36c392`), and why this one
+
+**The rule.** One bit of state in `rtl/adapter/b64_ide.v`, `rom_all`: set at power-up and by the Amiga's
+RESET line, cleared by the first write to a register (a byte at an even address, a word or a long word,
+written inside `$1000` to `$2FFF`, either channel; the write is taken as always). While it is set, every read
+of the 64 KB gives the ROM. Nothing else changes: bytes at odd addresses stay the ROM's in both states, writes
+are decided as before, "no card" answers as before. One flip-flop and one term. The debug channel's revision
+is 6 (`b=63` for the 68030 with the FPU, `b=61` for the 68020).
+
+**Why, by the facts** (`docs/IDE_SPEC.md` section 2 has the full text):
+
+- The loader's bytes and the second channel's registers are the same accesses: 2,048 of the driver's 25,236
+  bytes are read as bytes at even addresses inside `$2000` to `$2FFF`, and the driver later needs `$FF` there
+  to find no drive on the second channel. No rule without state can serve both.
+- Another boot vector (1 or `$0100`, which would make the loader read at odd addresses) was the alternative.
+  It fails on a second fact: the boot vector is also where Kickstart looks for the boot image's header inside
+  the board, and the unchanged `lide.rom` has it at board offset 8. The ROM would have to be shown shifted or
+  be changed, for every Kickstart.
+- It is what the ROM's own code expects: the driver's start for a board with these numbers makes no probe and
+  no access before its first write, `$E0` to the device register at `$1C00`. (The coordinator reports the
+  same from a comment in the driver's source; this session has it from the disassembly and from the
+  simulation, where that write is the driver's first access.)
+- **RESET** sets the state again (the Amiga's line; the RESET instruction drives it): Kickstart and the loader
+  read the ROM again after every reset. A board that kept "registers" over a reset would fail at the second
+  start as revision 5 failed at the first (fault bit 27).
+- **The 68030's caches** need nothing: the board answers the data port only and is never cached, and the
+  driver runs from its copy in RAM.
+- **A driver started by hand** writes the device register before it reads any register, like the one from the
+  ROM. A program that reads a register after a reset without having written one sees the ROM's byte, which in
+  `lide.rom` is `$FF` at all of the task file's addresses (an empty bus): question O-351.
+- **Kickstart 1.3 and 2**: what Kickstart itself reads (the boot image by nibbles, offsets `$0008` to `$0FA6`)
+  never came near the registers and is unchanged. They were not run (no image of them is on this machine).
+
+**Documents corrected.** `docs/IDE_SPEC.md`: a paragraph "Revision 6" at the head; section 1 (which number
+decides odd or even, with the layout); section 2 (the table with the state, the state's rules, the reasons);
+section 11 (what the board showed, why no check saw it, the checks since); section 12 (size and timing).
+`docs/STUDY_IDE.md` section 8: a correction at its head, 8.1's loader, 8.2's table and conclusion, 8.3's first
+line. `docs/ADAPTER_SPEC.md` 15.1: revision 6. `tb/ide/README.md`: the fourth layer of tests and why it
+exists, fault bits 25 to 27.
+
+**Must-fail cases for the new rule.** Fault bits of `b64_top`'s second fault register and the model's mutants
+of the same numbers: 25, the ROM is never shown at the registers' addresses (revision 5); 26, a write does not
+end the state; 27, RESET does not bring it back.
+
+### 4. Results of the tests
+
+| What | Result |
+|---|---|
+| `make -C tb/ide` (the model, two seeds) | PASS, 33,274 and 25,771 checks; `mkflash.py`'s own test 22 checks |
+| `make -C tb/ide lide` (lide.rom's code on the model) | PASS, 82 checks: the loader reads 25,236 bytes at even addresses, 2,048 of them at the registers' addresses, none at an odd address; drive 1 "not there" after 10 ms; the second channel with no wait |
+| `make -C tb/ide rtl` (the RTL beside the model) | 0 mismatches in 2,776,919, 2,198,410 and 2,127,235 accesses on the three kinds of card; lide.rom's code 330,648 accesses on each of two cards; `tb_ide_time.cpp` 2,212 checks, 0 wrong |
+| `make -C tb/ide mutants`, `rtl-mutants` | 17 of 17 model mutants found; 23 of 23 fault bits found beside the model, 2 of 2 by the count of clocks. (With bit 26 the test programs were led into a crash by an RTL that never shows a register: `tb_ide.cpp` now ends such a run, failed, after 500 mismatches; run again, the same counts) |
+| `make -C tb MMU=1 ide-top` (the whole design, the 68030) | 27 of 27 runs; the clocks of the test ROM and of the profiler's loads with the board absent or idle unchanged; the driver's routines read 300 sectors at 1,174 KB/s and write 258 at 969 KB/s |
+| `sh tb/ide/top.sh mutants`, the 68030 | 13 of 13 runs as they must be: bit 25 fails check 210 (the ROM at `$2006`), 26 check 400 (no drive found), 27 check 638 (the ROM again after a RESET instruction); the others as before |
+| `make -C tb ide-top` and `top.sh mutants`, the 68020 | 27 of 27 runs; 13 of 13 |
+| **`tb/ide/kick.sh`, Kickstart 3.1, revision 6** | **PASS, 7 of 7 points**, 456,813,246 clocks (5.37 s of the machine's time): no failure screen; the ROM read at even addresses; the driver's first access is the write of `$E0` to `$1C00` at 4.341 s; lide.device in exec's list; the ConfigDev claimed (flags `$00`, a driver); the partition table read 29 ms after that write; AmigaDOS started from DH0 (tasks `lide ata task`, `DH0`, `Initial CLI`); `proof.txt` with the script's text is on the card's image afterwards (4 sectors written, the card's status read after each, no error) |
+| `tb/ide/kick.sh` with fault bit 25 (the bench built with `FLT=1`) | FAIL in points 1 to 6, **as it must**, and as the board did (520,000,000 clocks): the loader's purple 1,218,648 times; no lide.device; the ConfigDev's flags `$02`; 2,029 reads of the ROM at even addresses, 4 at the registers' addresses, no register written; no sector read |
+| `tb/ide/kick.sh` with Kickstart 3.2 (47.111, A500) | **PASS, 7 of 7 points**, 450,612,511 clocks (exec 47.10; the image by path, SHA-256 `4d4f2aac…d9b4`, `KICK=` and `KSHA=`): the ROM read 25,217 times at even addresses; the first register written at 4.04 s; lide.device in the list; the ConfigDev claimed; DH0 started; `proof.txt` on the card (7 sectors written) |
+| `make -C tb MMU=1 adapter` (the adapter's benches, the 68030) | `tb_decode` passes; **251 of 251 runs pass** (the list was run in two parts, 210 and 41 runs, because the first part's job met a time limit of this session's tools; no run was left out) |
+| `make -C tb adapter` (the 68020) | `tb_decode` passes; **245 of 245 runs pass** |
+
+### 5. Where the 4,980 ms go
+
+**Not a wait, and not ours: it is, as far as the simulation can show, the two file systems starting inside the
+driver's start, and they read every bitmap block of their partition, one sector a command.** Not repaired;
+reported (O-353).
+
+- **What was run.** The hand start of the board's test (section 6's run: the coordinator's `idetest` under
+  Kickstart 3.1 with DOS running, revision 5, the driver taken from the ROM's file and started with
+  InitResident, a card with two partitions of 4 MB): **InitResident returns after 154.3 ms**, not 4,980. In
+  those 154 ms: finding the drives about 42 ms (drive 1 "not there" after 10.8 ms; the second channel's
+  probes), the partition table, and then both file systems start before InitResident returns (TDH0's reads
+  from 79 to 92 ms, TDH1's from 127 to 137 ms): the boot block, the root and every bitmap block, one sector
+  a command.
+- **The waits in the driver's code** (disassembly, `docs/STUDY_IDE.md` section 8): the three waits of 250 ms
+  belong to the probe of the other kind of board's second channel and to the retry loops of an ATAPI drive;
+  the wait of 2 s is an ATAPI drive becoming ready. None is on the path of an ATA disk on board 5194/7, and
+  the log of the board's accesses shows no gap of that length.
+- **The measurement that scales** (the Kickstart test with a bootable partition of 511 MB, revision 6,
+  `build/i1/k5`): the file system reads **265 sectors one after the other at its start, 2.38 ms each, 628 ms
+  in all** (a partition of 511 MB has 258 bitmap blocks: one for every 4,064 blocks). Of the 2.38 ms the
+  board and the card take 0.23 ms (the command, BSY for 0.196 ms found by the driver's polling, 512 bytes
+  moved in 0.03 ms); for 2.03 ms nothing touches the board: that is exec, the driver's task and the file
+  system between two requests.
+- **What follows for the board.** 4,980 ms less the 150 ms of the start are about 2,000 reads at 2.38 ms, or
+  fewer on a real card that takes longer for each: bitmap blocks for about 4 GB of partitions with blocks
+  of 512 bytes, on a card of 7.6 GB (15,954,944 sectors, at most 3,926 bitmap blocks). The sizes of TDH0 and
+  TDH1 are not in the board's results, so **this is an explanation that fits, not a proof**; the proof is
+  one line on the board (the partitions' sizes, or the same test with a card whose partitions are small:
+  it should then return in about 0.2 s).
+- **Why no repair.** The reads are the file system's, they are needed (it has no other way to know the free
+  blocks), and the board answers each in 0.23 ms. What would shorten them is not in the board: larger blocks
+  or smaller partitions on the card, and whatever makes the 2.03 ms of software between two requests shorter.
+  The same reads happen at an automatic start, where they are part of the time until the Workbench appears.
+
+### 6. Why 744 KB/s
+
+**Measured in simulation, with the board's own test.** The coordinator's `idetest` (from the results folder;
+changed only so that it opens no file on the floppy, which is write protected in the bench, moves 512 KB
+and not 4 MB, and reads one byte of the ROM at an odd address before and after each step as a mark in the
+bench's log of the board) was run from a floppy image under Kickstart 3.1 on the whole design, the 68030,
+the RTL of revision 5 as on the board, the bench's card (which answers at once), a card image with two
+partitions TDH0 and TDH1. **512 KB written through the file system in 700 ms: 731 KB/s (the board: 642).
+512 KB read back in 711 ms: 720 KB/s (the board: 744).** The simulation with an ideal card gives the board's
+speed, so the card is not the limit.
+
+**Where a block's time goes** (from the log of every access; reads and writes alike, blocks of four sectors):
+the driver polls the status 1,001 times, 0.31 ms; BSY is still set, since a block's 2,060 bytes take 0.78 ms
+at the card's 21.28 MHz; the driver then asks timer.device for 1 ms and the machine comes back to it after
+1.79 ms; then the block is moved in 0.13 ms (0.15 ms written). 2.23 ms a block, of which **1.79 ms is the
+timer wait: one for every block.** The file system splits a read of 128 KB into two commands (`$48` and
+`$B8` sectors, and so on), which costs little.
+
+**Why `docs/IDE_SPEC.md` expected about 1.2 MB/s.** That figure is the acceptance program's (the driver's
+routines on the core, no exec): its stand-in for the timer waits exactly 1 ms, and it counted 209 waits for
+215 blocks without anybody asking why. With the processor's caches on the same program gives 1,182 KB/s
+(1,174 without): the processor is not the limit either. The calculation of 2.5 MB/s assumed that nobody waits.
+
+**Recommendation, no change made** (O-352): let the board hold back its answer to a read of the status
+register while BSY is set, a few microseconds a read (2 microseconds would make the driver's 1,000 reads last
+2.3 ms, three times a block's time). The driver then finds DRQ within its polling and never sleeps: about 0.9
+ms a block, about 2.2 MB/s, for some tens of cells and no change of what any access answers. The processor is
+held in the access meanwhile, as it is held now by its own polling loop; an interrupt waits 2 microseconds
+longer at most. A block of one sector would also fit the 1,000 reads on the bench's card (0.2 ms) but not on
+a real card that lets bytes pass before a block; four data lines are the later step and shorten the 0.78 ms
+itself.
+
+### 7. Placement and the file (items 5 and 6)
+
+`syn/carol/build.sh`, 12x, 11.75 ns, the pair 1 and 3, `FAST` 3, the rising edge, eight seeds each, from
+commit `f36c392` (no RTL changed after it):
+
+| Build | Cells | Worst path, seeds 1 to 8 | Slowest: margin |
+|---|---|---|---|
+| `carol68k_030_fpu_rise` (the 68030, its MMU, the FPU, the IDE board; `id=13E4 b=63`) | 23,433 of 24,288 (855 left), 9,368 flip-flops, 50 of 56 block RAMs, 8 of 28 multipliers | 10.47, 11.34, 10.36, 10.26, 10.76, 11.05, 11.11, 10.87 ns | seed 2: **0.41 ns** |
+| `carol68k_020_fpu_rise` (the 68020, the FPU, the IDE board; `id=13E4 b=61`) | 19,287 (5,001 left), 8,057 flip-flops, 48 block RAMs, 8 multipliers | 10.07, 9.67, 10.11, 11.10, 10.79, 9.74, 10.03, 9.72 ns | seed 4: 0.65 ns |
+
+**All 16 placements meet 11.75 ns, and the 68030 fits** (88 cells fewer than revision 5's 23,521). The
+68030's seed 2 has 0.41 ns where 0.5 is wanted (O-350); its worst path goes from the core's instruction
+address into the instruction cache's control, with a first connection of 3.3 ns, and has nothing of the
+board on it. Revision 5's slowest was 11.24 ns (0.51).
+
+**The file** (item 6), in this worktree, not in the repository, not copied anywhere:
+
+- `build/carol/carol68k_030_fpu_rise/carol68k_030_fpu_rise.bit`: seed 4, worst path 10.26 ns (1.49 ns of
+  margin), 121 pins checked in the bitstream, `id=13E4 b=63` read from the synthesis' own log, SHA-256
+  `f6e3b5ea269185b8d40aae7923c889458a9da53eaa0f382ad2829d3fecbf25ae`.
+- `build/carol/carol68k_030_fpu_rise/carol68k_030_fpu_rise_flash.bin` (the bitstream with `lide.rom` behind it
+  at `$100000`; 1,114,112 bytes; `mkflash.py --check` passes), SHA-256
+  `57c2fd1752f8cfa4f685a18209a132db51ca48f200384e47050fab987fd9a5ab`.
+- Also packed, as the comparison: `build/carol/carol68k_020_fpu_rise/` (seed 2, 9.67 ns; `.bit` SHA-256
+  `c0caa4d4c4a08a13a0a6504977a208b0a3f631e19a2a22844eb5960b79fe53bc`, `_flash.bin`
+  `84fcc3dda9e0a93ab8a2913051e04bdacc86d20d474c87930dff4f1da8110cec`).
+- The folder `carol68k_1` was not changed. **No hand-over folder was written**: `syn/carol/deliver.sh` knows
+  the new revision's numbers (`b=63`, `b=61`), but its README text is S10's and says of the disk what was
+  true before the board's run (O-355).
+
+### 8. What was not done
+
+- **Nothing of revision 6 has run on a board.**
+- Kickstart 1.3 and 2.04 were not run with the board in simulation: their images are not on this machine
+  (`~/Devel/m68k-docs/rom/` has 3.1, 3.2 and a diagnostic ROM). The argument that they are not made worse is
+  section 3's.
+- The speed was not changed (the task). The driver's start-up time was not changed (section 5).
+- `tb/ide/kick.sh` is not part of `make -C tb ide`: it takes 45 minutes and needs a Kickstart image (O-356).
+- The hand-over folder and its README (O-355). `syn/carol/mustfail.sh` was not run again; its expected
+  messages were changed to the new revision's numbers by text.
+- The `_fall` files were not built.
+
+### 9. Questions
+
+| | Question | Recommendation |
+|---|---|---|
+| O-350 | **One of the 68030's eight placements has 0.41 ns of margin, not 0.5** (seed 2, 11.34 ns; all eight meet 11.75 ns; the path is the core's instruction address into the instruction cache, not the board). The file is seed 4 with 1.49 ns. Is that accepted? | Yes. The design fills 96 % of the chip and every small change moves each placement by some tenths; revision 5 had 0.51 ns on its slowest. The file that is handed over has 1.49 ns. The long connection from the core's instruction address is the one to shorten when the core is next worked on (session T1's field, not this one's) |
+| O-351 | **A program that reads the board's registers after a reset without having written one now reads the ROM** (in `lide.rom`: `$FF` at every address of the task file, as an empty bus). The coordinator's `ideprobe` reads only. After a start in which the driver from the ROM has run, the registers are there and it works as before; with no driver started it would report an empty bus | Let a probe write `$E0` to the device register (`$1C00`) first, as the driver does; one line. The state itself should stay as it is: it is what the ROM needs |
+| O-352 | **The speed: one timer wait of 1.8 ms for every block of four sectors** (section 6). Should the board stretch a read of the status register while BSY is set, so that the driver's polling covers a block? About 2.2 MB/s expected in place of 0.72, for some tens of cells | Yes, as the next small step on the board, with a test that counts the driver's timer waits under Kickstart (`tb/ide/kick.sh` has the log for it) and a measurement on the board before and after. It changes no answer of any access, only when it comes |
+| O-353 | **The driver's 4,980 ms on the board are explained, not proven** (section 5): the file systems start inside the driver's start and read every bitmap block, 2.38 ms each in simulation. What are the sizes of TDH0 and TDH1 on the owner's card? | Read them on the board (or run `idetest` once with a card whose partitions are a few MB: about 0.2 s expected). If the sizes give about 2,000 bitmap blocks, nothing is to be done; if they give far fewer, the time is somewhere this simulation does not show (the real card's own time for a command) and the next step is the debug channel's count of the card's waits | |
+| O-354 | **Kickstart 1.3 and 2.04 with the board were not simulated** (no images here). On the board they are the owner's to try (row A12's step 5) | Try them on the board with the new file first; if one fails, give this bench its image by path and `tb/ide/kick.sh` takes it (`KICK=` and `KSHA=`) |
+| O-355 | **The hand-over folder for the new file is not written**, and `syn/carol/deliver.sh`'s README text still says of the disk what S10 knew. Who writes the new text: the coordinator, with the board's results, or a session? | The coordinator, since the text must say what ran on which board; the script's numbers are ready |
+| O-356 | **`tb/ide/kick.sh` takes 45 minutes and is not part of `make -C tb ide`.** When must it run? | Before every file with the IDE board that goes to a board, and after any change of `b64_ide.v`, `b64_flash.v` or the autoconfig part; its result into the hand-over's README |
+| O-357 | **Between two single-sector requests of the file system the machine spends 2.03 ms away from the board** (section 5), eight times the board's and the card's share. This session did not look where (exec, the driver's task, the file system; all Kickstart's code runs from the motherboard's ROM here). Is it worth a measurement? | Later, with MapROM (not this session's): run `tb/ide/kick.sh` once with Kickstart in the fast RAM and compare the 2.38 ms. It decides how much O-352's faster blocks are worth for small files |
+
 ## 26 December 2026: the first Carol68k bitstreams of the 68030 with its MMU and the FPU for a board, and their hand-over folder (row A20, session S10; branch a20-s10)
 
 **Goal (the coordinator's task).** In this order, each its own commit: (1) first the one file the owner is
