@@ -593,7 +593,7 @@ differ.
 its second; the data to the card changes when its clock falls, half a bit before the edge at which the card
 takes it.
 
-| Speed | Start-up (a bit of 256 or 512 clocks) | The slow clock (4 or 8 clocks) | The fast clock (2 or 4 clocks) |
+| Speed | Start-up (a bit of 256 or 512 clocks) | The slow clock (a bit of 4 or 8 clocks) | The fast clock (2 or 4 clocks) |
 |---|---|---|---|
 | 12x, 85.13 MHz | 332 kHz | 21.28 MHz | **42.56 MHz** |
 | 16x, 113.5 MHz | 222 kHz | 14.19 MHz | 28.38 MHz |
@@ -641,8 +641,15 @@ start of a bit: point 0 is that edge, the card's clock rises at point N for a bi
 point 2N is the start of the next bit. A point later than the bit's end costs clocks between bytes (a byte
 ends when its last bit has been taken).
 
-*The search*, at every start-up, **first at the slow clock** (points 0 to 2N: 0 to 8 at 12x), **then at the
-fast clock** (points 0 to 2N + 2: 0 to 6 at 12x):
+*The slow clock's point is fixed*: point 3 at 12x (a bit of 4 clocks) and point 6 at the other speeds (a bit
+of 8), which is 17.6 ns to 26.4 ns after the falling edge of the card's clock and half a system clock or more
+before the next one. It is the point the board has read its cards with since revision 3 (35 ns after the
+edge that made the bit, then; the card's bit is still there, because a card holds its bit until the next
+falling edge). There is no search at the slow clock: the first form of revision 9 had one, and it was taken
+out for its cells (the log, 28 December 2026).
+
+*The search*, at every start-up, **at the fast clock only** (points 0 to N + 2 of a slow bit's N clocks: 0
+to 6 at 12x, 0 to 10 at the other speeds), from the earliest point on:
 
 - At each point the card is asked 16 times for a register, its CSD and its CID in turn (16 bytes and a
   CRC-16 each, which are never all alike, whatever is stored on the card). The point is **right** if all 16
@@ -651,17 +658,18 @@ fast clock** (points 0 to 2N + 2: 0 to 6 at 12x):
   the clock goes back to the start-up rate, where it can always be read, and bytes are clocked until 15 in
   a row were `$FF` (a block that was under way has then gone by). Only then is the card let go and the next
   read begun (`docs/SDHS_TEST.md` section 7 says why).
-- **The longest row of right points** is taken, and **its middle point is the sampling point** (of two
-  middle points the earlier). **A row shorter than three is not used**: the chosen point then has a right
-  point on each side, half a system clock away (5.9 ns at 12x, 3.2 ns at 22x).
-- No row of three at the slow clock: **no card** (the start-up stops there). None at the fast clock: the
-  card is used at the slow clock only.
+- **The first row of right points that is long enough is taken, and its middle is the sampling point.** Long
+  enough is three points at 12x and five at the other speeds: 11.75 ns at 12x, 12.8 to 17.6 ns at the
+  others. The chosen point then has a right point on each side at 12x (5.9 ns away) and two on each side at
+  the other speeds (6.4 to 8.8 ns). The search stops at that row; later points are not tried.
+- No such row: the card is used at the slow clock only.
 
 *The fall-back.* Reads use the fast clock when the search found a point. **Writes use it only in a build
 made for that (`WFAST`), and only with a card that took CMD59; a build for a board has writes at the slow
 clock until a test on the board has shown writes at the fast clock on the owner's cards** (the log, 28
 December 2026). When a transfer at the fast clock goes wrong (the answer to the read or write command is
-not "good", a block's start is not as it must be or does not come in 200 ms, a check sum is wrong, the card
+not "good", **which may also be the card's own refusal: the board cannot tell the two apart, so that too costs
+the fast clock**; a block's start is not as it must be or does not come in 200 ms, a check sum is wrong, the card
 does not take a written sector or does not answer it, or stays busy for a second):
 
 1. The clock goes to the start-up rate with the card still selected. A write stream is sent the stop byte;
@@ -676,13 +684,16 @@ does not take a written sector or does not answer it, or stays busy for a second
 A sector that the card took before a later one went wrong stays taken; what became of it is in the card's
 status at the command's end, as always.
 
+*Time-outs* are counted in units of 4,096 system clocks (48 us at 12x) and are up to one unit longer than
+their names: 200 ms for a block's start, 1 s for a busy card, 1.5 s for ACMD41, 2 ms before the first clock.
+
 *What the card's side does not do:* it does not start the card again (a card that is pulled out and put
 back stays gone until the FPGA is loaded, as before; its reads then end with the card error after the
 attempts above, about 0.4 s for the first and at once afterwards); it does not go back to the fast clock;
 it does not read ahead past a command.
 
 *Old cards.* A card of the first version (no CMD8), and one that counts in bytes, go the same way: CMD59,
-the search at both clocks, CMD6 refused. A card that is right at no fast point stays at 21.28 MHz and is
+CMD6 (refused or not known), the search. A card that is right at no fast point stays at 21.28 MHz and is
 then exactly the card of revision 8, with check sums.
 
 **Pins.** `sd_d[0]` (the card's data out) goes to a pin input that takes both edges (`IDDRX1F`); nothing

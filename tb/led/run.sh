@@ -21,3 +21,15 @@ for f in 1 2 3 4 5 6 7; do
   else echo "fault $f found: $(grep -c '^FAIL' $O/fault$f.err) of $(grep -c -E '^(pass|FAIL) ' $O/fault$f.err) tests fail; rules $(grep -o 'rule [1-4] broken' $O/fault$f.err | sort -u | cut -d' ' -f2 | tr '\n' ' ')"; fi
 done
 [ $bad = 0 ] && echo "the disk light: its tests pass and 7 of 7 deliberate faults are found" || { echo "FAIL"; exit 1; }
+# the green LED (b64_green, specification 15.3; session D2): its tests, then its three deliberate faults
+# (1 it blinks for ever, 2 it stops after two flashes, 3 it stays lit when it stops)
+mkdir -p $O/objg
+verilator --cc --exe --build -j 2 -O2 -Wno-fatal -Wno-DECLFILENAME -Wno-UNUSED +define+B64_IDE --top-module b64_green \
+  rtl/adapter/b64_top.v tb/led/tb_green.cpp -CFLAGS "-O2 -std=c++17 -I$PWD/tb/led" --Mdir $O/objg -o ../tb_green > $O/buildg.log 2>&1 \
+  || { cat $O/buildg.log; echo "FAIL: tb_green was not built"; exit 1; }
+if $O/tb_green > $O/green.out 2> $O/green.err; then tail -1 $O/green.err; else cat $O/green.err; echo "FAIL: the green light's tests"; bad=1; fi
+for f in 1 2 3; do
+  if $O/tb_green fault=$f > $O/gfault$f.out 2> $O/gfault$f.err; then echo "FAIL: the green light's fault $f was not found"; bad=1
+  else echo "the green light's fault $f found: $(grep -c '^FAIL  ' $O/gfault$f.err) of $(grep -c -E '^(pass|FAIL)  ' $O/gfault$f.err) tests fail"; fi
+done
+[ $bad = 0 ] && echo "the green light: its tests pass and 3 of 3 deliberate faults are found" || { echo "FAIL"; exit 1; }

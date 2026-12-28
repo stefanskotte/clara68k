@@ -57,7 +57,7 @@ mutants: $(B)/test_model $(B)/lide_run
 #                     model's tests on three kinds of card, and lide.rom's code (tb_ide.cpp)
 #   make rtl-mutants  each of the RTL's fault bits (README.md) must be found by the runs of `make rtl`
 VF      := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17 -I$(abspath .)"
-RTLV    := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v tb/ide/ide_unit.v
+RTLV    := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v tb/ide/ide_unit.v tb/adapter/ecp5_sim.v
 REN     := -DIDE_RTL -Dide_init=rt_init -Dide_reset=rt_reset -Dide_read=rt_read -Dide_write=rt_write
 BA      := $(abspath $(B))
 OBA     := $(abspath $(OB))
@@ -84,18 +84,34 @@ $(B)/rtl_time: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(
 # (B1) the same with the held read's bound of a test speed (b64_ide.v with B64_FAST; b64_top.v's IDE_HOLD):
 # 1,364 clocks at 16x, 1,705 at 20x, 1,876 at 22x
 THOLD   := 1364 1705 1876
+# (D2) ... and with the card's clocks of that speed: 8 clocks in a bit of the slow clock, the system clock's period
+TCK_1364 := 8.8125
+TCK_1705 := 7.05
+TCK_1876 := 6.4091
 TFAST   := $(foreach h,$(THOLD),$(B)/rtl_time_h$(h))
 $(TFAST): $(B)/rtl_time_h%: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_time_h$*
-	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) +define+B64_FAST -GHOLD=$* -CFLAGS "-DIDE_HOLD=$*" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) +define+B64_FAST -GHOLD=$* -GNS=8 -CFLAGS "-DIDE_HOLD=$* -DIDE_NS=8 -DIDE_TCK=$(TCK_$*)" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide/obj_time_h$* -o ../rtl_time_h$* >/dev/null
 
-rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(TFAST)
+# (D2) ... with writes at the fast clock too (the parameter WFAST, which no build for a board sets yet), at 12x
+$(B)/rtl_time_wf: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
+	mkdir -p $(B)/obj_time_wf
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 -CFLAGS "-DIDE_WFAST=1" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
+	  --Mdir build/ide/obj_time_wf -o ../rtl_time_wf >/dev/null
+
+rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(B)/rtl_time_wf $(TFAST)
+	python3 $(ROOT)/tools/ide/sdrom.py --check
 	$(B)/rtl_time
+	$(B)/rtl_time_wf
 	for h in $(THOLD); do $(B)/rtl_time_h$$h || exit 1; done
 	IDE_CARD=0 $(B)/rtl_test
 	IDE_CARD=1 IDE_SEED=5 $(B)/rtl_test 77
 	IDE_CARD=2 IDE_SEED=9 $(B)/rtl_test 3
+	IDE_CARD=0 IDE_HS=0 IDE_WANT_PT=3 $(B)/rtl_test
+	IDE_CARD=1 IDE_NOCRC=1 IDE_SEED=3 $(B)/rtl_test 5
+	IDE_CARD=0 IDE_MAXMHZ=25 IDE_WANT_PT=-1 $(B)/rtl_test
+	IDE_CARD=0 IDE_FLIPRD=40 IDE_WANT_FB=1 $(B)/rtl_test
 	@if [ ! -f "$(LIDE_ROM)" ]; then echo "rtl_lide: SKIPPED, no file $(LIDE_ROM)"; \
 	elif [ "$$(shasum -a 256 < "$(LIDE_ROM)" | cut -d' ' -f1)" != "$(LIDE_SHA)" ]; then echo "rtl_lide: FAIL, $(LIDE_ROM) is not Release-40.12"; exit 1; \
 	else $(B)/rtl_lide "$(LIDE_ROM)" && IDE_CARD=1 $(B)/rtl_lide "$(LIDE_ROM)"; fi
@@ -107,7 +123,23 @@ RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 20 21 22 25 26 27
 # bits 23 and 24 are the input registers' (b64_ide.v): the time of an access, which only rtl_time counts; 28 to 31
 # are the held read of the status register (specification 2, revision 7), which is time and nothing else
 TMUT    := 23 24 28 29 30 31
+# (D2) 32 to 35 are the ring's (b64_ide.v: 32 no read ahead while the host has a block, 33 no block taken while
+# one is with the card, 34 DRQ a sector early, 35 the room for a block is counted wrongly); 36 to 42 are the
+# card's clock and check sums (b64_sdspi.v: 36 every bit half as long, at the test speeds only, 37 the start-up
+# at full speed, 38 a block's check sum is not looked at, 39 the first right point of a row is taken, 40 no
+# second try at the slow clock, 41 a sector is sent with FFFF for its check sum, 42 a row one too short is
+# enough).  tb_ide_time.cpp's section G finds them, and the card model's rules
+DMUT    := 32 33 34 35 37 38 39 40 41 42
+DMUT8   := 36 37 39 42
 rtl-mutants: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(TFAST)
+	@k=0; for n in $(DMUT); do \
+	  a=missed; IDE_FAULT=$$n $(B)/rtl_time > /dev/null 2>&1 || a=found; \
+	  echo "fault bit $$n: the ring's and the card clock's tests $$a it"; [ $$a = found ] && k=$$((k+1)); \
+	done; echo "$$k of $(words $(DMUT)) fault bits of the ring and of the card's clock found"; [ $$k = $(words $(DMUT)) ]
+	@k=0; for n in $(DMUT8); do \
+	  a=missed; IDE_FAULT=$$n $(B)/rtl_time_h1364 > /dev/null 2>&1 || a=found; \
+	  echo "fault bit $$n with a bit of 8 clocks (16x): the card clock's tests $$a it"; [ $$a = found ] && k=$$((k+1)); \
+	done; echo "$$k of $(words $(DMUT8)) fault bits of the card's clock found at a test speed"; [ $$k = $(words $(DMUT8)) ]
 	@k=0; t=0; for h in $(THOLD); do for n in 28 29 30 31; do t=$$((t+1)); \
 	  a=missed; IDE_FAULT=$$n $(B)/rtl_time_h$$h > /dev/null 2>&1 || a=found; \
 	  echo "fault bit $$n with the bound of $$h clocks: the count of an access's clocks $$a it"; [ $$a = found ] && k=$$((k+1)); \

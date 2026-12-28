@@ -54,11 +54,10 @@ static void put_str(uint16_t *w, int n, const char *s)
 void ide_identify(const ide_model *m, uint16_t w[256])
 {
     uint64_t cyl = m->sectors / 1008;
-    uint32_t l28 = m->sectors > 0x0fffffffu ? 0x0fffffffu : (uint32_t)m->sectors, chs;
+    uint32_t l28 = m->sectors > 0x0fffffffu ? 0x0fffffffu : (uint32_t)m->sectors;
     memset(w, 0, 512);
     if (cyl > 16383) cyl = 16383;
     if (cyl == 0) cyl = 1;
-    chs = (uint32_t)cyl * 1008;
     w[0] = 0x0040;
     w[1] = (uint16_t)cyl; w[3] = 16; w[6] = 63;
     put_str(w + 10, 10, "B64SD001");
@@ -66,9 +65,7 @@ void ide_identify(const ide_model *m, uint16_t w[256])
     put_str(w + 27, 20, "Base64 SD card");
     w[47] = (uint16_t)(0x8000 | m->max_mult);
     w[49] = 0x0200;
-    w[53] = 0x0001;
-    w[54] = (uint16_t)cyl; w[55] = 16; w[56] = 63;
-    w[57] = (uint16_t)chs; w[58] = (uint16_t)(chs >> 16);
+    /* words 53 to 58 (the geometry in use) are 0: word 53 says they are not there (specification 5, revision 9) */
     w[59] = m->mult ? (uint16_t)(0x0100 | m->mult) : 0;
     w[60] = (uint16_t)l28; w[61] = (uint16_t)(l28 >> 16);
     if (MUT(8)) { uint16_t t = w[60]; w[60] = w[61]; w[61] = t; }

@@ -31,7 +31,7 @@ PIECES = {0: '\r\ncr68020 adapter id={id} b={b}  commands: s status, d last 64 c
 # the IDE board: ide = flags (8 the ROM is there, 4 configured, 2 a card, 1 the card is starting) : base,
 # cmd = the last command, sdc = where the card's start-up stopped (b64_sdspi.v's state, 00 if it did not)
 # plus $80 a read failed, $40 a write, $20 a wait; ab = commands refused
-S_IDE = S[:-2] + ' ide={idf}:{idb} cmd={idc} sdc={ids} ab={ida}\r\n'
+S_IDE = S[:-2] + ' ide={idf}:{idb} cmd={idc} sdc={ids} sp={ida}\r\n'
 
 if __name__ == '__main__':
     if sys.argv[2:] == ['ide']: PIECES[128] = S_IDE + C

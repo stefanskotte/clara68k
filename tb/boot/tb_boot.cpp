@@ -319,9 +319,10 @@ int main(int argc, char **argv) {
     long exec_k = -1, last_wr_k = -1;                          // in this boot: when ExecBase was first there; the last sector written
 #ifdef TB_IDE
     SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem;
+    GreenCheck grn_chk(22);              // the green LED with the bitstream's own bit (15.3)
     LedCheck led_chk(1L << 19);          // the disk light with the bitstream's own frame (docs/ADAPTER_SPEC.md 15.2; tb/led)
     const int spid = (int)num("spid", 1);
-    std::deque<int> fl_q(spid, 1), cd_q(spid, 1);
+    std::deque<int> fl_q(spid, 1);
     auto slurp = [&](const std::string &fn) {
         std::vector<uint8_t> d; FILE *f = fopen(fn.c_str(), "rb");
         if (!f) { perror(fn.c_str()); exit(2); }
@@ -347,6 +348,13 @@ int main(int argc, char **argv) {
     card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
     { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
     card.slow = (int)num("cardslow", 2);
+    // (D2) the card in time: cardhs=0 it refuses the switch to high speed (-1: it has no CMD6), carddly=min,max ns of
+    // its output, cardmax=MHz above which it gives nonsense, cardnocrc=1 no CMD59, cardfliprd=N and cardflipwr=N one
+    // block in N with a wrong bit at the fast clock (cardflipall=1: at any clock)
+    { int h = (int)num("cardhs", 1); card.hs_ok = h > 0; card.has_c6 = h >= 0 && card.ver == 2; card.crc_ok = !num("cardnocrc", 0);
+      card.max_mhz = (double)num("cardmax", 0); card.flip_rd = (int)num("cardfliprd", 0); card.flip_wr = (int)num("cardflipwr", 0); card.flip_fast = !num("cardflipall", 0);
+      card.fast_ns = (MUL > 14 ? 5.0 : 2.5) * P;               // (between the slow clock's period and the fast one's)
+      if (kv.count("carddly")) sscanf(kv["carddly"].c_str(), "%lf,%lf", &card.dly_min, &card.dly_max); }
     card.rd_first = (int)num("cardfirst", 0); card.rd_each = (int)num("cardeach", 0); card.wr_busy = (int)num("cardbusy", 0);
     if (kv.count("cardirr")) { card.irr = atoi(kv["cardirr"].c_str()); size_t c = kv["cardirr"].find(','); card.irr_n = c == std::string::npos ? 0 : atoi(kv["cardirr"].c_str() + c + 1); }
     // the card's sectors as they are read and written: runs of sectors that follow each other, with the clock
@@ -537,6 +545,9 @@ int main(int argc, char **argv) {
         top->cpu_reset_n = in.reset_n; top->cpu_halt_n = in.halt_n; top->cpu_d = in.d;
         top->cfgin_n = m.cfgin_n();
         top->sdram_dq = sd_dq(te);
+#ifdef TB_IDE
+        top->sd_d = 6 | card.miso(te);                            // (D2) the card's data at this edge, and at the falling one below
+#endif
 #if MUL == 12
         top->clk_12x = 1; top->eval();
 #else
@@ -549,11 +560,11 @@ int main(int argc, char **argv) {
 #ifdef TB_IDE
         // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
         flash.pins(top->flash_cs_n, R(u_mclk__DOT__mclk), top->flash_mosi, te + TCO);
-        card.pins(top->sd_cs_n, top->sd_clk, top->sd_cmd, te + TCO);
-        fl_q.push_back(flash.miso()); cd_q.push_back(card.miso());
+        card.pins(top->sd_cs_n, top->sd_clk, top->sd_cmd, te);             // (the card's delay is the model's: dly_min, dly_max)
+        fl_q.push_back(flash.miso());
         top->flash_miso = fl_q.front(); fl_q.pop_front();
-        top->sd_d = 6 | cd_q.front(); cd_q.pop_front();
         led_chk.step(R(sdc_req), R(halted) || R(slipped), top->led_r, R(tick_r) && R(locked));
+        grn_chk.step(top->led_g, R(tick_r) && R(locked));
         if (ide_t0 >= 0 && R(ipl) != 0) ide_ipl_cur++;
         if (R(ctl_start) && R(ide_hit)) {
             ide_t0 = k; ide_a = R(d_addr) & 0xFFFF; ide_sz = R(d_size); ide_we = R(d_we); ide_wd = R(d_wdata); ide_ipl_cur = 0;
@@ -709,6 +720,9 @@ int main(int argc, char **argv) {
                     k >> 20, k / CLK_HZ, last_pc, n_insn, diag ? 0 : execbase(), n_ex_other, m.errors, sd.errors, m.ena(), m.req(), m.dmacon, n_lost);
         to12(te + P / 2);
         top->sdram_dq = sd_dq(te + P / 2);
+#ifdef TB_IDE
+        top->sd_d = 6 | card.miso(te + P / 2);
+#endif
 #if MUL == 12
         top->clk_7m = m.pin_7m(te + P / 2 + INS);
         top->clk_12x = 0; top->eval();
@@ -752,6 +766,8 @@ int main(int argc, char **argv) {
     acc_flush(); if (idelog) fclose(idelog);
     led_chk.summary(stdout);
     if (!led_chk.ok()) printf("FAIL: the disk light breaks its rules\n");
+    grn_chk.summary(stdout);
+    if (!grn_chk.ok()) printf("FAIL: the green light is not four flashes after the start and dark from then on\n");
     printf("IDE: flash %ld commands, %ld bytes read, %ld rule(s) broken; the loader says %d; the board is %s at $%02X0000; card %s%s\n", flash.n_cmd, flash.n_bytes, flash.errors,
            (int)R(fl_ok), R(ide_on) ? "configured" : "not configured", (int)R(ide_base), R(sdc_present) ? "there" : "not there", R(sdc_starting) ? " (starting)" : "");
     printf("IDE: accesses to the board %ld (the first at clock %ld): %ld to the registers' addresses, the ROM read %ld times at even and %ld times at odd addresses; the first register written at clock %ld\n",

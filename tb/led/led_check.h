@@ -68,3 +68,31 @@ struct LedCheck {
                 n_act, n_flash, n_whole, H, n_on, k, n_flt, n_bad, bad_rule[1], bad_rule[2], bad_rule[3], bad_rule[4]);
     }
 };
+
+// The green LED (docs/ADAPTER_SPEC.md section 15.3): lit exactly while bit B of the divider is set in the
+// divider's first four periods of that bit, and dark in every clock after them.  step() once for every system
+// clock, with the pin and whether the divider counts in that clock.
+struct GreenCheck {
+    int B;
+    long T = 0, k = 0, n_bad = 0, n_on = 0, n_flash = 0, last_on = -1;
+    bool q = false;
+    explicit GreenCheck(int b) : B(b) {}
+    void step(bool led, bool tick) {
+        bool want = ((T >> B) & 1) && (T >> (B + 1)) < 4;
+        if (led != want) {
+            if (n_bad < 5) fprintf(stderr, "green light wrong at clock %ld (count %ld of the divider): %s\n", k, T,
+                                   led ? ((T >> (B + 1)) >= 4 ? "lit after its four flashes" : "lit in a dark half") : "dark where a flash belongs");
+            n_bad++;
+        }
+        if (led) { n_on++; last_on = k; if (!q) n_flash++; }
+        q = led; k++;
+        if (tick) T++;
+    }
+    bool ok() const { return n_bad == 0; }
+    bool done() const { return (T >> (B + 1)) >= 4; }
+    void summary(FILE *f) const {
+        fprintf(f, "green light: %ld flashes, lit in %ld clocks of %ld, the last at clock %ld; %s; wrong in %ld clocks\n",
+                n_flash, n_on, k, last_on, done() ? "its four periods are over" : "its four periods are not over", n_bad);
+    }
+};
+

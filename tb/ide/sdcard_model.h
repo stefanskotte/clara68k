@@ -14,23 +14,42 @@
 //   2  taken (the answer says so), and the programming fails: only the status says it, after the stream;
 //   3  taken, and after the stream's stop token the card stays busy for as long as it is selected.
 //
-// The bench calls pins() once a system clock with the levels of chip select, clock and data in, and the
-// time; miso() is the card's data out (1 when the card does not drive: the pull-up).
+// The bench calls pins() once a system clock (after the rising edge, when the board's outputs change) with the
+// levels of chip select, clock and data in, and the time; miso(t) is the card's data out at a time (1 when the
+// card does not drive: the pull-up), which the bench asks for at both edges of the system clock.
+//
+// Session D2 (28 December 2026; docs/IDE_SPEC.md section 7, revision 9):
+//   - the card's output has a delay: a bit leaves `dly_min` to `dly_max` ns after its edge, and between the
+//     two the line is anything.  The edge is the falling one, or, once the card has switched to high speed,
+//     the rising one before it (half a bit earlier).  So a sampling point is right or wrong as on a board;
+//   - CMD59 (check sums on): then every command's CRC-7 and every written block's CRC-16 are checked (a block
+//     with a wrong one is refused: the answer $0B), `crc_ok` false: a card without the command;
+//   - CMD6 (the switch to high speed; `has_c6` false: a card without it, `hs_ok` false: one that refuses) and
+//     CMD10 (the CID register);
+//   - `max_mhz`: a card that gives nonsense when it is clocked faster than that;
+//   - errors on the lines: about one block in `flip_rd` that is read, and one in `flip_wr` that is written,
+//     has one wrong bit (with `flip_fast`: only while the clock is faster than 30 MHz... `fast_ns`);
+//   - the status after a write may wait behind a CMD12 and a new CMD25 (the host's second try after an error
+//     at the fast clock); the stop token after a refused block is not looked at.
 //
 // What the card is: `ver` 1 or 2 (does it know CMD8), `ccs` (does it count in blocks: SDHC, SDXC),
 // `sectors`, and a function that reads or writes one sector (non-zero: the card reports an error).
 //
 // Rules it checks (each a line "CHECK [SD card]: ..." and one more in `errors`):
 //   - at least 74 clocks with the card not selected and data in high before the first command;
-//   - the clock no faster than 400 kHz until the start-up is over, and no faster than 25 MHz after it;
+//   - the clock no faster than 400 kHz until the start-up is over, and no faster than 50 MHz after it (more
+//     than 25 MHz without the switch to high speed is counted in `n_over`, not as a broken rule: the design
+//     does that on purpose where the search finds a sampling point, O-490);
 //   - CMD0 and CMD8 with their checksums; the end bit of every command;
 //   - ACMD41 only after CMD55; no read or write before the start-up is over;
 //   - a card that counts in bytes is given an address that is a multiple of 512, and CMD16 with 512;
 //   - nothing but $FF is sent to the card while it is busy;
-//   - a read stream ends with CMD12 and a write stream with the stop token (CMD12 after a refused block):
+//   - a read stream ends with CMD12 and a write stream with the stop token (CMD12 after a refused block; a
+//     stop token there is not looked at):
 //     no other command inside a stream, and the card is not let go inside one;
 //   - a block's start token inside a write stream is $FC, and nothing else comes there;
-//   - the first command after a write stream has ended is CMD13 (the host reads what became of the write);
+//   - the first command after a write stream has ended is CMD13 (the host reads what became of the write),
+//     but for CMD12 and a new write stream, after which it is still owed;
 //     CMD13 not before the start-up is over.
 #ifndef SDCARD_MODEL_H
 #define SDCARD_MODEL_H
@@ -59,6 +78,18 @@ struct SdCard {
     int irr = 0, irr_n = 0;     // irregular: about one block in `irr`, read or written, takes `irr_n` bytes more
     bool rd_new = false;
     long n_irr = 0;
+    // (session D2)
+    double dly_min = 6, dly_max = 9;        // ns from the edge to the bit at the board's pin; between them: anything
+    bool crc_ok = true, has_c6 = true, hs_ok = true;
+    double max_mhz = 0;         // 0: no limit
+    int flip_rd = 0, flip_wr = 0;
+    double fast_ns = 30;        // a clock period shorter than this is "fast" for flip_fast
+    bool flip_fast = true;
+    bool crc = false, hs = false, hs_next = false;
+    long n_over = 0, n_flip = 0, n_crcbad = 0, n_c6 = 0, n_c59 = 0, n_fastbits = 0, n_rd_fast = 0, n_wr_fast = 0;
+    double per = 1e9, per_min = 1e9;
+    int ob_old = 1, ob_new = 1; double t_lo = -1e18, t_hi = -1e18; bool garble = false;
+    bool flip_now(int n) { if (n <= 0 || (flip_fast && per >= fast_ns)) return false; if (rnd() % (unsigned)n) return false; n_flip++; return true; }
     int extra(int base) { int e = base; if (irr > 0 && rnd() % (unsigned)irr == 0) { e += irr_n; n_irr++; } return e; }
 
     // ---- state
@@ -115,11 +146,12 @@ struct SdCard {
         fifo.push_back(0xfe);
         for (int i = 0; i < n; i++) fifo.push_back(d[i]);
         uint16_t c = crc16(d, n); fifo.push_back(c >> 8); fifo.push_back(c & 0xff);
+        if (n == 512 && flip_now(flip_rd)) { int k = (int)(rnd() % 514), at = (int)fifo.size() - 514 + k; fifo[at] ^= 1 << (rnd() & 7); }
     }
     void next_read_block() {
         uint8_t s[512];
         if (pos >= sectors || io(pos, s, 0)) { for (int i = gap(); i > 0; i--) fifo.push_back(0xff); fifo.push_back(0x09); stream = 3; return; }
-        n_rd++; pos++;
+        n_rd++; pos++; if (per < fast_ns) n_rd_fast++;
         data_block(s, 512, extra(rd_new ? rd_first : rd_each)); rd_new = false;
     }
     uint64_t addr() {
@@ -130,9 +162,10 @@ struct SdCard {
     }
     void command() {
         int c = cmd[0] & 63; bool a = app; app = false; n_cmd++;
-        if (need13) { if (c != 13) bad("the status was not read after a write: CMD13 must be the next command"); need13 = false; }
+        if (need13 && c != 12 && c != 25) { if (c != 13) bad("the status was not read after a write: CMD13 must be the next command"); need13 = false; }
         if (!(cmd[5] & 1)) bad("a command without its end bit");
         if ((c == 0 || c == 8) && (uint8_t)((crc7(cmd, 5) << 1) | 1) != cmd[5]) { bad("a wrong checksum on CMD0 or CMD8"); answer({0x09}); return; }
+        if (crc && (uint8_t)((crc7(cmd, 5) << 1) | 1) != cmd[5]) { bad("a wrong checksum on a command, with check sums on"); n_crcbad++; answer({0x08}); return; }
         if (c == 12) {
             if (stream == 0) { answer({0x04}); return; }
             if (stream == 2 && !wfail) bad("CMD12 inside a write stream that the card did not refuse");
@@ -163,6 +196,20 @@ struct SdCard {
             n_13++; if (st2) n_13bad++;
             answer({0x00, st2}); st2 = 0;                       // (the bits are cleared by being read)
             break;
+        case 59: n_c59++; if (!crc_ok) { answer({0x04}); break; } crc = cmd[4] & 1; answer({inited ? 0x00 : 0x01}); break;
+        case 6: {
+            uint8_t r[64] = {0};
+            if (!inited) bad("CMD6 before the start-up is over");
+            if (!has_c6) { answer({0x04}); break; }
+            n_c6++;
+            r[0] = 0x00; r[1] = 0x64; r[3] = r[5] = r[7] = r[9] = r[11] = 0x01; r[12] = 0x80; r[13] = hs_ok ? 0x03 : 0x01;
+            bool want = (cmd[4] & 0x0f) == 1;
+            r[16] = (want && !hs_ok) ? 0x0f : (want ? 0x01 : 0x00);
+            if ((cmd[1] & 0x80) && want && hs_ok) hs_next = true;
+            answer({0x00}); data_block(r, 64);
+        } break;
+        case 10: { uint8_t r[16]; if (!inited) bad("CMD10 before the start-up is over");
+            for (int i = 0; i < 15; i++) r[i] = (uint8_t)(0x35 + 29 * i); r[15] = (uint8_t)((crc7(r, 15) << 1) | 1); answer({0x00}); data_block(r, 16); } break;
         case 16: if (cmd[1] || cmd[2] || cmd[3] != 2 || cmd[4]) bad("CMD16 with a length other than 512"); c16 = true; answer({0x00}); break;
         case 9: { uint8_t r[16]; if (!inited) bad("CMD9 before the start-up is over"); csd(r); answer({0x00}); data_block(r, 16); } break;
         case 18:
@@ -193,7 +240,9 @@ struct SdCard {
                 blk[nblk++] = in;
                 if (nblk == 514) {
                     nblk = -1;
+                    if (flip_now(flip_wr)) blk[rnd() % 514] ^= 1 << (rnd() & 7);
                     if (wfail) fifo.push_back(0xED);
+                    else if (crc && crc16(blk, 512) != (uint16_t)((blk[512] << 8) | blk[513])) { wfail = true; n_crcbad++; fifo.push_back(0xEB); }
                     else {
                         int r = pos >= sectors ? 1 : io(pos, blk, 1);
                         if (r == 1) { wfail = true; st2 |= pos >= sectors ? 0x80 : 0x04; fifo.push_back(0xED); }
@@ -201,13 +250,14 @@ struct SdCard {
                             static const uint8_t why[4] = { 0x04, 0x08, 0x10, 0x20 };
                             if (r == 2) st2 |= why[rnd() & 3];
                             if (r == 3) stick = true;
-                            n_wr++; pos++; fifo.push_back(0xE5);
+                            n_wr++; pos++; if (per < fast_ns) n_wr_fast++; fifo.push_back(0xE5);
                         }
                     }
                     busy = 1 + gap() + extra(wr_busy);
                 }
             } else if (in == 0xFC) nblk = 0;
-            else if (in == 0xFD) { if (wfail) bad("the stop token after a refused block: CMD12 is wanted"); fifo.push_back(0xff); busy = 1 + gap(); stream = 0; stuck = stick; stick = false; need13 = !stuck; }
+            else if (in == 0xFD && wfail) { /* not looked at: the card waits for CMD12 */ }
+            else if (in == 0xFD) { fifo.push_back(0xff); busy = 1 + gap(); stream = 0; stuck = stick; stick = false; need13 = !stuck; }
             else if (in != 0xff) bad("a byte inside a write stream that is neither a token nor $FF");
         } else if (in != 0xff && !(stream == 1)) {
             /* stray bytes outside a command: not looked at */
@@ -217,27 +267,37 @@ struct SdCard {
         uint8_t o = (uint8_t)fifo.front(); fifo.pop_front();
         return o;
     }
+    // the next bit leaves: the line is the old bit, then anything, then the new one
+    void launch(double t) {
+        if (have_nxt) { out = nxt; have_nxt = false; } else out = (uint8_t)((out << 1) | 1);
+        ob_old = t >= t_hi ? ob_new : (int)(rnd() & 1);         // (a bit that had no time to settle)
+        ob_new = garble ? (int)(rnd() & 1) : (out >> 7) & 1;
+        t_lo = t + dly_min; t_hi = t + dly_max;
+    }
     void pins(int cs_n, int clk, int mosi, double t_ns) {
         if (!present) { pc = cs_n; pclk = clk; return; }
         if (cs_n && !pc && stream && stream != 3) { bad("the card was let go inside a stream"); stream = 0; fifo.clear(); }
         if (cs_n && !pc) { if (stream == 3) stream = 0; }
-        if (cs_n) { nbit = 0; ncmd = 0; out = 0xff; }
+        if (cs_n) { nbit = 0; ncmd = 0; out = 0xff; ob_old = ob_new = 1; if (hs_next) { hs = true; hs_next = false; } }
         if (cs_n && stuck) { stuck = false; busy = 0; }         // (a card that hangs: let go, it is itself again)
         if (clk && !pclk) {                                     // rising edge: the card takes a bit
-            double per = t_ns - t_rise; t_rise = t_ns;
-            if (per < (inited ? 39.9 : 2499.0)) bad(inited ? "the clock is faster than 25 MHz" : "the clock is faster than 400 kHz before the start-up is over");
+            per = t_ns - t_rise; t_rise = t_ns;
+            if (per < (inited ? 19.9 : 2499.0)) bad(inited ? "the clock is faster than 50 MHz" : "the clock is faster than 400 kHz before the start-up is over");
+            if (inited && per < 39.9 && !hs) n_over++;
+            if (inited && per < per_min) per_min = per;
+            if (per < fast_ns) n_fastbits++;
+            garble = max_mhz > 0 && per < 1000.0 / max_mhz - 0.1;
             if (cs_n) { if (mosi) hi_clocks++; }
             else {
                 sh = (uint8_t)((sh << 1) | (mosi & 1));
                 if (++nbit == 8) { nbit = 0; nxt = byte(sh); have_nxt = true; }
+                if (hs) launch(t_ns);                           // high speed: the output changes on the rising edge
             }
         }
-        if (!clk && pclk && !cs_n) {                            // falling edge: the card changes its output
-            if (have_nxt) { out = nxt; have_nxt = false; } else out = (uint8_t)((out << 1) | 1);
-        }
+        if (!clk && pclk && !cs_n && !hs) launch(t_ns);         // falling edge: the card changes its output
         pc = cs_n; pclk = clk;
     }
     uint8_t nxt = 0xff; bool have_nxt = false;
-    int miso() const { return (!present || pc) ? 1 : (out >> 7) & 1; }
+    int miso(double t) { return (!present || pc) ? 1 : t < t_lo ? ob_old : t < t_hi ? (int)(rnd() & 1) : ob_new; }
 };
 #endif

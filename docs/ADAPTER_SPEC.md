@@ -1972,7 +1972,9 @@ writes costs the core 2 clocks each instead of about 100.
 ## 15. LEDs, serial port, SD socket
 
 - Green: blinks with E divided down (the adapter is alive and 7M is
-  there). Red: the core is halted, or the grid slipped. Blue: the core
+  there). **In a build with `B64_IDE` it blinks four times after the
+  FPGA is loaded and is dark from then on** (section 15.3; the owner,
+  28 December 2026). Red: the core is halted, or the grid slipped. Blue: the core
   is out of reset.
 - **In a build with `B64_IDE` red is also the disk light** (section
   15.2; the owner, 27 December 2026): it flashes while the SD card is
@@ -2173,6 +2175,7 @@ bitstreams with the same settings can be told apart on the serial line.
 | 7 (the 12x files of session D1) | the IDE board holds a one-step read of its status register while the disk is busy, at most 1,023 clocks (12 microseconds), so that the driver's polling covers a block and it does not sleep once a block (`b64_ide.v`; `docs/IDE_SPEC.md` section 2, revision 7), 27 December 2026: `b=70` and `b=71` for the 68020 without and with the FPU, `b=72` and `b=73` for the 68030. Nothing else of the board's answers changed |
 | 7 (the files of session F1: 16x, 20x, 22x) | the test speeds of 27 December 2026 (session F1; a build with `B64_FAST` and `MUL` above 14: 16x, 20x, 22x): the SDRAM's waits and pins of section 12.5, the clock of 3.2, the card's and the flash's clocks at half the rate. `b=73` for the 68030 with the FPU, `b=71` for the 68020 with it. Without the held read of the status and without the cache switch. **The number 7 was given twice**, by two sessions that ran side by side: a file that says `b=73` or `b=71` is told apart by its speed (`id=`: `13C4` is 12x and has the held read; `34E6`, `55E7` and `56E8` are 16x, 20x and 22x and do not have it) |
 | 8 | the one design with everything (session B1, 28 December 2026), at every speed: the held read of the status register of the first revision 7, held for the same time at every speed (12.02 microseconds at most: 1,023 clocks at 12x, 1,364 at 16x, 1,705 at 20x, 1,876 at 22x; `b64_ide.v`'s `HOLD`); the disk light (15.2); the cache switch (13.5; `docs/CACHE_SWITCH.md`); and, in a build with `B64_FAST`, the test speeds of the second revision 7. `b=80` and `b=81` for the 68020 without and with the FPU, `b=82` and `b=83` for the 68030, at 12x, 16x, 20x and 22x alike; the speed is in `id=` |
+| 9 | the disk's second form (session D2, 28 December 2026): the card's clock doubled where a search on the card finds a sampling point, check sums on every command and block, the fall-back, two buffers as a ring (`docs/IDE_SPEC.md` sections 6 and 7); the item `ab` is replaced by `sp`, and `sdc`'s lower five bits show the sampling point when there is a card; the green light of 15.3. `b=90` and `b=91` for the 68020 without and with the FPU, `b=92` and `b=93` for the 68030 |
 
 **The `S` line of revision 2** (a build with `B64_IDE`; the text table is `fw/dbgtext_ide.hex`, made by
 `fw/dbgtext.py ide`) has four more items at its end. Everything before them is as in revision 1.
@@ -2181,8 +2184,9 @@ bitstreams with the same settings can be told apart on the serial line.
 |---|---|
 | `ide=f:bb` | `f`, one digit: 8 the ROM was found in the configuration flash and is in the SDRAM, 4 board 3 is configured, 2 an SD card was found, 1 the card's start-up is still running. `bb`: the board's address bits 23 to 16. A healthy board with a card, configured: `ide=E:EA` |
 | `cmd` | the last command byte written to the disk |
-| `sdc` | two digits. Bit 7: a read from the card has failed at some time; bit 6: a write; bit 5: a wait for the card has run out. Bits 4 to 0: the state in which the card's start-up stopped (`b64_sdspi.v`'s state numbers: 02 no answer to CMD0, 03 or 04 CMD8, 05 or 06 the card never became ready, 07 to 09 CMD58 or CMD16, 0A to 0F the size), 00 if it did not stop |
-| `ab` | how many commands the disk has refused (ABRT), one digit, stays at F |
+| `sdc` | two digits. Bit 7: a read from the card has failed at some time; bit 6: a write; bit 5: a wait for the card has run out. Bits 4 to 0: the state in which the card's start-up stopped (`b64_sdspi.v`'s state numbers: 02 no answer to CMD0, 03 or 04 CMD8, 05 or 06 the card never became ready, 07 to 09 CMD58 or CMD16, 0A to 0F the size), 00 if it did not stop **Since revision 9**, when a card was found, these five bits are the fast clock's sampling point (`docs/IDE_SPEC.md` section 7; 00: the fast clock is not used) |
+| `ab` | until revision 8: how many commands the disk has refused (ABRT), one digit, stays at F |
+| `sp` | since revision 9, in `ab`'s place, one digit: 8 the fast clock is in use, 4 the card has switched to high speed, 2 a transfer went wrong at the fast clock and the board has fallen back to the slow one for good, 1 the card checks check sums. A healthy card at the fast clock: `sp=9` or `sp=D`; `sp=1` or `sp=5`: the slow clock only (no row of right points was found); a digit with 2 in it (`sp=3`, `sp=7`): the fall-back was taken |
 
 The bench of the build with the board checks `b=2x` and these items at the end of every run.
 
@@ -2270,6 +2274,41 @@ cache's as before, and no path of the light is among the reported ones.
 grid is locked. If 7M stops, the green LED stands still and the disk
 light's frame with it: red then stays as it was. A grid that had been
 locked and lost 7M reports a slip, which is steady red anyway.
+
+### 15.3 The green light (only in a build with `B64_IDE`)
+
+Added in session D2 (28 December 2026). The owner's decision, passed on
+by the coordinator that day: green blinks for a few seconds after
+power-on and then stays off; blue stays "the core runs", red stays the
+disk light and the fault light. Two things were left to the session and
+are decided here:
+
+- **How long: four flashes, 4.73 s.** Green shows bit 22 of the divider
+  that counts 7M's periods, as it always did (a period of 2^23 counts,
+  1.18 s on a PAL machine: 0.59 s dark, 0.59 s lit), for the divider's
+  first four periods. After the fourth flash it is dark in every clock.
+  Four periods are the whole number nearest the "about five seconds"
+  that was suggested, and need a counter of three bits.
+- **The Amiga's RESET does not begin it again.** Only loading the FPGA
+  does (power-on, or a new bitstream): the module has no reset input.
+  A machine that is reset by its keyboard therefore shows no green.
+
+What it still says: the four flashes come only if 7M is there and the
+grid has locked, because the divider counts 7M. **No green at all after
+power-on means no 7M** (as a green that stood still did before); a
+module outside an Amiga stays dark. If 7M stops during the flashes the
+light stays as it is, and goes on when 7M does.
+
+In exact terms, which is what the tests check (`tb/led`, and the
+adapter's bench in every clock of every run of a build with the board):
+with T the number of counts the divider has made, green is lit exactly
+while bit 22 of T is set and T is below 4 x 2^23.
+
+`b64_green`, at the end of `rtl/adapter/b64_top.v`: 4 flip-flops and
+about 6 lookup tables; nothing reads it but the pin. The bit is the
+parameter `GRN_BIT` (22); the simulation's builds set 12. Every build
+without `B64_IDE` is the same text after the preprocessor, and its green
+blinks without end as before (question O-491 of the log).
 
 ## 16. Decisions
 

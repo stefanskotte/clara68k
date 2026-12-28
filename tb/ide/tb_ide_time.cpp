@@ -33,6 +33,14 @@
 //      other registers, the data register, a long word, the second channel, the ROM, writes, drive 1.  A card's
 //      error, a block that never comes (the card's side gives up), a card pulled out in the middle of a command,
 //      the RESET line and the core's reset during a held read; no card at all; a card that is starting
+//   G  (session D2; docs/IDE_SPEC.md sections 6 and 7, revision 9) the ring of eight sectors and the card's clock,
+//      with a host that takes every block the moment DRQ comes: the data of long reads and writes, in blocks of 1,
+//      2 and 4 sectors; the card's side and the host at work at the same time, in both directions (the time against
+//      the same transfer with one of them waiting); the card's error in the middle of what was read ahead, and a
+//      block the card refuses while the host has given more; the sampling point that the search found and the fast
+//      clock in use; wrong bits on the lines at the fast clock: no wrong byte reaches the host or the card, the slow
+//      clock from then on; cards that give nonsense above 25 MHz, that have no check sums, no switch; a card whose
+//      row of right points is one too short
 //
 // Environment: IDE_FAULT (the number of one fault bit, tb/ide/README.md).  With bit 23 (the registers are
 // passed by: the first form's timing) and with bit 24 (a `start` in a clock of the core's reset is taken)
@@ -51,6 +59,16 @@ static SdCard *sd;
 static std::vector<uint8_t> disk;
 static uint8_t rom[32768];
 static unsigned long long now;
+#ifndef IDE_TCK
+#define IDE_TCK 11.75
+#endif
+#ifndef IDE_NS
+#define IDE_NS 4
+#endif
+#ifndef IDE_WFAST
+#define IDE_WFAST 0
+#endif
+static const double TCK = IDE_TCK;      // the system clock's period, ns
 static long fails, checks;
 static const int XL = 2;                 // the ROM's long word: x_beat in the second clock after x_want is seen
 static int xcnt = -1; static uint32_t xaddr;
@@ -67,15 +85,15 @@ static void eq(const char *what, long got, long want) { checks++; if (got != wan
 
 static void tick()
 {
-    top->sd_miso = sd->miso();
     top->x_beat = 0;
     if (xcnt > 0 && --xcnt == 0) {
         uint8_t b0 = rom[(xaddr * 2) & 0x7fff], b1 = rom[(xaddr * 2 + 1) & 0x7fff];
         top->x_beat = 1; top->x_data = ((uint32_t)b0 << 24) | (b0 << 16) | (b1 << 8) | b1; xcnt = -1;
     }
-    top->clk = 0; top->eval(); top->clk = 1; top->eval();
+    top->sd_miso = sd->miso(now * TCK + TCK / 2); top->clk = 0; top->eval();
     now++;
-    sd->pins(top->sd_cs_n, top->sd_clk, top->sd_mosi, now * 11.75);
+    top->sd_miso = sd->miso(now * TCK); top->clk = 1; top->eval();
+    sd->pins(top->sd_cs_n, top->sd_clk, top->sd_mosi, now * TCK);
     if (top->x_want && xcnt < 0) { xcnt = XL; xaddr = top->x_addr; }
     if (!top->x_want) xcnt = -1;
 }
@@ -119,25 +137,27 @@ static void wr(const char *what, uint32_t offs, int size, uint32_t data, int wan
 }
 static void wait_ready()
 {
-    for (long i = 0; i < 4000000; i++) {
+    for (long i = 0; i < 20000; i++) {
         int n; uint32_t s = acc(0x1E00, 1, 0, 0, &n);
         if (!(s & 0x80)) return;
         idle(40);
     }
-    fprintf(stderr, "TIME FAIL: BSY does not end\n"); exit(1);
+    fprintf(stderr, "TIME FAIL: BSY does not end (clock %llu, after %ld checks; debug $%02X, card $%03X, starting %d)\n", now, checks, top->ide_dbg, top->sdc_dbg, top->starting); exit(1);
 }
 static uint32_t romb(uint32_t o) { return rom[(o >> 1) & 0x7fff]; }
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     Verilated::commandArgs(argc, argv);
     const char *fs = getenv("IDE_FAULT"); int f = fs ? atoi(fs) : 0;
     for (int i = 0; i < 32768; i++) rom[i] = (uint8_t)((i * 73 + (i >> 7) * 11 + 5) & 0xff);
     disk.resize(8192 * 512);
     for (size_t i = 0; i < disk.size(); i++) disk[i] = (uint8_t)(i * 31 + (i >> 9) * 7);
-    top = new Vide_unit; top->fault = f ? 1u << (f - 1) : 0;
-    sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1;
-    sd->io = [](uint64_t lba, uint8_t *s, int w) { if (lba >= 8192 || (lba == 7000 && !w)) return 1; if (w) memcpy(&disk[lba * 512], s, 512); else memcpy(s, &disk[lba * 512], 512); return 0; };
+    const uint32_t F1 = (f && f < 32) ? 1u << (f - 1) : 0, F2 = f >= 32 ? 1u << (f - 32) : 0;
+    top = new Vide_unit; top->fault = F1; top->fault2 = F2;
+    sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1; sd->fast_ns = IDE_NS * 0.625 * TCK;
+    sd->io = [](uint64_t lba, uint8_t *s, int w) { if (lba >= 8192 || (lba == 7000 && !w) || (lba == 7001 && w)) return 1; if (w) memcpy(&disk[lba * 512], s, 512); else memcpy(s, &disk[lba * 512], 512); return 0; };
     top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
     for (long i = 0; top->starting; i++) { tick(); if (i > 20000000) { fprintf(stderr, "TIME FAIL: the card's start-up does not end\n"); return 1; } }
     idle(20000);                                              // (the geometry)
@@ -314,6 +334,167 @@ int main(int argc, char **argv)
     if (sd->errors) fail("D the card model's rules broken", sd->errors, 0);
 
 
+    // ---- G: the ring and the card's clock
+    {
+        long nacc = 0;
+        auto regs = [&](uint32_t lba, int cnt) {
+            int q; acc(0x1C00, 1, 1, 0x40 | ((lba >> 24) & 15), &q); acc(0x1400, 1, 1, cnt & 255, &q); acc(0x1600, 1, 1, lba & 255, &q);
+            acc(0x1800, 1, 1, (lba >> 8) & 255, &q); acc(0x1A00, 1, 1, (lba >> 16) & 255, &q);
+        };
+        // a transfer with a host that polls the status back to back and moves a block by long words, `gap` clocks
+        // between two accesses.  Returns the clocks from the command to the last status; *st: that status
+        auto xfer = [&](bool w, uint32_t lba, int cnt, int mult, int gap, std::vector<uint8_t> &buf, uint32_t *st) -> long {
+            int q; uint32_t v = 0;
+            if (mult > 1) { regs(0, mult); acc(0x1E00, 1, 1, 0xC6, &q); wait_ready(); }
+            regs(lba, cnt);
+            unsigned long long t0 = now;
+            go(0x1E00, 1, 1, w ? (mult > 1 ? 0xC5 : 0x30) : (mult > 1 ? 0xC4 : 0x20), &q); tick();
+            int left = cnt; size_t pos = 0;
+            for (;;) {
+                { unsigned long long tb0 = now;
+                  do { v = go(0x1E00, 1, 0, 0, &q); tick();
+                       if (now - tb0 > 30000000) { fprintf(stderr, "TIME FAIL: BSY does not end in a transfer (%s of %d at %u, blocks of %d, %d left, gap %d; status $%02X, debug $%02X, card $%03X, stream %d)\n", w ? "write" : "read", cnt, lba, mult, left, gap, v, top->ide_dbg, top->sdc_dbg, top->sess); exit(1); }
+                  } while (v & 0x80); }
+                if (!(v & 0x08)) break;
+                if (left <= 0) { fprintf(stderr, "TIME FAIL: DRQ after the last block (%s of %d at %u, blocks of %d, gap %d; status $%02X, debug $%02X, card $%03X, stream %d)\n", w ? "write" : "read", cnt, lba, mult, gap, v, top->ide_dbg, top->sdc_dbg, top->sess); fails++; break; }
+                int nb = left < mult ? left : mult;
+                for (int i = 0; i < nb * 128; i++, pos += 4) {
+                    if (w) go(0x1000, 4, 1, ((uint32_t)buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3], &q);
+                    else { uint32_t d = go(0x1000, 4, 0, 0, &q); buf[pos] = d >> 24; buf[pos + 1] = d >> 16; buf[pos + 2] = d >> 8; buf[pos + 3] = d; }
+                    nacc++; tick(); for (int g = 0; g < gap; g++) tick();
+                }
+                left -= nb;
+            }
+            *st = v; long c = (long)(now - t0);
+            for (long i = 0; (top->sess || !top->rest) && i < 6000000; i++) tick();
+            return c;
+        };
+        auto card = [&](int first, int each, int busy) { sd->rd_first = first; sd->rd_each = each; sd->wr_busy = busy; sd->irr = 0; };
+        std::vector<uint8_t> b(64 * 512), ref(64 * 512);
+        uint32_t st; char w[200];
+        // G0: what the search found (the model's card has switched to high speed and gives its bits 6 to 9 ns after
+        // the rising edge: the points 0 to 3 are right at the fast clock, and the second of them is taken)
+        if (!F2) {
+            eq("G0 the fast clock is in use", (top->sdc_dbg >> 11) & 1, 1);
+            eq("G0 the card has switched to high speed", (top->sdc_dbg >> 10) & 1, 1);
+            eq("G0 the card checks check sums", (top->sdc_dbg >> 8) & 1, 1);
+            eq("G0 the fast clock's sampling point", (top->sdc_dbg >> 3) & 31, IDE_NS == 4 ? 1 : 2);
+        }
+        // G1: the data, in blocks of 1, 2 and 4 sectors, a host without pauses and one with them, cards of three speeds
+        for (int k = 0; k < 9; k++) {
+            static const int mu[3] = { 1, 2, 4 };
+            int mult = mu[k % 3], cnt = 23 + 9 * (k % 4), gap = k < 3 ? 0 : (int)(rnd() % 90); uint32_t lba = 300 + 61 * k;
+            card(k % 2 ? 300 : 0, k >= 6 ? 60 : 0, k >= 6 ? 250 : 0);
+            xfer(false, lba, cnt, mult, gap, b, &st);
+            snprintf(w, sizeof w, "G1 a read of %d sectors in blocks of %d: the status at the end", cnt, mult); eq(w, st, 0x50);
+            snprintf(w, sizeof w, "G1 a read of %d sectors in blocks of %d: its data", cnt, mult); eq(w, memcmp(b.data(), &disk[lba * 512], cnt * 512), 0);
+            for (int i = 0; i < cnt * 512; i++) ref[i] = (uint8_t)(rnd() >> 4);
+            xfer(true, lba + 2000, cnt, mult, gap, ref, &st);
+            snprintf(w, sizeof w, "G1 a write of %d sectors in blocks of %d: the status at the end", cnt, mult); eq(w, st, 0x50);
+            snprintf(w, sizeof w, "G1 a write of %d sectors in blocks of %d: what the card has", cnt, mult); eq(w, memcmp(ref.data(), &disk[(lba + 2000) * 512], cnt * 512), 0);
+        }
+        // G2: both sides at work at the same time.  The card takes about as long for a sector as the host: with the
+        // ring the transfer must take clearly less than with one side waiting for the other (the fault bits 32 and
+        // 33 are that waiting: they are switched on for the reference)
+        {
+            long rd_bytes = (long)(sd->n_rd_fast ? 1 : 2) * IDE_NS * 4, wr_bytes = (long)(IDE_WFAST ? 1 : 2) * IDE_NS * 4;     // clocks in a byte
+            int g_rd = (int)(520 * rd_bytes / 128) - 9, g_wr = (int)(560 * wr_bytes / 128) - 9;
+            card(0, 0, 20);
+            long a1 = xfer(false, 1000, 64, 1, g_rd, b, &st); eq("G2 the read: status", st, 0x50); eq("G2 the read: data", memcmp(b.data(), &disk[1000 * 512], 64 * 512), 0);
+            top->fault2 |= 1; long a0 = xfer(false, 1000, 64, 1, g_rd, b, &st); top->fault2 = F2;
+            checks++; if (a1 * 10 > a0 * 7) fail("G2 a read of 64 sectors with the card's side and the host at work together: clocks, against clocks one after the other", a1, a0);
+            for (int i = 0; i < 64 * 512; i++) ref[i] = (uint8_t)(rnd() >> 4);
+            long c1 = xfer(true, 5000, 64, 1, g_wr, ref, &st); eq("G2 the write: status", st, 0x50); eq("G2 the write: what the card has", memcmp(ref.data(), &disk[5000 * 512], 64 * 512), 0);
+            top->fault2 |= 2; long c0 = xfer(true, 5000, 64, 1, g_wr, ref, &st); top->fault2 = F2;
+            checks++; if (c1 * 10 > c0 * 7) fail("G2 a write of 64 sectors with the card's side and the host at work together: clocks, against clocks one after the other", c1, c0);
+            fprintf(stderr, "IDE time: G2: 64 sectors read in %ld clocks (one side after the other: %ld), written in %ld (%ld)\n", a1, a0, c1, c0);
+        }
+        // G3: the card's errors.  Sector 7000 cannot be read: what lies before it comes, right, though the error was
+        // met while it was read ahead; then the error.  Sector 7001 cannot be written: the command ends with the
+        // error although the host was let give more; what lay before it is on the card
+        card(0, 0, 0);
+        xfer(false, 6990, 20, 1, 30, b, &st);
+        eq("G3 a read into a sector that cannot be read: the status", st, 0x51);
+        eq("G3 ... the error register", rd("G3 the error register: N", 0x1200, 1, N1), 0x40);
+        eq("G3 ... the ten sectors before it", memcmp(b.data(), &disk[6990 * 512], 10 * 512), 0);
+        xfer(false, 6980, 8, 4, 0, b, &st); eq("G3 the next read: status", st, 0x50); eq("G3 the next read: data", memcmp(b.data(), &disk[6980 * 512], 8 * 512), 0);
+        for (int i = 0; i < 20 * 512; i++) ref[i] = (uint8_t)(rnd() >> 4);
+        { std::vector<uint8_t> was(disk.begin() + 7001 * 512, disk.begin() + 7011 * 512);
+          xfer(true, 6995, 16, 2, 0, ref, &st);
+          eq("G3 a write into a sector the card refuses: the status", st, 0x71);
+          eq("G3 ... the six sectors before it are on the card", memcmp(ref.data(), &disk[6995 * 512], 6 * 512), 0);
+          eq("G3 ... nothing behind it was written", memcmp(was.data(), &disk[7001 * 512], 10 * 512), 0); }
+        xfer(true, 6960, 8, 4, 0, ref, &st); eq("G3 the next write: status", st, 0x50); eq("G3 the next write: what the card has", memcmp(ref.data(), &disk[6960 * 512], 8 * 512), 0);
+        if (!F2) { eq("G3 a card's own error at the fast clock is tried again at the slow one: the fall-back", (top->sdc_dbg >> 9) & 1, 1); }
+        if (sd->errors) fail("G the card model's rules broken", sd->errors, 0);
+        fprintf(stderr, "IDE time: G: %ld long words moved; the card: %ld sectors read and %ld written at the fast clock, %ld bits faster than 25 MHz without the switch, the shortest period %.2f ns\n",
+                nacc, sd->n_rd_fast, sd->n_wr_fast, sd->n_over, sd->per_min);
+
+        // G4: cards of other kinds, each from power-up.  What must come out: the fast clock in use or not, the point,
+        // the fall-back or not; the data of reads and writes right in every case; the card's rules kept
+        struct Kind { const char *name; int hs; double d0, d1; double maxmhz; int nocrc, flip_rd, flip_wr; int fast, pt, fb; };
+        static const Kind kinds[] = {
+            { "a card that refuses the switch (its bits 6 to 9 ns after the falling edge)", 0, 6, 9, 0, 0, 0, 0, 1, IDE_NS == 4 ? 3 : 5, 0 },
+            { "a card without CMD6",                                   -1, 6, 9, 0, 0, 0, 0, 1, IDE_NS == 4 ? 3 : 5, 0 },
+            { "a card that gives nonsense above 25 MHz",                0, 6, 9, 25, 0, 0, 0, IDE_NS == 4 ? 0 : 0, 0, 0 },
+            { "a card without check sums (no CMD59)",                   1, 6, 9, 0, 1, 0, 0, 1, IDE_NS == 4 ? 1 : 2, 0 },
+            { "a card whose row of right points is one too short",       1, 0.5, (IDE_NS / 4.0 + 0.25) * IDE_TCK, 0, 0, 0, 0, 0, 0, 0 },
+            { "wrong bits on the lines in one read block of 5 at the fast clock", 1, 6, 9, 0, 0, 5, 0, 0, 0, 1 },
+            { "wrong bits on the lines in one written block of 5 at the fast clock", 1, 6, 9, 0, 0, 0, 5, IDE_WFAST ? 0 : 1, IDE_WFAST ? 0 : (IDE_NS == 4 ? 1 : 2), IDE_WFAST ? 1 : 0 },
+        };
+        for (const Kind &kd : kinds) {
+            if (kd.maxmhz > 0 && 1000.0 / (IDE_NS / 2 * TCK) <= kd.maxmhz) continue;      // (the fast clock is not above it at this speed)
+            top->final(); delete top; delete sd;
+            top = new Vide_unit; top->fault = F1; top->fault2 = F2; xcnt = -1;
+            sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 2; sd->fast_ns = IDE_NS * 0.625 * TCK; sd->rs = rnd() | 1;
+            sd->hs_ok = kd.hs > 0; sd->has_c6 = kd.hs >= 0; sd->dly_min = kd.d0; sd->dly_max = kd.d1; sd->max_mhz = kd.maxmhz; sd->crc_ok = !kd.nocrc;
+            sd->flip_rd = kd.flip_rd; sd->flip_wr = kd.flip_wr;
+            sd->io = [](uint64_t lba, uint8_t *s2, int wr2) { if (lba >= 8192) return 1; if (wr2) memcpy(&disk[lba * 512], s2, 512); else memcpy(s2, &disk[lba * 512], 512); return 0; };
+            top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
+            for (long i = 0; top->starting; i++) { tick(); if (i > 20000000) { fprintf(stderr, "TIME FAIL: the card's start-up does not end (%s)\n", kd.name); return 1; } }
+            idle(20000);
+            snprintf(w, sizeof w, "G4 %s: found", kd.name); eq(w, top->present, 1);
+            if (!top->present) continue;
+            int fo0 = (top->sdc_dbg >> 11) & 1, pt0 = (top->sdc_dbg >> 3) & 31;
+            { int q; acc(0x2C00, 1, 1, 0xE0, &q); wait_ready(); }
+            for (int k = 0; k < 6; k++) {
+                int mult = k % 2 ? 4 : 1, cnt = 40; uint32_t lba = 100 + 97 * k;
+                xfer(false, lba, cnt, mult, (int)(rnd() % 20), b, &st);
+                snprintf(w, sizeof w, "G4 %s: a read's status", kd.name); eq(w, st, 0x50);
+                snprintf(w, sizeof w, "G4 %s: a read's data", kd.name); eq(w, memcmp(b.data(), &disk[lba * 512], cnt * 512), 0);
+                for (int i = 0; i < cnt * 512; i++) ref[i] = (uint8_t)(rnd() >> 4);
+                xfer(true, lba + 3000, cnt, mult, (int)(rnd() % 20), ref, &st);
+                snprintf(w, sizeof w, "G4 %s: a write's status", kd.name); eq(w, st, 0x50);
+                snprintf(w, sizeof w, "G4 %s: what the card has after a write", kd.name); eq(w, memcmp(ref.data(), &disk[(lba + 3000) * 512], cnt * 512), 0);
+            }
+            int d = top->sdc_dbg;
+            fprintf(stderr, "IDE time: G4: %s: after the search the fast clock %s (point %d); at the end %s, fall-back %s; %ld sectors read and %ld written at the fast clock; %ld wrong bits, %ld check sums refused; rules broken %ld\n",
+                    kd.name, fo0 ? "in use" : "not in use", pt0, (d >> 11) & 1 ? "in use" : "not in use", (d >> 9) & 1 ? "taken" : "not taken", sd->n_rd_fast, sd->n_wr_fast, sd->n_flip, sd->n_crcbad, sd->errors);
+            if (!F2 || f >= 36) {
+                if (kd.fb == 0 && kd.pt != -2) { snprintf(w, sizeof w, "G4 %s: the fast clock in use after the search", kd.name); eq(w, fo0, kd.fast); }
+                if (kd.fb == 0 && kd.fast && kd.pt >= 0) { snprintf(w, sizeof w, "G4 %s: the sampling point", kd.name); eq(w, pt0, kd.pt); }
+                snprintf(w, sizeof w, "G4 %s: the fall-back", kd.name); eq(w, (d >> 9) & 1, kd.fb);
+                if (kd.fb) { snprintf(w, sizeof w, "G4 %s: the fast clock at the end", kd.name); eq(w, (d >> 11) & 1, 0); }
+                snprintf(w, sizeof w, "G4 %s: the card checks check sums", kd.name); eq(w, (d >> 8) & 1, !kd.nocrc);
+                snprintf(w, sizeof w, "G4 %s: sectors written at the fast clock (yes or no)", kd.name); eq(w, sd->n_wr_fast != 0, IDE_WFAST && fo0 && !kd.nocrc && !kd.flip_rd);      // (a read that went wrong ended the fast clock before the first write)
+                if (kd.fast && !kd.fb) { snprintf(w, sizeof w, "G4 %s: sectors read at the fast clock (yes or no)", kd.name); eq(w, sd->n_rd_fast != 0, 1); }
+            }
+            if (sd->need13) fail("G4 the status was never read after a write", 1, 0);
+            if (sd->errors) { snprintf(w, sizeof w, "G4 %s: the card model's rules broken", kd.name); fail(w, sd->errors, 0); }
+        }
+        // (the card of the parts that follow)
+        top->final(); delete top; delete sd;
+        top = new Vide_unit; top->fault = F1; top->fault2 = F2; xcnt = -1;
+        sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1; sd->fast_ns = IDE_NS * 0.625 * TCK;
+        sd->io = [](uint64_t lba, uint8_t *s2, int wr2) { if (lba >= 8192 || (lba == 7000 && !wr2) || (lba == 7001 && wr2)) return 1; if (wr2) memcpy(&disk[lba * 512], s2, 512); else memcpy(s2, &disk[lba * 512], 512); return 0; };
+        for (size_t i = 0; i < disk.size(); i++) disk[i] = (uint8_t)(i * 31 + (i >> 9) * 7);
+        top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
+        for (long i = 0; top->starting; i++) { tick(); if (i > 20000000) { fprintf(stderr, "TIME FAIL: the card's start-up does not end\n"); return 1; } }
+        idle(20000);
+        { int q; acc(0x2C00, 1, 1, 0xE0, &q); wait_ready(); }
+    }
+
+
     // ---- E: the held read of the status register
     {
 #ifndef IDE_HOLD
@@ -370,7 +551,8 @@ int main(int argc, char **argv)
             eq("E1 held: the status when BSY ends", poll("E1", &ch), 0x58);
             after(); idle(3); take("E1 the sector read after held reads", 100 + f1 / 100, 1);
             snprintf(w, sizeof w, "E1 a card that lets %d bytes pass before the block: reads that were held to the end (at least one)", f1);
-            checks++; if (held - h0 < 1 + f1 * 32 / (HOLD + 77)) fail(w, held - h0, 1 + f1 * 32 / (HOLD + 77));      // (a full hold and the access around it: 1,100 clocks at 12x)
+            checks++; { const long bc = ((top->sdc_dbg >> 11) & 1) ? IDE_NS * 4 : IDE_NS * 8;      // clocks in a byte from the card
+              if (held - h0 < 1 + f1 * bc / (HOLD + 77)) fail(w, held - h0, 1 + f1 * bc / (HOLD + 77)); }      // (a full hold and the access around it: 1,100 clocks at 12x)
             top->fault |= NOHOLD;
             setup(100 + f1 / 100, 1);
             go(0x1E00, 1, 1, 0x20, &n);
@@ -503,7 +685,7 @@ int main(int argc, char **argv)
         // E9: no card at all: the empty bus, never held.  And a card that is still starting: BSY, not held
         for (int card = 0; card < 2; card++) {
             top->final(); delete top; delete sd;
-            top = new Vide_unit; top->fault = f ? 1u << (f - 1) : 0; xcnt = -1;
+            top = new Vide_unit; top->fault = F1; top->fault2 = F2; xcnt = -1;
             sd = new SdCard; sd->present = card != 0; sd->sectors = 8192; sd->ready_after = 400; sd->slow = 1;
             sd->io = [](uint64_t, uint8_t *, int) { return 1; };
             top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
