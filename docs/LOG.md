@@ -1,5 +1,167 @@
 # Carol68k: log (newest first)
 
+## 28 December 2026: MuForce reported one illegal read without end: no interrupt is taken any more between RTE of a bus fault frame and the instruction it returns to (row A24, session X1; branch a24-muforce)
+
+**Goal (the coordinator's task).** On the owner's board (an A500, Kickstart 3.1, the 68030 with its MMU and
+the FPU, the 22x test file; untried at 12x) MuForce of MMULib 47.12 did not get past an illegal read: a
+program that reads from address 0 or from $102 got the right report and then the same report without end,
+while writes to $F80000 and to $40000000 were reported once and a write to address 0 gave no report that was
+seen. Four parts: (1) reproduce it in simulation under a real Kickstart, from a disk image of my own, and
+record what the handler does with the frame; (2) find out what a real 68030 does with that frame, from the
+manual and the chip's recorded results, and write a probe if they do not answer; (3) repair the core with a
+directed test that fails before, a must-fail build, the case in the restart sweep, the regressions, the
+cell count and a placement at 12x; (4) the seven programs under MuForce after the repair, then
+MuGuardianAngel and MuFastRom if time allows.
+
+**The result in short.**
+
+- **The cause is in the core, and it is repaired.** MuForce's handler completes an illegal read the way the
+  68030 allows: it puts a value in the frame's data input buffer, clears DF in the special status word and
+  returns. Just before RTE it asks for a software interrupt (level 1), which wakes the task that prints the
+  report. The core took that interrupt between RTE and the instruction RTE returns to and dropped what RTE
+  had taken from the frame. When the interrupt's own RTE came back to the instruction, the read ran again,
+  faulted again and was reported again. A write that is the instruction's last access is finished by RTE
+  itself, so nothing was left to drop: that is why the writes on the board were reported once.
+- **The repair is one flip-flop** in `rtl/cr68020.v` (`rhold`, only in the 68030 build): from RTE's read of
+  the special status word of a bus fault frame until the next instruction is dispatched (or a bus error, an
+  address error or a trace exception is taken) the core's "interrupt pending" stays low. `docs/MMU_SPEC.md`
+  10.3 has the rule, 10.13 the account.
+- **Seen in simulation, Kickstart 3.1 on the whole design, MuForce from the package on a card of my own**
+  (`tb/mu`). The core as it was: the writes of h2, h5 and h7 give one report each, **h1 gives the same
+  report without end** (36 when the run was stopped), and the bench's log shows the interrupt in front of
+  the instruction 24 times. The repaired core: **h2, h5, h7, h1, h3, h4 and h6 give one report each, muhit
+  its four, and the start-up script comes to its end** (2.41 s of the machine's time).
+- **What a real 68030 does** is answered by the manual, not by the chip's recorded results (the probes ran
+  with interrupts masked): interrupts are looked at where an instruction ends, RTE of a long frame goes on
+  with the suspended instruction, and a trace exception likewise waits for that instruction's end. No probe
+  for the chip was written (O-470).
+- **h2 (a long write to address 0) is reported in simulation**, once, by both cores, on the serial port.
+  It is reported with MuForce writing to a file as well (the first report after MuForce's start, as on the
+  board), on the old core and on the repaired one. So the report that was not seen on the board is not
+  explained by this fault (O-472).
+- **Size and timing.** `carol68k_030_fpu_rise`: 23,703 cells (585 left of 24,288; D1's tree gave 23,708),
+  9,504 flip-flops, 50 block RAMs, 8 multipliers. One placement (seed 1) at 12x: 10.23 ns of 11.75 ns
+  (97.80 MHz). Its worst path is the data address into the adapter's ports, as before; `rhold` is on no
+  reported path. No bitstream was packed and none is in the repository.
+- **Not on hardware.** The board has not run the repaired core.
+
+**What the handler does with the frame** (seen by the bench, `mu=` of `tb/boot`; nothing of the package or
+of Kickstart was disassembled). For the read of h1 the core writes a long frame (format $B, vector offset
+$008) with the special status word $0141 (DF, a read, a long word, function code 1) and the fault address
+0. The handler reads the status word's two bytes several times, the fault address (+$10) and the stacked PC
+(+$02); it then clears the upper byte of the status word ($01 to $00: DF off), writes 0 to the data input
+buffer (+$2C) and returns. RTE reads the whole frame. Between two reports no MMU register changes (the
+registers change eight times in the whole run, all of them while the library starts: TC, the two root
+pointers and both transparent translation registers) and the only writes the bench marks as descriptor writes are those into the frame itself (the stack lies where the
+first root table of the start was).
+For the writes the handler clears DF too and writes nothing to the frame; RTE then does not run the write
+again. Under MuForce every long read of address 4 faults as well and is completed without a report (the
+bench counts those apart, `mu4=`). The handler's work between the fault and its RTE takes about 190,000
+clocks, with other interrupts taken and returned from inside it.
+
+**What was read (provenance).** `CLAUDE.md` in full. `docs/MMU_SPEC.md` sections 9, 10 and 13, `docs/ARCH.md`
+section 15, `tb/restart/README.md`, `tb/boot/README.md`, `docs/PLAN.md`, the newest entries of this log.
+This repository's own RTL and benches (`rtl/cr68020.v`, `rtl/mmu/*`, `tb/restart/*`, `tb/mmu30/*`,
+`tb/boot/tb_boot.cpp`, `tb/ide/kick.sh`, `tools/fpu/probe/mkhunk.py`). **The MC68030 User's Manual, third
+edition** (`~/Devel/m68k-docs/MC68030UM_3ed_NXP.pdf`): section 8.1.7 (pages 8-12 to 8-14: trace, and how it
+waits for a suspended instruction), 8.1.9 (pages 8-14 to 8-20: when interrupts are looked at), 8.2 (pages
+8-27 to 8-29: the bus fault frames and what RTE does with them). Its text was extracted into the gitignored
+`build/mu/man/` and that extract was deleted at the end of the session; nothing of its text, tables or
+figures is in this repository. **The chip's recorded answers** (`tests/mmu/chip`): looked through for a
+case with an interrupt at RTE of a bus fault frame; there is none. **The MMULib package's public documents**
+(from `~/Devel/cleanroom-68020-bitstreams/mmulib/MMULib.lha`, unpacked in the gitignored `build/mu/pkg/`
+and deleted at the end): `MuForce.guide` (its options, the form of a report, and the section for authors of
+debuggers, which prints the end of its exception handler: the software interrupt in front of RTE),
+`MMU.guide` (the configuration file, ENVARC:, that it must run after SetPatch), and the option lists of
+`MuFastRom.guide` and `MuGuardianAngel.guide`. **The package's programs and libraries were run as black
+boxes and not disassembled; no source of the package was read** (the archive has none of the libraries').
+The coordinator's seven test programs and `muhit` with their sources, and the two pictures of the board's
+screen, in the same folder. **Oracles and black boxes run:** Kickstart 3.1 (40.63) by its path on the
+simulated design, never copied, never disassembled, on no disk image; two dumps of the simulated machine's
+RAM, made in `build/` to find out why the library waited (the texts of its requester: it wants ENVARC: and
+SetPatch), are deleted. `lide.rom` Release-40.12 by its path, its SHA-256 checked. Musashi inside the
+existing regression targets, its source not read. amitools (`rdbtool`, `xdftool`). **Not read, not opened:**
+any 68000-family core or other accelerator gateware; anything under `~/Devel/base64_gateware020/`;
+lide.device's source; WinUAE's source. No web page was fetched and nothing was searched for. Nobody was
+contacted. Nothing was written outside this worktree.
+
+**What was produced** (commits on `a24-muforce`, on top of `e3ee069`):
+
+- `5ba709e` `rtl/cr68020.v`: `rhold`. The restart sweep's run with an interrupt pending at every RTE of the
+  bus error handler (`tb_restart -q`; `RT_CPU=030 sh tb/restart/run.sh` asks it), two must-fail builds in
+  `tb/restart/mutants030.sh`.
+- `5946fef` `tb/mmu30/ir.s` (six cases on the core with its MMU block, in `tb/mmu30/run.sh` with waits 0, 1
+  and 3) and `tb/mmu30/mutants_x1.sh`.
+- `e9a1aa7` `tb/boot/tb_boot.cpp`: `mu=N` (a log of every bus error: the frame, the handler's reads and
+  writes in it, RTE's reads, the instructions behind RTE, an interrupt in front of the first of them, every
+  change of an MMU register and of a descriptor), `mu4=`, `serstop=`, `idlestop=`. `tb/restart/README.md`.
+- `a31f6c4` `tb/mu/` (new): `run.sh` makes a card with one partition from the package by path (the
+  libraries, the configuration file, the tools, the test programs; nothing of Commodore's), starts Kickstart
+  3.1 on the whole design from it and runs MuForce and the programs; `judge.sh` counts the reports in front
+  of each program's mark. Five small programs of this project go on the card: a pause, two marks, three
+  assigns (ENVARC:, ENV:, T:) and `sp`.
+- This entry, `docs/MMU_SPEC.md` 10.3 and 10.13, `docs/PLAN.md` row A24.
+
+**The stand-in for SetPatch.** mmu.library waits in a requester unless SetPatch has run, and no file of
+Commodore's may go on a card image. It finds SetPatch by its public semaphore, so `tb/mu/sp.s` adds a
+semaphore of that name and does nothing else of SetPatch. The board runs the real SetPatch (O-473).
+
+**Checks.**
+
+| Check | Result |
+|---|---|
+| The restart sweep, the 68030, the core as it was, with an interrupt pending at every RTE of the handler (`tb_restart -q`) | **Fails, as it must before the repair:** 398, 238 and 670 points of the completing handler never end (with trace off and on alike); 1,031 result lines differ from `expect030.txt` |
+| `RT_CPU=030 sh tb/restart/run.sh`, the repaired core | Pass: the 1,488 lines of `expect030.txt`; the must-fail handlers noticed; with `-q` 7,412 interrupts, none in front of the instruction, none lost, every verdict as without the interrupt |
+| `sh tb/restart/mutants030.sh q_first q_never` | Both noticed: without the hold 514 lines of verdicts differ; with a hold that never ends 6,656 interrupts are not taken |
+| `sh tb/restart/run.sh` (the 68020) | Pass: equal to `expect.txt`. The 68020 build is unchanged; with `-q` (information) 412, 252 and 670 of its points never end (O-471) |
+| `tb/mmu30/ir.s` on the core with its MMU block, waits 0, 1 and 3 | Pass. `sh tb/mmu30/mutants_x1.sh`: `first` ends with status $110 (part 1 never ends), `never` with $13 |
+| `sh tb/mu/run.sh` with `h2 h5 h7 h1`, the core as it was | **Fails, as on the board:** one report each for the three writes, h1 without end; `judge.sh` says so |
+| `sh tb/mu/run.sh` with `h2 h5 h7 h1 h3 h4 h6 muhit`, the repaired core | **Pass:** 1, 1, 1, 1, 1, 1, 1 and 4 reports, each with its program's name, the script's end mark, the file it writes last on the card; no bus checker error |
+| The same with `MUOPT='small file=DH0:hits.txt'` and `MuForce QUIT` behind the programs (h2, h5, h1; the repaired core) | The file on the card has the three reports, h2's first. On the core as it was (h2, h5; MuForce not ended, so the file is not closed) h2's report is in the file |
+| MuFastRom: `MuFastRom ON PROTECT` in front of MuForce, then h5, h1, h3, h7 | **Pass:** one report each (the write to the ROM among them), the script ends, 2.71 s; MuFastRom wrote about 1,500 descriptors more than a run without it |
+| MuGuardianAngel, started behind MuForce as its guide asks, then h1, h2, h3, h5 | **Pass:** one report each, the script ends, 5.98 s of the machine's time (its start takes 3 s and 108,000 descriptor writes). Started without MuForce it does not come back to the shell: my mistake in the first run, not a finding |
+| `make -C tb mmu-rx` | Pass: the chip's groups R and X and the bench's S; 457 changed logs, 0 not noticed; the 68020 fails it as it must |
+| `make -C tb CPU=030 ref opmap directed smoke` | Pass: 33,935 of 33,936 records (the one that must differ); 131,072 operation words, 0 differences; the directed logs equal; smoke |
+| `make -C tb CPU=030 irqt` | Pass: 900 runs, 5,264,741 interrupts, 0 with a failure |
+| `make -C tb mmu` (the block alone) and `make -C tb mmu-ref` | Pass, both |
+| `make -C tb mmu30` | Pass: `ir` with the other programs of core and block; both probes against the chip's files (539 cases of the first, 233 of the second: 0 differ) and against the model (1,227 the same); `lf` with line fills and on the whole design; the board's own files; `us` on the whole design |
+| `sh tb/restart/mutants030.sh` (all), `tb/mmu30/mutants_s6.sh`, `_s7.sh`, `_s8.sh`, `make -C tb mmu30-whole` | Running when this entry was first committed; the result is put here by the session's last commit |
+| Synthesis and one placement of `carol68k_030_fpu_rise` | 23,703 cells, 585 left; seed 1: 10.23 ns of 11.75 ns |
+
+**Not done.**
+
+- **The board.** Nothing here has run on hardware, and no bitstream was built or packed.
+- **Eight placements.** One was asked for and one was run (seed 1).
+- **The 68020 build** was not synthesised: the change is inside `ifdef CR68030`, and its restart sweep is
+  unchanged to the line.
+- **No probe for the real chip** (O-470).
+- **`make -C tb mmu-top-mutants` as a whole, the adapter's, the IDE board's and the FPU's benches, and
+  Kickstart from the socket ROM** (every run here started Kickstart from the SDRAM image, `mapimg=`, which
+  saves the ROM's slow start). The must-fail runs of the rules around the block in the whole design need the
+  adapter and IDE benches built first and test nothing the flip-flop touches.
+- **MuForce with a console window** (`file=con:...`, the owner's way): the bench has no picture of the
+  screen. A file on the card stands in for it.
+- **MuScan's output** was not compared with the board's picture; MuScan ran in one early run and ended.
+
+**Questions for the owner (O-470 to O-479).** I went on with the recommendation in every case.
+
+| | Question | Recommendation |
+|---|---|---|
+| O-470 | The chip's recorded results have no case with an interrupt at RTE of a bus fault frame; the manual answers it. Write a probe for the A1200 all the same? | **No, not for this.** The manual is plain, and MuForce on the board is the better test. If a third probe disk is made for another reason, the six cases of `tb/mmu30/ir.s` can go on it. |
+| O-471 | The 68020 build has the same behaviour (an interrupt at RTE of a bus error frame drops the one read a handler completed). Repair it too? | **Later, in a session of its own.** Nothing on an Amiga completes a read on a 68020 without an MMU, the files the tester has are 68020 files, and its sweep's expectations would have to be made again. |
+| O-472 | On the board h2 gave no report that was seen; in simulation it is reported once. | **Ask the owner to run h2 again with the new file, as the first program and once more later.** In simulation it is reported in every setting tried (both cores; the serial port and a file). If the console window still shows nothing for it while later hits appear, it is a matter of the first lines in that window, not of the core. |
+| O-473 | The simulation uses a stand-in for SetPatch's semaphore, the board the real SetPatch. | **Accept it.** The real one cannot be on a card image here; the board's run is the test with it. |
+| O-474 | The fault was seen with the 22x file; 12x is untried on the board. | **It does not depend on the clock:** it is a rule of the sequencer, and the simulation is at 12x. Test whichever file is handed over next. |
+| O-475 | A short bus fault frame (format $A) gets the hold too, for one instruction; a real chip may take the interrupt at once there. | **Keep it.** One instruction more of latency in that one place, and one rule for both frames. |
+| O-476 | Who builds the file for the board? This session packed no bitstream. | **Session B1's merged tree**, with this branch merged into it: the change is one `ifdef` block in `rtl/cr68020.v` and touches nothing that C1 or F1 changed. |
+| O-477 | The handler was seen to take about 190,000 clocks (2.2 ms) for one hit, and every long read of address 4 faults under MuForce. Is that worth a study? | **No.** It is the package's way of working and the same on a real 68030. |
+| O-478, O-479 | Not used. | |
+
+**Steps for the board** (with a file built from a tree that has this branch): start MuForce as before
+(`run >nil: muforce small file=con:0/128/640/125/HITS/INACTIVE/WAIT`), then run h2, h5, h7, h1, h3, h4, h6
+and muhit. Each of the seven must give one report and return to the shell; muhit gives four. Then
+MuGuardianAngel in MuForce's place, and MuFastRom.
+
 ## 27 and 28 December 2026: the SD card disk faster: the held read of the status register (IDE board revision 7), measured under Kickstart, and a study of the next steps (row A12, session D1; branch a12-d1)
 
 **Goal (the coordinator's task).** The owner, 27 December 2026: the card starts the Amiga with revision 6;
