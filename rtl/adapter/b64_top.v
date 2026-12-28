@@ -59,7 +59,7 @@ module b64_top #(
     parameter integer GRN_BIT = 22,      // the green LED's own bit of that divider (a period of 1.18 s)
     parameter integer LED_BIT = 19,      // the disk light's frame is a period of this bit of the green LED's divider
     parameter integer SDC_NS = (MUL > 14) ? 8 : 4,          // ... clocks in a bit of the card's slow clock (25 MHz at most; the fast clock is twice that)
-    parameter integer SDC_WFAST = 0,                        // ... 1: sectors are written at the fast clock too (D2: not before the board has shown it)
+    parameter integer SDC_WFAST = 1,                        // ... 1: sectors are written at the fast clock too, with a card that took CMD59 (D2: 1 since bench test 0g passed on the board, 28 December 2026; 0: writes at the slow clock, as in set 5)
     parameter integer FL_Q = (MUL > 14) ? 2 : 1,            // b64_flash.v: a quarter of a bit, 1 or 2 clocks
 `endif
     parameter integer DBG_WD = (MUL >= 20) ? 27 : 26        // ... its watchdog: 2^26 clocks without a bus cycle (2^27 from 20x on)

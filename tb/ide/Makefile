@@ -94,17 +94,24 @@ $(TFAST): $(B)/rtl_time_h%: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefi
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) +define+B64_FAST -GHOLD=$* -GNS=8 -CFLAGS "-DIDE_HOLD=$* -DIDE_NS=8 -DIDE_TCK=$(TCK_$*)" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide/obj_time_h$* -o ../rtl_time_h$* >/dev/null
 
-# (D2) ... with writes at the fast clock too (the parameter WFAST, which no build for a board sets yet), at 12x
+# (D2) ... with writes at the fast clock too (the parameter WFAST: 1 in a build for a board since 28 December
+# 2026, b64_top's SDC_WFAST), at 12x and at the three test speeds
+TFASTW  := $(foreach h,$(THOLD),$(B)/rtl_time_wf_h$(h))
+$(TFASTW): $(B)/rtl_time_wf_h%: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
+	mkdir -p $(B)/obj_time_wf_h$*
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) +define+B64_FAST -GHOLD=$* -GNS=8 -GWFAST=1 -CFLAGS "-DIDE_HOLD=$* -DIDE_NS=8 -DIDE_TCK=$(TCK_$*) -DIDE_WFAST=1" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
+	  --Mdir build/ide/obj_time_wf_h$* -o ../rtl_time_wf_h$* >/dev/null
 $(B)/rtl_time_wf: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_time_wf
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 -CFLAGS "-DIDE_WFAST=1" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide/obj_time_wf -o ../rtl_time_wf >/dev/null
 
-rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(B)/rtl_time_wf $(TFAST)
+rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(B)/rtl_time_wf $(TFAST) $(TFASTW)
 	python3 $(ROOT)/tools/ide/sdrom.py --check
 	$(B)/rtl_time
 	$(B)/rtl_time_wf
 	for h in $(THOLD); do $(B)/rtl_time_h$$h || exit 1; done
+	for h in $(THOLD); do $(B)/rtl_time_wf_h$$h || exit 1; done
 	IDE_CARD=0 $(B)/rtl_test
 	IDE_CARD=1 IDE_SEED=5 $(B)/rtl_test 77
 	IDE_CARD=2 IDE_SEED=9 $(B)/rtl_test 3

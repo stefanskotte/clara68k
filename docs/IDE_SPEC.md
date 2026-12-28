@@ -664,10 +664,13 @@ to 6 at 12x, 0 to 10 at the other speeds), from the earliest point on:
   the other speeds (6.4 to 8.8 ns). The search stops at that row; later points are not tried.
 - No such row: the card is used at the slow clock only.
 
-*The fall-back.* Reads use the fast clock when the search found a point. **Writes use it only in a build
-made for that (`WFAST`), and only with a card that took CMD59; a build for a board has writes at the slow
-clock until a test on the board has shown writes at the fast clock on the owner's cards** (the log, 28
-December 2026). When a transfer at the fast clock goes wrong (the answer to the read or write command is
+*The fall-back.* Reads use the fast clock when the search found a point. **Writes use it too, but only with a
+card that took CMD59** (the parameter `WFAST`, `SDC_WFAST` of `b64_top`, 1 since 28 December 2026; with 0
+every write is at the slow clock, as in the first file of revision 9, set 5). The board showed it first:
+bench test 0g wrote 65,536 sectors at 42.5 MHz to the owner's four cards on the module alone, 8 runs of 8
+right, no wrong byte and no fall-back (the log, 28 December 2026). What that test does not show (another
+module, the module in the Amiga, heat) is covered by the rule that follows, as it is for reads: the card
+checks every written sector's CRC-16, and one refusal ends the fast clock. When a transfer at the fast clock goes wrong (the answer to the read or write command is
 not "good", **which may also be the card's own refusal: the board cannot tell the two apart, so that too costs
 the fast clock**; a block's start is not as it must be or does not come in 200 ms, a check sum is wrong, the card
 does not take a written sector or does not answer it, or stays busy for a second):
