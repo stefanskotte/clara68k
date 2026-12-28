@@ -67,3 +67,11 @@ a flash when a run ends.
 - Must-fail, the build with `B64_FAULTS`: the module's faults 1, 2, 4, 5 and 7 through `fault2` bits 31 to 29,
   and 3 together with the slip. Fault 6 cannot show in the whole design (a request lasts thousands of clocks);
   the light's own bench finds it.
+
+## Kickstart's boot from the card (`tb/boot`, `make -C tb MMU=1 ide-kick`)
+
+`tb/boot/tb_boot.cpp` steps the same rules in a build with the IDE board, with the bitstream's own frame (bit
+19: a flash is 6,291,456 clocks), and prints the "disk light:" line; its line about the red LED prints the
+two faults and, beside them, the pin. `tb/ide/kick.sh` does not judge the light's line: look for "rules
+broken 0 times" in `build/ide/kick/kick/out.txt`. On 28 December 2026: 4 flashes, each whole, for 26 sectors
+read and 4 written.
