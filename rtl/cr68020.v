@@ -2577,7 +2577,18 @@ module cr68020 #(
         wst <= 1'b0;
     end
     always @(posedge clk) disp_q <= disp_now & ~hrst;
+`ifdef CR68030
+    // (X1; MMU_SPEC 10.3) No interrupt is taken between RTE of a bus fault frame and the instruction that RTE returns
+    // to: the frame's work (the record, the stage images, a completed access) belongs to that instruction, and the
+    // chip, which continues the instruction, looks at interrupts only where an instruction ends.  A handler that asks
+    // for an interrupt before its RTE (MuForce does, for its report) would otherwise meet the same fault without end.
+    // The hold ends when that instruction is dispatched, when a fault or a trace exception is taken in its place.
+    reg         rhold;
+    always @(posedge clk) rhold <= ~hrst & (bf_ssw | (rhold & ~ld_disp & ~flt_r & ~evt_take));
+    wire        irq_n = ((ipl_s > sr_i) | nmi_p) & ~pc0 & ~(redir & r0[0]) & ~rhold;   // irq_p in the next clock
+`else
     wire        irq_n = ((ipl_s > sr_i) | nmi_p) & ~pc0 & ~(redir & r0[0]);     // irq_p in the next clock
+`endif
     // (A14b: the head behind a passed jump counts from the clock in which the guess comes true; it has been in IRD
     // and through the early decode since, as a word that is not valid)
     // (... if it has: ibh says that IRD was loaded from the head's slot a clock ago.  Otherwise it is valid one clock later.)
