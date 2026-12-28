@@ -252,13 +252,25 @@ the longer check about 85 s (128 MB at 2.4 MB/s and again at about 4.4 MB/s): ab
 minutes with ten right points, under three with fourteen.
 
 **The memory.** The program had 260 bytes left of the 12 KB below `$3000` and seven functions above it
-(revision 2). Revision 3 needs about 2.5 KB more, so the test system's block RAM is 32 KB now
+(revision 2). Revision 3 needs about 2.8 KB more (16,364 bytes of code and text in all), so the test system's block RAM is 32 KB now
 (`rtl/a7/a7_sdhs_sys.v`: 8,192 long words, writable from `$6000`; `fw/a7b/a7b_0f.ld`), and the seven
-functions are back below the line. The SPI master and its guard are unchanged. The cost: a new netlist, so
-all eight seeds were placed again, and the sampling flip-flops' wires are not revision 2's to the last
-picosecond (section 2: the build's check holds them within 0.45 ns of each other as before).
+functions are back below the line. The SPI master and its guard are unchanged. The cost: a new netlist (7,326 cells, 41 block RAMs where 25
+were), so all eight seeds were placed again, and with it a new placement of the sampling flip-flops.
 
-**The bench.** A card without the function that is right at 42.5 MHz without the switch (three kinds: no
+**The sampling flip-flops are fixed in place since revision 3.** Until revision 2 they were placed freely
+and the build's check (`syn/a7/sdhs_check.py`: the six wires of one pin within 0.45 ns of each other, each 0.8 to 2.0 ns)
+chose a seed that fitted: 2 of 8 did. With revision 3's netlist none of 16 seeds fitted, though all 16 meet
+the clock (9.55 to 10.37 ns). So the twelve flip-flops now have their places from a file
+(`syn/a7/a7_0f_sdhs.bels`, put into the netlist by `syn/a7/sdhs_bels.py` before placing; no RTL was changed
+for it): the data pin's six where seed 11 had put them, the clock pin's six where seed 8 had. The check is
+as it was and still decides. With the places fixed, the data pin's six wires are 0.94 to 1.32 ns in all
+eight seeds and differ by 0.26 to 0.32 ns in each; the clock pin's six (which only serve line 4 of the
+report) still depend on the router's choice of wire and differ by 0.26 to 0.75 ns, so 3 of 8 seeds pass
+(1, 2 and 4). Seed 1 is packed: 9.93 ns of 11.75, data 1.00 to 1.26 ns, clock 1.35 to 1.63 ns. Revision 2's
+were 1.06 to 1.32 and 1.40 to 1.77 ns: a sampling point's moment is the same as revision 2's to about
+0.1 ns for the data pin.
+
+**The bench** (`make -C tb a7f`: 58 runs, 50 before). A card without the function that is right at 42.5 MHz without the switch (three kinds: no
 function, no command 6, a refused order, and a version 1 card); one whose output is never valid above
 25 MHz (`RESULT: NO`); one with a wrong check sum at one sector of the longer check and one with a wrong bit
 under a fitting check sum (`NO` and `BAD`, the place marked `x`); a card taken out in the longer check; and
