@@ -370,7 +370,7 @@ int main(int argc, char **argv)
             eq("E1 held: the status when BSY ends", poll("E1", &ch), 0x58);
             after(); idle(3); take("E1 the sector read after held reads", 100 + f1 / 100, 1);
             snprintf(w, sizeof w, "E1 a card that lets %d bytes pass before the block: reads that were held to the end (at least one)", f1);
-            checks++; if (held - h0 < 1 + f1 * 32 / 1100) fail(w, held - h0, 1 + f1 * 32 / 1100);
+            checks++; if (held - h0 < 1 + f1 * 32 / (HOLD + 77)) fail(w, held - h0, 1 + f1 * 32 / (HOLD + 77));      // (a full hold and the access around it: 1,100 clocks at 12x)
             top->fault |= NOHOLD;
             setup(100 + f1 / 100, 1);
             go(0x1E00, 1, 1, 0x20, &n);
@@ -460,7 +460,7 @@ int main(int argc, char **argv)
         setup(130, 1);
         go(0x1E00, 1, 1, 0x20, &n);
         { long h0 = held, c6 = 0; eq("E6 a block that does not come: the status when the card's side gives up", poll("E6", &c6), 0x51); after();
-          checks++; if (held - h0 < 150 || c6 < 190000 || c6 > 230000) fail("E6 the time until the card's side gave up, in clocks", c6, 200000); }
+          checks++; if (held - h0 < 190000 / (HOLD + 5) * 4 / 5 || c6 < 190000 || c6 > 230000) fail("E6 the time until the card's side gave up, in clocks", c6, 200000); }
         cardslow(0, 0, 0, 0, 0);
         setup(131, 1); go(0x1E00, 1, 1, 0x20, &n);
         eq("E6 the next command after it", poll("E6 the next command", nullptr), 0x58); after(); idle(3); take("E6 the next sector", 131, 1);
