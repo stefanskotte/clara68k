@@ -141,7 +141,8 @@ module b64_top #(
 `endif
     // (F1; B1: its own register, `fault4=` of the bench, since the cache switch has the third) one for the rules
     // of the test speeds: [3:0] b64_sdram.v (tRCD, tRC, tRAS, the late read), [4] b64_flash.v and [6:5]
-    // b64_sdspi.v (the quarters of their clocks); [31:29] the disk light (b64_led below; tb/led/README.md)
+    // b64_sdspi.v (the quarters of their clocks); [31:29] the disk light (b64_led below; tb/led/README.md);
+    // (R1) [20:16] the bus master's rules of docs/ADAPTER_SPEC.md 4.11 (b64_bus.v `fault_r`)
 `ifdef B64_FAULTS
     reg  [31:0] tb_fault4 = 32'd0;
 `else
@@ -546,7 +547,10 @@ module b64_top #(
     wire [1:0]  dbg_how;
     wire [23:1] dbg_a;
     wire [15:0] dbg_d;
-    b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2)) u_bus (
+    // (R1) LATE: how late after the rising edge of 7M an access may still begin (docs/ADAPTER_SPEC.md 4.11): the
+    // system clocks that leave the function code 100 ns before AS (41 ns of a clock of 7M's 141)
+    localparam [3:0] BUS_LATE = (MUL * 41) / 141;
+    b64_bus #(.IPL_SETTLE(IPL_SETTLE), .CAP_NOW(DTACK_LAT == 4'd2), .LATE(BUS_LATE)) u_bus (
         .clk(clk), .tick_r(tick_r), .tick_f(tick_f), .tick_s(tick_s), .e_vma(e_vma), .e_end(e_end),
         .req(ab_req), .addr(ab_addr), .size(ab_size), .we(ab_we), .wdata(ab_wdata), .fc(ab_fc), .iack(ab_iack), .stl(ab_stl),
         .done(ab_done), .ok_nx(ab_ok_nx), .berr(ab_berr), .avec(ab_avec), .rdata(ab_rdata), .hold(hold_q), .halt(halt_hold), .lock(d_rmw), .en(pwr_ok),
@@ -557,7 +561,7 @@ module b64_top #(
         .br_n_i(cpu_br_n), .bgack_n_i(cpu_bgack_n), .bg_n_o(bg_q), .own(own),
         .ipl_n_i(cpu_ipl_n), .ipl(ipl), .ipl7(ipl7),
         .dbg_beg(dbg_beg), .dbg_cap(dbg_cap), .dbg_fin(dbg_fin), .dbg_how(dbg_how), .dbg_a(dbg_a), .dbg_uds_n(dbg_uds_n),
-        .dbg_lds_n(dbg_lds_n), .dbg_d(dbg_d), .fault({tb_fault[26], tb_fault[7:0]}));
+        .dbg_lds_n(dbg_lds_n), .dbg_d(dbg_d), .fault({tb_fault[26], tb_fault[7:0]}), .fault_r(tb_fault4[20:16]));
 
     // The adapter drives the bus while it owns it: from the end of the power-up hold on, and not
     // while the bus is granted to another master.  `own` falls one clock before the BG pin goes
@@ -657,7 +661,7 @@ module b64_top #(
     wire _unused = &{1'b0, cache_ev,
 `else
     wire _unused = &{1'b0, sd_cmd, sd_d, cache_ev,
-`endif tb_fault4[28:7], dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
+`endif tb_fault4[28:21], tb_fault4[15:7], dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire
 
