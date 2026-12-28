@@ -113,6 +113,15 @@
 #include <sys/wait.h>
 #include <string>
 
+// (B1) the system clock is MUL times 7M: 12 (the default; the 12x clock is the pin), or with the bench's flag
+// -DMUL=16, 20 or 22 a test speed (make FAST=16: the design with B64_FAST, the clock from the PLL of b64_clk.v, which
+// this bench plays as tb/adapter/tb_adapter.cpp does).  Every setting that is a number of clocks is in clocks of
+// the system clock; what is printed in seconds is that count at the speed's own rate.
+#ifndef MUL
+#define MUL 12
+#endif
+#define CLK_HZ (85.13e6 * MUL / 12)
+#define IDE_HOLD (MUL > 14 ? (1023 * MUL + 11) / 12 : 1023)     // b64_top.v's IDE_HOLD: 12.02 us at every speed
 static const double INS = 2.5;
 static double TCO = 8.0;
 
@@ -262,7 +271,7 @@ int main(int argc, char **argv) {
     sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
     if (num("sdzero", 0)) std::fill(sd.mem.begin(), sd.mem.end(), 0);
     if (num("sdones", 0)) std::fill(sd.mem.begin(), sd.mem.end(), 0xFFFF);
-    const double sdd = num("sdd", 0);
+    const double sdd = num("sdd", MUL == 12 ? 0 : 3);          // (the default of tb_adapter.cpp for the test speeds)
     const long max_clk = (long)num("max", 300e6);
     const int exmax = (int)num("exmax", 12), stopex = (int)num("stopex", 0), stopae = (int)num("stopae", 0), prog = (int)num("prog", 25);
     const bool ints = num("ints", 0) != 0, diag = num("diag", 0) != 0;
@@ -278,8 +287,8 @@ int main(int argc, char **argv) {
     if (kv.count("node")) node_at = (uint32_t)strtoul(kv["node"].c_str(), 0, 16);
     m.tod_rate = (int)num("todrate", 1000); m.tod_drop = (int)num("toddrop", 0); m.tod_strict = num("todstrict", 0) != 0;
     m.iack_rom = num("iack", 1) != 0; m.irq_rand = (int)num("irqrand", 0);
-    m.fd_bit = (int)num("fdbit", 170); m.fd_pos = (long)num("fdpos", 0) % BootAmiga::TRK_BITS;
-    const double P = m.period7 / 12;
+    m.fd_bit = (int)num("fdbit", 170 * MUL / 12); m.fd_pos = (long)num("fdpos", 0) % BootAmiga::TRK_BITS;
+    const double P = m.period7 / MUL, P12 = m.period7 / 12.0; double T0 = 0;      // clock k is at T0 + k * P
     std::deque<std::pair<double, SdPins>> sd_edges;
     auto sd_dq = [&](double t) {
         while (!sd_edges.empty() && sd_edges.front().first <= t) { sd.edge(sd_edges.front().first, sd_edges.front().second); sd_edges.pop_front(); }
@@ -366,15 +375,49 @@ int main(int argc, char **argv) {
     long ide_ipl_n = 0, ide_ipl_cur = 0, ide_ipl_max = 0, ide_ipl_pend = -1, ide_ipl_ack = 0, ide_ipl_after = 0, ide_marks = 0;
     auto acc_flush = [&]() {
         if (idelog && acc_cur.n) {
-            fprintf(idelog, "%10ld %8.3f ms  $%04X %s %s $%0*X", acc_cur.k0, acc_cur.k0 / 85130.0, acc_cur.a, acc_cur.size == 0 ? "b" : acc_cur.size == 1 ? "w" : acc_cur.size == 2 ? "l" : "3",
+            fprintf(idelog, "%10ld %8.3f ms  $%04X %s %s $%0*X", acc_cur.k0, acc_cur.k0 / (CLK_HZ / 1e3), acc_cur.a, acc_cur.size == 0 ? "b" : acc_cur.size == 1 ? "w" : acc_cur.size == 2 ? "l" : "3",
                     acc_cur.we ? "W" : "R", acc_cur.size == 0 ? 2 : acc_cur.size == 1 ? 4 : 8, acc_cur.d);
-            if (acc_cur.n > 1) fprintf(idelog, "  x%ld until %ld (%.3f ms)", acc_cur.n, acc_cur.k1, (acc_cur.k1 - acc_cur.k0) / 85130.0);
+            if (acc_cur.n > 1) fprintf(idelog, "  x%ld until %ld (%.3f ms)", acc_cur.n, acc_cur.k1, (acc_cur.k1 - acc_cur.k0) / (CLK_HZ / 1e3));
             fprintf(idelog, "\n");
         }
         acc_cur.n = 0;
     };
 #endif
     m.power_up(read_pins(top));
+#if MUL != 12
+    // the bench is the PLL (tb/adapter/pll_sim.v), as in tb_adapter.cpp: the 12x clock and the 7M pin at their own
+    // times; LOCK after ten edges of the reference; the new clock's edges on the reference's plus `pll`
+    const double pll = num("pll", 3.0);
+    #define PLL(x) top->rootp->b64_top__DOT__g_pll__DOT__u_clk__DOT__u_pll__DOT__##x
+    #define CLKU(x) top->rootp->b64_top__DOT__g_pll__DOT__u_clk__DOT__##x
+    long j12 = 0; double t_ref = -1; bool ref_was = false, pll_on = false; long n_ref = 0, ref_moved = 0;
+    auto to12 = [&](double t) {
+        for (; j12 * P12 / 2 < t; j12++) {
+            double tj = j12 * P12 / 2;
+            if (j12 & 1) top->clk_7m = m.pin_7m(tj + INS);
+            top->clk_12x = !(j12 & 1); top->eval();
+            bool r = CLKU(ref14);
+            if (r && !ref_was) {
+                n_ref++;
+                if (pll_on) { double d = (tj - t_ref) / (m.period7 / 2); if (std::fabs(d - std::lround(d)) > 1e-6 && ref_moved++ < 5) printf("FAIL: the PLL's reference moved against 7M (at %.1f ns)\n", tj); }
+                else t_ref = tj;
+            }
+            ref_was = r;
+        }
+    };
+    {
+        double t = 0;
+        while (n_ref < 10) { t += P12; to12(t); m.tick(t + INS); if (t > 1e6) { fprintf(stderr, "FAIL: no reference for the PLL\n"); return 1; } }
+        pll_on = true; PLL(tb_lock) = 1;
+        while (!((CLKU(n) >> 4) & 1)) { t += P12; to12(t); m.tick(t + INS); }
+        t += P12; to12(t);
+        double t1 = t_ref + pll; t1 += std::ceil((t + P12 - t1) / P) * P;
+        top->rootp->b64_top__DOT__g_pll__DOT__u_clk__DOT__u_gate__DOT__en = 1;     // (CE was taken in the low half before)
+        T0 = t1;
+    }
+#else
+    auto to12 = [&](double) { };
+#endif
 
     // ---- what the processor does
     struct Insn { long k; uint32_t pc; };
@@ -395,7 +438,7 @@ int main(int argc, char **argv) {
         if (chk.take_open && chk.T >= 0 && chk.k_take - chk.T <= IrqCheck::W && chk.T + 4000 > k && l == chk.take_lvl && l != m.level()) {
             if (late_seen++ < late_max) {
                 printf("[clock %ld, %.4f s] an interrupt of level %d decided at clock %ld, %+ld clocks from the core's request (clock %ld) for an access that takes requests away; acknowledged now, "
-                       "the lines ask for level %d; the instruction before it began at $%08X\n", k, k / 85.13e6, l, chk.k_take, chk.k_take - chk.T, chk.T, m.level(), last_pc);
+                       "the lines ask for level %d; the instruction before it began at $%08X\n", k, k / CLK_HZ, l, chk.k_take, chk.k_take - chk.T, chk.T, m.level(), last_pc);
                 late_print = m.log_n + late_cyc - 3; late_iack_k = k;
             }
         }
@@ -423,7 +466,7 @@ int main(int argc, char **argv) {
     auto report = [&](const char *why) {
         printf("\n---- report (%s) at clock %ld (%.3f s), boot %d: MapROM %s%s; the ROM as the processor reads it has the version words %u.%u at $F8000C; "
                "in this boot the socket's ROM answered %ld read cycles and %ld write cycles, and %ld interrupt acknowledges went to the socket\n",
-               why, k, k / 85.13e6, m.boots, R(maprom_on) ? "active" : "off", R(maprom_load) ? ", load" : "", mem(0xF8000C, 2), mem(0xF8000E, 2), n_romc, n_romw, n_iackc);
+               why, k, k / CLK_HZ, m.boots, R(maprom_on) ? "active" : "off", R(maprom_load) ? ", load" : "", mem(0xF8000C, 2), mem(0xF8000E, 2), n_romc, n_romw, n_iackc);
         if (!diag) structures();
         printf("---- end of report\n");
     };
@@ -439,8 +482,8 @@ int main(int argc, char **argv) {
     for (; k < max_clk; k++) {
         // fork=N forkat=CLK: at clock CLK the run splits into N runs, one after the other, each with the disk at a
         // different place of its turn (the image of this process is copied; output goes to OUT_i.txt, OUT = out=)
-        if (k == drop_at) { m.drop_armed = true; printf("[clock %ld, %.4f s] fault armed: CIA A loses write %d to register $%X\n", k, k / 85.13e6, m.drop_n, m.drop_reg); }
-        if (k == iack_at) { m.iack_force = iack_val; printf("[clock %ld, %.4f s] fault: the next interrupt acknowledge reads $%04X\n", k, k / 85.13e6, iack_val); }
+        if (k == drop_at) { m.drop_armed = true; printf("[clock %ld, %.4f s] fault armed: CIA A loses write %d to register $%X\n", k, k / CLK_HZ, m.drop_n, m.drop_reg); }
+        if (k == iack_at) { m.iack_force = iack_val; printf("[clock %ld, %.4f s] fault: the next interrupt acknowledge reads $%04X\n", k, k / CLK_HZ, iack_val); }
         if (fork_n && k == fork_at) {
             fflush(stdout); fflush(stderr); int i = 0; bool child = false;
             for (; i < fork_n; i++) {
@@ -462,7 +505,7 @@ int main(int argc, char **argv) {
                 if (j == i && q != std::string::npos) { m.tod_rate = atoi(l.c_str() + q); printf("[clock %ld] this run's todrate is %d\n", k, m.tod_rate); }
             }
         }
-        double te = k * P;
+        double te = T0 + k * P;
         for (auto &r : rsts) if (r.at == k && bootrep) report("the bench pulls RESET");
         if (rl_k) {
             const bool ld = R(maprom_load);
@@ -483,17 +526,22 @@ int main(int argc, char **argv) {
         }
         for (auto &r : rsts) if (r.at == k) { m.pull_len = r.len; m.pull_with_halt = false; m.pull_at = te; printf("[clock %ld] the bench pulls RESET for %d clocks of 7M\n", k, r.len); }
         m.plain = m.cfgin_n();
+        to12(te);
         m.tick(te + INS);
         m.beam(te + INS);
         m.disk_tick(te + INS);
-        if (!m.fd_note.empty()) { printf("[clock %ld, %.4f s] %s", k, k / 85.13e6, m.fd_note.c_str()); m.fd_note.clear(); }
+        if (!m.fd_note.empty()) { printf("[clock %ld, %.4f s] %s", k, k / CLK_HZ, m.fd_note.c_str()); m.fd_note.clear(); }
         AdapterInputs in = m.inputs(te + INS);
         top->cpu_dtack_n = in.dtack_n; top->cpu_vpa_n = in.vpa_n; top->cpu_berr_n = in.berr_n;
         top->cpu_br_n = in.br_n; top->cpu_bgack_n = in.bgack_n; top->cpu_ipl_n = in.ipl_n;
         top->cpu_reset_n = in.reset_n; top->cpu_halt_n = in.halt_n; top->cpu_d = in.d;
         top->cfgin_n = m.cfgin_n();
         top->sdram_dq = sd_dq(te);
+#if MUL == 12
         top->clk_12x = 1; top->eval();
+#else
+        PLL(tb_clk) = 1; top->eval();
+#endif
         // (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5): the writes of CACR, and the clocks a cache is off
         if (R(cache_wr)) { sw_n++; if (!R(cache_en)) sw_ei0++; }
         if (!R(u_ports__DOT__ic_on)) sw_ioff++;
@@ -512,7 +560,7 @@ int main(int argc, char **argv) {
             // a timer wait of the driver: 1,000 reads of the status one after the other said BSY (lide.device's count before it
             // asks timer.device for 1 ms), and then nothing touched the board for half a millisecond.  Such a pause after fewer
             // reads is something else (an interrupt, another task) and is counted apart
-            if (ide_bsy_k >= 0 && k - ide_bsy_k > 42565) { if (ide_bsy_run >= 1000) ide_waits++; else ide_gaps++; ide_bsy_run = 0; }
+            if (ide_bsy_k >= 0 && k - ide_bsy_k > (long)(CLK_HZ / 2000)) { if (ide_bsy_run >= 1000) ide_waits++; else ide_gaps++; ide_bsy_run = 0; }
             ide_bsy_k = -1;
         }
         else if (R(ide_ld) && ide_t0 >= 0) {
@@ -524,16 +572,16 @@ int main(int argc, char **argv) {
                 if (st) {
                     if (dur > 5) { ide_held++; ide_held_clk += dur - 5; if (dur - 5 > ide_hold_max) ide_hold_max = dur - 5;
                                    if (ide_ipl_cur > 0) { ide_ipl_n++; if (ide_ipl_cur > ide_ipl_max) ide_ipl_max = ide_ipl_cur; ide_ipl_pend = k; } }
-                    if (dur < 5 || dur > 5 + 1023) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: a read of the status register was answered after %ld clocks\n", k, dur); }
+                    if (dur < 5 || dur > 5 + IDE_HOLD) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: a read of the status register was answered after %ld clocks\n", k, dur); }
                     if ((d >> (ide_sz ? 8 : 0) & 0xFF) == 0x80) { ide_polls++; ide_bsy_run++; ide_bsy_k = k; } else ide_bsy_run = 0;
                 } else if ((ide_bsy_run = 0), tf_or_w && ide_sz != 3 && !(ide_sz && (ide_a & 1)) && dur != (one ? 5 : 8)) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: $%04X size code %d %s was answered after %ld clocks\n", k, ide_a, ide_sz, ide_we ? "written" : "read", dur); }
                 if (dur > ide_long) ide_long = dur;
                 if (!reg && !ide_we && ide_sz == 0 && (ide_a & 1) && regs) { ide_marks++; printf("[clock %ld, %.4f s] IDE: mark %ld: a byte of the ROM read at $%04X; so far the driver waited %ld times in the timer, %ld reads of the status said BSY, %ld were held (%ld clocks); the card: %ld sectors read, %ld written\n",
-                                                                               k, k / 85.13e6, ide_marks, ide_a, ide_waits, ide_polls, ide_held, ide_held_clk, card_rd, card_wr); }
+                                                                               k, k / CLK_HZ, ide_marks, ide_a, ide_waits, ide_polls, ide_held, ide_held_clk, card_rd, card_wr); }
             }
             ide_n++; if (ide_first < 0) ide_first = ide_t0;
             if (reg) ide_nreg++; else if (!ide_we) { if (ide_a & 1) ide_rom_odd++; else ide_rom_even++; }
-            if (reg && ide_we && ide_first_w < 0) { ide_first_w = ide_t0; printf("[clock %ld, %.4f s] IDE: the first write to a register of the board: $%04X, data $%X (the instruction at $%08X)\n", k, k / 85.13e6, ide_a, d, last_pc); }
+            if (reg && ide_we && ide_first_w < 0) { ide_first_w = ide_t0; printf("[clock %ld, %.4f s] IDE: the first write to a register of the board: $%04X, data $%X (the instruction at $%08X)\n", k, k / CLK_HZ, ide_a, d, last_pc); }
             if (acc_cur.n && acc_cur.a == ide_a && acc_cur.d == d && acc_cur.size == ide_sz && acc_cur.we == ide_we) { acc_cur.n++; acc_cur.k1 = ide_t0; }
             else { acc_flush(); acc_cur = {ide_t0, ide_t0, ide_a, d, ide_sz, ide_we, 1}; }
             ide_t0 = -1;
@@ -562,7 +610,7 @@ int main(int argc, char **argv) {
                         if (age > 40) sh_stale++; else sh_young++;
                         if (sh_stale + sh_young <= 40 || (age > 40 && sh_stale <= 40))
                             printf("[clock %ld, %.4f s] shadow: the fetch of $%08X got $%08X, the core's writes made it $%02X%02X%02X%02X (known %X), last write %ld clocks ago (the instruction at $%08X)\n",
-                                   k, k / 85.13e6, sh_ia, got, it->second.b[0], it->second.b[1], it->second.b[2], it->second.b[3], it->second.known, age, last_pc);
+                                   k, k / CLK_HZ, sh_ia, got, it->second.b[0], it->second.b[1], it->second.b[2], it->second.b[3], it->second.known, age, last_pc);
                         if (age > 40 && stopae && stop_at < 0) stop_at = k + 200000;
                     }
                 }
@@ -578,7 +626,7 @@ int main(int argc, char **argv) {
                 }
                 if (bad) {
                     sh_dbad++;
-                    if (sh_dbad <= 40) printf("[clock %ld, %.4f s] shadow: the data read of $%08X (size code %d) got $%08X, not what the core wrote (the instruction at $%08X)\n", k, k / 85.13e6, a, (int)R(d_size), v, last_pc);
+                    if (sh_dbad <= 40) printf("[clock %ld, %.4f s] shadow: the data read of $%08X (size code %d) got $%08X, not what the core wrote (the instruction at $%08X)\n", k, k / CLK_HZ, a, (int)R(d_size), v, last_pc);
                     if (stopae && stop_at < 0) stop_at = k + 200000;
                 }
             }
@@ -604,7 +652,7 @@ int main(int argc, char **argv) {
                     bool irq = vec_no >= 24 && vec_no <= 31;
                     if (!irq) n_ex_other++;
                     if ((!irq || ints) && (vec_no == 8 ? n_exc[8] <= 2 : n_ex_other - n_exc[8] <= exmax)) {
-                        printf("[clock %ld, %.4f s] exception, vector %d ($%02X)%s: the handler is at $%08X; the instruction before it began at $%08X\n", k, k / 85.13e6, vec_no, vec_no,
+                        printf("[clock %ld, %.4f s] exception, vector %d ($%02X)%s: the handler is at $%08X; the instruction before it began at $%08X\n", k, k / CLK_HZ, vec_no, vec_no,
                                vec_no == 2 ? " bus error" : vec_no == 3 ? " address error" : vec_no == 4 ? " illegal instruction" : vec_no == 8 ? " privilege violation" :
                                vec_no == 10 ? " line A" : vec_no == 11 ? " line F" : vec_no >= 32 && vec_no < 48 ? " TRAP" : "", pc, last_pc);
                         insns(16); cycles(12);
@@ -613,7 +661,7 @@ int main(int argc, char **argv) {
                     if (stopae && (vec_no == 2 || vec_no == 3) && stop_at < 0) stop_at = k + 3000000;
                 }
             }
-            if (pchit && pc == pchit && n_pchit++ < 20) printf("[clock %ld, %.4f s] pchit: an instruction begins at $%08X (the one before at $%08X)\n", k, k / 85.13e6, pc, last_pc);
+            if (pchit && pc == pchit && n_pchit++ < 20) printf("[clock %ld, %.4f s] pchit: an instruction begins at $%08X (the one before at $%08X)\n", k, k / CLK_HZ, pc, last_pc);
             n_insn++; last_pc = pc; ring[ring_n++ & 63] = {k, pc};
             if (k >= tr_a && k <= tr_b) printf("%10ld  %08x\n", k, pc);
         }
@@ -622,14 +670,14 @@ int main(int argc, char **argv) {
             bool in = last_pc >= pct_lo && last_pc <= pct_hi;
             if (in && !m.log.empty()) {
                 auto &q = m.log.back();
-                if (!pct_in) printf("[clock %ld, %.4f s] pctrace: in\n", k, k / 85.13e6);
+                if (!pct_in) printf("[clock %ld, %.4f s] pctrace: in\n", k, k / CLK_HZ);
                 if ((q.a >> 16) == 0xBF || pct_all)
                     printf("  %ld (+%ld) pc $%06X: %s $%06X %s%s $%04X %c, %d of 7M\n", k, k - pct_k, last_pc, q.we ? "W" : "R", q.a, q.uds ? "U" : "-", q.lds ? "L" : "-", q.d, q.how, q.n), pct_k = k;
-            } else if (!in && pct_in) printf("[clock %ld, %.4f s] pctrace: out (the instruction at $%08X)\n", k, k / 85.13e6, last_pc);
+            } else if (!in && pct_in) printf("[clock %ld, %.4f s] pctrace: out (the instruction at $%08X)\n", k, k / CLK_HZ, last_pc);
             pct_in = in; pct_seen = m.log_n;
         }
         if (R(reset_out) && !ro_was && bootrep) report("the RESET instruction");
-        if (R(reset_out) && !ro_was) { n_resetinsn++; printf("[clock %ld, %.4f s] the RESET instruction (at $%08X)\n", k, k / 85.13e6, last_pc); if (stopae && stop_at < 0) { insns(48); cycles(48); stop_at = k + 1000; } }
+        if (R(reset_out) && !ro_was) { n_resetinsn++; printf("[clock %ld, %.4f s] the RESET instruction (at $%08X)\n", k, k / CLK_HZ, last_pc); if (stopae && stop_at < 0) { insns(48); cycles(48); stop_at = k + 1000; } }
         ro_was = R(reset_out);
         if (R(halted) && !R(core_rst)) { if (++halt_n == 100) { printf("[clock %ld] the processor has HALTED; the last instruction began at $%08X\n", k, last_pc); insns(24); cycles(24); stop_at = k + 1000; } } else halt_n = 0;
         if (late_print >= 0 && m.log_n >= late_print) { printf("      the bus cycles around the acknowledge at clock %ld (the access, the acknowledge, what the handler did):\n", late_iack_k); cycles(late_cyc); late_print = -1; }
@@ -643,7 +691,7 @@ int main(int argc, char **argv) {
         }
         m.pins(te + TCO, read_pins(top));
         if (m.boots != boots_seen) {
-            boots_seen = m.boots; printf("[clock %ld, %.4f s] the RESET line went high (%d)\n", k, k / 85.13e6, m.boots);
+            boots_seen = m.boots; printf("[clock %ld, %.4f s] the RESET line went high (%d)\n", k, k / CLK_HZ, m.boots);
             exec_k = -1; last_wr_k = -1; n_romc = n_romw = n_iackc = 0;
         }
         if (!m.serial.empty()) {
@@ -653,22 +701,27 @@ int main(int argc, char **argv) {
         }
         if ((k & 0xFFFF) == 0 && !diag) {
             uint32_t e = execbase();
-            if (e != base_was) { printf("[clock %ld, %.4f s] ExecBase is now $%08X\n", k, k / 85.13e6, e); base_was = e; if (e && base_k < 0) base_k = k; if (e && exec_k < 0) exec_k = k; }
-            if (fast_k < 0 && Z2MAP) { fast_k = k; printf("[clock %ld, %.4f s] the fast RAM board is configured: base $%X00000, map $%04X\n", k, k / 85.13e6, (int)R(z2_base), (int)Z2MAP); }
+            if (e != base_was) { printf("[clock %ld, %.4f s] ExecBase is now $%08X\n", k, k / CLK_HZ, e); base_was = e; if (e && base_k < 0) base_k = k; if (e && exec_k < 0) exec_k = k; }
+            if (fast_k < 0 && Z2MAP) { fast_k = k; printf("[clock %ld, %.4f s] the fast RAM board is configured: base $%X00000, map $%04X\n", k, k / CLK_HZ, (int)R(z2_base), (int)Z2MAP); }
         }
         if ((k & ((1L << prog) - 1)) == 0 && k)
             fprintf(stderr, "clock %ldM (%.2f s): instruction at $%08X, %ld instructions, ExecBase $%08X, exceptions %ld, checker errors %d/%d, INTENA $%04X INTREQ $%04X DMACON $%04X, slot lost %ld\n",
-                    k >> 20, k / 85.13e6, last_pc, n_insn, diag ? 0 : execbase(), n_ex_other, m.errors, sd.errors, m.ena(), m.req(), m.dmacon, n_lost);
+                    k >> 20, k / CLK_HZ, last_pc, n_insn, diag ? 0 : execbase(), n_ex_other, m.errors, sd.errors, m.ena(), m.req(), m.dmacon, n_lost);
+        to12(te + P / 2);
         top->sdram_dq = sd_dq(te + P / 2);
+#if MUL == 12
         top->clk_7m = m.pin_7m(te + P / 2 + INS);
         top->clk_12x = 0; top->eval();
+#else
+        PLL(tb_clk) = 0; top->eval();
+#endif
         if (top->sdram_clk != 1) sdclk_bad++;
         if (m.done && stop_at < 0) stop_at = k + 200;
         if (stop_at >= 0 && k >= stop_at) break;
         fflush(stdout);
     }
     if (!serial_line.empty()) printf("serial: %s\n", serial_line.c_str());
-    printf("\nclocks %ld (%.3f s of the machine's time at 85.13 MHz), instructions %ld, RESET instructions %ld, RESET line released %d times\n", k, k / 85.13e6, n_insn, n_resetinsn, m.boots);
+    printf("\nclocks %ld (%.3f s of the machine's time at %.2f MHz), instructions %ld, RESET instructions %ld, RESET line released %d times\n", k, k / CLK_HZ, CLK_HZ / 1e6, n_insn, n_resetinsn, m.boots);
     printf("the last instruction began at $%08X; INTENA $%04X, INTREQ $%04X, DMACON $%04X, COLOR00 $%03X, BPLCON0 $%04X, COP1LC $%04X%04X; vertical blanks %ld\n",
            last_pc, m.ena(), m.req(), m.dmacon, m.color0, m.bplcon0, m.cop1h, m.cop1l, m.n_vbl);
     if (m.done) printf("the ROM ended the run with code %d (0: pass)\n", m.done_code);
@@ -711,7 +764,7 @@ int main(int argc, char **argv) {
     printf("IDE: card: %ld commands, %ld sectors read, %ld written (the first write at clock %ld), status read %ld times (%ld with an error), %ld rule(s) broken\n",
            card.n_cmd, card_rd, card_wr, first_wr_k, card.n_13, card.n_13bad, card.errors);
     { int i = 0; for (auto &r : runs) { if (i++ >= 400) { printf("IDE:   ... %zu runs in all\n", runs.size()); break; }
-        printf("IDE:   clock %ld (%.3f s): sectors %llu to %llu %s\n", r.k, r.k / 85.13e6, (unsigned long long)r.a, (unsigned long long)r.b, r.w ? "written" : "read"); } }
+        printf("IDE:   clock %ld (%.3f s): sectors %llu to %llu %s\n", r.k, r.k / CLK_HZ, (unsigned long long)r.a, (unsigned long long)r.b, r.w ? "written" : "read"); } }
     for (auto &x : standin) { memset(&card_mem[x.first], 0, 512); memcpy(&card_mem[x.first], "MAPROMKS", 8); for (int i = 0; i < 4; i++) card_mem[x.first + 8 + i] = (uint8_t)(x.second >> (24 - 8 * i)); }
     if (kv.count("cardout")) { FILE *f = fopen(kv["cardout"].c_str(), "wb"); if (f) { fwrite(card_mem.data(), 1, card_mem.size(), f); fclose(f); } }
 #endif

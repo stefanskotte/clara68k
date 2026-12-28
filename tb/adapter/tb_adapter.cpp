@@ -134,6 +134,10 @@
 #ifndef MUL
 #define MUL 12
 #endif
+// the most clocks the IDE board holds a read of the status: 12.02 us at every speed (b64_top.v's IDE_HOLD)
+#ifndef IDE_HOLD
+#define IDE_HOLD (MUL > 14 ? (1023 * MUL + 11) / 12 : 1023)
+#endif
 #define DBG(x) (top->rootp->b64_top__DOT__g_dbg__DOT__u_dbg__DOT__##x)
 static const double INS = 2.5;
 static double TCO = 8.0;
@@ -430,16 +434,16 @@ int main(int argc, char **argv) {
             }
             else if (r->b64_top__DOT__ide_ld && ide_t0 >= 0) {
                 long d = k - ide_t0;
-                {   // a register's clocks are fixed; only a one-step read of the status may take longer, and 1,023 clocks longer at most
+                {   // a register's clocks are fixed; only a one-step read of the status may take longer, and IDE_HOLD clocks longer at most (1,023 at 12x)
                     const bool reg = ide_a >= 0x1000 && ide_a < 0x3000 && !(ide_sz == 0 && (ide_a & 1)) && !(ide_sz && (ide_a & 1)) && ide_sz != 3;
                     const bool regs = !r->b64_top__DOT__u_ide__DOT__rom_all, one = ide_sz < 2;
                     const bool st = reg && regs && !ide_we && one && (ide_a & 0xFE00) == 0x1E00;
                     const uint32_t v = (r->b64_top__DOT__u_ide__DOT__ld_data >> (ide_sz ? 8 : 0)) & 0xFF;
                     if (st) {
                         if (d > 5) { ide_held++; ide_held_clk += d - 5; if (d - 5 > ide_hold_max) ide_hold_max = d - 5; held_ref += sd.n_ref - held_ref0; }
-                        if (d > 5 + 1023) { if (ide_tbad++ < 5) fprintf(stderr, "CHECK [IDE time]: a read of the status register was answered after %ld clocks (clock %ld)\n", d, k); }
+                        if (d > 5 + IDE_HOLD) { if (ide_tbad++ < 5) fprintf(stderr, "CHECK [IDE time]: a read of the status register was answered after %ld clocks (clock %ld)\n", d, k); }
                         // a read that says BSY was held to the end (but for a card that is starting, which is not held)
-                        if (v == 0x80 && !r->b64_top__DOT__sdc_starting && d != 5 + 1023) { if (ide_bsy5++ < 5) fprintf(stderr, "CHECK [IDE time]: a read of the status that says BSY was answered after %ld clocks, not 1,028 (clock %ld)\n", d, k); }
+                        if (v == 0x80 && !r->b64_top__DOT__sdc_starting && d != 5 + IDE_HOLD) { if (ide_bsy5++ < 5) fprintf(stderr, "CHECK [IDE time]: a read of the status that says BSY was answered after %ld clocks, not %d (clock %ld)\n", d, 5 + IDE_HOLD, k); }
                     } else if (reg && (regs || ide_we) && d != (one ? 5 : 8)) { if (ide_tbad++ < 5) fprintf(stderr, "CHECK [IDE time]: $%04X size code %d %s was answered after %ld clocks (clock %ld)\n", ide_a, ide_sz, ide_we ? "written" : "read", d, k); }
                 }
                 if (!ide_acc || d < ide_fast) ide_fast = d;
@@ -711,8 +715,8 @@ int main(int argc, char **argv) {
         if (ide_acc) {
             fprintf(stderr, "IDE board: reads of the status held %ld (%ld clocks in all, the longest hold %ld clocks); during held reads %ld bus cycles ended, %ld SDRAM refreshes ran, the bus stood granted to another master for %ld clocks\n",
                     ide_held, ide_held_clk, ide_hold_max, held_bus, held_ref, held_bg);
-            if (ide_tbad) { fprintf(stderr, "FAIL: %ld accesses to the IDE board's registers were not answered in the clocks the specification gives them (5, 8, or up to 1,028 for the status while busy)\n", ide_tbad); bad = 1; }
-            if (ide_bsy5) { fprintf(stderr, "FAIL: %ld reads of the status that said BSY were not held for all of 1,023 clocks\n", ide_bsy5); bad = 1; }
+            if (ide_tbad) { fprintf(stderr, "FAIL: %ld accesses to the IDE board's registers were not answered in the clocks the specification gives them (5, 8, or up to %d for the status while busy)\n", ide_tbad, 5 + (int)IDE_HOLD); bad = 1; }
+            if (ide_bsy5) { fprintf(stderr, "FAIL: %ld reads of the status that said BSY were not held for all of %d clocks\n", ide_bsy5, (int)IDE_HOLD); bad = 1; }
             if (num("heldchk", 0) && (held_bus < 24 || held_ref < 4)) { fprintf(stderr, "FAIL: during held reads of the status %ld bus cycles ended (24 queued Chip RAM writes expected) and %ld refreshes ran\n", held_bus, held_ref); bad = 1; }
             if (num("heldbg", 0) && held_bg < 1) { fprintf(stderr, "FAIL: the bus was never granted to the other master during a held read\n"); bad = 1; }
             fprintf(stderr, "IDE board: %ld accesses answered, the fastest %ld clocks after its start; %ld bytes and words written, %ld of them not in 5 clocks\n",

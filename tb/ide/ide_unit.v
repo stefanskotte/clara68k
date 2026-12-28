@@ -1,7 +1,7 @@
 // ide_unit: the IDE board's disk (b64_ide.v) and the SD card's side (b64_sdspi.v) alone, for tb/ide/tb_ide.cpp.
 // Original work for the clean-room 68020 project.  The bench plays the data port, the ROM in the SDRAM and the card.
 `default_nettype none
-module ide_unit #(parameter integer MS = 1000) (
+module ide_unit #(parameter integer MS = 1000, parameter integer HOLD = 1023) (
     input  wire        clk, amiga_rst, core_rst, start,
     input  wire [15:0] d_addr,
     input  wire [1:0]  d_size,
@@ -26,7 +26,11 @@ module ide_unit #(parameter integer MS = 1000) (
     wire [31:0] sectors, lba;
     wire [10:0] ba;
     wire [7:0]  bwd, brd;
+`ifdef B64_FAST
+    b64_ide #(.HOLD(HOLD)) u_ide (        // (B1) the bound of the held read at a test speed
+`else
     b64_ide u_ide (
+`endif
         .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
         .p_start(start), .p_addr(d_addr), .p_size(d_size), .p_we(d_we), .p_wdata(d_wdata), .ld(ld), .ld_data(ld_data),
         .x_want(x_want), .x_addr(x_addr), .x_beat(x_beat), .x_data(x_data),

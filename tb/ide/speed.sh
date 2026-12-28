@@ -22,6 +22,10 @@
 # interrupt requests that stood during a held read.
 #   KICK= KSHA= LIDE_ROM= BOOT= MAX= KB= ENDWR= RESET=1 WMAX= ARGS="more settings of tb_boot" (cardfirst= cardeach=
 #   cardbusy= cardirr=: a card that is slow as real ones are; mapimg=: Kickstart from the fast RAM)
+#   MUL=16, 20 or 22 (B1): the same at a test speed, on build/boot030fpuidexMUL/tb_boot (make -C tb/boot MMU=1 FPU=1
+#   IDE=1 FAST=MUL).  The clock counts ENDWR and MAX are then in clocks of that speed (the defaults follow), and
+#   the times are counted at 85.13 MHz * MUL / 12.  The most a read of the status is held is the same time, 12.02 us,
+#   which is 1,023 clocks at 12x, 1,364 at 16x, 1,705 at 20x and 1,876 at 22x.
 #   JUDGE=1: no run, the verdict on what build/ide/speed/NAME holds from an earlier run
 # Time: about 70 minutes on one core without RESET=1, about 2 hours with it.  Not part of `make -C tb ide`.
 N=${1:-speed}
@@ -29,7 +33,9 @@ KICK=${KICK:-$HOME/Devel/m68k-docs/rom/kick40063.rom}
 KSHA=${KSHA:-8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee}
 LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
 LSHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
-BOOT=${BOOT:-build/boot030fpuide}
+MUL=${MUL:-12}
+case $MUL in 12) X= ;; 16|20|22) X=x$MUL ;; *) echo "ide-speed: MUL=$MUL is not a speed of this design"; exit 1 ;; esac
+BOOT=${BOOT:-build/boot030fpuide$X}
 KB=${KB:-512}
 O=build/ide/speed/$N
 sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }
@@ -67,8 +73,8 @@ python3 tools/ide/fixroot.py $O/card.hdf 32 >> $O/mk.txt || { echo "ide-speed: F
 # boot 1's): long enough for a read of the whole file at the speed of revision 6, for the program's text, and
 # for the file system to write its bitmap back (it does so up to a second after the last change; a reset before
 # that leaves a volume that must be validated at the next start, as on any Amiga)
-EW=${ENDWR:-150000000}
-if [ -n "$RESET" ]; then RUN="rstwr=1,$EW endboot=2 endwr=$EW max=${MAX:-1700e6}"; else RUN="endboot=1 endwr=$EW max=${MAX:-900e6}"; fi
+EW=${ENDWR:-$((150000000 * MUL / 12))}
+if [ -n "$RESET" ]; then RUN="rstwr=1,$EW endboot=2 endwr=$EW max=${MAX:-$((1700000000 * MUL / 12))}"; else RUN="endboot=1 endwr=$EW max=${MAX:-$((900000000 * MUL / 12))}"; fi
 nice -n 19 $BOOT/tb_boot "$KICK" gary=56 lide="$LIDE" card=$O/card.hdf cardout=$O/after.hdf $RUN $ARGS > $O/out.txt 2> $O/err.txt
 rc=$?
 [ $rc = 0 ] || { echo "ide-speed: FAIL, the bench ended with status $rc"; tail -3 $O/err.txt; exit 1; }
@@ -86,7 +92,7 @@ if [ -n "$RESET" ]; then
   file log2.txt | grep -q '^0 long words wrong: good' && file end.txt | grep -q end; say $? "1b. after RESET and a second start from the card the file is still what was written"
 fi
 tl=$(grep '^IDE: time:' $O/out.txt | tail -1); echo "$tl"
-echo "$tl" | grep -q '^IDE: time: 0 accesses were not answered'; say $? "2. every access to the board took the clocks the specification gives it; no read of the status was held longer than 1,023 clocks"
+echo "$tl" | grep -q '^IDE: time: 0 accesses were not answered'; say $? "2. every access to the board took the clocks the specification gives it; no read of the status was held longer than 12.02 us ($(( MUL > 14 ? (1023 * MUL + 11) / 12 : 1023 )) clocks)"
 grep '^IDE: interrupts:' $O/out.txt | tail -1
 # the marks: address, clock, waits, polls, held, held clocks.  $0001 begins a timed span of the program (one call of
 # the file system), $0003 ends it, $0005 ends a phase: boot 1 has the write and the read, boot 2 the check
@@ -98,9 +104,9 @@ awk -v kb=$KB '
 np=$(wc -l < $O/phases.txt | tr -d ' ')
 if [ -n "$RESET" ]; then want=3; else want=2; fi
 if [ "$np" -ge $want ]; then
-  awk -v kb=$KB 'BEGIN { nm[1] = "written:  "; nm[2] = "read back:"; nm[3] = "checked after the reset:" }
+  awk -v kb=$KB -v khz=$((85130 * MUL / 12)) 'BEGIN { nm[1] = "written:  "; nm[2] = "read back:"; nm[3] = "checked after the reset:" }
     { printf "%s %d KB in %.1f ms of the file system'"'"'s calls (%d calls): %.0f KB/s; the driver waited in the timer %d times; %d reads of the status said BSY, %d were held, %.1f ms in all\n",
-             nm[$1], kb, $2 / 85130.0, $7, kb * 85130000.0 / $2, $3, $4, $5, $6 / 85130.0 }' $O/phases.txt
+             nm[$1], kb, $2 / khz, $7, kb * khz * 1000.0 / $2, $3, $4, $5, $6 / khz }' $O/phases.txt
   wt=$(awk '$1 <= 2 { a += $3 } END { print a + 0 }' $O/phases.txt)
   if [ -n "$WMAX" ]; then [ "$wt" -le "$WMAX" ]; say $? "3. the driver waited in the timer $wt times in the timed calls of boot 1 (at most $WMAX allowed)"
   else echo "note  3. the driver waited in the timer $wt times in the timed calls of boot 1 (no limit asked for: WMAX=)"; fi

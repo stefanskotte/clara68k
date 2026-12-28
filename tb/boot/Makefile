@@ -4,13 +4,15 @@
 #   MMU=1                           the 68030 with its MMU block (CR68030), in build/boot030
 #   FPU=1                           with the FPU (CR68020_FPU); IDE=1: with the IDE board (B64_IDE), the flash model and
 #                                   the SD card model of tb/ide (the bench's lide= card= ...); build/boot030fpuide
+#   FAST=16 (20, 22)                (B1) a test speed: the design with B64_FAST and MUL, the clock from the PLL, which the
+#                                   bench plays; build/...x16.  Every clock count of the bench is then in clocks of that speed
 #   FLT=1                           with the bench's fault register (B64_FAULTS; the bench's fault2=), build/...flt
 #   VJ=N                            compilers at once (default 4)
 #   MODEL=path/amiga_model.h        another model of the Amiga side (branch a7-cia's)
 #   SRC=path                        the design of another tree (the worktree of 2247d61); OUT=name: its build directory
 ROOT  := $(abspath ../..)
 SRC   ?= $(ROOT)
-OUT   ?= boot$(if $(MMU),030)$(if $(FPU),fpu)$(if $(IDE),ide)$(if $(FLT),flt)
+OUT   ?= boot$(if $(MMU),030)$(if $(FPU),fpu)$(if $(IDE),ide)$(if $(FLT),flt)$(if $(FAST),x$(FAST))
 B     := $(ROOT)/build/$(OUT)
 MODEL ?= $(SRC)/tb/adapter/amiga_model.h
 KICK  ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
@@ -45,6 +47,10 @@ endif
 ifdef FLT
 XDEF  += -DB64_FAULTS
 BCF   += -DB64_FAULTS
+endif
+ifdef FAST
+XDEF  += +define+B64_FAST -GMUL=$(FAST) -GLOCK_BIT=4
+BCF   += -DMUL=$(FAST)
 endif
 VJ    ?= 4
 # Which processor a run of this bench has is said in its first line (as tb/Makefile does): without MMU=1 it is the

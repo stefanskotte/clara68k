@@ -316,7 +316,10 @@ int main(int argc, char **argv)
 
     // ---- E: the held read of the status register
     {
-        const int HOLD = 1023, NH = N1 + HOLD;
+#ifndef IDE_HOLD
+#define IDE_HOLD 1023             // (B1) -DIDE_HOLD=1876 with the build of a test speed (B64_FAST, -GHOLD=1876)
+#endif
+        const int HOLD = IDE_HOLD, NH = N1 + HOLD;
         const uint32_t NOHOLD = 1u << 27;                      // fault bit 28: the board without the hold, as the reference
         long held = 0, polls = 0;
         // reads of the status, the next start in the clock of each answer, until BSY is gone.  *clk: the clocks from
@@ -325,8 +328,8 @@ int main(int argc, char **argv)
             unsigned long long t0 = now; uint32_t v; char w[200];
             for (;;) {
                 v = go(0x1E00, 1, 0, 0, &n); polls++;
-                if (v == 0x80) { snprintf(w, sizeof w, "E %s: a read that says BSY was held for all of 1,023 clocks: N", what); eq(w, n, NH); held++; }
-                else { snprintf(w, sizeof w, "E %s: a read that says BSY is gone: N between 5 and 1,028", what); checks++; if (n < N1 || n > NH) fail(w, n, N1); break; }
+                if (v == 0x80) { snprintf(w, sizeof w, "E %s: a read that says BSY was held for all of the clocks of the bound (1,023 at 12x): N", what); eq(w, n, NH); held++; }
+                else { snprintf(w, sizeof w, "E %s: a read that says BSY is gone: N between 5 and 5 more than the bound (1,028 at 12x)", what); checks++; if (n < N1 || n > NH) fail(w, n, N1); break; }
                 if (now - t0 > 3000000) { fail("E BSY does not end", 0, 0); break; }
             }
             if (clk) *clk = (long)(now - t0);

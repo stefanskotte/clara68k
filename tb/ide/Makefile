@@ -81,8 +81,18 @@ $(B)/rtl_time: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide/obj_time -o ../rtl_time >/dev/null
 
-rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time
+# (B1) the same with the held read's bound of a test speed (b64_ide.v with B64_FAST; b64_top.v's IDE_HOLD):
+# 1,364 clocks at 16x, 1,705 at 20x, 1,876 at 22x
+THOLD   := 1364 1705 1876
+TFAST   := $(foreach h,$(THOLD),$(B)/rtl_time_h$(h))
+$(TFAST): $(B)/rtl_time_h%: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
+	mkdir -p $(B)/obj_time_h$*
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) +define+B64_FAST -GHOLD=$* -CFLAGS "-DIDE_HOLD=$*" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
+	  --Mdir build/ide/obj_time_h$* -o ../rtl_time_h$* >/dev/null
+
+rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(TFAST)
 	$(B)/rtl_time
+	for h in $(THOLD); do $(B)/rtl_time_h$$h || exit 1; done
 	IDE_CARD=0 $(B)/rtl_test
 	IDE_CARD=1 IDE_SEED=5 $(B)/rtl_test 77
 	IDE_CARD=2 IDE_SEED=9 $(B)/rtl_test 3
@@ -97,7 +107,11 @@ RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 20 21 22 25 26 27
 # bits 23 and 24 are the input registers' (b64_ide.v): the time of an access, which only rtl_time counts; 28 to 31
 # are the held read of the status register (specification 2, revision 7), which is time and nothing else
 TMUT    := 23 24 28 29 30 31
-rtl-mutants: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time
+rtl-mutants: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(TFAST)
+	@k=0; t=0; for h in $(THOLD); do for n in 28 29 30 31; do t=$$((t+1)); \
+	  a=missed; IDE_FAULT=$$n $(B)/rtl_time_h$$h > /dev/null 2>&1 || a=found; \
+	  echo "fault bit $$n with the bound of $$h clocks: the count of an access's clocks $$a it"; [ $$a = found ] && k=$$((k+1)); \
+	done; done; echo "$$k of $$t fault bits of the held read found with the bounds of the test speeds"; [ $$k = $$t ]
 	@k=0; for n in $(TMUT); do \
 	  a=missed; IDE_FAULT=$$n $(B)/rtl_time > /dev/null 2>&1 || a=found; \
 	  b=missed; IDE_FAULT=$$n $(B)/rtl_test > /dev/null 2>&1 || b=found; \
