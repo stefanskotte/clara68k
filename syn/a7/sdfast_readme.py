@@ -6,7 +6,19 @@ print('''a7_0g_sdfast: bench test 0g, the module alone on USB, with an SD card i
 socket.  No Amiga, no Base64 board.
 (%s; built from commit %s.)
 
-RESULT: not run yet.  THIS FILE HAS NOT RUN ON ANY MODULE.  It has passed its
+RESULT: 8 OF 8 RUNS RIGHT on the owner's module (28 December 2026, 22:36 to
+22:43, the module alone on USB at room temperature, the USB plug pulled and
+put back between runs).  Four cards, two runs each, every run
+  0g res=1 n=0400 wf=2000 bad=0000 fb=0000
+with these last two fields:
+  Biltema 32 GB            d=D08 s=03A3D000
+  SanDisk Ultra 64 GB      d=918 s=076F5000
+  PNY 64 GB                d=D08 s=0747B000
+  SanDisk 8 GB (SDHC)      d=918 s=00F37400
+65,536 sectors written at 42.5 MHz in all, no wrong byte, no fall-back.  Two
+of the cards (d=918) do not take the high-speed switch and were written at
+the fast clock all the same.  What this does not show: another module,
+the module in the Amiga, heat and cold.  Before that it passed its
 simulation (17 runs with good cards, faulty cards and deliberate faults).
 
 THIS TEST WRITES TO THE CARD.  READ "WHAT IT DOES TO THE CARD" FIRST.
@@ -123,8 +135,8 @@ WHAT TO REPORT, FOR EACH CARD
   - if you can, two or three runs of the same card.
 
 WHAT THE RESULT DECIDES
-  The Amiga design writes at 21 MHz today.  If your cards say res=1 run
-  after run, the next Amiga build will write at 42.5 MHz too (about twice
+  The Amiga design of set 5 writes at 21 MHz.  The owner's four cards said
+  res=1 run after run, so the next Amiga build writes at 42.5 MHz too (about twice
   the written speed where the card itself is not the limit).  A card that
   says res=2 with fb= not 0000 tells us that the fast clock is not safe for
   writing with that card; the Amiga design then keeps the old clock for
