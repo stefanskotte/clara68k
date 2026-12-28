@@ -28,8 +28,9 @@ m68k-elf-ld -Ttext 0 -e shim_vec build/p30/shim.o build/p30/probe2/harness.o bui
 m68k-elf-objcopy -O binary build/p30/probe2z/p.elf build/p30/probe2z/p.bin
 # the directed programs: PTEST's address register (C-1), the translation cache's places (O-180), a write and a
 # guessed fetch beside a table search (gw.s), the bus fault frames of session S6 (fr.s), the record of session S7 (rc.s),
-# and one page with different code for user and supervisor (us.s, session S9e)
-for d in c1 fl gw fr rc us; do
+# one page with different code for user and supervisor (us.s, session S9e), and an interrupt that is pending when RTE
+# of a bus fault frame ends (ir.s, session X1)
+for d in c1 fl gw fr rc us ir; do
   mkdir -p build/p30/$d
   m68k-elf-as -m68030 tb/mmu30/$d.s -o build/p30/$d/$d.o
   m68k-elf-ld -Ttext 0 -e vec build/p30/$d/$d.o -o build/p30/$d/$d.elf 2>/dev/null
