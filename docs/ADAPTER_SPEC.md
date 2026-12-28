@@ -731,6 +731,78 @@ so the FPGA's data pins and the Amiga's data bus do not see each other.
 The address and strobe switches are on whenever the adapter owns the
 bus.
 
+### 4.11 No pause between two accesses (session R1, 28 December 2026)
+
+**What was measured** (`docs/LOG.md` of 28 December 2026; `tools/chipprobe`, `tb/boot` with `agnus=1`). Until
+this session the bus master ended an access at the rising edge of 7M that ends S7, said so to the ports, and
+could begin the next access only at a rising edge at which the new request already stood: the next rising edge
+but one at the earliest. Between two accesses the bus therefore stood still for one whole clock of 7M, where
+the cycles of one access follow each other without a pause (4.6). One clock in five is not the whole cost. The
+chip bus works in slots of two clocks of 7M (a colour clock), and a cycle to Chip RAM or a chip register is
+answered only in step with them (4.3). Cycles of 4 clocks that follow each other without a pause stay in step;
+a cycle that begins one clock late waits one more. So every word written to Chip RAM cost 6 clocks of 7M, not
+4, and with a display of four bitplanes 7 on average, because every second such cycle falls into a slot that
+the display's DMA has taken.
+
+**The rule.** An access may begin at the very edge at which the one before it ends, as the second cycle of a
+long word always could. Nothing else changes on the bus: every cycle is the 68000's of 4.1 and 4.2, AS is high
+between two cycles for the same 211 ns as between the two cycles of a long word, the order of the cycles is
+the program's, and no cycle is added, left out or joined with another.
+
+**How.** Two things, both in `b64_bus.v`:
+
+1. *The answer of an access is given when its last cycle's strobes go high* (the falling edge of 7M that begins
+   S7; in the clock after it, when a read's data has been taken from the pins), not half a clock of 7M later at
+   the end of S7. At that edge the cycle is over for the Amiga: the strobes are high, a write's data has been
+   taken, a read's data is in the adapter's registers, and whether the cycle ended with DTACK or BERR was
+   decided at the end of S4. The bus master finishes S7 by itself (R/W high, the data pins let go at its end).
+   The ports thus learn half a clock of 7M earlier that the access is done, and their next request (the next
+   queued write after 2 system clocks) stands before S7 ends. If it does, that edge is the next access's S0.
+   Not answered early, but at the end of S7 or later as before: an access that ends with BERR; one answered
+   with VPA (the CIAs); the interrupt acknowledge; and an access after which the interrupt lines must settle
+   (section 6). For these nothing changes.
+2. *An access may begin up to `LATE` system clocks after the rising edge of 7M* when the bus is idle. S0 does
+   one thing, it puts the function code out, and the 68000's limit for that is 90 ns before AS, which falls a
+   whole clock of 7M after S0's edge. `LATE` is the number of system clocks that leaves the function code 100 ns
+   or more: 3 at 12x (105.7 ns), 4 at 14x and 16x, 5 at 20x, 6 at 22x (102.5 ns). The address comes at S1 as
+   always, and everything from S1 on is where it was. This is for the core: after a read it needs some clocks
+   to ask for the write that follows (6 in `OR.W D0,(A0)`), which is more than half a clock of 7M at 12x.
+   The bus is given to another master (section 5) only at a rising edge, as before; an access does not begin
+   late in a clock in which BR asks.
+
+Hand-over times and what fits (system clocks from the answer to the next request at the bus master; S7 lasts
+MUL/2 clocks and the request must stand 2 clocks before its end, or up to `LATE` after it):
+
+| What follows | Clocks needed | 12x: up to 7 | 22x: up to 15 |
+|---|---|---|---|
+| The next queued write, or a read that waited for the queue | 2 | no pause | no pause |
+| A fetch from the Amiga bus that follows a fetch | 2 to 4 | no pause | no pause |
+| The write of a read-and-write instruction (`OR.W D0,(A0)+`, `BSET`, `MOVE.W (A0)+,(A1)+`) | 6 | no pause | no pause |
+| The read of the next turn of a loop of reads (`ADD.L (A0)+,D0`, `DBRA`) | 13 | one clock of 7M, and one for the grid | no pause |
+
+**What nobody can tell.** For the Amiga's hardware and for another bus master, two accesses without a pause
+are what the two cycles of a long word are, and a 68000 runs its own cycles like that too. Each cycle's own
+timing against 7M is unchanged except the function code of a late start, which keeps the 68000's limit. The
+core gets a read's data, and the acknowledge of a write that is not queued, half a clock of 7M earlier than
+before against the bus; in both cases the cycle's effect on the Amiga has happened (the strobes are high).
+The accesses whose effect the core must wait for (section 6) keep their old end. The RESET instruction waits
+for the bus master to be idle, not for its answer (section 7), so it still begins after S7.
+
+**What it gives** (the drawing loops of `tools/chipprobe` on the 68030 build, clocks of 7M; the table of
+`docs/LOG.md`): a fill by words takes 4 clocks a word (6 before), a fill by long words 8 (10), a span through
+masks in five bitplanes with five bitplanes of display DMA 34 % fewer clocks at 12x.
+
+**Tests** (`tb/adapter/README.md`). `tb/adapter/rom/nogap.s` with `gap_check.h` (`nogap=1`; the runs `no_pause`
+of `tb/adapter/run.sh`): the order, the strobes and the written data of every data cycle of eight phases
+(words, long words, registers and a register read between writes, read-and-write instructions on words, bytes
+and long words, another master in the middle, code in Chip RAM, a read from an idle bus after 48 lengths of
+code), no clock of 7M between the queued writes and between a read and its instruction's write, and 100 ns
+from a new function code to AS. Five faults can be planted (`tb_fault4` bits 15 to 19): no early answer, no
+late start, the answer a clock too soon, a start up to 15 clocks after step 0, a start at S7's end although
+another master asks; each makes a run fail. The measurement of the slots before the change was repeated on
+the owner's A500 at 12x (`tools/chipprobe`'s floppy, 28 December 2026): the board's numbers are the bench's
+within 0.25 %.
+
 ## 5. Bus arbitration
 
 Devices on the expansion connector take the bus with BR, BG and BGACK,
@@ -1963,6 +2035,10 @@ two parameters of `b64_top.v` that both builds share. `docs/ARCH.md` section 29,
 - As built (session A3): the queue is in `b64_ports.v`, 8 entries of 58
   bits in distributed RAM (15 cells); an entry is one access of the core
   (1 to 4 bytes at any address) and becomes 1 to 3 cycles.
+
+- Since session R1 the queued writes follow each other on the bus without a
+  pause (section 4.11): the queue's next entry is asked for while the one
+  before it is in its S7.
 
 SDRAM and cache accesses do not wait for the queue: the core can work in
 fast RAM while Chip RAM writes drain. This is what "Chip RAM writes

@@ -41,6 +41,8 @@
 //     b=hh          ... and its item `b`                                 (default 10; 11 with the FPU; 12 and 13 as a 68030)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
+//     nogap=1       the small ROM rom/nogap.s (session R1): every data cycle in its part of Chip RAM and in the register
+//                   space is compared with a list, and the cycles the rule covers begin without a pause (gap_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
 //     reload=N      after N clocks a bitstream is loaded: all pins let go for 1 ms, then a new start
 //     pll=ns        (only in a build with MUL above 12) the new clock's edge against the edge of the 12x clock
@@ -118,6 +120,7 @@
 #include "sdram_model.h"
 #include "dbg_check.h"
 #include "link_check.h"
+#include "gap_check.h"
 #include "irq_check.h"
 #ifdef TB_IDE
 #include "../ide/flash_model.h"
@@ -209,6 +212,7 @@ int main(int argc, char **argv) {
     m.plain = num("plain", 0) != 0; m.sel = (int)num("sel", 0);
     DbgCheck dbg(m);
     std::unique_ptr<LinkCheck> lnk; if (num("link", 0) != 0) lnk.reset(new LinkCheck(m));
+    std::unique_ptr<GapCheck> gap; if (num("nogap", 0) != 0) gap.reset(new GapCheck(m));
     const bool dbg_on = num("dbg", 1) != 0, cmds = num("cmds", 0) != 0;
     long reload = (long)num("reload", 0), k_cfg = 0, k_clr = -1; bool trig_seen = false;     // k_cfg: the clock the (last) configuration ended at
 
@@ -384,11 +388,14 @@ int main(int argc, char **argv) {
         top->sd_d = 6 | card.miso(te);                            // (D2) the card's data at this edge, and at the falling one below
 #endif
         top->uart_rx = dbg.tx();
+        const int bus_st0 = top->rootp->b64_top__DOT__u_bus__DOT__st, bus_lc0 = top->rootp->b64_top__DOT__u_bus__DOT__lc, bus_fc0 = top->rootp->b64_top__DOT__u_bus__DOT__fc_o;
 #if MUL == 12
         top->clk_12x = 1; top->eval();
 #else
         PLL(tb_clk) = 1; top->eval();
 #endif
+        // (R1) an access that begins from the idle bus: how many clocks were left of the time in which it may (0: at step 0)
+        if (gap && bus_st0 == 0 && top->rootp->b64_top__DOT__u_bus__DOT__st == 1) gap->began(bus_lc0, bus_fc0 != top->rootp->b64_top__DOT__u_bus__DOT__fc_o);
 #ifdef TB_IDE
         // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
         flash.pins(top->flash_cs_n, top->rootp->b64_top__DOT__u_mclk__DOT__mclk, top->flash_mosi, te + TCO);
@@ -787,6 +794,7 @@ int main(int argc, char **argv) {
     if (red && !(kv.count("trig") && kv["trig"] == "H" && !top->rootp->b64_top__DOT__halted)) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
     sd_dq(T0 + k * P + 1e9); sd.finish(T0 + k * P);
     if (lnk) lnk->finish();
+    if (gap) gap->finish();
     sd.summary(stderr);
     if (q_clk >= 0) fprintf(stderr, "eight Chip RAM writes from fast RAM: %ld clocks; with work in fast RAM behind them: %ld clocks\n", q_clk, q_clk2);
     if (bc_end > 0 && prof_on) prof.report(stderr, argv[1], bc_end - bc_start);

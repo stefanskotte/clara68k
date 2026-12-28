@@ -98,6 +98,7 @@ public:
     int    sel = 0;                                           // what the small ROM is to do (register $3A)
     // the ROM link's check (link_check.h): told of every cycle's end, and of the program's phases (register $3C)
     std::function<void(const Cyc&)> on_cycle; std::function<void(int)> on_phase;
+    double fc_min = 1e9;                                      // (R1) the shortest time from a new function code to AS
     // (session Q1) Interrupts around the access that takes the request away (irq_check.h, rom/irqoff.s):
     //  - iack_late_ok: asked when an acknowledge's level is not the one the lines ask for, and the level is the one
     //    they asked for until an access to INTENA, INTREQ or a CIA took it away (acc_from).  The bench knows when
@@ -572,6 +573,7 @@ private:
         else if (t - t_addr < 30.0 - EPS) err(t, "address valid only %.1f ns before AS (minimum 30)", t - t_addr);
         if (!p.fc_en) err(t, "AS fell with the function code not driven");
         else if (t - t_fc < 90.0 - EPS) err(t, "function code valid only %.1f ns before AS (minimum 90)", t - t_fc);
+        if (p.fc_en && t - t_fc < fc_min) fc_min = t - t_fc;
         if (t - t_as_rise < 150.0 - EPS) err(t, "AS was high for only %.1f ns (minimum 150)", t - t_as_rise);
         cyc_fc = p.fc; cyc_uds = cyc_lds = false; cyc_do = 0;
         t_as_fall = t; s_write = !rw;

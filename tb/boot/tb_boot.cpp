@@ -268,9 +268,39 @@ int main(int argc, char **argv) {
     m.chip_size = (uint32_t)num("chip", 512) * 1024;
     m.mirror = num("mirror", 1) != 0; m.xboard = num("xboard", 0) != 0; m.front = num("front", 0) != 0; m.unmapped_rnd = num("unmapped", 0) != 0;
     m.gary = num("gary", -1); m.gjit = num("gjit", 0); m.gmiss = (int)num("gmiss", 0); m.slot = num("slot", 60);
+    static long mark_k = 0, mark_insn = 0, ta_k = -1, ta_h[3][40] = {{0}}; static bool ta_rq = false;
     static long n_len[8] = {0}, n_lost = 0;                    // cycles answered with DTACK by their length in clocks of 7M (4, 5, 6, more)
     static long n_romc = 0, n_romw = 0, n_iackc = 0;           // (M1) in this boot: read and write cycles at the socket's ROM, acknowledges
+    // (R1) the chip bus (boot_model.h, agnus=1) and the account of an interval.  An interval runs from one long
+    // word read of the beam registers ($DFF004) to the next one: tools/chipprobe's programs time themselves so.
+    m.agnus = num("agnus", 0) != 0; m.cckph = (int)num("cckph", 0) & 1;
+    struct Iv { long e0 = 0, cyc = 0, cw = 0, cr = 0, fetch = 0, dma = 0, phase = 0, extra = 0, s_req = 0, s_hand = 0, s_core = 0, s_settle = 0,
+                w_full = 0, w_drain = 0, w_own = 0, w_other = 0, k0 = 0, insn0 = 0; };
+    static Iv iv; static bool iv_on = false, prev004 = false; static int iv_n = 0;
+    const int ivcyc = (int)num("ivcyc", 0);                    // print the bus cycles of the first N intervals' first 40
     m.on_cycle = [&](const AmigaModel::Cyc &q) {
+        if (m.agnus) {
+            long e_end = m.edge_of(m.fall_before(m.now_t()) + m.period7 / 2);     // where the next cycle's S0 can begin
+            bool mark = !q.we && q.a == 0xDFF006 && prev004 && q.how == 'D';
+            prev004 = !q.we && q.a == 0xDFF004 && q.how == 'D';
+            if (iv_on) {
+                iv.cyc++;
+                if ((q.fc & 3) == 2) iv.fetch++; else if (q.we) iv.cw++; else iv.cr++;
+                iv.dma += 2 * (m.cb_chip ? m.cb_dma : 0); iv.phase += m.cb_chip ? m.cb_phase : 0;
+                iv.extra += q.n - 4 - (m.cb_chip ? 2 * m.cb_dma + m.cb_phase : 0);
+                m.ideal_step(m.cb_chip, q.n);
+                if (iv_n <= ivcyc && iv.cyc <= 60) printf("      iv %d: %s $%06X %s%s $%04X, %d clocks (dma %d, grid %d), gap %d\n", iv_n, q.we ? "write" : "read ", q.a, q.uds ? "U" : "-", q.lds ? "L" : "-", q.d, q.n, m.cb_chip ? 2 * m.cb_dma : 0, m.cb_chip ? m.cb_phase : 0, q.g);
+            }
+            if (mark && iv_on) {
+                long T = e_end - iv.e0, I = m.ideal_e - iv.e0; double u = 1.0 / MUL;
+                long idle = T - 4 * iv.cyc - iv.dma - iv.phase - iv.extra;
+                printf("iv %3d: %6ld clocks of 7M, ideal %6ld; %5ld cycles (%ld w, %ld r, %ld fetch): 4 each %6ld, DMA %5ld, grid %5ld, other waits %ld; "
+                       "no cycle %6ld: asked %.0f, hand-over %.0f, settle %.0f, core %.0f; the core waits: queue full %.0f, drain %.0f, own cycle %.0f, other %.0f; "
+                       "%ld system clocks, %ld instructions\n", iv_n, T, I, iv.cyc, iv.cw, iv.cr, iv.fetch, 4 * iv.cyc, iv.dma, iv.phase, iv.extra, idle,
+                       iv.s_req * u, iv.s_hand * u, iv.s_settle * u, iv.s_core * u, iv.w_full * u, iv.w_drain * u, iv.w_own * u, iv.w_other * u, mark_k - iv.k0, mark_insn - iv.insn0);
+                iv_on = false;
+            } else if (mark) { iv = Iv(); iv.e0 = e_end; iv.k0 = mark_k; iv.insn0 = mark_insn; m.ideal_mark(e_end); iv_on = true; iv_n++; }
+        }
         if ((q.a & 0xFFFFFF) >= 0xF80000) { if (q.fc == 7) n_iackc++; else if (q.we) n_romw++; else n_romc++; }
         if (q.how != 'D') return;
         n_len[q.n <= 4 ? 0 : q.n == 5 ? 1 : q.n == 6 ? 2 : 3]++;
@@ -575,6 +605,26 @@ int main(int argc, char **argv) {
 #else
         PLL(tb_clk) = 1; top->eval();
 #endif
+        // (R1) the account of an interval: what the bus master and the core wait for in this clock
+        mark_k = k;
+        // ... and, over the whole run: the clocks from the end of an access of the bus master to the next request, by
+        // whose the next one is (0 a fetch, 1 the data port's, 2 a queued write)
+        if (R(u_bus__DOT__done)) ta_k = k;
+        { bool rq = R(u_ports__DOT__ab_req); if (rq && !ta_rq && ta_k >= 0) { long d = k - ta_k; ta_h[R(u_ports__DOT__ab_for) % 3][d > 39 ? 39 : d]++; } ta_rq = rq; }
+        if (iv_on) {
+            int st = R(u_bus__DOT__st);
+            if (st == 11) iv.s_settle++;
+            else if (st == 0) {
+                if (R(u_ports__DOT__ab_req)) iv.s_req++;
+                else if (R(u_ports__DOT__q_ne) || R(u_ports__DOT__x_bus) || R(u_ports__DOT__ib_want)) iv.s_hand++;
+                else iv.s_core++;
+            }
+            if (R(d_req) && !R(d_ack) && !R(d_berr)) {
+                if (R(u_ports__DOT__x_bus)) { if (R(u_ports__DOT__ab_req) && R(u_ports__DOT__ab_for) == 1) iv.w_own++; else iv.w_drain++; }
+                else if (R(u_ports__DOT__q_full) && R(d_chipq)) iv.w_full++;
+                else iv.w_other++;
+            }
+        }
         // (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5): the writes of CACR, and the clocks a cache is off
         if (R(cache_wr)) { sw_n++; if (!R(cache_en)) sw_ei0++; }
         if (!R(u_ports__DOT__ic_on)) sw_ioff++;
@@ -743,7 +793,7 @@ int main(int argc, char **argv) {
                 if (mem(pc, 2) == 0x4E73 && mu_lo) { mu_rte = true; if (mu_full()) printf("  mu %ld: RTE begins at $%08X\n", k, pc); }
             }
 #endif
-            n_insn++; last_pc = pc; ring[ring_n++ & 63] = {k, pc};
+            n_insn++; mark_insn = n_insn; last_pc = pc; ring[ring_n++ & 63] = {k, pc};
             if (k >= tr_a && k <= tr_b) printf("%10ld  %08x\n", k, pc);
         }
         // pctrace=LO-HI (hex): while the instruction in progress began in this range, every cycle on the Amiga bus
@@ -827,6 +877,11 @@ int main(int argc, char **argv) {
 #endif
     printf("cycles answered with DTACK: %ld of 4 clocks of 7M, %ld of 5, %ld of 6, %ld longer; chip bus reads %ld, of them taken after the slot's data had gone: %ld\n",
            n_len[0], n_len[1], n_len[2], n_len[3], m.n_slot_reads, n_lost);
+    if (m.agnus) for (int f = 0; f < 3; f++) {
+        printf("clocks from the end of an access on the Amiga bus to the next request, when that is %s:", f == 0 ? "a fetch" : f == 1 ? "the data port's" : "a queued write");
+        for (int i = 0; i < 40; i++) if (ta_h[f][i]) printf(" %d%s: %ld", i, i == 39 ? " or more" : "", ta_h[f][i]);
+        printf("\n");
+    }
     printf("cache switch: CACR written %ld times, %ld of them with EI clear; clocks with the instruction cache off %ld, with the data cache off %ld; "
            "at the end the instruction cache is %s, the data cache is %s\n", sw_n, sw_ei0, sw_ioff, sw_doff,
            R(u_ports__DOT__ic_on) ? "on" : "off", R(u_ports__DOT__dc_on) ? "on" : "off");

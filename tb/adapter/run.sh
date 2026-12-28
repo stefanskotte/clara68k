@@ -199,6 +199,26 @@ echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=1
 echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=14C4" >> $L
 echo "%rom_link_one_read_of_the_rom_run_twice phase=0 fault=67108864 rom=link link=1 expect=fail" >> $L
 echo "%rom_link_a_data_cache_over_the_rom phase=0 fault=134217728 rom=link link=1 expect=fail" >> $L
+# (session R1) no pause between two accesses on the Amiga bus (rom/nogap.s, gap_check.h, specification 4.11): the
+# order, strobes and data of every cycle in the test's part of Chip RAM and in the register space, and S0 behind
+# S7 where the rule gives it, at each of 7M's twelve clocks, with waits, another master, an early DTACK, the other
+# capture stages and 14x.  The must-fail runs: no early answer, no late start, the answer a clock too soon (the
+# program does not get through), a start up to 15 clocks after step 0 (the function code's time before AS), and a
+# start at S7's end although another master asks (it waits more than 100 clocks for the bus)
+for p in 0 1 2 3 4 5 6 7 8 9 10 11; do echo "no_pause_phase_$p phase=$p rom=nogap nogap=1" >> $L; done
+echo "no_pause_random_waits phase=5 waits=3 seed=101 rom=nogap nogap=1" >> $L
+echo "no_pause_second_master_random_waits phase=9 waits=1 brrand=20 seed=102 rom=nogap nogap=1" >> $L
+echo "no_pause_second_master_every_6_clocks phase=4 waits=1 brrand=6 seed=103 rom=nogap nogap=1" >> $L
+echo "no_pause_dtack_60ns phase=7 dtack=60 data=160 rom=nogap nogap=1" >> $L
+echo "no_pause_dtack_lat_2 phase=2 waits=2 seed=104 rom=nogap nogap=1 bin=lat2 id=12C4" >> $L
+echo "no_pause_dtack_lat_4 phase=10 waits=2 seed=105 rom=nogap nogap=1 bin=lat4 id=14C4" >> $L
+echo "x14_no_pause phase=0 rom=nogap nogap=1 bin=14" >> $L
+echo "x14_no_pause_second_master_random_waits phase=7 waits=2 brrand=20 seed=106 rom=nogap nogap=1 bin=14" >> $L
+echo "%no_pause_without_the_early_answer phase=0 fault4=32768 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_without_the_late_start phase=0 fault4=65536 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_answer_a_clock_too_soon phase=0 fault4=131072 rom=nogap nogap=1 expect=fail max=3000000" >> $L
+echo "%no_pause_start_up_to_15_clocks_late phase=0 fault4=262144 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_start_although_another_master_asks phase=0 fault4=524288 rom=nogap nogap=1 expect=fail" >> $L
 # (session Q1) the interrupt just behind the write that disables it (rom/irqoff.s, irq_check.h, specification 6.1):
 # a request at every clock around the write, the write at each of 7M's twelve clocks, levels 1 to 6.  The first run
 # is the whole sweep (107,640 trials); sel=1 is a third of it.  The must-fail runs: the level not hidden during the
