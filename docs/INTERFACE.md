@@ -314,6 +314,7 @@ what software asked for, on five outputs that are all register outputs:
 | `cache_clr` | one clock high for each MOVEC to CACR whose value has bit 3 set |
 | `cache_clre` | one clock high for each MOVEC to CACR whose value has bit 2 set |
 | `cache_caar` | the value of the last MOVEC to CAAR, all 32 bits; not changed by `rst` |
+| `cache_wr` | (session C1) one clock high for each MOVEC to CACR, whatever value it writes; in the same clock as the clear pulses, with the levels already new |
 
 - The pulses come in the clock after the MOVEC's last execution clock.
   `cache_en` and `cache_frz` change at the same edge that starts the
@@ -363,6 +364,11 @@ the clock of the write like `cache_clr` and `cache_clre`:
 |---|---|---|
 | `cache_dclr` | 11 (CD) | clear the data cache |
 | `cache_dclre` | 10 (CED) | clear the data cache entry CAAR names |
+
+And two levels (session C1): `cache_den` is bit 8 (ED) and `cache_dfrz` bit 9 (FD), 0 after `rst`, changing at
+the edge that starts `cache_wr`. Since that session the adapter switches its caches with CACR's enable and
+freeze bits (`ADAPTER_SPEC.md` 13.5); the sentence above about bits that change nothing holds for IBE, DBE and
+WA.
 
 **The MMU control port.** The core decodes PMOVE, PFLUSH, PLOAD and PTEST, reads and writes their memory
 operands itself, and hands the MMU block one command at a time. In a build with `CR68030_STUB` as well (the

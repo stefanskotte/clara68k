@@ -1020,7 +1020,7 @@ project's own, `tools/maprom` (section 11.2), written from this section:
 | `$F002` | read word | A version: `$0100` |
 | `$F004`, `$F006` | read word | Zero (the reference gateware has counters here; this adapter has none) |
 | `$F008` | read and write word | MapROM control. Bit 0: load (writes to the ROM addresses go to the image). Bit 1: active (reads of the ROM addresses come from the image). Reads give the two bits in the low byte |
-| `$F00A` | read and write word | Mode, new in this adapter. Bit 0: the instruction cache follows CACR strictly (section 13.5). Other bits reserved, read as zero |
+| `$F00A` | read and write word | Mode, new in this adapter. Bit 0, strict mode: CACR rules the caches from every reset on, as on the chip, and not only from its first write (section 13.5; its meaning since session C1, 27 December 2026). Other bits reserved, read as zero |
 | the rest of `$F000` - `$FFFF` | read | Zero |
 
 Writes are decoded only inside the board's configured 64 KB.
@@ -1438,8 +1438,16 @@ O-2 is answered with "no".
   the update is done (the pending-write comparator), so it never sees
   the old bytes; a read over two long words waits for every write that
   is on its way. A write miss does not load the line.
-- The 68020 has no data cache. This one is invisible to software: see
-  13.4.
+- The 68020 has no data cache. This one's contents are invisible to
+  software (13.4); it is switched on and off with the instruction cache
+  (13.5).
+- **A read with the data cache off or frozen** (13.5, session C1): one
+  long word is read from the SDRAM and given to the core; nothing is
+  written into the cache's memory, its tags or its recent lines. A read
+  over two long words is two such reads. No look at the tag memory comes
+  first when the cache is off; when it is frozen, a read that the cache
+  holds is a hit as always, and one that it does not hold (or not all
+  of) is read from the SDRAM in full.
 
 ### 13.4 Coherence
 
@@ -1475,25 +1483,180 @@ O-2 is answered with "no".
 - When a later stage lets another bus master write the fast RAM, its
   writes must go the same way.
 
-### 13.5 Cache control from the core
+### 13.5 Cache control from the core: the cache switch
 
-The core's cache port shows the 68020's CACR and CAAR
-(`docs/INTERFACE.md`). The 68020 defines an instruction cache only.
+Rewritten in session C1 (27 December 2026) for the owner's wish of that
+day: CACR's enable bits switch the caches, so that a user or a program
+can slow the machine down for software that is too fast with them, and
+speed it up again. Until then enable was ignored except in strict mode.
 
-| Core output | Adapter's action |
-|---|---|
-| `cache_clr` (clear the cache) | All instruction cache lines invalid, always |
-| `cache_clre` with `cache_caar` (clear one entry) | The instruction cache line for that address invalid, always |
-| `cache_en` (enable) | In strict mode: with enable off, instruction fetches go to the SDRAM each time and no line is filled. In default mode: ignored, the cache is always on |
-| `cache_frz` (freeze) | In strict mode: hits are served, misses do not replace lines. In default mode: ignored |
+**The core's cache port** (`docs/INTERFACE.md`): CACR's bits as levels
+(`cache_en` EI, `cache_frz` FI; in the 68030 build also `cache_den` ED
+and `cache_dfrz` FD), one pulse for every MOVEC that writes CACR
+(`cache_wr`), the clear pulses and CAAR.
 
-**Default mode** is what the adapter starts in: both caches on from
-power-up, whatever CACR says. The reasons: Kickstart 1.3 does not know
-CACR and would run with no cache at all; and section 13.4 makes the
-caches safe without the program's cooperation. **Strict mode** (a bit
-in the control board, section 9.1) makes the instruction cache behave as
-the 68020's CACR says, for a program that measures or depends on it.
-The data cache is not affected by either. Decision D-4, open point O-1.
+**The rule.** After power-up, after a reset from outside and after a
+RESET instruction both caches are **on**, whatever CACR holds. **CACR
+rules from the first MOVEC that writes it after that**, whatever value
+it writes, until the next reset or RESET instruction. Nothing has to be
+set in the control board first.
+
+| While CACR rules | Instruction cache | Data cache |
+|---|---|---|
+| The 68020 build | on with EI, frozen with FI | **the same two bits**: on with EI, frozen with FI (the 68020 has no data cache of its own; this one is what makes data reads fast, so one switch must take both) |
+| The 68030 build, as long as no write has set ED since the reset | on with EI, frozen with FI | as the 68020 build: EI and FI |
+| The 68030 build, from the first write with ED set | on with EI, frozen with FI | on with ED, frozen with FD: each cache has its own bits |
+
+**Why "from the first write".** Kickstart 1.3 does not know CACR: it
+never writes it, so its caches stay on from power-up for ever, as
+before this session. A program that does know CACR says so with its
+first write, and from there every write is obeyed, also one that writes
+zero: a cache tool started under Kickstart 1.3 switches the caches off
+with its first write. (Waiting for the first write that *sets* an
+enable bit would have lost exactly that case.)
+
+**Why the 68030's data cache waits for ED.** Kickstart 3.1 and 3.2 on a
+68030 set EI and never ED (measured, below): the data cache of a real
+68030 is switched on later, by SetPatch. If ED ruled from the first
+write, every start without SetPatch (a game's disk) would run without
+the data cache, slower than before this session. So until software has
+shown that it knows ED by setting it once, the 68030 build behaves as
+the 68020 build: EI stands for both. From then on a write of zero to ED
+switches the data cache alone. What this costs: under a system that has
+never set ED, "data cache off" alone cannot be asked for (it is off
+with EI, and with ED after ED was once on). Question O-401.
+
+**What a reset does.**
+
+| Event | CACR | The caches |
+|---|---|---|
+| Power-up, a new bitstream | 0 | on; contents empty |
+| Reset from outside (the RESET line: keyboard, a switch) | 0 (the core is reset) | on, until the first write of CACR; contents emptied |
+| The RESET instruction | unchanged (as on the chip) | **on again, until the next write of CACR**, also if CACR's enable bits are clear; the 68030's "ED was set" is forgotten too; contents kept |
+| A second start with another Kickstart (MapROM, section 11) | as the reset before it left it | The program `maprom` clears CACR and runs the RESET instruction (11.2); a keyboard reset resets the core. In both cases the new Kickstart starts with both caches on, and a Kickstart 1.3 keeps them |
+
+A write of CACR in the clocks in which the core executes the RESET
+instruction cannot happen; a write after it counts.
+
+**What each Kickstart gets** (measured on the core with the two images
+the owner has supplied, `make -C tb kick`, both processors):
+
+| Kickstart | Its writes of CACR | The caches during its start | At the end of its start |
+|---|---|---|---|
+| 1.3 | none (general knowledge; no image to run, O-406) | on throughout | both on |
+| 3.1 (40.63), 3.2.2 (47.111) on the 68020 | 28 in the first 16 million clocks; the first after 429,452 instructions (2.2 million clocks, 26 ms); **every one with EI set**, FI clear | on throughout: no write ever clears EI | both on (EI) |
+| 3.1, 3.2.2 on the 68030 | the same 28; the first also sets FD for 9 instructions (it has ED clear); **EI set in every one, ED in none** | on throughout (FD without ED means nothing here) | both on (EI stands for both); SetPatch's write of ED hands the data cache to ED |
+
+So no Kickstart is slower than before at any point of its start, and
+after it the caches are off only when a program has written CACR to say
+so.
+
+**What "off" is.** A cache that is off gives no hit and starts no fill:
+
+- *Instruction cache off:* every fetch from the SDRAM is one long word
+  read from the SDRAM. Not answered from: the cache's memory, the four
+  recent lines, the line looked up ahead (no look-up ahead is started),
+  and in the 68030 build the marks of those five lines.
+- *Data cache off:* every read from the SDRAM is one long word read
+  from the SDRAM (two for a read over two long words), 13.3. Not
+  answered from: the cache's memory, the table of 16 recent lines, and
+  in the 68030 build their marks.
+- *Frozen:* hits as always; a miss is read from the SDRAM as with the
+  cache off and replaces nothing.
+- Fetches and reads from the Amiga bus were never cached and do not
+  change.
+
+**What off costs** (simulation, the six loads of `tb/adapter/speed.py`
+from fast RAM; the table is `docs/CACHE_SWITCH.md` section 2): with
+both caches off a program needs 2.0 to 2.5 times the clocks. In the
+68030 build the data cache off alone costs 41 to 65 % more clocks, the
+instruction cache off alone 31 to 91 %. With the caches on, written or
+never written, the clocks are those of the design before this session
+in every row.
+
+**What stays on, and why** (question O-402 and O-403):
+
+- **The write buffer.** A write to the SDRAM is acknowledged in 2 clocks
+  as before. It is no cache: nothing is ever read from it.
+- **The 68030's translation**, the last pages of `docs/MMU_SPEC.md`
+  12.5.3 with it: they shorten the look-up of an address, not the
+  access. With a cache off the access they let through is a full read
+  from the SDRAM. (`pd_go`, the block's "this read may go on", then
+  starts that SDRAM read; it never makes the data cache answer.)
+- **The core's branch predictor.** It holds addresses, not instruction
+  words: it only chooses which long word is fetched next, and every
+  fetch it asks for is read from the SDRAM when the cache is off.
+
+**Never old contents.** Everything that keeps the caches coherent
+(13.4) runs whether a cache is on or off: a write updates the data
+cache's line if the cache holds it, and marks the instruction cache's
+line invalid; a change of the map and of the 68030's translation clears
+what it clears. Every write to the SDRAM goes that way: the core's, a
+table search's own (the used and modified bits), MapROM's load of an
+image. So a cache that is switched on again holds, for every line it
+still has, what the SDRAM holds. It is not emptied at the switch and
+needs no clear.
+
+**When a switch takes effect.** The levels pass one register in the
+adapter. A fetch or a data read whose request first appears two clocks
+after the write or later is served in the new state. An access in
+progress ends as it began: a line fill that has started is completed
+and kept. Words that the core fetched before the write are executed,
+as on the chip (`docs/INTERFACE.md`).
+
+**The clear bits** are obeyed always, as before: CI empties the
+instruction cache, CEI the line that CAAR names. The 68030's CD and CED
+do nothing (the data cache is never stale).
+
+**CACR's read-back** is the chip's and is not touched by any of this:
+the register is the core's, the adapter only reads its levels. After a
+RESET instruction, and under Kickstart 1.3, CACR can therefore read "off"
+while the caches are on. A tool that reads CACR first and does nothing
+when the bit already has the wanted value does not switch them off
+there; switching on and then off does (`docs/CACHE_SWITCH.md`).
+
+**Strict mode** (bit 0 of `$F00A`, section 9.1) means from now on:
+**CACR rules from every reset on**, without waiting for its first
+write, and in the 68030 build each cache has its own bits from the
+start. That is the chip: after a reset both caches are off until a
+program enables them. It is for a program that measures or depends on
+the chip's behaviour; nothing needs it. Until session C1 the bit made
+the instruction cache alone obey EI and FI. The bit is cleared by
+power-up only.
+
+**The cache inhibit bits of the 68030's MMU** (CI in a page descriptor
+and in TT0 and TT1) are still stored and reported and change nothing
+(O-40 stands for them). What obeying them would cost, not built: the
+bit is in the translation cache's entry already; it would have to go to
+the adapter with every access of the block (one signal for each port,
+registered beside the request), each of the block's four last pages
+would need it (4 flip-flops), no line of a CI page may get a mark, and
+the caches would treat the access as one with the cache off, for which
+the path now exists. About 40 to 60 cells, no block RAM; the signal
+joins the two paths that S9 and S9g had to restructure (the fetch's
+acknowledge, the data port's request), so it is a timing round of its
+own. Question O-405.
+
+**How it is built.** `b64_ports.v` holds the switch: one flip-flop for
+"CACR has been written", one in the 68030 build for "ED has been set",
+and four that go to the caches as they are (each cache's "on" and
+"frozen"), so that nothing of the rule stands in front of a hit. The
+instruction cache had the path of a fetch past the cache already
+(strict mode). The data cache got one: from its first state behind the
+request a read goes to the SDRAM for one long word, which is
+acknowledged as a line fill's first long word is. A read over two long
+words takes each of the two through the register behind the cache's
+memory, and from there the way of a hit; a first form with a choice of
+its own in front of the aligner cost 310 cells in the 68030 build for
+120 gates of logic, because the mapper answered the longer read path by
+building the adapter wider (`docs/LOG.md`, 27 December 2026). As built:
+84 gates, 45 lookup tables, 8 flip-flops in the adapter and 1 in the
+core; the 68030 build with FPU and IDE has 23,482 cells (62 more, 806
+left), the 68020 build 19,003.
+
+Decision D-4. Tests: `tb/adapter/README.md` ("The cache switch"). The
+owner's guide and the open questions (O-400 to O-409):
+`docs/CACHE_SWITCH.md`.
 
 ### 13.6 The 68030 build: answers before the translation (session S9 of row A20)
 
@@ -1851,7 +2014,7 @@ locked and lost 7M reports a slip, which is steady red anyway.
 | D-1 | Clocking | One clock, 85.13 MHz from the board's multiplier; the 7M grid by counting; no PLL. (A build above 12x has one PLL on a reference made by the 12x grid: 3.1) | Simple timing analysis; the multiplier already gives a locked clock |
 | D-2 | Who splits misaligned and wide accesses | The adapter (the bus master for the Amiga bus, the data cache for the SDRAM) | The core's interface says so |
 | D-3 | Addresses outside the 24-bit space and the 16 MB at `$08000000` | No cycle; reads give zero; no bus error | The socket has no A24 to A31. A bus error would crash programs that probe; aliasing into the 24-bit space would be worse |
-| D-4 | Cache policy | Caches cover the SDRAM only (for the ROM this is also requirement W-1, section 8.1), are always coherent, on by default; CACR is obeyed for clearing always, and for enable and freeze in strict mode | Section 13.5 |
+| D-4 | Cache policy | Caches cover the SDRAM only (for the ROM this is also requirement W-1, section 8.1), are always coherent, and on after every reset and RESET instruction; CACR is obeyed for clearing always, and for enable and freeze from its first write on (session C1; in strict mode from the reset on). The 68020's one enable bit switches both caches | Section 13.5 |
 | D-5 | Reset vectors with MapROM active | The first two long word reads after reset come from the image | The overlay at address 0 shows the real ROM |
 | D-6 | The `$E00000` image | Space reserved; not built in the first plan | The four Kickstarts named fit in 512 KB |
 | D-7 | TAS and CAS on the Amiga bus | Two ordinary cycles | The Amiga does not support the indivisible cycle |
@@ -1895,7 +2058,7 @@ experience is.
 
 | # | Question |
 |---|---|
-| O-1 | *(15 December 2026: the planned default stays for now; the owner can change it.)* Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
+| O-1 | **Answered (owner, 27 December 2026: "run the cache on/off"): CACR's enable bits switch the caches, by default, and Kickstart 1.3 keeps its caches. Built in session C1 as section 13.5: CACR rules from its first write.** *(15 December 2026: the planned default stays for now; the owner can change it.)* Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
 | O-2 | **Answered (owner, 16 December 2026): no.** The real ROM is not cached: a ROM emulator in the socket counts the reads (section 8.1, W-1). If it is ever looked at again, it must be possible to switch it off, and off must be the state after power-up. Caching fetches from Chip RAM was not decided by this answer; it is not planned. The question was: should instruction fetches from the real ROM (and perhaps Chip RAM) be cached later? |
 | O-3 | *(Waits for the owner until session A12.)* SD card stage: the reference's SD files (`sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`) are GPL-2.0-only and its driver ROM `sfsd.mem` has no licence. Reuse them (the bitstream is then GPL), or write the SD interface and driver new? None is needed before that stage |
 | O-4 | **Answered: P12.** The A8 to A17 switch enable: ball P12 by the Rev C board file, M11 in the reference constraints. Which does the real board use? |

@@ -39,7 +39,7 @@ the second probe answered; 16 the build in sessions; 17 questions for the owner.
 | The build option | `CR68030`, chosen when the bitstream is built (O-42). Without it the design is the 68020 of today, unchanged in behaviour and in timing. With it the personality is a 68030. **The 68020 stays the default until the 68030 has passed the simulation acceptance of section 13.5** (the owner, 22 December 2026). **It passed on 26 December 2026 (13.5): since then the build scripts build the 68030 with its MMU, and the 68020 is the build option, built with `CPU=020` (`syn/cpu.sh`, `README.md`).** The define in the source is still `CR68030`: without it the source is the 68020 |
 | With it | The 68882 (`CR68020_FPU`) and the IDE disk (`B64_IDE`) stay in the full build. The caches do not grow |
 | The translation cache | 512 entries in two block RAMs (O-39) |
-| The caches | physical and always coherent; CACR's data cache bits and every cache inhibit bit are stored and reported and change nothing (O-40) |
+| The caches | physical and always coherent; every cache inhibit bit is stored and reported and changes nothing (O-40). CACR's enable and freeze bits switch the caches since session C1 (27 December 2026; 2.2, `docs/ADAPTER_SPEC.md` 13.5); its other data cache bits change nothing |
 | The form of translation | first the simple form, a clock of its own in front of the caches when translation is on (O-41, step 5); measured; then translations beside the caches' recent lines (step 6) |
 | Not in the first target | `memory.library` (O-44): the repair-and-return holes of `docs/ARCH.md` section 15 that need a faulting supervisor stack stay (section 10.8) |
 | Out of scope | the chip's pins (MMUDIS, CIOUT, CBREQ, STATUS, REFILL), burst fills, cycle-exact timing, a 68EC030 |
@@ -69,13 +69,13 @@ Reached only in supervisor state, only with PMOVE (section 4.2).
 
 | Bit | Name | Kept | What this design does with it |
 |---|---|---|---|
-| 0 | EI | yes | as the 68020's bit today: `cache_en`. In the adapter's default mode it is ignored, in strict mode the instruction cache obeys it (`docs/ADAPTER_SPEC.md` 13.5). Unchanged |
-| 1 | FI | yes | as today: `cache_frz` |
+| 0 | EI | yes | `cache_en`. From CACR's first write after a reset the instruction cache is on only with it; and the data cache too, until a write has set ED (`docs/ADAPTER_SPEC.md` 13.5; session C1) |
+| 1 | FI | yes | `cache_frz`: the instruction cache is frozen (hits, no fills); the data cache too, until a write has set ED |
 | 2 | CEI | reads 0 | as today: the pulse `cache_clre` |
 | 3 | CI | reads 0 | as today: the pulse `cache_clr` |
 | 4 | IBE | yes | nothing |
-| 8 | ED | yes | nothing (O-40) |
-| 9 | FD | yes | nothing |
+| 8 | ED | yes | `cache_den`. From the first write that sets it, the data cache is on only with it (session C1, the owner's wish of 27 December 2026, which replaces O-40's answer for this bit and the next) |
+| 9 | FD | yes | `cache_dfrz`: from the first write that sets ED, the data cache is frozen with it |
 | 10 | CED | reads 0 | a pulse `cache_dclre`, which the adapter may ignore (its data cache is never stale) |
 | 11 | CD | reads 0 | a pulse `cache_dclr`, the same |
 | 12 | DBE | yes | nothing |
@@ -1075,7 +1075,7 @@ boards are in exec's lists and get identity mappings from the target programs.
 
 Physical, always coherent, never larger (O-40, and the owner on 22 December 2026). So:
 
-- CACR's 68030 bits and the CI bits are kept and reported and change nothing (2.2).
+- The CI bits of the descriptors and of TT0 and TT1 are kept and reported and change nothing; so are CACR's IBE, DBE and WA, and its CD and CED. **CACR's EI, FI, ED and FD switch and freeze the two caches** (2.2; `docs/ADAPTER_SPEC.md` 13.5, session C1): a cache that is off answers nothing, the marks of 12.5.2 included, and coherence does not depend on the switch.
 - **Every access is checked by the MMU**, also one that the chip would have served from its data cache
   without a check (chip: F50). Stricter than the chip, on purpose.
 - **A remapped page never returns the old page's data** (chip: F51 shows that the chip does until its cache
@@ -2171,7 +2171,7 @@ matter to the target set; each is checked against it on the board.
 | D-8 | The frame's version nibble and internal words | `$F`, the chip's own | 2, this core's record | internal; a frame cannot be carried between the two anyway |
 | D-9 | A reset | leaves the translation cache | empties it | a stale entry after a reset can only do harm |
 | D-10 | After configuration | registers arbitrary, E clear | registers 0 | an FPGA starts from its bitstream |
-| D-11 | The data cache and CI | a cache hit is not checked by the MMU; a remapped page can return old data; CI inhibits | every access is checked; never old data; CI does nothing | O-40 |
+| D-11 | The data cache and CI | a cache hit is not checked by the MMU; a remapped page can return old data; CI inhibits; after a reset both caches are off until CACR enables them | every access is checked; never old data; CI does nothing (what obeying it would cost: `docs/ADAPTER_SPEC.md` 13.5); both caches are on after a reset until CACR is first written, and the data cache follows EI until ED has been set once (session C1) | O-40; the owner, 27 December 2026 |
 | D-12 | (closed, 22 December 2026) PTEST level 0 on an entry of a failed search | B, I, and M by the rule of 6.4 | the same | followed (O-49). The rule's "bit 4 of the last descriptor" rests on one case of the chip (S043): O-170 |
 | D-13 | (closed, 22 December 2026) PTEST with an address register when no descriptor was fetched at a refusing root limit | the function code (Q05.1 to Q05.3) | the same | followed (O-49) |
 | D-14 | Timing of a search, of a flush, of a PMOVE | the chip's | this design's | out of scope |

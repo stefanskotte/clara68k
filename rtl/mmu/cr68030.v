@@ -34,6 +34,9 @@ module cr68030 (
     output wire [31:0] cache_caar,
     output wire        cache_dclr,
     output wire        cache_dclre,
+    output wire        cache_wr,   // (C1) one clock: MOVEC has written CACR
+    output wire        cache_den,  // (C1) CACR bits 8 and 9: the data cache's enable and freeze
+    output wire        cache_dfrz,
     output wire        d_walk,     // the data access is a table search's own
     output wire        tr_on,      // TC's E
     output wire        dbg_insn,
@@ -54,7 +57,7 @@ module cr68030 (
         .d_rmw(c_d_rmw), .d_ack(c_d_ack), .d_rdata(c_d_rdata), .d_berr(c_d_berr), .d_avec(d_avec),
         .ipl(ipl), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre), .cache_caar(cache_caar),
-        .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .d_pdata(c_d_pdata), .i_ok(c_i_ok), .i_flt(c_i_flt),
+        .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .cache_wr(cache_wr), .cache_den(cache_den), .cache_dfrz(cache_dfrz), .i_spec(c_i_spec), .d_part(c_d_part), .d_pdata(c_d_pdata), .i_ok(c_i_ok), .i_flt(c_i_flt),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw));

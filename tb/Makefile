@@ -487,7 +487,7 @@ KTOP := $(if $(KMMU),cr68030 --prefix Vcr68020,cr68020)
 kick:
 	test "$$(shasum -a 256 < $(KICK) | cut -d' ' -f1)" = "$(KSHA)"
 	mkdir -p $(ROOT)/$(KDIR)
-	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17" \
+	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17$(if $(filter 030,$(CPU)), -DK030)" \
 	  -Irtl --top-module $(KTOP) $(KXD) $(if $(KFPU),+define+CR68020_FPU) $(KSRC) $(if $(KFPU),rtl/cr_fpu.v) tb/kick/tb_kick.cpp --Mdir $(KDIR)/obj -o ../tb_kick >/dev/null
 	cd $(ROOT) && $(KDIR)/tb_kick $(KICK) $(KARGS)
 

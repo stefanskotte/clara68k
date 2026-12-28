@@ -105,6 +105,12 @@ module b64_top #(
 `else
     wire [31:0] tb_fault = 32'd0;
 `endif
+    // (C1) the same for the cache switch (tb/adapter/README.md, "The cache switch"; b64_ports.v `fault_c`)
+`ifdef B64_FAULTS
+    reg  [11:0] tb_fault3 = 12'd0;
+`else
+    wire [11:0] tb_fault3 = 12'd0;
+`endif
 `ifdef B64_IDE
     // the same for the IDE board (tb/ide/README.md): [13:1] and [31:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v,
     // [19:18] b64_flash.v
@@ -187,8 +193,9 @@ module b64_top #(
 
     // ----------------------------------------------------------------- core
     wire        i_req, i_super, d_req, d_we, d_rmw, dbg_insn;
-    wire        cache_en, cache_frz, cache_clr, cache_clre;
+    wire        cache_en, cache_frz, cache_clr, cache_clre, cache_wr;
 `ifdef CR68030
+    wire        cache_den, cache_dfrz;
     wire        cache_dclr, cache_dclre, mmu_go, mmu_fd, mmu_rw, mmu_done, mmu_cfg;
     wire [1:0]  mmu_op;
     wire [2:0]  mmu_reg, mmu_mode, mmu_mask, mmu_fc;
@@ -261,10 +268,10 @@ module b64_top #(
 `endif
         .ipl(ipl_core), .reset_out(reset_out), .halted(halted), .dbg_insn(dbg_insn), .dbg_pc(dbg_pc),
         .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
-        .cache_caar(cache_caar)
+        .cache_caar(cache_caar), .cache_wr(cache_wr)
 `ifdef CR68030
         // the core as a 68030 (docs/MMU_SPEC.md section 16, session S3): its MMU control port
-        , .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .d_pdata(c_d_pdata), .mmu_aw(mmu_aw), .i_ok(c_i_ok), .i_flt(c_i_flt),
+        , .cache_den(cache_den), .cache_dfrz(cache_dfrz), .cache_dclr(cache_dclr), .cache_dclre(cache_dclre), .i_spec(c_i_spec), .d_part(c_d_part), .d_pdata(c_d_pdata), .mmu_aw(mmu_aw), .i_ok(c_i_ok), .i_flt(c_i_flt),
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr)
@@ -384,7 +391,7 @@ module b64_top #(
     // emptied.  `map_chg` is high in the first clock in which the decoders see the new state
     // (b64_ctl.v; docs/ADAPTER_ARCH.md R-17), or earlier.
     reg         map_chg = 1'b0;
-    wire [9:0]  cache_ev;                 // for the bench only
+    wire [10:0] cache_ev;                 // for the bench only
     always @(posedge clk) map_chg <= amiga_rst | ac_wr | ctl_chg;
 
     // ---------------------------------------------------------------- ports
@@ -438,7 +445,10 @@ module b64_top #(
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
+        // (C1) the cache switch: every write of CACR, and the RESET instruction while the core executes it
+        .cache_wr(cache_wr), .sw_rst(reset_out), .fault_c(tb_fault3),
 `ifdef CR68030
+        .cache_den(cache_den), .cache_dfrz(cache_dfrz),
         // (the marks go when the translation changes and when the map of addresses to the SDRAM does)
         .d_pk(pd_req), .d_pkf(pd_fl), .d_pkg(pd_go), .i_pk(pi_req), .i_pkf(pi_fl), .i_pke(pi_en), .pk_clr(mmu_chg | map_chg),
         .g_nak(c_d_nak), .g_walk(d_walk), .g_fnx(c_d_fnx), .c_ack(c_d_ack), .c_berr(c_d_berr),

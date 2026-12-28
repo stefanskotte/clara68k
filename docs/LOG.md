@@ -1214,6 +1214,208 @@ stays out of that build's list.
 
 *Not done.* The other regressions were not run again by this session (the coordinator ran them on the merged
 tree). No RTL changed, so no placements.
+## 27 and 28 December 2026: the cache switch: CACR's enable bits switch the caches (row A23, session C1; branch a23-cachesw)
+
+**Goal (the coordinator's task, from the owner's words of 27 December 2026: "run the cache on/off and look
+at the 16/20/22x speed control when it makes sense"; this is the first half).** CACR's enable bits switch
+the caches, by default, with nothing to set first: in the 68020 build the one bit takes both caches, in
+the 68030 build each bit its own. Kickstart 1.3 keeps its caches; no Kickstart may be slower than before
+unless software asked. Off means off in speed too, and a cache that comes back never gives old contents.
+Decide on freeze, on strict mode's meaning and on what stays on; write down what the MMU's cache inhibit
+bits would cost. Specification first, then RTL, tests on the whole design for both processors with
+must-fail cases, speed off against on (not one clock lost with the caches on), the real Kickstarts as far
+as the scripts reach, a text for the owner, the regression, eight placements of each build. Not in this
+session: more speed at 12x, the higher clocks (F1), the interrupt after Disable (Q1).
+
+**The result in short.**
+
+- **The rule** (`docs/ADAPTER_SPEC.md` 13.5, rewritten). Both caches are on after power-up, after a reset
+  from outside and after a RESET instruction. **CACR rules from the first MOVEC that writes it**, whatever
+  the value, until the next reset or RESET instruction. The instruction cache is on with EI and frozen
+  with FI. The data cache takes the same two bits in the 68020 build; in the 68030 build too, until a
+  write has set ED once, and from then on ED and FD. Strict mode (`$F00A` bit 0) now means: CACR rules
+  from every reset on, and the 68030's data cache has its own bits from the start (the chip). CACR's
+  read-back is untouched. The clear bits are obeyed as before.
+- **Why these two rules: measured.** `make -C tb kick` now prints every write of CACR. Kickstart 3.1
+  (40.63) and 3.2.2 (47.111), on the 68020 and on the 68030 core: 28 writes in the first 16 million
+  clocks, the first after 429,452 instructions; **EI is set in every one, ED in none** (the first has FD
+  set with ED clear, for 9 instructions). So no Kickstart 2.04 or later is without a cache at any point
+  of its start, and a 68030 start without SetPatch keeps its data cache, because EI stands for it until
+  ED has been seen. Kickstart 1.3 never writes CACR (general knowledge; no image here, O-406) and keeps
+  both.
+- **Off is off:** with a cache off its port gives no hit and starts no fill; every fetch or read from
+  the SDRAM is one long word read there (two for a read over two long words). The recent lines, the line
+  looked up ahead and the 68030's marks answer nothing. Measured on the whole design by the test ROM
+  (24 reads: 24 single reads, no hit, no fill) and in clocks: both off 2.0 to 2.5 times the clocks; the
+  68030's data cache alone 41 to 65 % more, its instruction cache alone 31 to 91 % more.
+- **Never old contents:** everything that keeps the caches coherent runs whether a cache is on or off
+  (writes into the data cache's lines, the instruction cache's lines made invalid, map and translation
+  changes). A cache that is switched on again is not emptied and needs no clear.
+- **With the caches on nothing changed:** all 24 rows of `tb/adapter/speed.py` (six loads, the 68020, the
+  68030, the 68030 with two mappings) have the clocks of main (`dbf59ca`), to the clock.
+- **Size and timing.** 84 gates before mapping, 45 lookup tables, 9 flip-flops. The 68030 with MMU, FPU
+  and IDE: 23,482 cells (62 more; 806 left). Eight seeds: 10.90, 10.87, 10.62, 10.82, 11.54, 11.31,
+  11.09, 11.46 ns: **all meet 11.75 ns, three with less than 0.5 ns of margin** (0.21, 0.44, 0.29; main:
+  0.79 on its slowest). The 68020 with FPU and IDE: 19,003 cells; 10.57, 10.48, 9.89, 10.88, 10.34,
+  10.04, 10.48, 10.04 ns. No worst path starts or ends at a register of the switch (O-409).
+- **Nothing has run on a board.** The owner's text with the steps for the board: `docs/CACHE_SWITCH.md`.
+
+**What was built.**
+
+| Where | What |
+|---|---|
+| `rtl/cr68020.v`, `rtl/mmu/cr68030.v` | `cache_wr`: one clock for every MOVEC that writes CACR; as a 68030 also `cache_den` and `cache_dfrz` (ED, FD). 1 flip-flop, about 9 cells. CACR itself and its read-back are as they were |
+| `rtl/adapter/b64_ports.v` | the switch: `cw` (CACR written since the last reset or RESET instruction), `edk` (68030: a write has set ED), and four registers that go to the caches as they are (`ic_on`, `ic_frz`, `dc_on`, `dc_frz`). The RESET instruction is the core's `reset_out` |
+| `rtl/adapter/b64_icache.v` | `on` and `frz` in the place of `strict`, `cache_en` and `cache_frz`: the path of a fetch past the cache was there (strict mode) |
+| `rtl/adapter/b64_dcache.v` | off and frozen: an access keeps what the switch said in the clock before its request (`offq`, `frzq`); off, the recent line goes into its register as "not there" and the read goes from `S_CHK` to the SDRAM for one long word (`rd_n` 0), acknowledged as a fill's first long word is; a read over two long words takes each through `dc_qr` and the states of a hit; frozen, the first tag that is not the access's starts the read again as one past the cache. Nothing is written to the memory, the tags or the recent lines while off |
+| `rtl/adapter/b64_top.v` | the connections; `tb_fault3`, a fault register for the must-fail runs (only with `B64_FAULTS`) |
+
+**A first form that cost 310 cells, and what it showed.** The first data cache change put a 32-bit choice
+between the register behind the cache's memory and the aligner in front of the core (the second long word
+of a read over two, straight from the SDRAM), and a second one in front of `xa`. Before mapping that
+design had 120 gates more than main; mapped, the adapter had 310 lookup tables more (23,737 cells, 551
+left), and of the first three placements one missed (11.27, 11.35, **12.68** ns). Six variants of it
+(each switch tied on, single pieces taken out) gave 8,574 to 8,721 lookup tables for the adapter against
+main's 8,264, without order: taking logic out made it larger as often as smaller. Two checks on main
+itself: a renamed wire gives the same netlist (8,264); **one register that nothing reads**, which
+synthesis removes, gives 8,477. So the mapper's result for the adapter moves by some 200 cells with the
+order of the netlist alone, and main's count is at the low end of what it gives. What did help was
+structure: with the long word landing in `dc_qr` the read path in front of the core is main's again, the
+change is 84 gates, and the adapter came out at 8,309. The placements above are that netlist's. The
+experiments were made in copies under `build/` and are not in the tree.
+
+**Tests** (`tb/adapter/README.md`, "The cache switch" and the fault table).
+
+- *The whole design, both processors, one test ROM* (`tb/adapter/rom/rom.s`, `swcode`; the 68030 with
+  and without the identity mapping): CACR never written (both on, CACR reads 0); on, off, on again with
+  every state measured by the bench's counts of hits, line fills and single reads; code and data written
+  while off and read at once and after the caches are on again, a read over two long words and two lines
+  among them; a second area 16 KB away (the same lines of the data cache) read while off, which must
+  replace nothing; frozen; **96 rounds in which CACR is written 0 to 7 instructions behind a read that
+  starts a line fill, with reads, a write and a call right behind it**, at each of the twelve phases of
+  the run list; the 68030's two caches apart in every combination, the data cache frozen by FD, FI
+  without ED; CACR 0 before the RESET instruction and both caches on behind it; strict mode; CACR 0
+  before each of the two resets from outside and both caches on in each warm start. The cache cases of
+  session A5 that needed strict mode now run without it.
+- *The caches alone, at random* (`tb_cache_rt`): the bench writes CACR and gives RESET instructions at
+  any clock (in a line fill, behind a write, in a burst of fetches) and keeps a model of the switch; a
+  run with CACR never written, in which the levels at the port change at random and must not matter.
+- *Must-fail:* twelve fault bits (`fault3=`, `faultc=`), one for each rule; each is noticed by the random
+  test (eleven; the twelfth is the 68030's ED rule, which that bench has not) and by the test ROM on the
+  whole design (all twelve; one of them by wrong data or by not ending).
+- *Mistakes of the tests found on the way:* two of the ROM's checks read through a pointer that an earlier
+  measurement had moved on, so two fault bits slipped through at first (data written while off, and the
+  read past the cache that writes the cache's memory); both were found because the must-fail runs passed,
+  and the area 16 KB away with contents of its own was added for the second.
+
+**Speed** (`tb/adapter/speed.py --cacr`, new; `tb/adapter/rom/prof.s` writes CACR before the load when
+asked). The table is `docs/CACHE_SWITCH.md` section 2.
+
+- **Caches on, against main (`dbf59ca`, built under `build/main`):** the same clocks in all 24 rows (six
+  loads; the 68020, the 68030, the 68030 with the identity mapping and with the second mapping).
+- **CACR written with the caches on** (`$0001`; on the 68030 also `$0101`): the clocks of a ROM that never
+  writes it on five of six loads; `mem` (and `bench_c` under translation) differs by 2 to 7 clocks of
+  250,000, because the two instructions that write CACR move the program against the SDRAM's refresh.
+- **Both off (CACR 0):** 68020 2.10 (`mem`) to 2.41 (`copy`) times the clocks, `dhry` 2.23; the 68030 the
+  same numbers with translation off, and 2.03 to 2.46 with the identity mapping.
+- **The 68030's data cache off alone** (`$0101`, then `$0001`): 1.41 to 1.65 times; **its instruction
+  cache off alone** (`$0100`): 1.31 to 1.91 times.
+- The files: `build/c1/speed_main.tsv`, `speed_on.tsv`, `speed_sw020.tsv`, `speed_sw030.tsv` (not kept in
+  the repository; the commands are in `docs/CACHE_SWITCH.md` section 2 and `tb/adapter/README.md`).
+
+**The real Kickstarts.**
+
+- **On the core** (`make -C tb kick`, which now prints every write of CACR; 16 million clocks): Kickstart
+  3.1 (40.63) and 3.2.2 (47.111), each on the 68020 and on the 68030: 28 writes, the first after 429,452
+  instructions, EI set in every one, ED in none, FD with ED clear for 9 instructions in the first.
+- **On the whole design** (`tb/boot`, which now prints a line "cache switch:"; Kickstart 3.1, 400 million
+  clocks, 4.7 s of the machine's time), the 68020 and the 68030:
+  CACR written 28 times, 0 of them with EI clear; **0 clocks with the instruction cache off, 0 with the
+  data cache off**; both on at the end; checker errors 0. So Kickstart 3.1 is at no point of its start
+  without a cache.
+- **With the disk and with MapROM** (the 68030 with MMU, FPU and IDE): `make ide-kick` (3.1 boots from
+  the card through `lide.rom`) passes; `make maprom-kick` (3.2.2 from the image, and loaded by the program
+  under 3.1): `image` passes (3.2.2 starts from the image twice);
+  `program` passes all 16 of its points of MapROM and is counted FAIL for main's three bus-checker errors
+  (O-366, see the table).
+- **Kickstart 1.3: not run, there is no image** (O-406). What stands for it is the test ROM's first case
+  on both processors: nothing has written CACR, both caches are on and stay on (hits and fills counted).
+  Kickstart 2.04 was not run either (no image); it is taken to do what 3.1 does with CACR, and if it
+  never wrote CACR it would be in 1.3's case.
+
+**Regression.**
+
+One step after the other, behind the placements, each with `nice -n 19` (the machine's load was between 12
+and 130 from other sessions' work throughout, so one job at a time). All on the committed tree.
+
+| Step | Result |
+|---|---|
+| `make -C tb adapter` (68020) | 268 of 268 runs pass (the test ROM, its must-fail runs with the twelve new ones, the caches' random test with the switch's model) |
+| `make -C tb MMU=1 adapter` (68030) | 275 of 275 |
+| `make -C tb MMU=1 IDENT=1 adapter` (68030, the identity mapping) | 275 of 275 |
+| `make -C tb mmu30` | both probes against the chip's lines on core and block: 539 cases of groups XSATF (505 the same, 34 explained, 0 differ) and 233 of QRF (182, 51, 0); the core against the model: PASS; `us_whole` fast3, nolast, fast1: pass; T1's `lf.s` on the whole design at phases 0, 3, 7: pass, RB=37 RC=29 A=40 as before |
+| `make -C tb mmu`, `mmu-ref`, `mmu-rx` | PASS; nine mappings of the reference vectors pass (33,935 of 33,936 each: the one record a 68030 answers differently); 129 cases, 0 differ, 457 changed logs all noticed, and the 68020 fails the program as it must |
+| `make -C tb mmu-top-mutants` | 83 mutants on the whole design, all noticed (the faster form 17 of 17, S9b 12 of 12, the last pages 11 of 11 among them) |
+| `make -C tb ide` (68020; 68030; 68030 with the identity mapping) | the model's 82 checks pass; 27 of 27 runs of the whole design with the IDE board, three times |
+| `make -C tb ide-mutants` | 17 of 17, 2 of 2, 23 of 23; 13 of 13 runs with fault bits as they must be |
+| `make -C tb a7` (68020; 68030) | a7: 15 of 15; a7b: 76 of 76, twice |
+| `make -C tb restart` (68020; `RT_CPU=030`) | equal to `expect.txt` and `expect030.txt` (1,488 lines each); the must-fail handlers fail |
+| `make -C tb late irqt` (68020; `CPU=030`) | late interrupts: 40 runs, 0 with a failure; transparent interrupts: 900 runs, 5,264,741 interrupts, 0 with a failure, twice |
+| `make -C tb ref opmap directed smoke` (68020; `CPU=030`) | 33,936 records, 0 failed (68030: the one known record, judged PASS by `ref030.py`); 131,072 operation words, 0 differences; the directed tests equal to Musashi and to the hand-written logs; smoke the same on both passes |
+| `sh tb/pp020.sh` | 35 comparisons pass against commit `e3119bc` (this session changed `rtl/cr68020.v` on purpose; against the commit it named before it fails, as it must) |
+| `make -C tb/boot check` | passes (the DTACK clock; the build with 3 and 3 fails as it must) |
+| `tb/boot` with Kickstart 3.1, 68020 and 68030, 400 million clocks | checker errors 0; the cache switch's line as said above |
+| `make -C tb ide-kick` | PASS |
+| `make -C tb MMU=1 maprom-core`, `make -C tb maprom-core` | PASS, both |
+| `make -C tb maprom-kick` | `image`: PASS. `program`: all 16 points of MapROM pass in the three boots; **the run is counted FAIL for the bus checker's 3 errors, as on main** (interrupt acknowledges for level 2, 2 and 3 "while the lines ask for level 0", all in boot 1 under Kickstart 3.1: O-366 of session M1, `tb/maprom/README.md`; the interrupt after Disable is session Q1's) |
+| Placements, eight seeds each | 68030 with MMU, FPU and IDE: 10.62 to 11.54 ns; 68020 with FPU and IDE: 9.89 to 10.88 ns (above) |
+
+**The chip's probes on the whole design** (`make -C tb mmu30-whole`, `tb/mmu30/whole.sh p1 p2`; not in
+the task's list, run because this session changes what it tests). Both probes write CACR `$0808` at
+their start, "both caches off and emptied". Until this session that changed nothing outside strict
+mode; now the caches really are off for the whole probe, on this bench and on a board. A probe keeps its
+text until its end, so nothing can be judged before it. The first probe was still running when this entry was first committed; its result follows in a later commit.
+
+**Provenance.** No manual was opened in this session: what CACR's bits are was taken from
+`docs/MMU_SPEC.md` 2.2 and `docs/INTERFACE.md` (written in earlier sessions from the MC68020 and MC68030
+User's Manuals). What the `CPU` command's options are, and that Kickstart 1.3 does not write CACR, is
+general knowledge of AmigaDOS and is marked so in `docs/CACHE_SWITCH.md`. The two Kickstart images under
+`~/Devel/m68k-docs/rom/` (3.1 `kick40063.rom`, 3.2.2 `kick47111_a500.rom`) were run as black boxes on the
+core (`make -C tb kick`) and on the whole design (`tb/boot`, `tb/ide/kick.sh`, `tb/maprom/kick.sh`);
+nothing of them was copied, disassembled or put on a disk image. `lide.rom` was used by path by the IDE
+tests, as before. Musashi through `make ref` and `directed`, as a black box. No other 68k core, no other
+accelerator's gateware, nothing under `~/Devel/base64_gateware020/`, no source of a target program, no
+web search. Main's tree (`dbf59ca`) was unpacked under `build/main` from this repository's own history to
+build its benches and its netlist for the comparisons; nothing was read or changed in
+`~/Devel/cleanroom-68020` beyond the tools in its `.venv`.
+
+**Not done.**
+
+- **Nothing has run on a board.** No bitstream was handed over or copied anywhere; the packed placement
+  (seed 3 of the 68030 build) stays in the gitignored `build/`.
+- **Kickstart 1.3 and 2.04 were not run:** there is no image of either (O-406).
+- **The second probe on the whole design** (`whole.sh p2`) was not run: with the caches off it needs about
+  7,000 million clocks, ten hours or more on this machine as it was loaded. The first probe: see above.
+- **The FPU's sets** (`make -C tb fpu fpu30`) wait behind the probe (one heavy job at a time); their result follows with the probe's.
+- `tb/mmu/mutants.py` (`make mmu-mutants`, the MMU block's own mutants on its bench) was not rerun: the
+  block was not touched. The mutants on the whole design were.
+- **The MMU's cache inhibit bits are not obeyed** (O-40 stands; what it would cost is in
+  `docs/ADAPTER_SPEC.md` 13.5 and O-405).
+- Not in this session, by the task: more speed at 12x, the higher clocks and their switch (F1), the
+  interrupt after Disable (Q1). `tb/maprom/kick.sh program` therefore still counts as FAIL (O-366).
+- **Three of the 68030's eight placements have less than 0.5 ns of margin** (O-409). All meet 11.75 ns,
+  so the task's stop rule was not reached; the margin rule of `CLAUDE.md` asks for about 0.5 ns and is
+  not kept on those three. No path of the switch is among the worst ones; the cause is 62 more cells in a
+  design that is 97 % full.
+
+**Questions for the owner (O-400 to O-409).** The table with a recommendation each is
+`docs/CACHE_SWITCH.md` section 4. In short: O-400 CACR rules from its first write (keep); O-401 the
+68030's data cache goes with EI until ED was set once (keep); O-402 the translation's short cuts and the
+branch predictor stay on (leave); O-403 the write buffer stays on (leave); O-404 freeze is obeyed (keep);
+O-405 the MMU's cache inhibit bits, 40 to 60 cells and a timing round (not now); O-406 no Kickstart 1.3
+image (a path, or the board); O-407 strict mode's new meaning (keep); O-408 CACR can read "off" while the
+caches are on, under 1.3 and after a RESET instruction (accept); O-409 three of the 68030's eight
+placements have less than 0.5 ns (judge again on the merge with F1 and Q1).
 
 ## 27 December 2026: more speed at 12x: where the 68030's clocks go, the last pages (form L) built, a store of long words thrown away (row A22, session P1; branch a22-speed12)
 
