@@ -60,7 +60,7 @@ cp "$DSPEED/dspeed" "$DSPEED/dspeed.adf" "$D/dspeed/"
 cp "$GPL2" "$D/COPYING"; cp "$SRC" "$D/lide.device-Release-40.12.tar.gz"
 F=$(ls "$D"/*x/*_flash.bin | head -1)
 python3 -I -c 'import sys; b = open(sys.argv[1], "rb").read()[0x108000:]; open(sys.argv[2], "wb").write(b[:b.index(b"\xff")])' "$F" "$D/LIDE_NOTICE.txt"
-HAVE=$(for S in 12 16 20 22; do [ -f "$D/${S}x/result.txt" ] && printf '%s ' "$S"; done)
+HAVE=$(for S in 12 16 20 22; do if [ -f "$D/${S}x/result.txt" ]; then printf '%s ' "$S"; fi; done)
 python3 syn/all/readme.py "$D" "$(git rev-parse --short HEAD)" "$(date '+%-d %B %Y')" $HAVE > "$D/README.txt"
 ( cd "$D" && find . -type f ! -name SHA256SUMS.txt ! -name 'READY_*.txt' | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do printf '%s  %s\n' "$(shasum -a 256 < "$f" | cut -d' ' -f1)" "$f"; done > SHA256SUMS.txt )
 echo "written: $D, speeds $HAVE($(wc -l < "$D/SHA256SUMS.txt" | tr -d ' ') files, $(du -sh "$D" | cut -f1))"

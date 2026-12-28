@@ -41,7 +41,8 @@ def nseeds(s):
     return len(r), (min(r), max(r)) if r else (0, 0)
 p = print
 p('''Carol68k 030, set 4: ONE DESIGN WITH EVERYTHING, AT FOUR FIXED SPEEDS
-(%s; the design's source is commit %s)
+(%s; this folder was written from commit %s; each file's result.txt names
+the commit its netlist was made from: the design's source is the same in all)
 Carol68k: a clean-room 68020/68030 core for the Amiga.
 
 RESULT: not run yet.  NO FILE OF THIS FOLDER HAS RUN ON ANY BOARD.
