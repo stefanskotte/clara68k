@@ -12,6 +12,13 @@ V = {}
 for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'simdisk5.txt')):
     f = l.split()
     if f and not f[0].startswith('#'): V[f[0]] = f[1:]
+# slow_after may be "running": the hand-over went out before that run had ended (the coordinator's request, 28 December 2026)
+if V['slow_after'][0] == 'running':
+    SLOWROW = '      the same card, this set:             (this run had not ended when the\n                                           folder was made: READY_D2.txt)'
+    SLOWGAIN = 'by how much on the slowest card is what that run and the board will say'
+else:
+    SLOWROW = '      the same card, this set:             %6s KB/s   %6s KB/s' % (V['slow_after'][0], V['slow_after'][1])
+    SLOWGAIN = 'about %s times on the slowest card, more on a faster one' % V['slow_gain'][0]
 def txt(f):
     try: return open(os.path.join(dest, '12x', f)).read()
     except OSError: return ''
@@ -161,13 +168,13 @@ WHAT TO EXPECT
       the same card, this set:             %6s KB/s   %6s KB/s
       a card as slow as the owner's
       slowest (see below), set 4:          %6s KB/s   %6s KB/s
-      the same card, this set:             %6s KB/s   %6s KB/s
+%s
   (The slow card of the simulation was set from the board's own figures: it
   lets 1.0 ms pass before the first sector of a read and 0.12 ms before each
   later one, and is busy for 0.22 ms after each written sector.  These are
   the card's own times and stay the same when the clock doubles.)
   EXPECTED ON THE BOARD: READS CLEARLY FASTER THAN SET 4 ON THE SAME CARD
-  (about %s times on the slowest card, more on a faster one); WRITES A
+  (%s); WRITES A
   LITTLE FASTER (the clock for writes is the old one; the gain comes from
   the card and the Amiga working at the same time).  If reads are not
   faster, look at sdc= and sp=: the card is then read at the old clock.
@@ -244,4 +251,4 @@ LICENCE
   private.''' % (day, commit, netc, NAME, ident, b, seed, worst, 11.75 - float(worst), len(ws), meet, max(ws) if ws else 0,
                '{:,}'.format(cells), 24288 - cells, ident, b,
                V['fast_before'][0], V['fast_before'][1], V['fast_after'][0], V['fast_after'][1],
-               V['slow_before'][0], V['slow_before'][1], V['slow_after'][0], V['slow_after'][1], V['slow_gain'][0]))
+               V['slow_before'][0], V['slow_before'][1], SLOWROW, SLOWGAIN))
