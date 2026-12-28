@@ -61,17 +61,19 @@ RTLV    := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v tb/ide/ide_unit.v tb/ad
 REN     := -DIDE_RTL -Dide_init=rt_init -Dide_reset=rt_reset -Dide_read=rt_read -Dide_write=rt_write
 BA      := $(abspath $(B))
 OBA     := $(abspath $(OB))
+# (D2) rtl_test and rtl_lide are built as a board is: writes at the fast clock too (WFAST = 1); the timing bench
+# has both settings (rtl_time and rtl_time_wf)
 $(B)/rtl_test: tb_ide.cpp sdcard_model.h ide_unit.v test_model.c ide_model.c ide_model.h $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_t
 	$(CC) -O2 -w -c $(REN) -o $(B)/test_rtl.o test_model.c
 	$(CC) -O2 -w -c -o $(B)/ide_model.o ide_model.c
-	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
 	  $(BA)/test_rtl.o $(BA)/ide_model.o --Mdir build/ide/obj_t -o ../rtl_test >/dev/null
 $(B)/rtl_lide: $(B)/rtl_test lide_run.c $(OB)/m68kops.c
 	mkdir -p $(B)/obj_l $(B)/mus
 	$(CC) $(MFLAGS) -c $(REN) -o $(B)/lide_rtl.o lide_run.c
 	cd $(B)/mus && $(CC) $(MFLAGS) -I$(OBA) -c $(MUSASHI)/m68kcpu.c $(OBA)/m68kops.c $(MUSASHI)/m68kdasm.c $(MUSASHI)/softfloat/softfloat.c
-	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 --top-module ide_unit $(RTLV) tb/ide/tb_ide.cpp \
 	  $(BA)/lide_rtl.o $(BA)/ide_model.o $(BA)/mus/m68kcpu.o $(BA)/mus/m68kops.o $(BA)/mus/m68kdasm.o $(BA)/mus/softfloat.o \
 	  --Mdir build/ide/obj_l -o ../rtl_lide >/dev/null
 
