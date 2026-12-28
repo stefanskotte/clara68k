@@ -139,6 +139,20 @@ start and run at the speed it had before.
 printed, and anything that hung, crashed or showed wrong data, with the
 step it happened in.
 
+### 3.1 If the MMU probes are run again on the board
+
+Both probes (`mmuprobe`, `mmuprobe2`) write CACR `$0808` at their start: both caches off. Until this build
+that changed nothing; now the caches really are off while a probe runs. Two things follow, both measured on
+the whole design in simulation (`tb/mmu30/whole.sh`, 5,587 and 7,415 million clocks):
+
+- A probe takes about 2.3 times as long as on 26 December 2026.
+- Every case is still the chip's or explained (539 and 233 cases, none differs). The frames that had a rerun
+  bit on the board on 26 December (eight cases of the first probe, three of the second: D-24 of
+  `docs/MMU_SPEC.md`) now are the chip's; the bit shows in F35 (first probe) and in F35, Q18.1 and Q18.2
+  (second) instead. A text from the board is checked with
+  `python3 tools/mmu/board_compare.py FILE --rerun-list tb/mmu30/rerun1.off.txt` (`rerun2.off.txt` for the
+  second probe; without `--rerun-list` if the image lies elsewhere than on 26 December).
+
 ## 4. Questions for the owner (O-400 to O-409)
 
 | # | Question | Recommendation |

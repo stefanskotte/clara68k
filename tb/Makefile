@@ -519,7 +519,8 @@ mmu30:
 	cd $(ROOT) && sh tb/mmu30/us_whole.sh fast3 nolast fast1
 	cd $(ROOT) && sh tb/mmu30/whole.sh build lf
 # (T1) both probes on the whole design, their slot where the owner's board had it, compared with the chip's files
-# and with the board's own (tb/mmu30/whole.sh; after mmu30; about two and two and a half hours, at once)
+# and with the board's own (tb/mmu30/whole.sh; after mmu30; since C1 the probes run with the caches off, as their write
+# of CACR asks: about five and six and a half hours, at once; the rerun bits are in the cases of tb/mmu30/rerun*.off.txt)
 mmu30-whole:
 	cd $(ROOT) && sh tb/mmu30/whole.sh build p1 p2
 mmu-top-mutants:

@@ -44,6 +44,11 @@ session: more speed at 12x, the higher clocks (F1), the interrupt after Disable 
   11.09, 11.46 ns: **all meet 11.75 ns, three with less than 0.5 ns of margin** (0.21, 0.44, 0.29; main:
   0.79 on its slowest). The 68020 with FPU and IDE: 19,003 cells; 10.57, 10.48, 9.89, 10.88, 10.34,
   10.04, 10.48, 10.04 ns. No worst path starts or ends at a register of the switch (O-409).
+- **A consequence found by the regression: the chip's two MMU probes now run without caches.** Both write
+  CACR `$0808` at their start, which changed nothing before. On the whole design they now take 2.3 times
+  the clocks; every case is still the chip's or explained (539 and 233 cases, 0 differ); the eleven frames
+  that had a rerun bit on the owner's board on 26 December are the chip's now, and the bit shows in F35,
+  Q18.1 and Q18.2 instead (D-24). `tb/mmu30/whole.sh` expected the board's cases and was changed (below).
 - **Nothing has run on a board.** The owner's text with the steps for the board: `docs/CACHE_SWITCH.md`.
 
 **What was built.**
@@ -154,13 +159,33 @@ and 130 from other sessions' work throughout, so one job at a time). All on the 
 | `make -C tb ide-kick` | PASS |
 | `make -C tb MMU=1 maprom-core`, `make -C tb maprom-core` | PASS, both |
 | `make -C tb maprom-kick` | `image`: PASS. `program`: all 16 points of MapROM pass in the three boots; **the run is counted FAIL for the bus checker's 3 errors, as on main** (interrupt acknowledges for level 2, 2 and 3 "while the lines ask for level 0", all in boot 1 under Kickstart 3.1: O-366 of session M1, `tb/maprom/README.md`; the interrupt after Disable is session Q1's) |
+| `make -C tb fpu`, `make -C tb fpu30` (not in the task's list; the core's source changed and the builds that are handed over have the FPU) | `cr_fpu`: 200,000 cases, 0 wrong; the core with the FPU: 984,550 values compared, all as the model says; as a 68030: 981,058, all as the model says (with `PYM` set to the Python with mpmath of the main checkout's `build/mpv`) |
+| `sh tb/mmu30/whole.sh p1 p2` (`make mmu30-whole`) | passes after its change; see below |
 | Placements, eight seeds each | 68030 with MMU, FPU and IDE: 10.62 to 11.54 ns; 68020 with FPU and IDE: 9.89 to 10.88 ns (above) |
 
 **The chip's probes on the whole design** (`make -C tb mmu30-whole`, `tb/mmu30/whole.sh p1 p2`; not in
 the task's list, run because this session changes what it tests). Both probes write CACR `$0808` at
 their start, "both caches off and emptied". Until this session that changed nothing outside strict
 mode; now the caches really are off for the whole probe, on this bench and on a board. A probe keeps its
-text until its end, so nothing can be judged before it. The first probe was still running when this entry was first committed; its result follows in a later commit.
+text until its end, so nothing can be judged before it. Both were run to their ends (one after the other, 4.6 and 6.6 hours):
+
+| | First probe | Second probe |
+|---|---|---|
+| Clocks to END (before C1: 2,383 and 3,277 million) | 5,587 million | 7,415 million |
+| Against the chip's file (`tools/mmu/board_compare.py`) | 539 cases of groups XSATF: 505 the same, 34 explained, **0 differ** | 233 cases of QRF: 182 the same, 51 explained, **0 differ** |
+| Frames with a rerun bit (D-24) | F35 | F35, Q18.1, Q18.2 |
+| The owner's board of 26 December (caches on) had them in | S046d, S048d, S056d, S057d, A60, A62, F13, F49 | F13, F49, Q06.3 |
+| Against the board's own file, the rerun bits taken out of both | 539 the same | 232 the same; R00 (the registers as found), as before |
+
+So with the caches off every case is still the chip's or explained, the frames that differed on the board
+are the chip's now, and the rerun bit moved to other late writes (the third frame of F35, the second of
+F39, which D-17 explains anyway, Q18.1 and Q18.2). **The script as it was said FAIL**, because it asks
+for the bits in exactly the board's cases. It was changed, since that expectation belonged to caches that
+stay on: `tb/mmu30/rerun1.off.txt` and `rerun2.off.txt` are the lists of this state, and the text is
+compared with the board's file with those bits taken out of both (`tb/mmu30/cmp_chip.py -b`, new). With
+that `whole.sh p1 p2` passes its six points on the two texts (judged again with `PKEEP=1`; with the
+board's lists it fails as shown). The board's files and lists under `tests/mmu/board/` were not touched.
+`docs/MMU_SPEC.md` D-24 and `docs/CACHE_SWITCH.md` 3.1 say what a board with this build should give.
 
 **Provenance.** No manual was opened in this session: what CACR's bits are was taken from
 `docs/MMU_SPEC.md` 2.2 and `docs/INTERFACE.md` (written in earlier sessions from the MC68020 and MC68030
@@ -180,9 +205,7 @@ build its benches and its netlist for the comparisons; nothing was read or chang
 - **Nothing has run on a board.** No bitstream was handed over or copied anywhere; the packed placement
   (seed 3 of the 68030 build) stays in the gitignored `build/`.
 - **Kickstart 1.3 and 2.04 were not run:** there is no image of either (O-406).
-- **The second probe on the whole design** (`whole.sh p2`) was not run: with the caches off it needs about
-  7,000 million clocks, ten hours or more on this machine as it was loaded. The first probe: see above.
-- **The FPU's sets** (`make -C tb fpu fpu30`) wait behind the probe (one heavy job at a time); their result follows with the probe's.
+- `make fpu-broken` and the FPU's timing tests were not rerun (the FPU's two sets were: see the table).
 - `tb/mmu/mutants.py` (`make mmu-mutants`, the MMU block's own mutants on its bench) was not rerun: the
   block was not touched. The mutants on the whole design were.
 - **The MMU's cache inhibit bits are not obeyed** (O-40 stands; what it would cost is in
