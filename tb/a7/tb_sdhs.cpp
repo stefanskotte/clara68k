@@ -18,7 +18,8 @@
 // command 6 that is not the question or the order for high speed, or a byte that is neither $FF nor a
 // command makes the run fail ("WRITE SEEN" and the like), and the list of what was seen is printed at the end.
 // The card also checks the clock: 400 kHz or less until the start-up is over, 25 MHz or less in the mode it
-// starts in, 50 MHz or less in high speed mode (clocks with chip select high count too).
+// starts in if it is a card that switches (a card that does not is read at 42.5 MHz without the switch since
+// revision 3 of the test, and the bench says so), 50 MHz or less always (clocks with chip select high count too).
 //
 // The serial text goes to standard output; lines that begin with "BENCH" are the bench's own.  The exit code
 // is 0 when the card saw nothing wrong.
@@ -46,6 +47,7 @@
 //               the command (the specification, 4.6.2.1, lets a card take up to 100 ms: acc=100000)
 //   acc1=US     the same, but only for the first read after each start-up (command 0)
 //   trace=1     every command is printed with its time
+//   no42=1      in the mode it starts in, the card's output is never valid when its clock is faster than 25 MHz
 //   late=1      a command in the middle of a read is expected (a card slower than the specification allows): said, not counted
 //   wedge=1     a card that, once it has been sent a command in the middle of a read, answers nothing until
 //               it is told to stop (command 12) or started again
@@ -267,7 +269,7 @@ struct Card {
         }
         r1(0x04);
     }
-    bool trace = false, late = false; int nlate = 0;
+    bool trace = false, late = false, no42 = false; int nlate = 0; long last_per = 0;
     int next() {
         if (!present || kind == 0) return 0xFF;
         if (out.empty() && hs_next) { hs = true; hs_next = false; }
@@ -283,7 +285,7 @@ struct Card {
             dout.put(t + ohold, LX);
             if (flake_n) { dout.put(t + odly, F0 + lv); dout.put(t + odly + flake_ps, lv); }
             else dout.put(t + odly, lv);
-        } else { dout.put(t, LX); dout.put(t + dsdly, lv); }
+        } else { dout.put(t, LX); if (!(no42 && last_per > 0 && last_per < 40000)) dout.put(t + dsdly, lv); }
     }
     // the card's pins at time t (the design's outputs, already delayed)
     void pins(long t, bool cs_n, bool sck, bool mosi) {
@@ -297,7 +299,7 @@ struct Card {
         if (!cs_q && cs_n) { dout.put(t, L1); if (fn) { if (letgo) { if (!nlet++) printf("BENCH: the card was let go inside a command (%d), as this run expects\n", fn); } else bad("the card was let go inside a command", fn); } }
         if (sck && !sck_q) {
             if (last_rise >= 0) {
-                long per = t - last_rise;
+                long per = t - last_rise; last_per = per;
                 if (!seen0 || idle) { if (per < min_start) min_start = per; }
                 else if (hs) { if (per < min_hs) min_hs = per; }
                 else if (per < min_ds) min_ds = per;
@@ -341,7 +343,7 @@ int main(int argc, char **argv) {
     if (const char *s = sarg(argc, argv, "baddata")) { card.baddata = strtol(s, 0, 0); const char *c = strchr(s, ','); card.baddk = c ? strtol(c + 1, 0, 0) : 1; }
     if (card.kind == 1) card.nocmd6 = true;
     card.letgo = arg(argc, argv, "letgo", 0);
-    card.acc = arg(argc, argv, "acc", 0); card.acc1 = arg(argc, argv, "acc1", 0); card.wedge = arg(argc, argv, "wedge", 0); card.trace = arg(argc, argv, "trace", 0); card.late = arg(argc, argv, "late", 0);
+    card.acc = arg(argc, argv, "acc", 0); card.acc1 = arg(argc, argv, "acc1", 0); card.wedge = arg(argc, argv, "wedge", 0); card.trace = arg(argc, argv, "trace", 0); card.late = arg(argc, argv, "late", 0); card.no42 = arg(argc, argv, "no42", 0);
     bool phlead = arg(argc, argv, "phlead", 0);
 
     // the design's three outputs on their way to the card, and the clock on its way back to the design
@@ -398,7 +400,13 @@ int main(int argc, char **argv) {
     printf("BENCH: the shortest clock period: start-up %ld ps, starting mode %ld ps, high speed mode %ld ps\n",
            card.min_start > (1L << 39) ? 0 : card.min_start, card.min_ds > (1L << 39) ? 0 : card.min_ds, card.min_hs > (1L << 39) ? 0 : card.min_hs);
     if (card.min_start < 2500000) bad("the clock was faster than 400 kHz during the start-up", card.min_start);
-    if (card.min_ds < 40000) bad("the clock was faster than 25 MHz in the mode the card starts in", card.min_ds);
+    // Since revision 3 of the test a card that has not switched (no command 6, no function, or a refusal) is
+    // read at 42.5 MHz in the mode it starts in, on purpose; a card that has the function must never be
+    if (card.min_ds < 40000) {
+        if (card.nocmd6 || !card.hs_has || card.refuse) printf("BENCH: the card was clocked at more than 25 MHz without the switch (it does not switch), as revision 3 means to\n");
+        else bad("the clock was faster than 25 MHz in the mode the card starts in", card.min_ds);
+    }
+    if (card.min_ds < 20000) bad("the clock was faster than 50 MHz in the mode the card starts in", card.min_ds);
     if (card.min_hs < 20000) bad("the clock was faster than 50 MHz", card.min_hs);
     if (ser.results < runs) bad("the run did not end");
     // where the card's data is right at 42.5 MHz, from the settings (for the run script's expectations)

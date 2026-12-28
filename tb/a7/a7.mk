@@ -67,16 +67,17 @@ CFG0C := 32'h10000001
 CFG0D := 32'h00080401
 .PHONY: a7b a7b-fw
 a7b-fw: $(ROOT)/fw/a7_0c_flash.hex $(ROOT)/fw/a7_0d_sd.hex $(ROOT)/fw/a7_0e_sdwrite.hex $(ROOT)/fw/a7_0f_sdhs.hex
-# $(1): the program's name; $(2): where the hex file goes; $(3): more compiler flags
+# $(1): the program's name; $(2): where the hex file goes; $(3): more compiler flags; $(4): another linker script
+# and $(5): another size of the memory in bytes (bench test 0f since its revision 3: a7b_0f.ld, 32768)
 define a7b_prog
 	mkdir -p $(A7)/fw
-	m68k-elf-as -m68020 $(ROOT)/fw/a7b/crt0.s -o $(A7)/fw/crt0.o
+	m68k-elf-as -m68020 $(if $(5),--defsym STACK=$(5)) $(ROOT)/fw/a7b/crt0.s -o $(A7)/fw/crt0$(5).o
 	$(BCC) $(3) -c $(ROOT)/fw/a7b/$(1).c -o $(A7)/fw/$(notdir $(basename $(2))).o
-	m68k-elf-ld -T $(ROOT)/fw/a7b/a7b.ld $(A7)/fw/crt0.o $(A7)/fw/$(notdir $(basename $(2))).o -o $(A7)/fw/$(notdir $(basename $(2))).elf
+	m68k-elf-ld -T $(ROOT)/fw/a7b/$(if $(4),$(4),a7b.ld) $(A7)/fw/crt0$(5).o $(A7)/fw/$(notdir $(basename $(2))).o -o $(A7)/fw/$(notdir $(basename $(2))).elf
 	m68k-elf-objcopy -O binary $(A7)/fw/$(notdir $(basename $(2))).elf $(A7)/fw/$(notdir $(basename $(2))).bin
-	python3 $(ROOT)/fw/mkhex.py $(A7)/fw/$(notdir $(basename $(2))).bin $(2) 16384
+	python3 $(ROOT)/fw/mkhex.py $(A7)/fw/$(notdir $(basename $(2))).bin $(2) $(if $(5),$(5),16384)
 endef
-BFW := $(ROOT)/fw/a7b/a7b.h $(ROOT)/fw/a7b/crt0.s $(ROOT)/fw/a7b/a7b.ld $(ROOT)/fw/mkhex.py
+BFW := $(ROOT)/fw/a7b/a7b.h $(ROOT)/fw/a7b/crt0.s $(ROOT)/fw/a7b/a7b.ld $(ROOT)/fw/a7b/a7b_0f.ld $(ROOT)/fw/mkhex.py
 $(ROOT)/fw/a7_0c_flash.hex: $(ROOT)/fw/a7b/a7_0c_flash.c $(BFW)
 	$(call a7b_prog,a7_0c_flash,$@,)
 $(ROOT)/fw/a7_0d_sd.hex: $(ROOT)/fw/a7b/a7_0d_sd.c $(BFW)
@@ -138,18 +139,26 @@ $(A7)/tb_0e_nor: $(B0E) $(A7)/fw/a7_0e_nor.hex
 #   make a7f       its runs and must-fail runs; part of `make a7`
 FRTL  := rtl/cr68020.v $(A7S) rtl/a7/a7_uart_tx.v rtl/a7/a7_sdhs_spi.v rtl/a7/a7_sdhs_sys.v rtl/a7/a7_clk85p.v rtl/a7/a7_0f_sdhs.v tb/a7/ecp5_sdhs_sim.v
 FDEP  := a7/a7.mk a7/tb_sdhs.cpp $(addprefix $(ROOT)/,$(FRTL))
-# CFG: bit 0 short waits; bits 7-4: sectors in a block of the second check sum (2^n); 15-8: sectors of the first look; 31-16: the test area
-CFG0F := 32'h00600431
+# CFG: bit 0 short waits; bits 3-1: the longer check's places (2^n; 0: 64); bits 7-4: sectors in a block of the second check sum (2^n); 15-8: sectors of the first look; 31-16: the test area
+CFG0F := 32'h00600435
 $(ROOT)/fw/a7_0f_sdhs.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
-	$(call a7b_prog,a7_0f_sdhs,$@,)
+	$(call a7b_prog,a7_0f_sdhs,$@,,a7b_0f.ld,32768)
 $(A7)/fw/a7_0f_try%.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
-	$(call a7b_prog,a7_0f_sdhs,$@,-DTRY=$*)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DTRY=$*,a7b_0f.ld,32768)
 $(A7)/fw/a7_0f_nolong.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
-	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOLONG)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOLONG,a7b_0f.ld,32768)
 $(A7)/fw/a7_0f_leave.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
-	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_LEAVE)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_LEAVE,a7b_0f.ld,32768)
 $(A7)/fw/a7_0f_notail.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
-	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOTAIL)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOTAIL,a7b_0f.ld,32768)
+# session H3 (revision 3): a card with the function that is not switched; the longer check's errors not
+# counted; good without the switch called GOOD
+$(A7)/fw/a7_0f_noswitch.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOSWITCH,a7b_0f.ld,32768)
+$(A7)/fw/a7_0f_longok.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_LONGOK,a7b_0f.ld,32768)
+$(A7)/fw/a7_0f_saygood.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_SAYGOOD,a7b_0f.ld,32768)
 # $(1): the binary's name; $(2): more settings
 define a7f_sim
 	mkdir -p $(A7)
@@ -171,8 +180,14 @@ $(A7)/tb_0f_leave: $(B0F) $(A7)/fw/a7_0f_leave.hex
 	$(call a7f_sim,tb_0f_leave,-GFW='"build/$(A7D)/fw/a7_0f_leave.hex"')
 $(A7)/tb_0f_notail: $(B0F) $(A7)/fw/a7_0f_notail.hex
 	$(call a7f_sim,tb_0f_notail,-GFW='"build/$(A7D)/fw/a7_0f_notail.hex"')
+$(A7)/tb_0f_noswitch: $(B0F) $(A7)/fw/a7_0f_noswitch.hex
+	$(call a7f_sim,tb_0f_noswitch,-GFW='"build/$(A7D)/fw/a7_0f_noswitch.hex"')
+$(A7)/tb_0f_longok: $(B0F) $(A7)/fw/a7_0f_longok.hex
+	$(call a7f_sim,tb_0f_longok,-GFW='"build/$(A7D)/fw/a7_0f_longok.hex"')
+$(A7)/tb_0f_saygood: $(B0F) $(A7)/fw/a7_0f_saygood.hex
+	$(call a7f_sim,tb_0f_saygood,-GFW='"build/$(A7D)/fw/a7_0f_saygood.hex"')
 $(A7)/tb_0f_real: $(B0F)
-	$(call a7f_sim,tb_0f_real,-GCFG="32'h00600430")
+	$(call a7f_sim,tb_0f_real,-GCFG="32'h00600434")
 # the programs that try what the guard must refuse, with the guard as it is and with the fault that lets each through
 $(A7)/tb_0f_try%: $(B0F) $(A7)/fw/a7_0f_try%.hex
 	$(call a7f_sim,tb_0f_try$*,-GFW='"build/$(A7D)/fw/a7_0f_try$*.hex"')
@@ -184,7 +199,7 @@ $(A7)/tb_0f_try3_off: $(B0F) $(A7)/fw/a7_0f_try3.hex
 	$(call a7f_sim,tb_0f_try3_off,-GFW='"build/$(A7D)/fw/a7_0f_try3.hex"' -GSPI_FAULT=7)
 $(A7)/tb_0f_try4_off: $(B0F) $(A7)/fw/a7_0f_try4.hex
 	$(call a7f_sim,tb_0f_try4_off,-GFW='"build/$(A7D)/fw/a7_0f_try4.hex"' -GSPI_FAULT=1)
-A7F := $(A7)/tb_0f $(A7)/tb_0f_big $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/tb_0f_nolong $(A7)/tb_0f_leave $(A7)/tb_0f_notail $(A7)/tb_0f_real \
+A7F := $(A7)/tb_0f $(A7)/tb_0f_big $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/tb_0f_nolong $(A7)/tb_0f_leave $(A7)/tb_0f_notail $(A7)/tb_0f_real $(A7)/tb_0f_noswitch $(A7)/tb_0f_longok $(A7)/tb_0f_saygood \
        $(foreach t,1 2 3 4,$(A7)/tb_0f_try$(t) $(A7)/tb_0f_try$(t)_off)
 .PHONY: a7f
 a7f: $(A7F)

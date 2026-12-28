@@ -1,7 +1,9 @@
 # Bench test 0f: can an SD card be read at 42.5 MHz on this board? (`a7_0f_sdhs`)
 
 Session H1, 27 December 2026; **revision 2**, session H2, 28 December 2026 (section 7: what the test does
-when a read goes wrong, after the first run on real cards). A throw-away bitstream in the manner of bench test 0d (`docs/PLAN.md`, "A7, step
+when a read goes wrong, after the first run on real cards); **revision 3**, session H3, the same day (sections
+8 and 9: what three real cards said, 42.5 MHz without the switch, the longer check; **sections 3 and 4 are
+revision 3's**). A throw-away bitstream in the manner of bench test 0d (`docs/PLAN.md`, "A7, step
 by step"): the iCESugar-Pro module alone on USB, an SD card in its socket, the result as text on the USB serial
 port. Nothing of it is in the core or the adapter. It answers one question for the disk of row A12 before any
 lasting logic is written: **when the card's clock is doubled, is there a moment at which the card's data can be
@@ -53,17 +55,29 @@ lasting design can use with a register at the pin.
 
 ## 3. What counts as good
 
-- **GOOD:** at 42.5 MHz there is a system clock edge at which the whole test area read without any error, and
-  the points for at least 3.5 ns before it and 3.5 ns after it read without any error too.
-- **NARROW:** some points read without error, but no system clock edge has 3.5 ns of room on both sides. The
-  report says how much room the best edge has. High speed may still be usable; it is not safe to build on
-  this card's result alone.
-- **BAD:** no point at 42.5 MHz reads the test area without error.
-- **NO HIGH SPEED:** the card does not know command 6, or says it has no high speed function, or does not
-  confirm the switch. Nothing is read at 42.5 MHz then: a card is not clocked faster than it has agreed to.
+The last line of a run begins with `RESULT:` and one of these words (revision 3; section 9 says why a card
+without the function is no longer turned away):
+
+- **GOOD:** the card has switched to high speed; at 42.5 MHz there is a system clock edge at which the whole
+  test area read without any error, the points for at least 3.5 ns before it and 3.5 ns after it read
+  without any error too, and the longer check at that edge found no error.
+- **GOOD WITHOUT THE SWITCH:** the same, for a card that has **not** switched (it does not know command 6,
+  says it has no high speed function, or refuses the order). The line says in words that this is outside
+  the specification.
+- **NARROW**, **NARROW WITHOUT THE SWITCH:** some points read without error, but no system clock edge has
+  3.5 ns of room on both sides. The line says how much room the best edge has.
+- **BAD:** the card has switched, and no point at 42.5 MHz reads the test area without error, or the longer
+  check found errors at the chosen point.
+- **NO:** neither: the card has not switched, and without the switch no point reads the test area without
+  error, or the longer check found errors at the chosen point. This is a proper result, not a failure of
+  the test.
 - **FAILED:** something went wrong before the question could be asked (the card does not start, the reference
   cannot be read without errors at 21.25 MHz, the card was taken out during the run). The last line says what.
 - **no card:** nothing answers.
+
+GOOD and NARROW lines carry: the count of points without error, the best clock edge with its time and the
+room before and after it in nanoseconds, the window (`right from A to B ns`), the longer check's sectors, and
+the speed at the chosen point in KB/s.
 
 Each run reads 16 MB at each good point, 134 million bits; the counts of all runs since the card was put in
 are added up and printed with every run, so a card left in for ten minutes has been read about ten times over.
@@ -75,8 +89,10 @@ An error that happens once in a thousand million bits shows as a count that is n
 revision (`a7_0f_sdhs revision 2  run N`). Every run prints numbered lines and ends with one line that begins
 with `RESULT:`. The lines a tester looks at:
 
-- `RESULT: GOOD ...`, `RESULT: NARROW ...`, `RESULT: BAD ...`, `RESULT: NO HIGH SPEED ...`,
-  `RESULT: FAILED: ...` or `RESULT: no card`, as in section 3, with the numbers in the same line.
+- `RESULT: GOOD ...`, `RESULT: GOOD WITHOUT THE SWITCH ...`, `RESULT: NARROW ...`, `RESULT: BAD ...`,
+  `RESULT: NO: ...`, `RESULT: FAILED: ...` or `RESULT: no card`, as in section 3, with the numbers in the
+  same line. (`NO HIGH SPEED` is no longer a result: it is a line in the middle of the run, and the run goes
+  on.)
 - The table of sampling points at 42.5 MHz: one line of 24 marks (`o` no error, `x` errors, `.` wrong in the
   first 32 sectors already) and one line for each point with its time in nanoseconds and its error counts.
 - `all N run(s) with this card:` the same 24 marks over all runs since the card was put in (a point counts
@@ -89,15 +105,20 @@ with `RESULT:`. The lines a tester looks at:
 - When a run fails, or the card had to be waited for longer than for its block, a line `seen:` says what was
   seen (section 7).
 
-LEDs: blue, a run is going on; green, GOOD; green and red together, NARROW or NO HIGH SPEED; red, BAD or
-FAILED; blue blinking, no card.
+- Line 13, the longer check (section 9): one mark for each place on the card, then the counts, the speed, how
+  lively the data was, and the sums over all runs with this card.
+
+LEDs: blue, a run is going on; green, GOOD; **green and blue together, GOOD WITHOUT THE SWITCH**; green and
+red together, NARROW or NO; red, BAD or FAILED; blue blinking, no card.
 
 ## 5. It only reads
 
 **This bitstream cannot change what is stored on a card.** The commands it sends are 0, 6, 8, 9, 10, 12, 13,
 16, 17, 18, 55, 58, 59 and, after 55, 13, 41 and 51. None of them writes, erases or locks. Command 6 changes
 how the card times its output until the card is next started; it is let through only as the question and the
-order for the high speed function (arguments `$00FFFFF1` and `$80FFFFF1`). This is enforced by the logic and
+order for the high speed function (arguments `$00FFFFF1` and `$80FFFFF1`). Revision 3 clocks a card that has
+not switched at 42.5 MHz, which the card has not agreed to; this is a matter of timing only, it sends no
+other command than before, and what is stored on the card cannot change by it. This is enforced by the logic and
 not by the program: a guard in the SPI master looks at every byte before it is sent, refuses anything else,
 then lets the card go and sends nothing more until the module is loaded again. The guard also refuses chip
 select raised in the middle of a command, so that no command can be hidden in the bytes of another. The simulation shows it with
@@ -169,3 +190,78 @@ every read is slower by its own 100 ms at each of the 120 points of steps 5, 9 a
 **The guard is as it was**: the commands are the same list, and the bench's card still lists every command
 of every run. The bench's card now also complains if it is let go or sent a command in the middle of a
 read, in every run.
+
+## 8. What three real cards said (28 December 2026, the owner's module)
+
+| Card | Revision | What was seen |
+|---|---|---|
+| SanDisk Ultra 64 GB SDXC I (maker `03`, "SDACLCE", 2017-7) | 2, seven runs, all alike, all to the end | the first read's block began 3.4 to 3.6 ms after the command; right at 21.25 MHz from point -7 to 16; the reference of 32,768 sectors: wrong 0, not come 0, 2,381 KB/s; command 6, the question: answer `00`, status `00 00 80 01 80 01 80 01 80 01 C0 01 80 01 00 00 0F 00`: **no high speed function** |
+| SanDisk 8 GB SDHC (maker `03`, "SDSU08G", 2008-7) | 1 and 2 | the same status, byte for byte: **no high speed function** |
+| 32 GB SDHC (maker `FE`, 2025-2) | 2 | status `00 32 80 01 80 01 80 01 80 01 80 01 80 03 00 00 01 00`: **yes**; it switched and was **right at 42.5 MHz** |
+
+- **This settles question O-440.** The 64 GB card takes 3.4 to 3.6 ms to its first block after a start-up;
+  revision 1 waited 0.9 ms and let the card go. Revision 2 runs to the end with it.
+- **The status block of the two cards of maker `03`:** the first two bytes (the current the card would draw)
+  are 0, which the specification gives as the sign of an error in the answer; group 1's list of functions is
+  `80 01`, function 0 only; group 2's is `C0 01` (functions 0, 14 and 15: a command set of the maker's own);
+  the function the card would switch to in group 1 is `F`, "cannot". So these cards say plainly: no.
+- **A guess, not proven** (the coordinator's): a card marked UHS-I must have the high speed function on the
+  SD bus, so these cards may be denying it in SPI mode only. What the specification this project may read
+  says about it: the switch command and the high speed mode are "as in SD mode" in the SPI chapter (7.2.13,
+  7.2.14), with two exceptions that are about when the command is valid and when the switch takes effect;
+  UHS-I as a whole is given for the SD bus and not for SPI mode (chapter 3's part on UHS-I, and the SPI
+  chapter's opening: what was defined after version 2.00 is not for SPI mode). Nothing in it says that a card may deny high speed in SPI
+  mode only, and nothing in it was found that makes high speed in SPI mode a duty of a UHS-I card. Whether
+  these two cards offer the function on the SD bus is not known: this test has no SD bus. **It stays a
+  guess.**
+
+## 9. Revision 3: 42.5 MHz without the switch, and the longer check
+
+**The owner's rule that applies:** test whether it works outside the specification; do not reject it because
+a rule says no. Two of the three cards tried say no to high speed, and one of them is the card the disk is
+wanted for most.
+
+**Without the switch.** When a card does not know command 6, says it has no high speed function, or refuses
+the order, revision 3 prints that (`NO HIGH SPEED: ...  42.5 MHz is tried all the same, WITHOUT THE SWITCH,
+which is outside the specification`) and goes on with steps 10 to 13 in the mode the card starts in: the same
+24 points, the same 32 sectors first, the same test area at every point that read those, the same counts
+against the same 21.25 MHz reference. Such a card changes its data after the *falling* clock edge, which at
+42.5 MHz comes 11.8 ns after the rising one, and it may take longer to do so than a card in high speed mode;
+so its window lies later than a switched card's, and may not exist. The 24 points cover two whole clock
+periods of 42.5 MHz (from 23.5 ns before the edge that raises the card's clock to 21.5 ns after it), so a
+window is found wherever it lies. What the 64 GB card showed at 21.25 MHz (right from point -7 to 16: its
+data changes about 8 to 10 ns after the falling edge as the FPGA sees it) would put its window at 42.5 MHz
+at about points -1 to 10; that is a forecast from one measurement, and the test is there to find out.
+
+**The longer check (step 13), for every card with a right point, switched or not.** The point is the one
+the result line names: the system clock edge with the most room, or, if no right point is such an edge, the
+middle of the longest row. 64 places are spread evenly over the whole card (place j begins at sector j times
+a 64th of the card's size); at each place 4,096 sectors (2 MB) are read at 21.25 MHz and then at 42.5 MHz at
+the chosen point, with the card's CRC-16 of every sector and the CRC-32 of every 256 sectors compared between
+the two reads. That is 262,144 sectors, 128 MB, eight times the test area, and not only the card's
+beginning. One mark is printed for each place: `o` the same, `e` the same but nearly empty (fewer than 5 of
+100 neighbouring bits differ, which tests little), `x` errors, `r` the 21.25 MHz read itself went wrong (the
+place does not count). The line under them gives the counts, the speed at 42.5 MHz in KB/s, how lively the
+data was over all places, and how many places were nearly empty; the sums over all runs with the card
+follow. **Any error in the longer check, in any run with the card, makes the result BAD or NO.** In high
+speed mode the 21.25 MHz reads are taken at the middle of step 9's row; if step 9 found no point, the longer
+check is left out and the result line says so.
+
+**How long a run takes.** The reference 7 s, the test area about 4 s at each right point (10 points: 40 s),
+the longer check about 85 s (128 MB at 2.4 MB/s and again at about 4.4 MB/s): about two and a quarter
+minutes with ten right points, under three with fourteen.
+
+**The memory.** The program had 260 bytes left of the 12 KB below `$3000` and seven functions above it
+(revision 2). Revision 3 needs about 2.5 KB more, so the test system's block RAM is 32 KB now
+(`rtl/a7/a7_sdhs_sys.v`: 8,192 long words, writable from `$6000`; `fw/a7b/a7b_0f.ld`), and the seven
+functions are back below the line. The SPI master and its guard are unchanged. The cost: a new netlist, so
+all eight seeds were placed again, and the sampling flip-flops' wires are not revision 2's to the last
+picosecond (section 2: the build's check holds them within 0.45 ns of each other as before).
+
+**The bench.** A card without the function that is right at 42.5 MHz without the switch (three kinds: no
+function, no command 6, a refused order, and a version 1 card); one whose output is never valid above
+25 MHz (`RESULT: NO`); one with a wrong check sum at one sector of the longer check and one with a wrong bit
+under a fitting check sum (`NO` and `BAD`, the place marked `x`); a card taken out in the longer check; and
+three deliberate faults that must be noticed: a card that has the function is not switched (the card
+complains of 42.5 MHz in its starting mode), the longer check's errors are not counted, and good without the
+switch is called plain GOOD.
