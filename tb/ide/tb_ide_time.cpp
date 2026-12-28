@@ -25,10 +25,20 @@
 //      when the reset fell in the clock of its step or later; the next access is answered as usual.  And a
 //      long reset with a `start` in its last clock (not taken) and in the clock after it (taken)
 //   D  the RESET line together with the core's reset in the middle of a block of data
+//   E  the held read of the status register (docs/IDE_SPEC.md section 2, revision 7): while BSY is set a one-step
+//      read of the status is answered 5 + h clocks after its start, h at most 1,023, with the status of its last
+//      step.  With cards that are slow before a block, busy after a written block, and irregular: a read that says
+//      BSY must have lasted exactly 1,028 clocks, one that says anything else between 5 and 1,028; the answer comes
+//      no later than polling without the hold would have found it; the data is right.  What is never held: the
+//      other registers, the data register, a long word, the second channel, the ROM, writes, drive 1.  A card's
+//      error, a block that never comes (the card's side gives up), a card pulled out in the middle of a command,
+//      the RESET line and the core's reset during a held read; no card at all; a card that is starting
 //
 // Environment: IDE_FAULT (the number of one fault bit, tb/ide/README.md).  With bit 23 (the registers are
 // passed by: the first form's timing) and with bit 24 (a `start` in a clock of the core's reset is taken)
-// this bench must fail; `make -C tb/ide rtl-mutants` tries both.
+// this bench must fail; `make -C tb/ide rtl-mutants` tries both.  And with each of the hold's four: 28 (no read is
+// held: the board until revision 6), 29 (a hold ends only with BSY), 30 (a held read answers with the status of its
+// first step), 31 (every read of the task file is held while BSY is set).
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +56,7 @@ static const int XL = 2;                 // the ROM's long word: x_beat in the s
 static int xcnt = -1; static uint32_t xaddr;
 static uint32_t rs = 20261222;
 static uint32_t rnd() { rs = rs * 1664525u + 1013904223u; return rs >> 9; }
+static int go_max = 3000;                // an access that is not answered after this many clocks is given up
 
 static void fail(const char *what, long got, long want)
 {
@@ -78,13 +89,13 @@ static void put(uint32_t offs, int size, int we, uint32_t data)
     top->d_addr = offs; top->d_size = size == 1 ? 0 : size == 2 ? 1 : 2; top->d_we = we; top->d_wdata = data & mask[size];
 }
 // One access, started in this clock.  Returns the answer; *n is the number of clocks from the clock of `start`
-// to the clock of `ld` (0: no answer in 200 clocks).  On return the bench stands in the clock of `ld`.
+// to the clock of `ld` (0: no answer in go_max clocks).  On return the bench stands in the clock of `ld`.
 static uint32_t go(uint32_t offs, int size, int we, uint32_t data, int *n)
 {
     put(offs, size, we, data);
     top->start = 1; tick(); top->start = 0;
     int c = 1;
-    while (!top->ld && c < 200) { tick(); c++; }
+    while (!top->ld && c < go_max) { tick(); c++; }
     *n = top->ld ? c : 0;
     return top->ld_data & mask[size];
 }
@@ -126,7 +137,7 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < disk.size(); i++) disk[i] = (uint8_t)(i * 31 + (i >> 9) * 7);
     top = new Vide_unit; top->fault = f ? 1u << (f - 1) : 0;
     sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1;
-    sd->io = [](uint64_t lba, uint8_t *s, int w) { if (lba >= 8192) return 1; if (w) memcpy(&disk[lba * 512], s, 512); else memcpy(s, &disk[lba * 512], 512); return 0; };
+    sd->io = [](uint64_t lba, uint8_t *s, int w) { if (lba >= 8192 || (lba == 7000 && !w)) return 1; if (w) memcpy(&disk[lba * 512], s, 512); else memcpy(s, &disk[lba * 512], 512); return 0; };
     top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
     for (long i = 0; top->starting; i++) { tick(); if (i > 20000000) { fprintf(stderr, "TIME FAIL: the card's start-up does not end\n"); return 1; } }
     idle(20000);                                              // (the geometry)
@@ -301,6 +312,213 @@ int main(int argc, char **argv)
     eq("D the data register after RESET", rd("D the data register after RESET: N", 0x1000, 2, N1), 0x0000);
     for (long i = 0; top->sess && i < 3000000; i++) tick();
     if (sd->errors) fail("D the card model's rules broken", sd->errors, 0);
+
+
+    // ---- E: the held read of the status register
+    {
+        const int HOLD = 1023, NH = N1 + HOLD;
+        const uint32_t NOHOLD = 1u << 27;                      // fault bit 28: the board without the hold, as the reference
+        long held = 0, polls = 0;
+        // reads of the status, the next start in the clock of each answer, until BSY is gone.  *clk: the clocks from
+        // the first start to the last answer
+        auto poll = [&](const char *what, long *clk) -> uint32_t {
+            unsigned long long t0 = now; uint32_t v; char w[200];
+            for (;;) {
+                v = go(0x1E00, 1, 0, 0, &n); polls++;
+                if (v == 0x80) { snprintf(w, sizeof w, "E %s: a read that says BSY was held for all of 1,023 clocks: N", what); eq(w, n, NH); held++; }
+                else { snprintf(w, sizeof w, "E %s: a read that says BSY is gone: N between 5 and 1,028", what); checks++; if (n < N1 || n > NH) fail(w, n, N1); break; }
+                if (now - t0 > 3000000) { fail("E BSY does not end", 0, 0); break; }
+            }
+            if (clk) *clk = (long)(now - t0);
+            return v;
+        };
+        auto poll_plain = [&](long *clk) -> uint32_t {         // the same without the hold (fault bit 28 is set by the caller)
+            unsigned long long t0 = now; uint32_t v;
+            do v = go(0x1E00, 1, 0, 0, &n); while (v == 0x80 && now - t0 < 3000000);
+            *clk = (long)(now - t0);
+            return v;
+        };
+        auto after = [&]() { tick(); idle(2); };
+        auto setup = [&](uint32_t lba, int cnt) {
+            wait_ready();
+            for (long i = 0; top->sess && i < 3000000; i++) tick();   // (a read's stream is closed in the background: wait for that too)
+            wr("E device", 0x1C00, 1, 0xE0, N1); wr("E count", 0x1400, 1, cnt, N1); wr("E LBA 0", 0x1600, 1, lba & 0xff, N1);
+            wr("E LBA 1", 0x1800, 1, (lba >> 8) & 0xff, N1); wr("E LBA 2", 0x1A00, 1, (lba >> 16) & 0xff, N1);
+        };
+        auto take = [&](const char *what, uint32_t lba, int nsec) {    // a block of nsec sectors from the data register, against the card
+            for (int i = 0; i < nsec * 128; i++) {
+                uint32_t v = rd("E the data register, a long word: N", 0x1000, 4, N2);
+                size_t o = (size_t)lba * 512 + 4 * (size_t)i;
+                uint32_t g = ((uint32_t)disk[o] << 24) | (disk[o + 1] << 16) | (disk[o + 2] << 8) | disk[o + 3];
+                if (v != g) { eq(what, v, g); break; }
+            }
+            checks++;
+        };
+        auto cardslow = [&](int first, int each, int busy, int irr, int irr_n) { sd->rd_first = first; sd->rd_each = each; sd->wr_busy = busy; sd->irr = irr; sd->irr_n = irr_n; };
+
+        // E1: a sector read from a card that takes its time before the block, held and (the reference) polled
+        // without the hold: the answer must not come later than the polling finds it
+        static const int firsts[] = { 0, 300, 2000, 5000 };
+        for (int f1 : firsts) {
+            long ch = 0, cp = 0, h0 = held; char w[160];
+            cardslow(f1, 0, 0, 0, 0);
+            setup(100 + f1 / 100, 1);
+            go(0x1E00, 1, 1, 0x20, &n);
+            eq("E1 held: the status when BSY ends", poll("E1", &ch), 0x58);
+            after(); idle(3); take("E1 the sector read after held reads", 100 + f1 / 100, 1);
+            snprintf(w, sizeof w, "E1 a card that lets %d bytes pass before the block: reads that were held to the end (at least one)", f1);
+            checks++; if (held - h0 < 1 + f1 * 32 / 1100) fail(w, held - h0, 1 + f1 * 32 / 1100);
+            top->fault |= NOHOLD;
+            setup(100 + f1 / 100, 1);
+            go(0x1E00, 1, 1, 0x20, &n);
+            eq("E1 polled: the status when BSY ends", poll_plain(&cp), 0x58);
+            after(); idle(3); take("E1 the sector read after plain polling", 100 + f1 / 100, 1);
+            if (!(f == 28)) top->fault &= ~NOHOLD;
+            // (the card's bytes are 32 clocks; the two passes may stand differently against them)
+            snprintf(w, sizeof w, "E1 %d bytes before the block: the held answer no later than plain polling's (clocks from the command)", f1);
+            checks++; if (ch > cp + 40 || cp > ch + 40) fail(w, ch, cp);
+        }
+
+        // E2: what is never held, tried while the disk is busy for a long time
+        cardslow(3000, 0, 0, 0, 0);
+        setup(120, 1);
+        go(0x1E00, 1, 1, 0x20, &n); after();
+        eq("E2 the error register while busy", rd("E2 the error register while busy: N", 0x1200, 1, N1), 0x00);
+        eq("E2 sector count while busy", rd("E2 sector count while busy: N", 0x1400, 1, N1), 0x01);
+        eq("E2 LBA 0 while busy", rd("E2 LBA 0 while busy: N", 0x1600, 2, N1), 0x78FF);
+        eq("E2 LBA 1 while busy", rd("E2 LBA 1 while busy: N", 0x1800, 1, N1), 0x00);
+        eq("E2 LBA 2 while busy", rd("E2 LBA 2 while busy: N", 0x1A00, 1, N1), 0x00);
+        eq("E2 the device register while busy", rd("E2 the device register while busy: N", 0x1C00, 1, N1), 0xE0);
+        eq("E2 the data register while busy", rd("E2 the data register while busy: N", 0x1000, 2, N1), 0x0000);
+        eq("E2 a long word, device and status, while busy", rd("E2 a long word that ends in the status, while busy: N", 0x1DFE, 4, N2), 0xE0FF80FF);
+        eq("E2 a long word at the status while busy", rd("E2 a long word at the status, while busy: N", 0x1E00, 4, N2), 0x80FF80FF);
+        eq("E2 the second channel's status while busy", rd("E2 the second channel while busy: N", 0x2E00, 1, N1), 0xFF);
+        eq("E2 the ROM under the status register while busy", rd("E2 the ROM's byte at the odd address while busy: N", 0x1E01, 1, NR1), romb(0x1E01));
+        wr("E2 features written while busy: N", 0x1200, 1, 0x00, N1);
+        wr("E2 a command written while busy (ignored): N", 0x1E00, 1, 0xEC, N1);
+        eq("E2 the status as a word while busy: held", rd("E2 the status as a word while busy: N", 0x1E00, 2, NH), 0x80FF);
+        eq("E2 the status at another of its 512 addresses: held", rd("E2 the status at $1FFE while busy: N", 0x1FFE, 1, NH), 0x80);
+        wr("E2 drive 1 selected while busy: N", 0x1C00, 1, 0xF0, N1);
+        eq("E2 drive 1's status while drive 0 is busy", rd("E2 drive 1's status while drive 0 is busy: N", 0x1E00, 1, N1), 0x01);
+        wr("E2 drive 0 again: N", 0x1C00, 1, 0xE0, N1);
+        eq("E2 the status when BSY ends", poll("E2", nullptr), 0x58);
+        after(); idle(3); take("E2 the sector, after all that", 120, 1);
+
+        // E3: a sector written to a card that is busy long after the block
+        cardslow(0, 0, 400, 0, 0);
+        setup(200, 1);
+        go(0x1E00, 1, 1, 0x30, &n);
+        eq("E3 the status before the block is given", poll("E3 before the block", nullptr), 0x58);
+        after();
+        for (int i = 0; i < 128; i++) wr("E3 the data register, a long word written: N", 0x1000, 4, 0xE3000000u + i * 0x10101u, N2);
+        { long h0 = held; eq("E3 the status after the written block", poll("E3 after the block", nullptr), 0x50); after();
+          checks++; if (held - h0 < 8) fail("E3 a card that is busy for 400 bytes after the block: reads held to the end", held - h0, 8); }
+        for (int i = 0; i < 128; i++) {
+            size_t o = 200 * 512 + 4 * (size_t)i; uint32_t g = ((uint32_t)disk[o] << 24) | (disk[o + 1] << 16) | (disk[o + 2] << 8) | disk[o + 3];
+            if (g != 0xE3000000u + i * 0x10101u) { eq("E3 the written sector on the card", g, 0xE3000000u + i * 0x10101u); break; }
+        }
+
+        // E4: blocks of four sectors on a card that is slow and irregular, read and written
+        cardslow(200, 30, 150, 3, 700);
+        wait_ready(); wr("E4 device", 0x1C00, 1, 0xE0, N1); wr("E4 count", 0x1400, 1, 4, N1);
+        go(0x1E00, 1, 1, 0xC6, &n); eq("E4 SET MULTIPLE MODE", poll("E4 SET MULTIPLE MODE", nullptr), 0x50); after();
+        for (int rep = 0; rep < 3; rep++) {
+            setup(300 + 32 * rep, 16);
+            go(0x1E00, 1, 1, 0xC4, &n);
+            for (int b = 0; b < 4; b++) {
+                eq("E4 the status before a block of four", poll("E4 a block read", nullptr), 0x58);
+                after(); idle(3); take("E4 a block of four sectors", 300 + 32 * rep + 4 * b, 4);
+            }
+            eq("E4 the status after the last block", poll("E4 after the last block", nullptr), 0x50); after();
+            setup(400 + 32 * rep, 8);
+            go(0x1E00, 1, 1, 0xC5, &n);
+            for (int b = 0; b < 2; b++) {
+                eq("E4 the status before a block is given", poll("E4 a block written", nullptr), 0x58); after();
+                for (int i = 0; i < 512; i++) wr("E4 the data register, a long word written: N", 0x1000, 4, 0xE4000000u + (uint32_t)(rep * 4096 + b * 512 + i) * 0x1003u, N2);
+            }
+            eq("E4 the status after the last written block", poll("E4 after the last written block", nullptr), 0x50); after();
+            for (int i = 0; i < 1024; i++) {
+                size_t o = (size_t)(400 + 32 * rep) * 512 + 4 * (size_t)i; uint32_t g = ((uint32_t)disk[o] << 24) | (disk[o + 1] << 16) | (disk[o + 2] << 8) | disk[o + 3];
+                uint32_t wv = 0xE4000000u + (uint32_t)(rep * 4096 + i) * 0x1003u;
+                if (g != wv) { eq("E4 the written blocks on the card", g, wv); break; }
+            }
+        }
+        checks++; if (sd->n_irr < 5) fail("E4 the irregular card: blocks that took longer", sd->n_irr, 5);
+
+        // E5: the card reports an error for the sector: BSY ends with ERR, and the held read says so at once
+        cardslow(500, 0, 0, 0, 0);
+        setup(7000, 1);
+        go(0x1E00, 1, 1, 0x20, &n);
+        eq("E5 a read error: the status when BSY ends", poll("E5", nullptr), 0x51); after();
+        eq("E5 a read error: the error register", rd("E5 the error register: N", 0x1200, 1, N1), 0x40);
+
+        // E6: the block never comes: the card's side gives up (200 ms; 200,000 clocks here), and every read until then is bounded
+        cardslow(8000, 0, 0, 0, 0);
+        setup(130, 1);
+        go(0x1E00, 1, 1, 0x20, &n);
+        { long h0 = held, c6 = 0; eq("E6 a block that does not come: the status when the card's side gives up", poll("E6", &c6), 0x51); after();
+          checks++; if (held - h0 < 150 || c6 < 190000 || c6 > 230000) fail("E6 the time until the card's side gave up, in clocks", c6, 200000); }
+        cardslow(0, 0, 0, 0, 0);
+        setup(131, 1); go(0x1E00, 1, 1, 0x20, &n);
+        eq("E6 the next command after it", poll("E6 the next command", nullptr), 0x58); after(); idle(3); take("E6 the next sector", 131, 1);
+        if (sd->errors) fail("E the card model's rules broken", sd->errors, 0);
+
+        // E7: the core's reset during a held read: no answer; the RESET line during one: BSY ends and the hold with it
+        cardslow(3000, 0, 0, 0, 0);
+        setup(140, 1); go(0x1E00, 1, 1, 0x20, &n); after();
+        put(0x1E00, 1, 0, 0); top->start = 1; tick(); top->start = 0;
+        { int seen = 0; for (int c = 0; c < 300; c++) { tick(); if (top->ld) seen = 1; } eq("E7 a held read is not answered early", seen, 0);
+          top->core_rst = 1; tick(); top->core_rst = 0;
+          for (int c = 0; c < 1500; c++) { scramble(); tick(); if (top->ld) seen = 1; } eq("E7 the core's reset during a held read: an answer", seen, 0); }
+        eq("E7 the next access after it: the device register", rd("E7 the next access: N", 0x1C00, 1, N1), 0xE0);
+        eq("E7 the status after it: still busy, held", rd("E7 the status after it: N", 0x1E00, 1, NH), 0x80);
+        put(0x1E00, 1, 0, 0); top->start = 1; tick(); top->start = 0;
+        { int seen = 0, at = 0; for (int c = 0; c < 200; c++) { tick(); if (top->ld) seen = 1; } eq("E7 a held read before RESET", seen, 0);
+          top->amiga_rst = 1;
+          for (int c = 1; c <= 40 && !seen; c++) { tick(); if (top->ld) { seen = 1; at = c; } }
+          top->amiga_rst = 0;
+          checks++; if (!seen || at > 6 + L + 2) fail("E7 the RESET line during a held read: clocks until its answer (0: none)", at, 6 + L);
+          // (RESET brings the ROM back to every address, so the read that was held ends as a read of the ROM)
+          eq("E7 the RESET line during a held read: the answer is the ROM's byte", top->ld_data & 0xff, romb(0x1E00)); }
+        tick(); idle(3);
+        wr("E7 the first write to a register after RESET: N", 0x2C00, 1, 0xE0, N1);
+        wait_ready();
+        eq("E7 the status after RESET", rd("E7 the status after RESET: N", 0x1E00, 1, N1), 0x50);
+        for (long i = 0; top->sess && i < 3000000; i++) tick();
+        if (sd->errors) fail("E the card model's rules broken", sd->errors, 0);
+
+        // E8: the card is pulled out in the middle of a command: the read's block never comes; bounded as E6
+        cardslow(1000, 0, 0, 0, 0);
+        setup(150, 1); go(0x1E00, 1, 1, 0x20, &n); after();
+        sd->present = false;
+        { long c8 = 0; eq("E8 the card pulled out during a read: the status when the card's side gives up", poll("E8", &c8), 0x51); after();
+          checks++; if (c8 > 230000) fail("E8 the time until the card's side gave up, in clocks", c8, 200000); }
+        setup(151, 1); go(0x1E00, 1, 1, 0x20, &n);
+        eq("E8 the next command, the card still gone", poll("E8 the next command", nullptr), 0x51); after();
+        fprintf(stderr, "IDE time: E: %ld reads of the status in the polls, %ld of them held for all of %d clocks; the irregular card made %ld blocks slow\n", polls, held, HOLD, sd->n_irr);
+
+        // E9: no card at all: the empty bus, never held.  And a card that is still starting: BSY, not held
+        for (int card = 0; card < 2; card++) {
+            top->final(); delete top; delete sd;
+            top = new Vide_unit; top->fault = f ? 1u << (f - 1) : 0; xcnt = -1;
+            sd = new SdCard; sd->present = card != 0; sd->sectors = 8192; sd->ready_after = 400; sd->slow = 1;
+            sd->io = [](uint64_t, uint8_t *, int) { return 1; };
+            top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
+            if (card) {
+                idle(4000);
+                checks++; if (!top->starting) fail("E9 the card is still starting", 0, 1);
+                wr("E9 the first write to a register, the card starting: N", 0x1C00, 1, 0xE0, N1);
+                for (int i = 0; i < 20; i++) eq("E9 the status of a card that is starting: BSY, not held", rd("E9 the status of a card that is starting: N", 0x1E00, 1, N1), 0x80);
+            } else {
+                for (long i = 0; top->starting; i++) { tick(); if (i > 20000000) { fprintf(stderr, "TIME FAIL: the start-up without a card does not end\n"); return 1; } }
+                idle(200);
+                checks++; if (top->present) fail("E9 no card: present", 1, 0);
+                wr("E9 the first write to a register, no card: N", 0x1C00, 1, 0xE0, N1);
+                for (int i = 0; i < 20; i++) eq("E9 the status with no card: the empty bus, not held", rd("E9 the status with no card: N", 0x1E00, 1, N1), 0xFF);
+                eq("E9 the status with no card, a word", rd("E9 the status with no card, a word: N", 0x1E00, 2, N1), 0xFFFF);
+            }
+        }
+    }
 
     fprintf(stderr, "IDE time: %ld checks, %ld wrong; a step at a register is answered %d clocks after its start, a long word %d, "
             "a read of the ROM %d + L, a long word of the ROM %d + 2L (L = %d here); %llu clocks\n", checks, fails, N1, N2, 6, 10, L, now);

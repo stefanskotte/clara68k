@@ -94,15 +94,16 @@ rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time
 # are the model's mutants of the same numbers; 18 and 19 are b64_flash.v's and are tried by top.sh); 25 to 27 are
 # b64_ide.v's again and the model's mutants of the same numbers (the ROM until the first write to a register)
 RMUT    := 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 20 21 22 25 26 27
-# bits 23 and 24 are the input registers' (b64_ide.v): the time of an access, which only rtl_time counts
-TMUT    := 23 24
+# bits 23 and 24 are the input registers' (b64_ide.v): the time of an access, which only rtl_time counts; 28 to 31
+# are the held read of the status register (specification 2, revision 7), which is time and nothing else
+TMUT    := 23 24 28 29 30 31
 rtl-mutants: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time
 	@k=0; for n in $(TMUT); do \
 	  a=missed; IDE_FAULT=$$n $(B)/rtl_time > /dev/null 2>&1 || a=found; \
 	  b=missed; IDE_FAULT=$$n $(B)/rtl_test > /dev/null 2>&1 || b=found; \
 	  echo "fault bit $$n: the count of an access's clocks $$a it (the model's tests, which have no clock, $$b it)"; \
 	  [ $$a = found ] && k=$$((k+1)); \
-	done; echo "$$k of $(words $(TMUT)) fault bits of the input registers found by the count of clocks"; [ $$k = $(words $(TMUT)) ]
+	done; echo "$$k of $(words $(TMUT)) fault bits of the input registers and of the held read found by the count of clocks"; [ $$k = $(words $(TMUT)) ]
 	@k=0; for n in $(RMUT); do \
 	  a=missed; for c in 0 1; do IDE_FAULT=$$n IDE_CARD=$$c $(B)/rtl_test > /dev/null 2>&1 || a=found; done; \
 	  b=skipped; if [ -f "$(LIDE_ROM)" ]; then b=missed; IDE_FAULT=$$n IDE_CARD=1 $(B)/rtl_lide "$(LIDE_ROM)" > /dev/null 2>&1 || b=found; fi; \

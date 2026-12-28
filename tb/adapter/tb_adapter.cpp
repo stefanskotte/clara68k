@@ -59,6 +59,12 @@
 //                   the bench: red must be steady from there on, and the run ends with the bench's complaint about it
 //     cardslow=N    the card lets 1 to N bytes pass before an answer, a block or the end of busy (default 2; 1: always one,
 //                   so that two runs can be compared to the clock)
+//     cardfirst=N cardeach=N cardbusy=N cardirr=K,N   a card that is slow as real ones are (sdcard_model.h), in bytes of
+//                   32 clocks: before the first block of a read, before each later block, busy after each written
+//                   block, and about one block in K with N bytes more
+//     heldchk=1     the run must show what tb/ide/fw/idetest.c's part 6 makes: 24 or more bus cycles (its queued Chip RAM
+//                   writes) ended and 4 or more refreshes ran while reads of the status were held
+//     heldbg=1      the run must show the bus granted to another master during a held read of the status (with brrand=)
 //     cardlate=N    the card takes a write of sector N and its status then says that it failed; the sector is not
 //                   stored (default 8128, which idetest.c uses; 0: no such sector)
 //     spid=N        the flash's and the card's data arrive N system clocks late (default 1; 0 to 2 must work)
@@ -225,11 +231,17 @@ int main(int argc, char **argv) {
     card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
     { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
     card.slow = (int)num("cardslow", 2);
+    card.rd_first = (int)num("cardfirst", 0); card.rd_each = (int)num("cardeach", 0); card.wr_busy = (int)num("cardbusy", 0);
+    if (kv.count("cardirr")) { card.irr = atoi(kv["cardirr"].c_str()); size_t c = kv["cardirr"].find(','); card.irr_n = c == std::string::npos ? 0 : atoi(kv["cardirr"].c_str() + c + 1); }
     card_mem.resize(card_n * 512); for (size_t i = 0; i < card_mem.size(); i++) card_mem[i] = card_byte((uint32_t)i);
     const uint64_t card_late = (uint64_t)num("cardlate", 8128);
     // the time of an access to the board, from the clock of its start to the clock of its answer (b64_ide.v takes
     // the port's inputs through registers: 5 clocks for one step, never fewer; tb/ide/tb_ide_time.cpp has every case)
     long ide_t0 = -1, ide_acc = 0, ide_fast = 0, ide_w1 = 0, ide_w1bad = 0; bool ide_w = false;
+    // (D1) the held read of the status register (docs/IDE_SPEC.md section 2, revision 7): its clocks, the clocks of
+    // every other access to a register, and what went on in the design during held reads
+    long ide_tbad = 0, ide_held = 0, ide_held_clk = 0, ide_hold_max = 0, ide_bsy5 = 0, held_bus = 0, held_bg = 0, held_ref = 0, held_ref0 = 0;
+    uint32_t ide_a = 0; int ide_sz = 0; bool ide_we = false, bg_was = true;
     card.io = [&](uint64_t lba, uint8_t *sct, int w) { if (lba >= card_n) return 1; if (w && card_late && lba == card_late) return 2; if (w) memcpy(&card_mem[lba * 512], sct, 512); else memcpy(sct, &card_mem[lba * 512], 512); return 0; };
     top->flash_miso = 1; top->sd_d = 7;
 #ifdef B64_FAULTS
@@ -402,9 +414,27 @@ int main(int argc, char **argv) {
             }
             d_was = d_now;
 #ifdef TB_IDE
-            if (r->b64_top__DOT__ctl_start && r->b64_top__DOT__ide_hit) { ide_t0 = k; ide_w = r->b64_top__DOT__d_we && r->b64_top__DOT__d_size < 2; }
+            // while a read is held (its sixth clock and later): bus cycles that end, the bus granted to another master
+            if (ide_t0 >= 0 && k - ide_t0 > 5) { if (r->b64_top__DOT__ab_done) held_bus++; if (!top->cpu_bg_n && bg_was) held_bg++; }
+            bg_was = top->cpu_bg_n;
+            if (r->b64_top__DOT__ctl_start && r->b64_top__DOT__ide_hit) {
+                ide_t0 = k; ide_w = r->b64_top__DOT__d_we && r->b64_top__DOT__d_size < 2;
+                ide_a = r->b64_top__DOT__d_addr & 0xFFFF; ide_sz = r->b64_top__DOT__d_size; ide_we = r->b64_top__DOT__d_we; held_ref0 = sd.n_ref;
+            }
             else if (r->b64_top__DOT__ide_ld && ide_t0 >= 0) {
                 long d = k - ide_t0;
+                {   // a register's clocks are fixed; only a one-step read of the status may take longer, and 1,023 clocks longer at most
+                    const bool reg = ide_a >= 0x1000 && ide_a < 0x3000 && !(ide_sz == 0 && (ide_a & 1)) && !(ide_sz && (ide_a & 1)) && ide_sz != 3;
+                    const bool regs = !r->b64_top__DOT__u_ide__DOT__rom_all, one = ide_sz < 2;
+                    const bool st = reg && regs && !ide_we && one && (ide_a & 0xFE00) == 0x1E00;
+                    const uint32_t v = (r->b64_top__DOT__u_ide__DOT__ld_data >> (ide_sz ? 8 : 0)) & 0xFF;
+                    if (st) {
+                        if (d > 5) { ide_held++; ide_held_clk += d - 5; if (d - 5 > ide_hold_max) ide_hold_max = d - 5; held_ref += sd.n_ref - held_ref0; }
+                        if (d > 5 + 1023) { if (ide_tbad++ < 5) fprintf(stderr, "CHECK [IDE time]: a read of the status register was answered after %ld clocks (clock %ld)\n", d, k); }
+                        // a read that says BSY was held to the end (but for a card that is starting, which is not held)
+                        if (v == 0x80 && !r->b64_top__DOT__sdc_starting && d != 5 + 1023) { if (ide_bsy5++ < 5) fprintf(stderr, "CHECK [IDE time]: a read of the status that says BSY was answered after %ld clocks, not 1,028 (clock %ld)\n", d, k); }
+                    } else if (reg && (regs || ide_we) && d != (one ? 5 : 8)) { if (ide_tbad++ < 5) fprintf(stderr, "CHECK [IDE time]: $%04X size code %d %s was answered after %ld clocks (clock %ld)\n", ide_a, ide_sz, ide_we ? "written" : "read", d, k); }
+                }
                 if (!ide_acc || d < ide_fast) ide_fast = d;
                 ide_acc++;
                 if (ide_w) { ide_w1++; if (d != 5) ide_w1bad++; }     // a byte or a word written is always one step
@@ -665,6 +695,12 @@ int main(int argc, char **argv) {
         }
         fprintf(stderr, "IDE board: the card's status was read %ld times after a write, %ld of them showed an error\n", card.n_13, card.n_13bad);
         if (ide_acc) {
+            fprintf(stderr, "IDE board: reads of the status held %ld (%ld clocks in all, the longest hold %ld clocks); during held reads %ld bus cycles ended, %ld SDRAM refreshes ran, the bus stood granted to another master for %ld clocks\n",
+                    ide_held, ide_held_clk, ide_hold_max, held_bus, held_ref, held_bg);
+            if (ide_tbad) { fprintf(stderr, "FAIL: %ld accesses to the IDE board's registers were not answered in the clocks the specification gives them (5, 8, or up to 1,028 for the status while busy)\n", ide_tbad); bad = 1; }
+            if (ide_bsy5) { fprintf(stderr, "FAIL: %ld reads of the status that said BSY were not held for all of 1,023 clocks\n", ide_bsy5); bad = 1; }
+            if (num("heldchk", 0) && (held_bus < 24 || held_ref < 4)) { fprintf(stderr, "FAIL: during held reads of the status %ld bus cycles ended (24 queued Chip RAM writes expected) and %ld refreshes ran\n", held_bus, held_ref); bad = 1; }
+            if (num("heldbg", 0) && held_bg < 1) { fprintf(stderr, "FAIL: the bus was never granted to the other master during a held read\n"); bad = 1; }
             fprintf(stderr, "IDE board: %ld accesses answered, the fastest %ld clocks after its start; %ld bytes and words written, %ld of them not in 5 clocks\n",
                     ide_acc, ide_fast, ide_w1, ide_w1bad);
             if (ide_fast < 5) { fprintf(stderr, "FAIL: an access to the IDE board is answered %ld clocks after its start; one step takes 5 (the board's inputs are behind registers)\n", ide_fast); bad = 1; }
@@ -809,7 +845,7 @@ int main(int argc, char **argv) {
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
         want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "13C4" : "83E5");
 #ifdef TB_IDE
-#define B_REV "6"
+#define B_REV "7"
 #else
 #define B_REV "1"
 #endif

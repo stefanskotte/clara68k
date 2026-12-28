@@ -21,6 +21,12 @@
  *      address again until a register is written, the disk shows its signature, and a read and a write by hand
  *      work.
  *
+ *   6. the held read of the status register (specification 2, revision 7) and what must go on during it: four
+ *      times, a READ SECTORS by hand; eight Chip RAM writes, which the adapter queues; the status read at once,
+ *      which is held because the disk is busy; registers that are never held; then the sector and the eight
+ *      words in Chip RAM.  The bench counts the clocks of each access, and the bus cycles and refreshes that
+ *      ran while a read was held (tb_adapter's heldchk=1).
+ *
  * There is no Amiga system here: exec is four stand-ins (AllocMem, FreeMem, DoIO for the timer, which waits
  * about as long as it is asked to, and InitResident, which only notes the resident).  The driver's task, its
  * message port, the partition mounter and AmigaDOS do not run.  The four entry offsets are places in
@@ -373,6 +379,31 @@ __attribute__((section(".text.entry"))) int run(void)
     for (i = 0; i < 256; i++) RW(BUF + 0x1000 + 2 * i) = RW(REG(0));
     CK(same_as_card(BUF + 0x1000, 62, 1), 657);
     puts_("  RESET inside a read: the boards come again, the disk starts clean, a read and a write by hand good\n");
+
+    /* 6. the held read of the status, and what goes on during it */
+    { u32 j, held80 = 0;
+      for (j = 0; j < 4; j++) {
+        u8 s1, s2;
+        CK(wait_ready(), 700);
+        RB(REG(6)) = 0xE0; RB(REG(2)) = 1; RB(REG(3)) = (u8)(70 + j); RB(REG(4)) = 0; RB(REG(5)) = 0; RB(REG(7)) = 0x20;
+        for (i = 0; i < 8; i++) RW(0x00020000ul + 0x100 * j + 2 * i) = (u16)(0x6000 + 16 * j + i);   /* queued: the core runs on */
+        s1 = RB(REG(7));                                         /* held while the disk is busy; the queue empties meanwhile */
+        EQ(RB(REG(1)), 0, 701);                                  /* the error register, the count and the device: never held */
+        EQ(RB(REG(2)), 1, 702); EQ(RB(REG(6)), 0xE0, 703);
+        { u32 v = RL(REG(6) + 0x1FE);                            /* a long word, device and status: never held */
+          EQ(v & 0xFFFF00FFul, 0xE0FF00FFul, 704); CK((v & 0xFF00) == 0x8000 || (v & 0xFF00) == 0x5800, 714); }
+        s2 = RB(REG(7));
+        if (s1 == 0x80) held80++;
+        CK(s1 == 0x80 || s1 == 0x58, 705); CK(s2 == 0x80 || s2 == 0x58, 706);
+        CK(wait_ready(), 707); EQ(RB(REG(7)), 0x58, 708);
+        for (i = 0; i < 128; i++) RL(BUF + 4 * i) = RL(REG(0));
+        CK(same_as_card(BUF, 70 + j, 1), 709);
+        CK(wait_ready(), 710); EQ(RB(REG(7)), 0x50, 711);
+        for (i = 0; i < 8; i++) EQ(RW(0x00020000ul + 0x100 * j + 2 * i), 0x6000 + 16 * j + i, 712);
+      }
+      CK(held80 >= 1, 713);                                      /* the first read after a command found the disk busy */
+      puts_("  the status read at once after a command, with eight Chip RAM writes in the queue: the sector good, the writes there\n");
+    }
 #endif
     puts_("PASS\n");
     return 0;

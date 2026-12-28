@@ -69,12 +69,34 @@ outputs scrambled whenever no access runs; (C) one clock of the core's reset at 
 access, the clock of `start` included: no answer when the reset fell before the answer, a register written
 exactly when the reset fell in the clock of its step or later, the next accesses answered as usual; a longer
 reset with a `start` in its last clock (not taken) and in the clock after it (taken); (D) the RESET line and
-the core's reset in the middle of a block of data.
+the core's reset in the middle of a block of data; (E) **the held read of the status register** (revision 7,
+27 December 2026; `docs/IDE_SPEC.md` section 2).
+
+Part E's rule: a one-step read of the status while BSY is set is answered `5 + h` clocks after its start,
+`h` being the number of further clocks BSY stayed set, 1,023 at most, and it answers with the status of its
+last clock. What it runs: (E1) the same reads on a card that lets 0, 300, 2,000 and 5,000 bytes pass before
+a block, once held and once with fault bit 28 set in the same run (the board of revision 6, polled): both
+must see BSY end in the same clock and read the same sector; (E2) every access that is never held, while
+the disk is busy: the other registers, the data register, a long word at the status, the second channel, a
+write, the ROM's byte at an odd address, drive 1; (E3) a write to a card that is busy for 400 bytes after a
+block; (E4) blocks of four sectors on a slow and irregular card; (E5) a sector the card refuses (the read
+ends with `$51`, no later than the card's answer); (E6) a block that never comes (every read 1,028 clocks
+until the card's side gives up); (E7) the core's reset and the RESET line in a held read; (E8) the card
+pulled out in a held read; (E9) no card (`$FF`) and a card that is starting (`$80`): not held.
+
+The card model's settings for it (`sdcard_model.h`): `rd_first` (bytes before the first block of a read),
+`rd_each` (before each later block), `wr_busy` (busy bytes after a written block), `irr` and `irr_n` (every
+`irr`-th block takes `irr_n` bytes more).
 
 In the whole design the adapter's bench counts the same thing for every access to the board (`tb_adapter.cpp`
 with `TB_IDE`): no access may be answered sooner than 5 clocks after its start, and every byte or word that
 is written must be answered in exactly 5. The count is printed ("IDE board: N accesses answered, the
-fastest ...").
+fastest ..."). Since revision 7 it also checks every access's upper limit: a one-step read of the status at
+most 1,028 clocks, and exactly 1,028 when it answers `$80` on a card that is not starting; every other
+access to a register exactly 5 or 8 ("IDE board: reads of the status held ..."). `heldchk=1` asks that bus
+cycles of the Amiga ended and the SDRAM was refreshed during held reads; `heldbg=1` that the bus was
+granted to another master during one. The card's slow settings are `cardfirst=`, `cardeach=`, `cardbusy=`
+and `cardirr=K,N`.
 
 ## The whole design
 
@@ -138,11 +160,15 @@ Bench options: the comment at the top of `tb/adapter/tb_adapter.cpp` (`lide=`, `
 | 25 | `b64_ide.v` | The ROM is never shown at the registers' addresses (the board as it was until 26 December 2026): the loader gets `$FF` from the second channel |
 | 26 | | The first write to a register does not end "the ROM is everywhere": the registers can never be read |
 | 27 | | The RESET line does not bring "the ROM is everywhere" back: the second start after a reset fails as bit 25 does |
+| 28 | `b64_ide.v` | No read of the status is held (the board of revision 6): the driver sleeps once a block again |
+| 29 | | A held read has no bound: it lasts as long as BSY |
+| 30 | | A held read answers with the status of its first clock, not of its last |
+| 31 | | A read of any register of the task file is held, not the status alone |
 
-`make -C tb/ide rtl-mutants` tries 1 to 17, 20 to 22 and 25 to 27 on the RTL beside the model, and 23 and 24 on the count
-of an access's clocks (`tb_ide_time.cpp`; the tests beside the model have no clock, and whether they notice the
-two is printed and not judged); `sh tb/ide/top.sh mutants` tries 18, 19, 1, 16, 20, 21, 22, 23, 25, 26 and 27 on the whole
-design.
+`make -C tb/ide rtl-mutants` tries 1 to 17, 20 to 22 and 25 to 27 on the RTL beside the model, and 23, 24 and 28 to 31 on the count
+of an access's clocks (`tb_ide_time.cpp`; the tests beside the model have no clock, and whether they notice
+them is printed and not judged); `sh tb/ide/top.sh mutants` tries 18, 19, 1, 16, 20, 21, 22, 23, 25, 26, 27 and 28 to 31 on the whole
+design. Bit 28 is also the must-fail case of the speed test under Kickstart (below).
 
 ## Kickstart on the whole design
 
@@ -160,3 +186,35 @@ with `FULL=1`, the script's file on the card after the run.
 It needs the Kickstart image and `lide.rom` by path and amitools; without one of them it says SKIPPED. Its
 must-fail case is fault bit 25 (`ARGS=fault2=33554432` on a build with `B64_FAULTS`), which is the board as it
 was: the failure screen is seen and the driver is not in the list.
+
+## The file system's speed under Kickstart
+
+`sh tb/ide/speed.sh NAME` (27 December 2026) builds `tools/ide/dspeed` (a small AmigaDOS program of this
+repository: it writes a file of pattern data in pieces of 128 KB, reads it back, compares every long word
+and prints the times; `dspeed CHECK` only reads and compares), puts it on a card image of 4 MB with a
+start-up script, and runs Kickstart 3.1 on the whole design from the card. With `RESET=1` the bench presses
+the Amiga's reset after the first run, the machine starts from the card a second time and `dspeed CHECK`
+compares the file that was written before the reset. The program times only its calls of the file system
+(Open, each Write or Read of 128 KB, Close; making the pattern and comparing it are outside), and marks them
+by reading a byte of the board's ROM at an odd address, which the bench logs with the clock ("IDE: mark
+ADDRESS"): `$0001` a call begins, `$0003` it ends, `$0005` a phase (the writing, the reading) is over. So
+the speeds are counted in clocks, and the program's own figures (timer.device's E clock) can be held against
+them. `tb_boot` counts for it: the reads of the status that were held and for how long, the longest access,
+the **driver's timer waits** (1,000 or more reads of the status in a row that said BSY, then more than
+0.5 ms without any access to the board; a pause after fewer such reads is an interrupt or another task and
+is counted apart), and the interrupt requests that stood during a held read. What it judges is in its
+header; `WMAX=` is the largest number of timer waits allowed inside the timed calls, `KB=` the file's size,
+`ARGS=` goes to the bench (the slow card: `cardfirst=` and the others; `mapimg=`: Kickstart from the fast
+RAM; the must-fail: `fault2=268435456` on a build with `B64_FAULTS`, or `JUDGE=1 WMAX=0` on a run of
+revision 6).
+
+Two things about the card image, both found the hard way. **The root block:** `xdftool` writes the file
+system's name (`DOS\1`) into the long word at offset 496 of the root block, where a volume formatted on an
+Amiga has 0. Kickstart reads that word only when it validates a volume, takes it for a block number and
+stops with a requester ("Block 1146049281 out of range"). `tools/ide/fixroot.py IMAGE [FIRST [BLOCKS]]`
+sets the word to 0 and redoes the block's check sum; the script runs it on its image, and
+`make -C tools/ide/dspeed adf` on its floppy. **The reset:** the file system writes its bitmap and root
+block up to about a second after the last change. `ENDWR=` (150 million clocks, 1.76 s, by default) is how
+long after the card's last write the bench resets or ends; a reset sooner than the file system's last write
+leaves a volume that is validated at the next start, as on a real Amiga.
+It needs the Kickstart image, `lide.rom` and amitools, and says SKIPPED without them.

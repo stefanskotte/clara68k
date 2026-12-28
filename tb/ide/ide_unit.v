@@ -19,7 +19,7 @@ module ide_unit #(parameter integer MS = 1000) (
     output wire [1:0]  sess,
     output wire [24:0] sdc_dbg,
     output wire [19:0] ide_dbg,
-    input  wire [27:1] fault             // [13:1] and [27:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v ([19:18] are b64_flash.v's)
+    input  wire [31:1] fault             // [13:1] and [31:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v ([19:18] are b64_flash.v's)
 );
     wire        req, ack, err, bw;
     wire [1:0]  kind, slot;
@@ -32,7 +32,7 @@ module ide_unit #(parameter integer MS = 1000) (
         .x_want(x_want), .x_addr(x_addr), .x_beat(x_beat), .x_data(x_data),
         .sd_starting(starting), .sd_present(present), .sd_sectors(sectors),
         .sd_req(req), .sd_kind(kind), .sd_lba(lba), .sd_slot(slot), .sd_ack(ack), .sd_err(err), .sd_sess(sess),
-        .cb_we(bw), .cb_addr(ba), .cb_wd(bwd), .cb_rd(brd), .dbg(ide_dbg), .fault(fault[13:1]), .fault_q(fault[27:23]));
+        .cb_we(bw), .cb_addr(ba), .cb_wd(bwd), .cb_rd(brd), .dbg(ide_dbg), .fault(fault[13:1]), .fault_q(fault[31:23]));
     b64_sdspi #(.MS(MS)) u_sdc (
         .clk(clk), .starting(starting), .present(present), .sectors(sectors),
         .req(req), .kind(kind), .lba(lba), .slot(slot), .ack(ack), .err(err), .sess(sess),

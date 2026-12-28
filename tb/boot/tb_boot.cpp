@@ -63,6 +63,9 @@
 //     card=FILE     an SD card in the socket (tb/ide/sdcard_model.h) that holds this file: 512 bytes a sector
 //     cardkind=K    0 a card that counts in blocks, 1 in bytes, 2 of the first version;  cardslow=N;  spid=N: the
 //                   flash's and the card's data arrive N clocks late (default 1)
+//     cardfirst=N cardeach=N cardbusy=N cardirr=K,N   a card that is slow as real ones are (sdcard_model.h), in bytes of
+//                   32 clocks: before the first block of a read, before each later block, busy after each written
+//                   block, and about one block in K with N bytes more
 //     cardout=FILE  at the end: what the card holds then
 //     cardrom=FILE  a Kickstart file for a program to load from the card, without the file ever being on a disk
 //                   image: the card's image holds a stand-in file whose block N is the eight letters "MAPROMKS", N
@@ -334,6 +337,8 @@ int main(int argc, char **argv) {
     card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
     { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
     card.slow = (int)num("cardslow", 2);
+    card.rd_first = (int)num("cardfirst", 0); card.rd_each = (int)num("cardeach", 0); card.wr_busy = (int)num("cardbusy", 0);
+    if (kv.count("cardirr")) { card.irr = atoi(kv["cardirr"].c_str()); size_t c = kv["cardirr"].find(','); card.irr_n = c == std::string::npos ? 0 : atoi(kv["cardirr"].c_str() + c + 1); }
     // the card's sectors as they are read and written: runs of sectors that follow each other, with the clock
     struct Run { long k; uint64_t a, b; int w; }; std::vector<Run> runs; long card_rd = 0, card_wr = 0, first_wr_k = -1;
     card.io = [&](uint64_t lba, uint8_t *sct, int w) {
@@ -354,6 +359,10 @@ int main(int argc, char **argv) {
     struct Acc { long k0, k1; uint32_t a, d; int size; bool we; long n; } acc_cur = {0, 0, 0, 0, 0, false, 0};
     long ide_t0 = -1, ide_n = 0, ide_nreg = 0, ide_first_w = -1, ide_first = -1, ide_rom_even = 0, ide_rom_odd = 0, n_purple = 0; uint32_t ide_a = 0, ide_wd = 0; int ide_sz = 0; bool ide_we = false;
     int col_was = -1;
+    // (D1) the time of every access to the board (docs/IDE_SPEC.md section 2), the held reads of the status register,
+    // the driver's timer waits, and interrupt requests that stood during a held read
+    long ide_tbad = 0, ide_held = 0, ide_held_clk = 0, ide_hold_max = 0, ide_long = 0, ide_polls = 0, ide_waits = 0, ide_gaps = 0, ide_bsy_run = 0, ide_bsy_k = -1;
+    long ide_ipl_n = 0, ide_ipl_cur = 0, ide_ipl_max = 0, ide_ipl_pend = -1, ide_ipl_ack = 0, ide_ipl_after = 0, ide_marks = 0;
     auto acc_flush = [&]() {
         if (idelog && acc_cur.n) {
             fprintf(idelog, "%10ld %8.3f ms  $%04X %s %s $%0*X", acc_cur.k0, acc_cur.k0 / 85130.0, acc_cur.a, acc_cur.size == 0 ? "b" : acc_cur.size == 1 ? "w" : acc_cur.size == 2 ? "l" : "3",
@@ -492,10 +501,31 @@ int main(int argc, char **argv) {
         top->flash_miso = fl_q.front(); fl_q.pop_front();
         top->sd_d = 6 | cd_q.front(); cd_q.pop_front();
         led_chk.step(R(sdc_req), R(halted) || R(slipped), top->led_r, R(tick_r) && R(locked));
-        if (R(ctl_start) && R(ide_hit)) { ide_t0 = k; ide_a = R(d_addr) & 0xFFFF; ide_sz = R(d_size); ide_we = R(d_we); ide_wd = R(d_wdata); }
+        if (ide_t0 >= 0 && R(ipl) != 0) ide_ipl_cur++;
+        if (R(ctl_start) && R(ide_hit)) {
+            ide_t0 = k; ide_a = R(d_addr) & 0xFFFF; ide_sz = R(d_size); ide_we = R(d_we); ide_wd = R(d_wdata); ide_ipl_cur = 0;
+            // a timer wait of the driver: 1,000 reads of the status one after the other said BSY (lide.device's count before it
+            // asks timer.device for 1 ms), and then nothing touched the board for half a millisecond.  Such a pause after fewer
+            // reads is something else (an interrupt, another task) and is counted apart
+            if (ide_bsy_k >= 0 && k - ide_bsy_k > 42565) { if (ide_bsy_run >= 1000) ide_waits++; else ide_gaps++; ide_bsy_run = 0; }
+            ide_bsy_k = -1;
+        }
         else if (R(ide_ld) && ide_t0 >= 0) {
             uint32_t d = ide_we ? ide_wd : (uint32_t)R(u_ide__DOT__ld_data); d &= ide_sz == 0 ? 0xFFu : ide_sz == 1 ? 0xFFFFu : 0xFFFFFFFFu;
             bool reg = ide_a >= 0x1000 && ide_a < 0x3000 && !(ide_sz == 0 && (ide_a & 1));
+            {   // the clocks of this access.  A register's or a write's are fixed; a one-step read of the status may be held, 1,023 clocks at most
+                const long dur = k - ide_t0; const bool regs = !R(u_ide__DOT__rom_all); const bool tf_or_w = (reg && regs) || ide_we, one = ide_sz < 2;
+                const bool st = reg && !ide_we && one && (ide_a & 0xFE00) == 0x1E00 && regs;
+                if (st) {
+                    if (dur > 5) { ide_held++; ide_held_clk += dur - 5; if (dur - 5 > ide_hold_max) ide_hold_max = dur - 5;
+                                   if (ide_ipl_cur > 0) { ide_ipl_n++; if (ide_ipl_cur > ide_ipl_max) ide_ipl_max = ide_ipl_cur; ide_ipl_pend = k; } }
+                    if (dur < 5 || dur > 5 + 1023) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: a read of the status register was answered after %ld clocks\n", k, dur); }
+                    if ((d >> (ide_sz ? 8 : 0) & 0xFF) == 0x80) { ide_polls++; ide_bsy_run++; ide_bsy_k = k; } else ide_bsy_run = 0;
+                } else if ((ide_bsy_run = 0), tf_or_w && ide_sz != 3 && !(ide_sz && (ide_a & 1)) && dur != (one ? 5 : 8)) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: $%04X size code %d %s was answered after %ld clocks\n", k, ide_a, ide_sz, ide_we ? "written" : "read", dur); }
+                if (dur > ide_long) ide_long = dur;
+                if (!reg && !ide_we && ide_sz == 0 && (ide_a & 1) && regs) { ide_marks++; printf("[clock %ld, %.4f s] IDE: mark %ld: a byte of the ROM read at $%04X; so far the driver waited %ld times in the timer, %ld reads of the status said BSY, %ld were held (%ld clocks); the card: %ld sectors read, %ld written\n",
+                                                                               k, k / 85.13e6, ide_marks, ide_a, ide_waits, ide_polls, ide_held, ide_held_clk, card_rd, card_wr); }
+            }
             ide_n++; if (ide_first < 0) ide_first = ide_t0;
             if (reg) ide_nreg++; else if (!ide_we) { if (ide_a & 1) ide_rom_odd++; else ide_rom_even++; }
             if (reg && ide_we && ide_first_w < 0) { ide_first_w = ide_t0; printf("[clock %ld, %.4f s] IDE: the first write to a register of the board: $%04X, data $%X (the instruction at $%08X)\n", k, k / 85.13e6, ide_a, d, last_pc); }
@@ -503,7 +533,7 @@ int main(int argc, char **argv) {
             else { acc_flush(); acc_cur = {ide_t0, ide_t0, ide_a, d, ide_sz, ide_we, 1}; }
             ide_t0 = -1;
         }
-        if (R(core_rst)) ide_t0 = -1;
+        if (R(core_rst)) { ide_t0 = -1; ide_bsy_k = -1; }
         if (m.color0 != col_was) { col_was = m.color0; if (m.color0 == 0xF0C) n_purple++; }
         if (idestop && first_wr_k >= 0 && stop_at < 0) stop_at = first_wr_k + idestop;
 #endif
@@ -552,6 +582,9 @@ int main(int argc, char **argv) {
         if (R(d_req) && R(d_ack)) {
             uint32_t da = R(d_addr); bool we = R(d_we); int fc = R(d_fc);
             if (fc == 7) n_iack++;
+#ifdef TB_IDE
+            if (fc == 7 && ide_ipl_pend >= 0) { ide_ipl_ack++; if (k - ide_ipl_pend > ide_ipl_after) ide_ipl_after = k - ide_ipl_pend; ide_ipl_pend = -1; }
+#endif
             // (a vector read: the address ends in four times the core's vector number; VBR is not looked at)
             if (!we && fc != 7 && R(d_size) == 2 && (da & 0x3FFu) == 4 * (uint32_t)R(core__DOT__vec) && R(core__DOT__vec) >= 2) { vec_pend = true; vec_no = R(core__DOT__vec); vec_val = R(d_rdata); vec_k = k; }
             if (watch_on && (da & ~3u) == watch)
@@ -662,6 +695,10 @@ int main(int argc, char **argv) {
            (int)R(fl_ok), R(ide_on) ? "configured" : "not configured", (int)R(ide_base), R(sdc_present) ? "there" : "not there", R(sdc_starting) ? " (starting)" : "");
     printf("IDE: accesses to the board %ld (the first at clock %ld): %ld to the registers' addresses, the ROM read %ld times at even and %ld times at odd addresses; the first register written at clock %ld\n",
            ide_n, ide_first, ide_nreg, ide_rom_even, ide_rom_odd, ide_first_w);
+    printf("IDE: time: %ld accesses were not answered in their fixed number of clocks; the longest access %ld clocks; reads of the status that said BSY %ld, held %ld (%ld clocks in all, the longest hold %ld clocks); the driver's timer waits %ld; other pauses of more than 0.5 ms after a read that said BSY %ld\n",
+           ide_tbad, ide_long, ide_polls, ide_held, ide_held_clk, ide_hold_max, ide_waits, ide_gaps);
+    printf("IDE: interrupts: in %ld held reads a request stood on the IPL lines, for at most %ld clocks of a read; %ld of them were followed by an acknowledge before the next such read, the latest %ld clocks after the read's answer\n",
+           ide_ipl_n, ide_ipl_max, ide_ipl_ack, ide_ipl_after);
     printf("IDE: the background colour became the failure screen's purple ($F0C) %ld times\n", n_purple);
     printf("IDE: card: %ld commands, %ld sectors read, %ld written (the first write at clock %ld), status read %ld times (%ld with an error), %ld rule(s) broken\n",
            card.n_cmd, card_rd, card_wr, first_wr_k, card.n_13, card.n_13bad, card.errors);
