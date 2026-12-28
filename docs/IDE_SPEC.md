@@ -734,9 +734,37 @@ table's fourth row was of the emulator's own board, not of this one.
 **Still not shown:** anything of revision 6 on hardware; Kickstart 1.3, 2.04 and 3.2 with the board (the
 Kickstart test runs 3.1 only: the other images were not run); a card with more than one partition booting.
 
+**Revision 7 (27 December 2026): the held read of the status register** (section 2). The rule has five
+parts (which access is held; for how long at most; that it answers with the status of its last clock; that
+nothing else is held; that the machine goes on meanwhile), and each has a check and a way to break it on
+purpose.
+
+| Check | Result |
+|---|---|
+| `make -C tb/ide rtl`, `tb/ide/tb_ide_time.cpp` part E: the board alone on the card model, clocks counted. The same reads on cards that let 0, 300, 2,000 and 5,000 bytes pass before a block, once held and once polled as in revision 6 (fault bit 28 switched in the same run): BSY must end in the same clock and the sector must be the same. Every access that is never held, while the disk is busy (the other registers, the data register, a long word at the status, the second channel, a write, the ROM's byte at an odd address, drive 1). A write to a card that is busy for 400 bytes after a sector. Blocks of four on a slow, irregular card. A sector the card refuses. A block that never comes (every read 1,028 clocks until the card's side gives up after its 200 ms). The core's reset and the RESET line inside a held read. The card pulled out inside one. No card (`$FF`) and a card that is starting (`$80`): not held | **15,742 checks, none wrong** (2,212 in revision 6). 2,587 reads of the status in polls, 2,550 of them held for all 1,023 clocks |
+| Must-fail, on that count of clocks (`make -C tb/ide rtl-mutants`) | Each found: bit 28 (no read held: revision 6) 527,742 checks wrong; 29 (no bound) 76; 30 (the answer of the first clock) 33; 31 (every register of the task file held) 10; and 23 and 24 of revision 5 as before |
+| `make -C tb/ide all rtl`: the model's tests and lide.rom's code, the RTL beside the model | Unchanged, as it must be (the model has no clock and the hold changes no answer): 33,274 and 25,771 checks; no difference in 2,776,919, 2,198,410 and 2,127,235 accesses and in lide.rom's 330,648 on each of two cards: the counts of revision 6 |
+| **The whole design**, the 68030 (`make -C tb MMU=1 ide`, `tb/ide/top.sh`). The bench now checks every access's clocks from both sides: a one-step read of the status at most 1,028 clocks, and exactly 1,028 when it says `$80` on a card that is not starting; every other access to a register exactly 5 or 8. The acceptance program has a part 6: a status read at once after a command, with eight Chip RAM writes in the queue, and the reads that are never held. Three runs more: a slow card, an irregular one, and another bus master asking for the bus at random | **30 of 30 runs pass.** With the board absent or idle the clocks of the test ROM and of the profiler's five loads are those of the build without the board, to the clock, as before. In the acceptance run 26,766 reads were held, 27.2 million clocks in all, the longest 1,023; during held reads 28 bus cycles of the Amiga ended (the queued Chip RAM writes), 42,758 SDRAM refreshes ran (the longest gap between two refreshes in the run 7.69 us; 7.66 to 7.68 us in the runs without a held read), and in the run with another master the bus stood granted during 45,691 clocks of held reads |
+| The driver's own routines on the core (the acceptance program; the stand-in for timer.device counts the waits) | 300 sectors read at **2,197 and 2,280 KB/s** (1,174 in revision 6), 258 written at **1,545 KB/s** (969). **3 timer waits in the whole run** (209 for 215 blocks before): the three are the drive search's, not a block's. The slow card (2,500 bytes before a read's first block, 40 before each later one, 600 busy bytes after a written sector): 2,010 and 913 KB/s. The irregular card (every fourth block 2,500 bytes late): 944 to 1,061 and 792 to 820 KB/s, still 3 waits |
+| Must-fail on the whole design (`sh tb/ide/top.sh mutants`) | **17 of 17 runs as they must be** (13 in revision 6). Bit 28: a read of the status that says BSY answered after 5 clocks; 29: a read of the status answered after 16,595 clocks; 30: a read that says BSY answered after 856 clocks (the card had become ready and the first clock's answer was given); 31: a long word at the status answered after 1,031 clocks. The build with no fault bit passes without and with a card. The model's 17 mutants and the RTL's 23 fault bits beside the model are found as in revision 6 |
+| The same for the 68020 (`make -C tb ide`, `make -C tb ide-mutants`) | **30 of 30 runs pass**, with the same counts as the 68030 to the clock in the acceptance runs (with translation off the 68030 takes the 68020's clocks: 2,197 and 2,280 KB/s read, 1,545 written, 26,766 reads held). The must-fail runs: **17 of 17 as they must be**, the model's 17 mutants, 23 of 23 fault bits beside the model and 6 of 6 by the count of clocks |
+| **Kickstart 3.1 on the whole design, from the card, through the file system** (`tb/ide/speed.sh`, new; the program `tools/ide/dspeed`, new: it writes 512 KB of pattern, reads it back, compares every long word and times only the file system's calls). Revision 6 and revision 7, the same program, the same card image | Revision 6: **written at 800 KB/s (639.6 ms), read at 825 KB/s (620.6 ms)**; the driver waited in the timer 244 and 256 times (507 in the run); a sector costs 0.544 to 0.572 ms inside a command. Revision 7: **written at 1,613 KB/s (317.4 ms), read at 1,846 KB/s (277.3 ms): 2.0 and 2.2 times**; **no timer wait**; a sector costs 0.233 to 0.236 ms inside a command (2.1 MB/s); 15,475 and 15,711 reads held, 184 and 188 ms. The program's own figures, by timer.device's E clock, agree with the bench's count of clocks (801 and 825 KB/s; 1,616 and 1,850). No long word wrong in either. **Across a reset** (revision 7, the bench pulls RESET 1.76 s after the card's last write, the machine starts from the card again and `dspeed CHECK` reads the file): no long word wrong, read at 1,730 KB/s, no timer wait. In the whole run of 16.1 s no access took another number of clocks than section 2 gives it, the longest 1,028; the card model's rules were kept (262 commands, 2,228 sectors read, 1,067 written). The must-fail: the run of revision 6 judged with "no timer wait allowed" fails on that point (507), as does fault bit 28 on the bench of the whole design |
+| The same on a card that is slow and irregular | A card that lets 2,660 bytes (1.0 ms) pass before the first sector of a read, 100 bytes (38 us) before each later one, is busy for 260 bytes (98 us) more after each written sector, and takes 13,000 bytes (4.9 ms) more for about one sector in 16, read or written. Revision 7: **written at 699 KB/s (732.2 ms), read at 789 KB/s (648.8 ms), no timer wait**, no long word wrong; 47,240 and 44,544 reads held, 567 and 534 ms: three quarters and more of the time is the card's own, and the driver's 1,000 reads (12.3 ms when held) outlast its longest pause. No access outside its clocks, the card model's rules kept. (Revision 6 was not run on this card: the comparison of the two is the row above) |
+| The Kickstart test of revision 6 (`tb/ide/kick.sh` with `FULL=1`) | Passes all seven points on revision 7 (no failure screen; lide.device in exec's list; the ConfigDev claimed; the partition table read and `DH0` made; sectors of the partition read; the file system's task there; the script's file on the card, 4 sectors written), the card model's rules kept; 5.37 s of the machine's time |
+
+**Interrupts during held reads** (the worst added latency is 1,023 clocks, 12.02 us, by the rule). In the
+Kickstart run 45 held reads had an interrupt request standing on the IPL lines at some time, for at most
+1,006 clocks of the read; every one of them was acknowledged before the next such read, the latest 74
+clocks after the read's answer. So the request waits for the end of the read and no longer, as it waits for
+the end of any instruction.
+
+**Not shown:** anything of revision 7 on hardware, and so a real card's times; Kickstart 1.3, 2.04 and 3.2;
+revision 6 on the slow card.
+
 ## 12. Size and timing
 
-(The newest measurement, revision 5 with the board's inputs behind registers, is at the end of this section.)
+(The newest measurements are at the end of this section: revision 5 with the board's inputs behind
+registers, revision 6, and revision 7 with the held read of the status register.)
 
 **Measured, 21 December 2026** (`syn/a19/build.sh`, 12x, 11.75 ns, eight placements each):
 
@@ -942,3 +970,45 @@ themselves. A block of one sector (0.2 ms, inside the driver's 1,000 reads) woul
 card and is not recommended: a real card that lets a few bytes pass before a block brings the wait back, for
 every sector then.
 
+**Revision 7 (27 and 28 December 2026): the held read of the status register.** One counter of 10 bits
+(`hcnt`) and one term in the step of a register access; four fault bits in the bench's build only.
+Synthesised alone, `b64_ide.v` has 1,101 lookup tables, 169 carry cells and 529 flip-flops (1,121, 168 and
+519 before): ten flip-flops more and no lookup table more. Placed as the files for a board are
+(`syn/carol/build.sh`, 12x, 11.75 ns, eight placements each):
+
+| Build | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, seeds 1 to 8 | The file |
+|---|---|---|---|---|---|---|
+| The 68030 with its MMU, the FPU and the board (`carol68k_030_fpu_rise`, `b=73`) | 23,708 of 24,288 (580 left) | 9,500 | 50 of 56 | 8 of 28 | 11.06, 10.86, 11.29, 10.92, 10.59, 10.59, 10.96, 10.87 ns | seed 6, 10.59 ns |
+| The 68020 with the FPU and the board (`carol68k_020_fpu_rise`, `b=71`) | 19,341 (4,947 left) | 8,067 | 48 | 8 | 9.79, 9.66, 9.73, 10.21, 10.16, 10.08, 10.00, 9.91 ns | seed 2, 9.66 ns |
+
+**All 16 placements meet 11.75 ns.** The 68020's slowest has 1.54 ns to spare. **The 68030's slowest (seed 3,
+11.29 ns) has 0.46 ns, a little less than the 0.5 ns the rule asks for** (revision 6: 0.41 ns); its worst path
+is inside the core (through the core's small RAMs `ptab`, `pctr` and `rstk` to its register `ptg`, 17 steps)
+and has nothing of the board on it. The 68020 build has ten flip-flops more than in revision 6 (8,067 against
+8,057), which is the counter, and 54 cells more (19,341 against 19,287).
+
+**The 68030 build's 288 cells more than the tree before (23,420 in the same flow) are not the hold.** The
+old tree with two state codes of `b64_ide.v` swapped, which is the same machine, comes out at 23,704; with
+only the revision number changed at 23,419. By block, from the old tree to revision 7: the board's own
+lookup tables 994 to 957; the MMU's, which nothing here touches, 2,491 to 2,715. The mapper has two results
+for the MMU's block, about 285 cells apart, and a change anywhere in the flattened design decides which it
+gives (the log, 28 December 2026, O-411). Nothing was done to steer it.
+
+**Speed with revision 7, simulated** (Kickstart 3.1 on the whole design, the 68030, 512 KB through the file
+system by `tools/ide/dspeed`, the bench's card, which answers at once; `tb/ide/speed.sh`):
+
+| | Revision 6 | Revision 7 | Revision 7, Kickstart in the fast RAM |
+|---|---|---|---|
+| Written | 800 KB/s | **1,613 KB/s** | 2,091 KB/s |
+| Read | 825 KB/s | **1,846 KB/s** | 2,167 KB/s |
+| The driver's timer waits | 244 and 256 | 0 and 0 | 0 and 0 |
+| A sector inside a command | 0.544 to 0.572 ms | 0.233 to 0.236 ms | 0.228 to 0.232 ms |
+
+(Revision 6 comes out faster here than the 731 and 720 KB/s of the paragraph above: this is another
+program, which times the file system's calls only.) A block of four
+sectors now costs 0.94 ms inside a command, of which 0.78 ms are the card's clock: **the card's clock sets
+the speed**, as the first calculation said, and what would shorten it is section 9 of the study
+(`docs/STUDY_IDE.md`: the high speed mode at 42.56 MHz first). The part that is left between the commands
+is Kickstart's code run from the ROM (1.2 ms a request; 0.03 ms from the fast RAM). On a card that is slow
+and irregular (one sector in 16 takes 4.9 ms more): 699 and 789 KB/s, still without a timer wait. **None of
+this is measured on a board.**

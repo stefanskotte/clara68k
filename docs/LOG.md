@@ -1,5 +1,241 @@
 # Carol68k: log (newest first)
 
+## 27 and 28 December 2026: the SD card disk faster: the held read of the status register (IDE board revision 7), measured under Kickstart, and a study of the next steps (row A12, session D1; branch a12-d1)
+
+**Goal (the coordinator's task).** The owner, 27 December 2026: the card starts the Amiga with revision 6;
+see what can be done about disk speed. Five parts: (1) O-352, on its recommendation (the owner has not
+answered it by name): the board holds back its answer to a read of the status register while BSY is set,
+the specification first, then the RTL; an access always ends within a fixed bound; no read gives another
+answer than at the moment it ends; interrupts, refresh, the Chip RAM queue and another bus master do not
+suffer, with the worst added interrupt latency stated and tested; card models that are slow before a block,
+during a write, and irregular. (2) Small: some tens of cells, 300 to stay free in the 68030 build after
+this session and C1, nothing new on the longest paths. (3) Tests: the IDE set for both processors, directed
+tests and a must-fail for each rule, Kickstart 3.1 on the whole design through the file system with the
+driver's timer waits counted before and after, KB/s before and after with the same program. (4) A study
+without RTL: four data lines, a faster card clock, larger transfers, where the 2.03 ms between two
+single-sector requests go (O-357), what the board's wiring allows, a recommendation. (5) Eight placements of
+`carol68k_030_fpu_rise` and of `carol68k_020_fpu_rise`, the revision number, the documents, a text for the
+owner. Not in this session: the caches (C1), the higher clocks (F1), `lide.rom` itself.
+
+**The result in short.**
+
+- **Built: revision 7.** A read of the status register in one step (a byte at the even address, or a word)
+  is held while BSY is set, for at most 1,023 clocks (12.02 us), and answers with the status of its last
+  clock. Nothing else is held: no write, no other register, not the data register, not a long word, not the
+  second channel, not the ROM, not drive 1, not while there is no card or the card is starting. An access
+  takes 5 + h clocks, at most 1,028. The driver's 1,000 reads of the status then last up to 12.3 ms in place
+  of 0.31 ms, a block of four sectors (0.78 ms on the card's clock) is over long before, and the driver no
+  longer sleeps 1.8 ms in timer.device for every block. `lide.rom` is the released file, unchanged.
+- **Measured, Kickstart 3.1 on the whole design (the 68030), the same program and card image, through the
+  file system, 512 KB:**
+
+  | | Revision 6 | Revision 7 |
+  |---|---|---|
+  | Written | 800 KB/s (639.6 ms) | **1,613 KB/s** (317.4 ms): 2.0 times |
+  | Read | 825 KB/s (620.6 ms) | **1,846 KB/s** (277.3 ms): 2.2 times |
+  | The driver's timer waits in those calls | 244 and 256 | **0 and 0** |
+  | A sector inside a command | 0.544 to 0.572 ms | 0.233 to 0.236 ms (2.1 MB/s) |
+  | Read again after a reset and a second start from the card | not run | 1,730 KB/s, no long word wrong |
+  | With Kickstart in the fast RAM (MapROM) | not run | 2,091 KB/s written, 2,167 KB/s read |
+  | On a card that is slow and irregular (one sector in 16 takes 4.9 ms more) | not run | 699 and 789 KB/s, no timer wait |
+
+  The program's own figures (timer.device's E clock) agree with the bench's count of clocks to 0.3 %.
+- **The worst added interrupt latency is 1,023 clocks, 12.02 us**, by the rule (a request waits for the end
+  of the instruction, and the held read is at most that much longer). Seen: in the Kickstart run 45 held
+  reads had a request standing, all 45 were acknowledged before the next such read, the latest 74 clocks
+  after the read's answer. During held reads the Amiga's bus cycles end (the queued Chip RAM writes), the
+  SDRAM is refreshed (42,758 refreshes during held reads in the acceptance run; the longest gap between two
+  7.69 us against 7.66 to 7.68 us without) and the bus is granted to another master (45,691 clocks of held
+  reads with the bus granted, in the run with a master asking at random).
+- **Size.** The hold is one counter of 10 bits and one term: 10 flip-flops, and `b64_ide.v` synthesised
+  alone has 20 lookup tables fewer than before (1,101 against 1,121; 529 flip-flops against 519).
+  **The whole 68030 build came out at 23,708 cells (580 left of 24,288), 288 more than the same flow gives
+  for the tree this branch started from (23,420).** That difference is not the hold: the mapper gives
+  23,704 for the old tree with two state codes of the old `b64_ide.v` swapped, an equivalent change (see
+  "The cell count" below and O-411). 580 is above the 300 that must stay, before C1's part.
+- **Timing.** `carol68k_030_fpu_rise`: all eight placements meet 11.75 ns: 11.06, 10.86, 11.29, 10.92,
+  10.59, 10.59, 10.96, 10.87 ns; the slowest has 0.46 ns (the rule asks for about 0.5), its worst path is
+  inside the core (through its small RAMs `ptab`, `pctr` and `rstk` to the register `ptg`), nothing of the
+  board on it.
+  `carol68k_020_fpu_rise`: all eight meet: 9.79, 9.66, 9.73, 10.21,
+  10.16, 10.08, 10.00, 9.91 ns; 19,341 cells (4,947 left), 8,067 flip-flops (ten more than revision 6).
+- **The study** (`docs/STUDY_IDE.md` section 9): with revision 7 two thirds of a large read is the card
+  moving bytes one bit at a time at 21.28 MHz. Next, in this order: the high speed mode in SPI at 42.56 MHz
+  (about 1.5 times through the file system, 100 to 150 cells, after a throw-away bitstream has shown the
+  sample point on real cards); a second buffer (1.2 to 1.3 times more, one block RAM, 60 to 100 cells);
+  ACMD23 if the board's write figures ask for it; four data lines (the board's pins allow them, three to
+  four times, but 300 to 500 cells more than today, which the 68030 build with the FPU does not have).
+  A larger block gains nothing any more.
+- **O-357 is answered by measurement:** the time between two single-sector requests (1.18 ms in this
+  session's runs, 1.9 ms while the file's list blocks are read) is Kickstart's own code run from the ROM.
+  With Kickstart in the fast RAM it is 0.03 ms. The board sees no access in that time.
+- **Not on hardware.** Nothing of revision 7 has run on a board.
+
+**What was read (provenance).** `CLAUDE.md` in full. `docs/LOG.md`: the entry of session I1 (its sections 5,
+6 and 9: O-352, O-353, O-357) and the newest entry (P1) for the size and timing figures. `docs/IDE_SPEC.md`
+in full. `docs/STUDY_IDE.md`: its parts on speed and section 8 (the driver's polling, from I1's
+disassembly; **`lide.rom` was not disassembled again in this session**, and its bytes were used only as the
+file the benches load). `tb/ide/README.md`, `docs/PLAN.md` row A12, `tb/boot/README.md` (the time of a
+Kickstart run). This repository's own RTL and benches: `rtl/adapter/b64_ide.v`, `b64_sdspi.v`, `b64_top.v`,
+`b64_ports.v` (the data port: who waits for whom), `tb/ide/*`, `tb/adapter/tb_adapter.cpp`,
+`tb/boot/tb_boot.cpp`, `tb/ide/kick.sh`, `tb/maprom/kick.sh`, `tools/maprom` (how a program for AmigaDOS is
+built and tried in vamos here), `syn/carol/*`, `syn/synth.sh`, `syn/adapter/base64_revc.lpf` (the SD
+socket's six pins). The coordinator's `idetest.c` in `~/Devel/cleanroom-68020-bitstreams/carol68k_1_results/ide/source/`
+(its first 60 lines: how it timed). **The SD Association's Physical Layer Simplified Specification, version
+9.10** (`~/Devel/m68k-docs/`): its text was extracted into the gitignored `build/d1/sd/` and that extract was
+deleted at the end of the session; read there: the list of bus speed modes among the features at its head
+(chapter 1), 4.3.10 (the switch command), 4.3.11 (the high speed mode), the paragraph of 4.3.4 on ACMD23,
+the line of 4.7.3 that says from which version a card must have the switch command, 6.6.6 and 6.6.7 (the bus timing of the default and the high speed mode: blank in this edition),
+7.2.14 and 7.2.15 (the high speed mode and the speed class in SPI mode), the SPI command table of 7.3.1.3
+(which commands SPI mode has). Nothing of its text, tables or figures is in this repository; what the study
+says of it is in my own words. **Oracles and black boxes run:** Kickstart 3.1 (40.63) by its path, on the
+simulated design, never copied, never disassembled, on no disk image; the dump of the simulated machine's
+RAM that showed the requester's text (below) was made in `build/` and is deleted. `lide.rom` Release-40.12 by
+its path, its SHA-256 checked by the scripts. Musashi, as the processor inside `tb/ide/lide_run.c` as
+before (run, its source not read in this session). amitools (`rdbtool`, `xdftool`, `vamos`). **Not read, not
+opened:** lide.device's source and its source archive; RIPPLE's CPLD source; any 68000-family core or other
+accelerator gateware; anything under `~/Devel/base64_gateware020/`. No web page was fetched and nothing was
+searched for. Nobody was contacted. Nothing was written outside this worktree.
+
+**What was produced** (commits on `a12-d1`, on top of `dbf59ca`):
+
+- `ddb5623` `docs/IDE_SPEC.md`: revision 7 specified before the RTL (section 2: the rule in five parts, the
+  bound, what is never held, the worst added latency; the revision's row).
+- `2915bdb` `rtl/adapter/b64_ide.v`: `hcnt` and the term `s_hold`; fault bits 28 (no read held: revision
+  6), 29 (no bound), 30 (the answer of the first clock), 31 (every register of the task file held), in the
+  bench's build only. `tb/ide/tb_ide_time.cpp` part E; `tb/ide/sdcard_model.h`: a card that lets bytes pass
+  before the first and before every later block, is busy longer after a written block, and is irregular.
+  `tb/boot/tb_boot.cpp`: every access's clocks, the held reads, the driver's timer waits, the interrupt
+  requests during held reads, marks, `cardfirst=` and the other card settings. `tools/ide/dspeed` (new: the
+  speed program, written from scratch, dos.library and exec.library only) and `tb/ide/speed.sh` (new).
+  The debug channel's revision 7 (`b=73` for the 68030 build, `b=71` for the 68020 build) in
+  `rtl/adapter/b64_top.v` and the `syn/carol` scripts.
+- `584ab99` the whole design: `tb/adapter/tb_adapter.cpp` checks every access's clocks from both sides and
+  counts bus cycles, refreshes and bus grants during held reads; `tb/ide/fw/idetest.c` part 6;
+  `tb/ide/top.sh`: three runs more and the four fault bits; `tb/ide/README.md`; `docs/ADAPTER_SPEC.md`
+  15.1's row for revision 7.
+- `80cfa1b` the speed program times the file system's calls only; the bench's definition of a timer wait.
+- `24a7362`, `840abd9` `tools/ide/fixroot.py` (new) and its use in `tb/ide/speed.sh` and in
+  `make -C tools/ide/dspeed adf`.
+- `ec625bc` `tb/ide/README.md`. `28a9245` `docs/STUDY_IDE.md` section 9.
+- This entry, `docs/IDE_SPEC.md` sections 11 and 12, `docs/PLAN.md` row A12.
+
+Not in the repository, in `build/` only: the bitstreams and flash images of both builds (`build/carol/`),
+`build/dspeed/dspeed` (14,908 bytes, SHA-256 `13598a8fcfb3f54fa17d25d53f838f18e20a93ccd47f9a8f147784c784871dd3`)
+and `build/dspeed/dspeed.adf` (a floppy image with the program alone, for the board; SHA-256
+`8d5aaaa26aaab3b0a9ba757e6774c3aaac4c0ef2238da72c566821d407e2c617`; made by `make -C tools/ide/dspeed adf`,
+nothing of Commodore's on it). Nothing was copied to a hand-over folder or to a USB drive.
+
+**Tests** (all on the tree of commit `584ab99` or later; the RTL did not change after `2915bdb`). The
+machine's load was between 10 and 130 all session, so every heavy job ran alone, one after the other, with
+`nice -n 19`; no test was left out for it.
+
+| Test | Result |
+|---|---|
+| `make -C tb/ide all rtl` (the model, lide.rom's code on the model, mkflash, the RTL beside the model, the count of clocks) | Pass: 33,274 and 25,771 checks; 22; 82; no difference in 2,776,919, 2,198,410 and 2,127,235 accesses and in lide.rom's 330,648 on two cards; **`tb_ide_time`: 15,742 checks, none wrong** (2,212 in revision 6) |
+| `make -C tb/ide rtl-mutants` | 17 of 17 mutants of the model; 23 of 23 fault bits beside the model; **6 of 6 by the count of clocks**: 23, 24, and the new 28 (527,742 checks wrong), 29 (76), 30 (33), 31 (10) |
+| `make -C tb MMU=1 ide` (the 68030, the whole design) | **30 of 30 runs pass** (27 before, three new: a slow card, an irregular one, another bus master). The clocks of the test ROM and the five loads with the board absent or idle unchanged to the clock. The driver's routines: 300 sectors read at 2,197 and 2,280 KB/s (1,174 in revision 6), 258 written at 1,545 KB/s (969); 3 timer waits in the run (209 before), all three the drive search's |
+| `make -C tb MMU=1 ide-mutants` | **17 of 17 runs as they must be** (bit 28: a read that says BSY answered after 5 clocks; 29: after 16,595; 30: the first clock's answer; 31: a long word answered after 1,031) |
+| `make -C tb ide` (the 68020) | **30 of 30 runs pass**, the same counts as the 68030 to the clock in the acceptance runs (with translation off the 68030 takes the 68020's clocks) |
+| `make -C tb ide-mutants` (the 68020) | **17 of 17 runs as they must be**; 17 of 17 mutants of the model, 23 of 23 fault bits beside the model, 6 of 6 by the count of clocks |
+| `sh tb/ide/speed.sh` on revision 6 (the bench built from `dbf59ca` in `build/`) | Pass on points 1, 2 and 4: 800 and 825 KB/s, 507 timer waits. **Judged with "no timer wait allowed" it fails on point 3: the must-fail at Kickstart's level** |
+| `RESET=1 WMAX=0 sh tb/ide/speed.sh` on revision 7 | **Pass on all five points**: 1,613 and 1,846 KB/s; no long word wrong, also after the reset and the second start from the card (1,730 KB/s); no timer wait; no access outside its clocks in 16.1 s of the machine's time, the longest 1,028; the card model's rules kept |
+| The same without the reset on a slow, irregular card (`cardfirst=2660 cardeach=100 cardbusy=260 cardirr=16,13000`) | Pass: 699 and 789 KB/s, no timer wait, no long word wrong |
+| The same with Kickstart in the fast RAM (`mapimg=`) | Pass: 2,091 and 2,167 KB/s, no timer wait |
+| `FULL=1 sh tb/ide/kick.sh` (the Kickstart test of revision 6) | Pass, all seven points, 5.37 s of the machine's time |
+| `syn/carol/build.sh carol68k_030_fpu_rise`, eight placements | All meet 11.75 ns (above). 23,708 cells, 9,500 flip-flops, 50 of 56 block RAMs, 8 of 28 multipliers. The file's identity checked: `b=73`. Packed: seed 6 (10.59 ns) |
+| `syn/carol/build.sh carol68k_020_fpu_rise`, eight placements | All meet 11.75 ns: 9.66 to 10.21 ns. 19,341 cells, 8,067 flip-flops, 48 block RAMs, 8 multipliers. `b=71`. Packed: seed 2 (9.66 ns) |
+
+**The cell count, and why it is not the hold's** (all in `build/`, the flow of `syn/carol/build.sh` up to
+the mapper; nothing of it is committed). The tree this branch started from: 23,420 cells, 9,490
+flip-flops. The same tree with only the debug channel's revision number changed: 23,419. The same tree
+with two state codes of `b64_ide.v` swapped (the same machine): **23,704**. This branch: 23,708; with the
+hold's term written another way: 23,758. By block, from the old tree to this branch: the board's own
+lookup tables went from 994 to 957, and the MMU's, which nothing here touches, from 2,491 to 2,715. So the
+mapper (abc9 on the flattened design) lands on one of two results about 285 cells apart for the MMU's
+block, and which one depends on changes elsewhere that have nothing to do with it. Keeping the MMU's
+hierarchy to pin it down costs more (24,183 to 24,253 cells). Nothing was done to steer it: choosing an
+encoding because the mapper likes it would be the same as choosing a seed. It matters for the room that is
+left (O-411).
+
+**Mistakes and corrections of this session.**
+
+- The first speed program timed its own work too: making the pattern and comparing it took 24 ms of every
+  128 KB and made the disk look a quarter slower than it is. It now times the file system's calls only, and
+  its figures are checked against the bench's clocks. The first "before" figures (taken with that program)
+  were thrown away and the run repeated.
+- The bench first counted every pause of more than 0.5 ms after a read that said BSY as a timer wait of the
+  driver, and so counted interrupts. A wait is now a pause after 1,000 or more such reads in a row; other
+  pauses are counted apart.
+- **The second start from the card hung in the first reset test, and it was the test's image, not the
+  board.** Kickstart showed a requester ("Error validating ... Block 1146049281 out of range"; read as text
+  from a dump of the simulated machine's RAM, which is deleted). Two causes together: the bench reset the
+  machine 0.7 s after the last write, before the file system had written its bitmap, so the volume had to
+  be validated at the next start, as on any Amiga; and `xdftool` (amitools) leaves the file system's name
+  (`$444F5301`) in the long word at offset 496 of the root block, where an Amiga's own format has 0, and
+  Kickstart's validator takes it for a block number. The same run on the bench of revision 6 hung in the
+  same way, which is how the board was cleared. `tools/ide/fixroot.py` sets the word to 0; the test now
+  waits 1.76 s after the last write. It also matters outside this test (O-413).
+- A run ended before its reading phase was over (the bench's end was set too soon after the last write);
+  `ENDWR=` was added and the run repeated.
+- I stopped my own queue and a placement run once, by their process numbers, to put the diagnosis of the
+  hang first; both were started again and are the runs reported here.
+
+**What was not done.**
+
+- **Nothing on hardware.** A real card's busy times are not known; the slow card of the tests is a guess at
+  them.
+- Kickstart 1.3, 2.04 and 3.2 were not run (the speed test and the Kickstart test use 3.1, as the task
+  said; an image of 3.2 is on this machine and could be run).
+- Revision 6 was not run on the slow card, nor with Kickstart in the fast RAM: the before-and-after pair is
+  the plain card with Kickstart in the ROM.
+- No hand-over folder was made and no README for the tester written: the coordinator does that after the
+  merge. The debug channel's line says `b=73` or `b=71`.
+- Nothing of the study's steps is built, and its cell figures are estimates by parts.
+- The cell count was not brought back to 23,420 (above).
+- `docs/REPORT.md` and `README.md` were not touched.
+
+**Questions for the owner (O-410 to O-414; O-415 to O-419 are not used).**
+
+| | Question | Recommendation |
+|---|---|---|
+| O-410 | Revision 7 changes how long a read of the status takes when the disk is busy: up to 12 us in place of 60 ns. Hand it to the board? | **Yes.** It is the whole gain of this session (twice the speed in simulation), it costs 10 flip-flops, the driver is untouched, and the rule has a bound that every test holds it to. The steps for the board are below |
+| O-411 | The 68030 build has 580 cells left where the tree before had 868, and the difference is the mapper's, not this change's (above). C1 needs room too and 300 must stay | **Count after both are merged.** If fewer than 300 are left, the first place to look is the board's own logic (O-78: about 2,700 cells where 1,100 were estimated), and the second whether the MMU's block can be written so that the mapper's two results no longer differ by 285 cells; not a seed and not an encoding picked by trial |
+| O-412 | Kickstart's code between two disk requests takes 1.2 to 1.9 ms from the ROM and 0.03 ms from the fast RAM (O-357) | **For C1 to look at**: whether that code should come from the instruction cache and why it does not. For the disk: benchmarks with MapROM on and off. Nothing to change in the board |
+| O-413 | Disks made with `xdftool` have the file system's name where an Amiga leaves 0 in the root block. Harmless until the volume is validated (a reset or power-off while it is being written); then Kickstart stops with a requester. The floppies of earlier hand-overs (`aibb65.adf`, the MapROM disk) were made the same way | **Run `tools/ide/fixroot.py` on every image the project makes** (`tools/aibb`, `tools/maprom`: two lines each; not done here because they are not this session's). Floppies that are only read are not affected |
+| O-414 | The next step for speed | **The high speed mode in SPI at 42.56 MHz**, after revision 7 has been measured on the board, and after a throw-away bitstream (like step 0d) has shown on two or three cards which sample point works. Then the second buffer. Four data lines only when cells are found (the study, section 9.7) |
+
+**For the owner: what a disk benchmark should show, and the steps for the board.**
+
+*What to expect.* With revision 5 the board measured 642 KB/s written and 744 KB/s read through the file
+system. In simulation, with a card that answers at once, revision 6 gives 800 and 825 KB/s and revision 7
+gives **1,613 and 1,846 KB/s** (Kickstart in the ROM; about 2.1 MB/s both ways with MapROM). A real card adds
+its own busy time, most of all when writing, so on the board reads should come out between 1.5 and
+1.8 MB/s and writes between 1.0 and 1.5 MB/s: **about twice the figures of revision 6 on the same card**. A
+benchmark that reads the device in large pieces should come near the 2.1 MB/s that a sector costs inside a
+command. If
+writes stay near the old figure while reads double, the card's busy time is the limit and the study's
+ACMD23 step moves up. Nothing else should change: the processor's benchmarks are the same to the clock.
+
+*Steps* (the bitstream and flash image of `carol68k_030_fpu_rise` with revision 7; the debug channel's line
+says `b=73`; the floppy `dspeed.adf` holds the program):
+
+1. **Start from the card as before.** No purple failure screen, Workbench or the shell comes from the
+   card. This is revision 6's test, repeated.
+2. **`dspeed 4096`** in a shell, with the current directory on the card (`cd DH0:` first, the program from
+   the floppy: `DF0:dspeed 4096`). It writes 4 MB, reads them back, compares, and prints two speeds and
+   "0 long words wrong: good". Report the three lines. (With the revision 6 files the same command gives
+   the "before" on the same card.)
+3. **A write and a compare across a reset.** After step 2 wait five seconds (the file system writes its
+   bitmap up to a second after the last change), reset the Amiga (Ctrl-Amiga-Amiga) or switch it off and
+   on, start from the card again, and run **`dspeed CHECK 4096`**: "0 long words wrong: good". Then
+   `dspeed DELETE`.
+4. **One common benchmark** on the card's partition (SysInfo's drive speed, or the one the owner used
+   before), once with Kickstart from the ROM and once with MapROM on, and the figures of both.
+5. **Ordinary use for a while**: copy a drawer with many small files to the card and back to RAM and
+   compare; play a module or move the mouse during a large copy (interrupts must not stutter: the held
+   read adds at most 12 us to an interrupt's wait). Report any requester, hang or wrong file.
+
 ## 27 December 2026: more speed at 12x: where the 68030's clocks go, the last pages (form L) built, a store of long words thrown away (row A22, session P1; branch a22-speed12)
 
 **Goal (the coordinator's task).** More speed at 12x (85.13 MHz), first of all for the 68030 build, in
