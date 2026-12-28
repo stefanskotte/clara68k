@@ -432,6 +432,20 @@ the constant zero and costs nothing.
 
 ### The cache switch's bits (session C1)
 
+**The bench's fault registers, all four** (session B1, 28 December 2026, when the branches were put together;
+each exists only in a build with `B64_FAULTS` and is the constant zero in every build for a board):
+
+| Register of `b64_top.v` | The bench's setting | Whose rules | Where the bits are listed |
+|---|---|---|---|
+| `tb_fault` | `fault=` | the adapter's (bus, queue, caches, SDRAM, autoconfig, MapROM, ...) | this file |
+| `tb_fault2` | `fault2=` | the IDE board's, the card's side and the flash loader's; bits 28 to 31 the held read of the status | `tb/ide/README.md` |
+| `tb_fault3` (12 bits) | `fault3=` | the cache switch's | below |
+| `tb_fault4` | `fault4=` | bits 0 to 6 the test speeds' (the SDRAM's waits, the flash's and the card's clocks); bits 29 to 31 the disk light's | `tb/fast/README.md`, `tb/led/README.md` |
+
+Before the merge the test speeds' register was also called `tb_fault3`, and the disk light's three bits were bits
+29 to 31 of `tb_fault2`, which the held read's faults 29 to 31 use too (two sessions that ran side by side): a
+must-fail run of either then broke a rule of the other as well. Each has its own bits now.
+
 A second register, `tb_fault3` of `b64_top.v`, is set from `fault3=N`
 (the random test: `faultc=N`). Each bit takes one rule of the cache
 switch away (`docs/ADAPTER_SPEC.md` 13.5).

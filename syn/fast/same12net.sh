@@ -9,6 +9,10 @@
 # circuit places and routes as it did, so the placements of before stand.  (Yosys' mapping follows the order in
 # which cells are made, so new logic that is merely switched off by a parameter would map differently: at 12x
 # the new parts are not built at all.  tb/fast/same12.sh proves the same thing formally, module by module.)
+# (B1) BASEREV=N: the base's debug line revision is set to N before it is synthesised (b64_top.v's DBG_REV and the
+# number syn/carol/idcheck.py expects), for a base that differs from this tree in that number alone and in what is
+# not built at 12x: syn/fast/same12net.sh 6028e46 with BASEREV=8 compares with main and the cache switch, before
+# the test speeds were merged.
 # Must-fail: syn/fast/same12net.sh selftest compares the 68030's netlist with the 68020's, which must differ.
 set -e -o pipefail
 BASE=b63066e
@@ -16,6 +20,12 @@ case $1 in selftest) ST=1; shift ;; carol68k_*|"") ;; *) BASE=$1; shift ;; esac
 NAMES=${*:-carol68k_030_fpu_rise carol68k_030_fpu_fall carol68k_020_fpu_rise carol68k_020_fpu_fall}
 O=build/fast/same12net; mkdir -p $O/base $O/new
 [ -f $O/base/.commit ] && [ "$(cat $O/base/.commit)" = "$(git rev-parse $BASE)" ] || { rm -rf $O/base; mkdir -p $O/base; git archive $BASE | tar xf - -C $O/base; git rev-parse $BASE > $O/base/.commit; }
+if [ -n "$BASEREV" ] && [ ! -f $O/base/.rev$BASEREV ]; then
+  sed -i '' -e "s/localparam \[3:0\] DBG_REV = 4'd[2-9];/localparam [3:0] DBG_REV = 4'd$BASEREV;/" $O/base/rtl/adapter/b64_top.v
+  sed -i '' -e "s/^B = [0-9]* << 4/B = $BASEREV << 4/" $O/base/syn/carol/idcheck.py
+  grep -q "DBG_REV = 4'd$BASEREV;" $O/base/rtl/adapter/b64_top.v && grep -q "^B = $BASEREV << 4" $O/base/syn/carol/idcheck.py || { echo "BASEREV: the base's revision could not be set"; exit 1; }
+  : > $O/base/.rev$BASEREV
+fi
 bad=0
 for n in $NAMES; do
   # (one synthesis at a time: a shared machine; the base's netlist is kept for the next call)

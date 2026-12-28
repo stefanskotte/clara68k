@@ -51,6 +51,8 @@ prove() {
     python3 -I tools/ide/mkflash.py --check "$O/${N}_flash.bin" | grep -q "lide.rom at \$100000, Release-40.12" || { echo "${N}_flash.bin has no lide.rom of Release-40.12 at \$100000"; return 1; }
   fi
 }
+# (B1) deliver.sh prove NAME...: only the checks, for syn/all/deliver.sh
+if [ "$1" = prove ]; then shift; for N in "$@"; do prove "$N" && echo "proved: $(head -1 "$ROOT/$N/id.txt" | sed 's/^id ok: //')" || exit 1; done; exit 0; fi
 for N in $NAMES; do prove "$N" || { echo "NOTHING WAS WRITTEN"; exit 1; }; done
 
 [ -d "$D" ] && { case $D in build/handover/*) rm -rf -- "$D" ;; *) echo "$D exists and is not under build/handover: remove it yourself"; exit 1 ;; esac; }

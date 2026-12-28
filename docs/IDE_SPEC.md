@@ -237,6 +237,25 @@ status late.
   longer still costs what every block cost before revision 7: one sleep, then the next 1,000 reads. A shorter
   hold (2 microseconds, O-352's first figure) would cover the bench's card and not a real one's writes. A
   longer one buys nothing but latency (next point).
+- **The bound at the test speeds (revision 8, session B1, 28 December 2026).** The bound is a time, not a
+  number of clocks. A build of a test speed (`B64_FAST`: 16x, 20x, 22x of 7M) gives the board its bound in
+  clocks of that speed, the fewest that last as long as 1,023 clocks do at 12x (`HOLD` of `b64_ide.v`, from
+  `IDE_HOLD` of `b64_top.v`; `syn/fast/idcheck.py` checks it in nanoseconds):
+
+  | Speed | Clock | `HOLD` | The longest hold | The longest access | 1,000 held reads |
+  |---|---|---|---|---|---|
+  | 12x | 11.75 ns | 1,023 | 12.02 us | 1,028 clocks, 12.08 us | 12.3 ms |
+  | 16x | 8.81 ns | 1,364 | 12.02 us | 1,369 clocks, 12.06 us | 12.2 ms |
+  | 20x | 7.05 ns | 1,705 | 12.02 us | 1,710 clocks, 12.05 us | 12.2 ms |
+  | 22x | 6.41 ns | 1,876 | 12.02 us | 1,881 clocks, 12.05 us | 12.2 ms |
+
+  With 1,023 clocks at every speed the driver's 1,000 reads would have covered 9.0, 7.2 and 6.6 ms at 16x,
+  20x and 22x in place of 12.3 ms, while a block takes the card *longer* there than at 12x, because the
+  card's clock is a whole fraction of the system clock (a bit is 8 clocks: 14.2, 17.7 and 19.5 MHz against
+  21.3 MHz at 12x; `docs/ADAPTER_SPEC.md` 12.5): the faster the processor, the sooner a slow card would have
+  met the driver's sleep again. The worst added interrupt latency is the same 12.02 us at every speed.
+  Everything else of the rule is unchanged, and a 12x build is the circuit of revision 7 (the counter of ten
+  bits, its end where all ten are set).
 - **What it costs: the processor is held in the access**, as it is in every access that waits (a cycle on
   the Amiga's bus is 0.56 microseconds and more). An interrupt is taken between two instructions, so **an
   interrupt that arrives during a held read is taken up to 1,023 clocks (12.02 microseconds) later than

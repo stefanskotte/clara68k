@@ -1,0 +1,2 @@
+# syn/all/simdisk.txt: KB/s written and read through the file system in simulation (tb/ide/speed.sh, Kickstart 3.1
+# from the card, 512 KB), by speed, for syn/all/readme.py.  Session B1 fills it in from its own runs.
