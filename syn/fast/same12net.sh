@@ -1,7 +1,7 @@
 #!/bin/bash
 # syn/fast/same12net.sh: the 12x files are the same circuits as before the test speeds (session F1).
 # From the repository root:
-#   syn/fast/same12net.sh [BASE] [names...]    BASE: the commit to compare with (default b63066e, where F1 began)
+#   syn/fast/same12net.sh [selftest] [BASE] [names...]    BASE: the commit to compare with (default b63066e, where F1 began)
 #                                              names: of syn/carol/build.sh (default: its four)
 # The commit BASE is unpacked under build/fast/same12net/base and each name is synthesised there and here, with
 # syn/carol/build.sh's own synthesis step.  syn/fast/isonet.py then compares the two netlists module by module
@@ -16,7 +16,8 @@
 # Must-fail: syn/fast/same12net.sh selftest compares the 68030's netlist with the 68020's, which must differ.
 set -e -o pipefail
 BASE=b63066e
-case $1 in selftest) ST=1; shift ;; carol68k_*|"") ;; *) BASE=$1; shift ;; esac
+[ "$1" = selftest ] && { ST=1; shift; }      # (B1) selftest may stand in front of a BASE
+case $1 in carol68k_*|"") ;; *) BASE=$1; shift ;; esac
 NAMES=${*:-carol68k_030_fpu_rise carol68k_030_fpu_fall carol68k_020_fpu_rise carol68k_020_fpu_fall}
 O=build/fast/same12net; mkdir -p $O/base $O/new
 [ -f $O/base/.commit ] && [ "$(cat $O/base/.commit)" = "$(git rev-parse $BASE)" ] || { rm -rf $O/base; mkdir -p $O/base; git archive $BASE | tar xf - -C $O/base; git rev-parse $BASE > $O/base/.commit; }
