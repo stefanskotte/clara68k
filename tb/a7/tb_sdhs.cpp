@@ -36,7 +36,7 @@
 //   badcrc=S,K  sector S comes with a wrong check sum the Kth time it is sent in a read of several sectors
 //   baddata=S,K sector S comes with one wrong bit and a check sum that fits it, the Kth time it is sent so
 //   blank=1     the card is all zeros
-//   letgo=1     chip select raised inside a command is expected (the guard cuts a command short): said, not counted
+//   letgo=1     chip select raised inside a command or in the middle of a read is expected: said, not counted
 //   phlead=1    the two phase clocks come 63 and 117 degrees BEFORE the system clock (a wrong PLL setting)
 //   busy=N      command 41 answers "not yet" N times (3)            lat=N   bytes of $FF before a block (2)
 //   stuck=1     the card never leaves its start-up state
@@ -45,6 +45,8 @@
 //   acc=US      every read (commands 17 and 18): the first block does not begin before US microseconds after
 //               the command (the specification, 4.6.2.1, lets a card take up to 100 ms: acc=100000)
 //   acc1=US     the same, but only for the first read after each start-up (command 0)
+//   trace=1     every command is printed with its time
+//   late=1      a command in the middle of a read is expected (a card slower than the specification allows): said, not counted
 //   wedge=1     a card that, once it has been sent a command in the middle of a read, answers nothing until
 //               it is told to stop (command 12) or started again
 //
@@ -186,7 +188,8 @@ struct Card {
         f[fn++] = b;
         if (fn < 6) return;
         fn = 0;
-        int ix = f[0] & 0x3F, base = idle ? 0x01 : 0x00; uint32_t a = (uint32_t)f[1] << 24 | f[2] << 16 | f[3] << 8 | f[4];
+        int ix = f[0] & 0x3F, base = idle ? 0x01 : 0x00;
+        if (trace) printf("BENCH: trace: command %d at %ld us, %zu bytes still to send\n", ix, tnow / 1000000, out.size()); uint32_t a = (uint32_t)f[1] << 24 | f[2] << 16 | f[3] << 8 | f[4];
         bool was_acmd = acmd; acmd = false;
         if ((crc_on || ix == 0 || ix == 8) && crc7(f, 5) != f[5]) { bad("a command's check sum is wrong", ix); r1(base | 0x08); return; }
         static const int rd[] = {0, 6, 8, 9, 10, 12, 13, 16, 17, 18, 55, 58, 59};
@@ -195,7 +198,8 @@ struct Card {
         else { for (int v : rd) ok |= v == ix; seen[ix]++; }
         if (!ok) { wrote = true; bad(was_acmd ? "WRITE SEEN: an application command that is not 13, 41 or 51" : "WRITE SEEN: a command that is not in the reading list", ix); r1(base | 0x04); return; }
         if (ix != 12 && ix != 0 && (wedged || (!out.empty() && !was_acmd))) {         // busy with a read: no answer
-            if (!wedged) bad("a command while the card still sends", ix);
+            if (late) { if (!nlate++) printf("BENCH: a command (%d) in the middle of a read got no answer, as this run expects\n", ix); }
+            else if (!wedged) bad("a command while the card still sends", ix);
             if (wedge) wedged = true;
             return;
         }
@@ -263,6 +267,7 @@ struct Card {
         }
         r1(0x04);
     }
+    bool trace = false, late = false; int nlate = 0;
     int next() {
         if (!present || kind == 0) return 0xFF;
         if (out.empty() && hs_next) { hs = true; hs_next = false; }
@@ -284,7 +289,10 @@ struct Card {
     void pins(long t, bool cs_n, bool sck, bool mosi) {
         bool sel = !cs_n && present && kind != 0;
         tnow = t;
-        if (!cs_q && cs_n && present && kind != 0 && rd_open && (multi || !out.empty())) bad("chip select raised in the middle of a read", (long)out.size());
+        if (!cs_q && cs_n && present && kind != 0 && rd_open && (multi || !out.empty())) {
+            if (letgo) { if (!nlet++) printf("BENCH: the card was let go in the middle of a read, as this run expects\n"); }
+            else bad("chip select raised in the middle of a read", (long)out.size());
+        }
         if (cs_q && !cs_n) { rises = 0; fn = 0; cur = 0xFF; if (sel) dout.put(t, L1); }
         if (!cs_q && cs_n) { dout.put(t, L1); if (fn) { if (letgo) { if (!nlet++) printf("BENCH: the card was let go inside a command (%d), as this run expects\n", fn); } else bad("the card was let go inside a command", fn); } }
         if (sck && !sck_q) {
@@ -333,7 +341,7 @@ int main(int argc, char **argv) {
     if (const char *s = sarg(argc, argv, "baddata")) { card.baddata = strtol(s, 0, 0); const char *c = strchr(s, ','); card.baddk = c ? strtol(c + 1, 0, 0) : 1; }
     if (card.kind == 1) card.nocmd6 = true;
     card.letgo = arg(argc, argv, "letgo", 0);
-    card.acc = arg(argc, argv, "acc", 0); card.acc1 = arg(argc, argv, "acc1", 0); card.wedge = arg(argc, argv, "wedge", 0);
+    card.acc = arg(argc, argv, "acc", 0); card.acc1 = arg(argc, argv, "acc1", 0); card.wedge = arg(argc, argv, "wedge", 0); card.trace = arg(argc, argv, "trace", 0); card.late = arg(argc, argv, "late", 0);
     bool phlead = arg(argc, argv, "phlead", 0);
 
     // the design's three outputs on their way to the card, and the clock on its way back to the design

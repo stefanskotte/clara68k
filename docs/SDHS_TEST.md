@@ -1,6 +1,7 @@
 # Bench test 0f: can an SD card be read at 42.5 MHz on this board? (`a7_0f_sdhs`)
 
-Session H1, 27 December 2026. A throw-away bitstream in the manner of bench test 0d (`docs/PLAN.md`, "A7, step
+Session H1, 27 December 2026; **revision 2**, session H2, 28 December 2026 (section 7: what the test does
+when a read goes wrong, after the first run on real cards). A throw-away bitstream in the manner of bench test 0d (`docs/PLAN.md`, "A7, step
 by step"): the iCESugar-Pro module alone on USB, an SD card in its socket, the result as text on the USB serial
 port. Nothing of it is in the core or the adapter. It answers one question for the disk of row A12 before any
 lasting logic is written: **when the card's clock is doubled, is there a moment at which the card's data can be
@@ -70,8 +71,9 @@ An error that happens once in a thousand million bits shows as a count that is n
 
 ## 4. What the serial port says
 
-115,200 baud, 8 bits, no parity. Every run prints numbered lines and ends with one line that begins with
-`RESULT:`. The lines a tester looks at:
+115,200 baud, 8 bits, no parity. The first line after loading, and the first line of every run, name the
+revision (`a7_0f_sdhs revision 2  run N`). Every run prints numbered lines and ends with one line that begins
+with `RESULT:`. The lines a tester looks at:
 
 - `RESULT: GOOD ...`, `RESULT: NARROW ...`, `RESULT: BAD ...`, `RESULT: NO HIGH SPEED ...`,
   `RESULT: FAILED: ...` or `RESULT: no card`, as in section 3, with the numbers in the same line.
@@ -80,6 +82,12 @@ An error that happens once in a thousand million bits shows as a count that is n
 - `all N run(s) with this card:` the same 24 marks over all runs since the card was put in (a point counts
   as good only if it never had an error); the `RESULT:` line is made from these, and says how many sectors
   were read at each point in all.
+
+- Before line 5, `the first read after the start-up (sector 0 at 5.31 MHz): right, its block began N ms
+  after the command`, and in line 12 `the longest wait for a block in this run: N ms`: how long this card
+  takes from a read command to its data.
+- When a run fails, or the card had to be waited for longer than for its block, a line `seen:` says what was
+  seen (section 7).
 
 LEDs: blue, a run is going on; green, GOOD; green and red together, NARROW or NO HIGH SPEED; red, BAD or
 FAILED; blue blinking, no card.
@@ -107,3 +115,57 @@ Writing at 42.5 MHz is a different test with a different bitstream, for a spare 
   FPGA's outputs are registers at the pins, so the write direction is the smaller risk; it is not shown here.
 - **The Amiga's clock.** The test runs at 85.00 MHz from the module's oscillator; in the Amiga the system
   clock is 85.13 MHz from another source. The difference in a bit's length is 0.03 ns.
+
+## 7. When a read goes wrong (revision 2)
+
+Most of the sampling points this test tries cannot read: that is what it is for. At such a point the card's
+answer to a read command is misread, or the block's first byte, or its check sum. The card itself has taken
+the command rightly (what the FPGA sends does not depend on the sampling point) and goes on with the read.
+
+**What the specification says, and what it leaves open.** A card may take up to 100 ms from a read command
+to the first byte of its block, and the host should wait at least that long (4.6.2.1; the same for the
+status block of command 6, 4.3.10). In SPI mode a card answers a command within eight bytes, and the block
+follows the answer whenever the card is ready (7.2.3). The edition this project may read says nothing of
+what a card does when chip select is raised in the middle of a read, or when another command is sent before
+the block has come; so a host must do neither.
+
+**What revision 1 did, and what happened** (28 December 2026, the owner's module). At the first point of
+step 5 (point -24, where every byte is read one bit late) the answer `00` reads as `7F`. Revision 1 then let
+the card go at once, selected it again, sent 600 bytes (0.9 ms at 5.31 MHz), took the first `$FF` as "the
+card has finished", asked for the status once, and called a card that gave no answer gone. A 64 GB SDXC card
+whose first block after each start-up takes longer than that stopped every run there; an 8 GB SDHC card did
+so only in the first run after it was put in. In the bench, a card model whose block comes 2 ms after the
+command, which goes on with a read when chip select is raised and lowered, and which gives no answer to a
+command sent in the middle of a read, stops revision 1 at the same mark with the same line. Whether the real
+cards behave exactly so is not proven: the serial text of revision 1 does not say what they answered.
+
+**What revision 2 does.**
+- **The card is never let go in the middle of a read.** Chip select stays low from the read command until
+  the block has gone by, or, for a read of several sectors, until the card has been told to stop (command
+  12), whatever was misread on the way.
+- **What is left of the read is waited out where the card can be read:** the clock is set to 5.31 MHz at
+  point 0 with the card still selected. First the card's true answer is taken, if the bytes that were misread
+  as the answer came before it (at a point that reads noise, the program stops listening too early). Then the
+  block's first byte is waited for, for up to 250 ms, which is longer than any read may take. Then the card
+  must send 520 bytes of `$FF` in a row: a block with its token and check sum is 515 bytes, so the card is
+  then not in the middle of one.
+- **A read of several sectors that goes wrong** is stopped at 5.31 MHz, and the stop is sent while a block
+  goes by (or after the 250 ms).
+- **Only then is the status asked for** (command 13). A card that gives no answer is waited for another
+  250 ms and asked again; then it is told to stop (command 12) and asked a third time. **Only a card that
+  gives no answer all three times is called gone**: within about a second of a card really being taken out.
+- **The report says what was seen.** `seen: command 17 at 21.25 MHz, point -24: answer 7F, then: the read
+  was given up; at 5.31 MHz then: a byte that was not FF (FE) after 1.3 ms; command 13: 00 00` is printed
+  before every `RESULT: FAILED` that comes from a read, and, after a line `NOTE:`, whenever a card had to be
+  asked for its status more than once. With `the first read after the start-up` and `the longest wait for a
+  block` (section 4) one run is enough to see how a card behaves.
+
+**What it costs.** A point that cannot read costs the block at 5.31 MHz and the 520 bytes, about 2 ms, in
+place of revision 1's 1 ms: under a second in a whole run. A point where the block's token is read rightly
+but its check sum is wrong costs 250 ms (the block may have begun with a misread token, so the true one is
+waited for): there are a few such points at the edges of each row. A card that takes the full 100 ms for
+every read is slower by its own 100 ms at each of the 120 points of steps 5, 9 and 10 and no more.
+
+**The guard is as it was**: the commands are the same list, and the bench's card still lists every command
+of every run. The bench's card now also complains if it is let go or sent a command in the middle of a
+read, in every run.
