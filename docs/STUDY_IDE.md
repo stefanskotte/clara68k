@@ -8,6 +8,9 @@ has been disassembled with the owner's leave and the three unknowns of section 1
 the board is specified in `docs/IDE_SPEC.md` with a reference model in `tb/ide/`. Sections 1 to 6 stand as they
 were written, as the record of what was known before; where section 8 corrects them it says so.
 
+**27 December 2026:** section 9 is a second study, of what can make the disk faster after the held read of
+the status register (revision 7 of the board). Nothing of section 9 is built.
+
 **The answer in short.** Yes. lide.device needs very little from the hardware: one Zorro II board with a ROM and eight
 task-file registers, no interrupt. Two ways lead to a disk:
 
@@ -604,3 +607,173 @@ itself; retry a failed command (not seen in the code read).
   and more. The rest is for tools.
 
 The specification is `docs/IDE_SPEC.md`; the model that fixes it is `tb/ide/ide_model.c`.
+
+
+## 9. The disk faster: a study without RTL (27 December 2026, session D1)
+
+Asked for by the owner after the card had started the Amiga ("see what can be done about disk speed"). The
+first step, the held read of the status register, is built (revision 7, `docs/IDE_SPEC.md` section 2 and its
+section 12 for the measurements). This section is about what comes after it. **Nothing of it is built.**
+How each statement is known is marked: **[M]** measured in this session's simulation (Kickstart 3.1 on the
+whole design, the 68030, the bench's card; `tb/ide/speed.sh`), **[C]** calculated from the design, **[P]** the
+pin file `syn/adapter/base64_revc.lpf`, **[SD]** the SD Association's Physical Layer Simplified
+Specification, version 9.10, in my own words, **[G]** general knowledge that the simplified edition does not
+print.
+
+### 9.1 Where the time goes now
+
+512 KB read through the file system with revision 7 take 277.3 ms in the file system's calls [M]:
+
+| Part | Time | Share |
+|---|---|---|
+| The card moves the bytes: BSY is set and the driver's reads of the status are held (256 blocks of four sectors, 2,060 card bytes each at 21.28 MHz: 0.774 ms calculated, 0.73 ms seen by the driver) | 188.6 ms | 68 % |
+| The driver moves the data and sets the commands up, with the interrupts that fall into a command (a vertical blank takes 0.67 ms, once in 20 ms) | 54.2 ms | 20 % |
+| Between the commands: the file system and exec (a read of 128 KB becomes two commands) | 34.5 ms | 12 % |
+
+Inside a command a block of four sectors takes 0.94 ms on average: 0.78 ms for the card, 0.13 ms for the
+driver's copy (13 long words a `MOVEM`, 15 clocks a long word) and the rest the interrupts that fall into it. **The card's clock is now what limits the speed**, as
+the first study calculated: two thirds of the time is the card moving bytes one bit at a time. A write is the
+same picture with the driver filling the buffer first and the card's busy time after each sector.
+
+### 9.2 A faster card clock in SPI mode
+
+- **What the standard allows [SD].** A card starts in the default speed mode, in which the clock may go up to
+  25 MHz. The high speed mode allows up to 50 MHz at the same 3.3 V. A card is put into it by the switch
+  command (CMD6: a first use asks which functions the card has, a second one switches; the card answers with
+  a block of 64 bytes of status), which cards of version 1.10 and later must have, while the high speed
+  function itself is optional for a card. The SPI chapter says of the high speed mode that it is as in SD
+  mode, so the switch is available over the present four lines. The faster modes above 50 MHz need 1.8 V
+  signalling, which this board cannot give (the socket's lines are 3.3 V pins [P]) and which SPI mode does
+  not have.
+- **Clocks that can be made from 85.13 MHz [C].** Divided by 4: 21.28 MHz (today, inside the default mode).
+  Divided by 3: 28.38 MHz, already above 25 MHz, so it needs the switch too, and its clock is 1 high and 2
+  low or the reverse. Divided by 2: **42.56 MHz**, inside the high speed mode's 50 MHz, with an even clock.
+  There is nothing between: the card's side counts system clocks.
+- **Gain [C].** At 42.56 MHz a block's 2,060 bytes take 0.387 ms in place of 0.774. A block then costs 0.55 ms
+  in place of 0.94: **about 1.7 times** the speed inside a command, about 1.5 times through the file system.
+- **Cost.** The start-up gets one data command more (CMD6 twice, each with a block of 64 bytes to take in,
+  of which a few bits are looked at) and a divider setting: **about 100 to 150 cells** in `b64_sdspi.v`
+  (estimated by parts, not synthesised). A card that does not have the function, or does not confirm the
+  switch, stays at 21.28 MHz: that path must exist and be tested.
+- **Risk: the sampling point.** At 42.56 MHz a bit lasts 23.5 ns, two system clocks. The card's data must be
+  taken by a register at the pad at one of two possible clocks, and only one of them can be right. The
+  simplified edition leaves the timing figures of both modes blank [SD], so how late a card's data may come
+  after the clock is not in an allowed source that was read; general knowledge says about 14 ns at most in
+  the high speed mode with data changing at the rising edge [G], which leaves a few nanoseconds once the
+  pads and the wires are added. Today's sampling has 35 ns after the edge that made the data and has room on
+  both sides. **This is for the board to show, not for a calculation:** a throw-away bitstream like step 0d
+  (which reports which sample points work) at 42.56 MHz, with two or three cards, before any lasting RTL.
+
+### 9.3 Four data lines (SD mode)
+
+- **What the board's wiring allows [P].** All six lines of the socket are at pins of the FPGA: the clock
+  (J12), the command line (H12) and the four data lines (K12, L12, F12, G12), each a 3.3 V pin, the
+  command and data lines with a pull-up, with nothing between the pin and the socket in the pin file. The command line and the data lines
+  can be driven in both directions. So SD mode with four data lines is possible without a change of the
+  board. (Whether the module has series resistors on these lines was not looked up; they would matter only
+  for the clock's edge at 42.56 MHz.)
+- **Gain [C].** Four bits a clock: a sector is 1,024 clocks of data, 16 of check sum and a start and an end
+  bit, and a block of four sectors takes about 0.20 ms at 21.28 MHz in place of 0.774. A block then costs
+  about 0.36 ms: **2.6 times** the speed inside a command (about 5.7 MB/s), and with the high speed mode as
+  well 0.10 ms and 0.26 ms (about 8 MB/s). At that point the driver's own copy (0.13 ms for 2 KB: 15.7 MB/s
+  at most) and the file system are what is left.
+- **Cost.** SD mode is another protocol, not a wider SPI [SD]: the start-up is different (the card must be
+  asked for its address and selected, and the width set by a command that SPI mode does not have); every
+  command needs its check sum of 7 bits, calculated, because the sector number varies; the answers come on
+  the command line, which becomes a two-way pin, in two lengths; **the check sums of the data are not
+  optional**: for a write the host must send 16 bits for each of the four lines and the card refuses a block
+  whose sums are wrong, and for a read they should be checked. That is the second SD interface of this
+  project, beside or in place of the first: **an estimated 600 to 900 cells beside the SPI side's 1,130, or
+  about 300 to 500 more than today if it replaces it** (by parts, not synthesised; the first study's figure
+  for the whole board was 500 cells more in 4-bit mode).
+- **Room.** The 68030 build with the FPU has 580 cells free and 300 must stay free; session C1 (the
+  caches) takes its part of the same room. So four data lines fit that build only in place of the SPI side
+  and only if the estimate's lower end holds; the 68020 build has room for either (about 5,000 free).
+  Timing is not the worry (the card's side is nowhere near the longest paths); cells are.
+
+### 9.4 Larger transfers and the buffer
+
+- **A larger block** (IDENTIFY's word 47: 8 or 16 sectors in place of 4; one or three block RAMs more, of
+  the 6 that are free in the 68030 build). Before revision 7 this was the cheap way to pay the timer wait
+  less often. With revision 7 nobody waits, and a larger block only saves the hand-over between the card's
+  side and the host's side, which is a few clocks: **no measurable gain. Not recommended.**
+- **Two buffers, one filling while the other is emptied.** Today the card's clock stops while the driver
+  copies a block (0.13 ms of every 0.94). With a second buffer of four sectors (one block RAM) the card
+  reads the next block of the same command meanwhile, and for a write takes the last block while the driver
+  fills the next: a block costs about 0.8 ms: **about 1.17 times** at today's clock, and more with a faster card
+  (1.33 times at 42.56 MHz, 1.6 times with four lines, because the copy's share grows). Nothing is read that
+  the host did not ask for: the sector count of the command is known. Cost: one block RAM and an estimated
+  60 to 100 cells; BSY and DRQ keep their meaning but their order in time changes, so the model, the bench
+  beside the model and the fault bits have to be extended. Medium work, low risk for the driver (it only
+  sees DRQ come sooner).
+- **Telling the card how much will be written** (ACMD23 before the write stream [SD]: the number of sectors
+  that follow, so that the card can erase them in advance; the standard says some cards then write faster,
+  and the command exists in SPI mode). The number is the ATA command's sector count, which is known. It
+  costs one more command at the start of a write (some 30 to 50 cells) and can only be judged on real
+  cards: the bench's card does not erase. To know: sectors that were announced and then not written, because
+  a RESET ended the command, may read as erased afterwards; those are sectors the host was about to
+  overwrite.
+- **The file system's side** is not the board's to change: it splits a read of 128 KB into two commands and
+  handles its own blocks one sector a command. With the present clock that is 12 % of a large read.
+
+### 9.5 The 2.03 ms between two single-sector requests (O-357)
+
+Session I1 saw 2.03 ms from one single-sector request to the next and asked where they go. **They are
+Kickstart's own code, run from the ROM over the Amiga's bus.** Measured [M], the same program and card,
+Kickstart 3.1 once from the ROM and once from the fast RAM (the bench's `mapimg=`: the MapROM image holds
+the same file and is active from power-up), revision 7:
+
+| | Kickstart in the ROM | Kickstart in the fast RAM |
+|---|---|---|
+| From the end of one single-sector command to the start of the next (17 such pairs while writing) | 1.18 ms on average, 1.00 at least | **0.03 ms** |
+| The same after a reset, while the file's list blocks are read (10 pairs) | 1.90 to 1.92 ms | not run |
+| Inside a command, a sector | 0.233 to 0.236 ms | 0.228 to 0.232 ms |
+| Between the commands, inside the file system's calls, 512 KB read | 34.5 ms | 3.3 ms |
+| 512 KB written | 317.4 ms, 1,613 KB/s | 244.9 ms, **2,091 KB/s** |
+| 512 KB read | 277.3 ms, 1,846 KB/s | 236.3 ms, **2,167 KB/s** |
+| Pauses of more than 0.5 ms inside a command (an interrupt's handler) | 34, in a run of two starts | none |
+
+The board has no part in that time: between the two commands it sees no access at all. What runs there is
+the reply of one request, exec's switch to the file system's task, the file system's work on the sector
+(after a reset 1.9 ms: it has a list block to check and to walk through), the next request and the switch
+back, some hundreds of instructions, all of it in the ROM. From the fast RAM it takes 2,500 clocks; from
+the ROM 85,000 to 160,000, 30 to 60 times as long, which fits code that is fetched word by word over the
+Amiga's bus (a bus cycle there is at least 48 system clocks) and not code that comes from the instruction
+cache; that was not looked into further. Revision 6 shows the same gap (1.08 ms on average in its run), so the held read neither made it nor
+removed it. **What follows:** a disk benchmark on the board should be run with MapROM on as well as off,
+because MapROM alone moves the figures by 17 to 30 % and that part is the ROM and not the disk; and why
+Kickstart's code between two requests is that slow from the ROM is a question for the caches' session (C1),
+not for the disk (the log, O-412). Nothing was changed for it here.
+
+### 9.6 What a real card adds
+
+The bench's card answers at once. A real card lets bytes pass before the first block of a read, and is busy
+after written sectors for a time that changes from block to block; the board's own figures (642 KB/s written
+against 731 in simulation, with revision 5) say that about one written block in five took longer than the
+card's clock alone explains. Revision 7 covers 12.3 ms of that for every block before the driver sleeps
+once; a run with a card model that is slow and irregular (about one sector in 16 takes 4.9 ms more: 699 KB/s written and 789 KB/s read, without a timer wait) is in `docs/IDE_SPEC.md` section 12.
+Past 12.3 ms the driver's own wait (1 ms asked for, 1.8 ms taken) comes back, once for every 12.3 ms, which
+is then small against the card's own time. The speed class a card is sold with says nothing here: the
+standard does not hold a card to it in SPI mode [SD].
+
+### 9.7 Recommendation
+
+In this order, each step measured on the board before the next:
+
+1. **Run revision 7 on the board** with the program of this session (`dspeed`, section 12 of the
+   specification) and one common benchmark, and read the card's real busy times off the result. If the
+   written speed stays far below the read speed, the card's busy time is the limit for writes and step 4's
+   ACMD23 moves up.
+2. **The high speed mode in SPI at 42.56 MHz** (9.2), after a throw-away bitstream has shown on two or
+   three cards that one sample point works with margin: about 1.5 times through the file system for 100 to
+   150 cells. It is the best gain for the cells the 68030 build still has.
+3. **Two buffers** (9.4): about 1.2 to 1.3 times more on top, one block RAM and 60 to 100 cells.
+4. ACMD23, if the board's write figures ask for it.
+5. **Four data lines** (9.3) are the large step (three to four times) and the large cost. They fit the 68020
+   build today. For the 68030 build with the FPU they wait until cells are found: the board's own logic is
+   the first place to look (question O-78: the disk is about 1,390 cells and the SPI side 1,130 where 1,100
+   were estimated for both), or until a build without the FPU is wanted.
+
+Steps 2 and 3 together would bring a large read to about 3.5 MB/s through the file system at an estimated
+160 to 250 cells and one block RAM. None of it changes what the driver sees, and `lide.rom` stays the
+released file.
