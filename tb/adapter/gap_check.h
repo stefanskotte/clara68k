@@ -113,6 +113,10 @@ struct GapCheck {
                 n_cyc, n_zero[1], n_tight[1], n_zero[2], n_tight[2], n_let);
         // the late start costs the function code some of its time before AS: this design keeps 100 ns (the 68000 asks for 90)
         if (m.fc_min < 100.0) { char b[120]; snprintf(b, sizeof b, "no pause: a new function code only %.1f ns before AS (this design keeps 100)", m.fc_min); m.bench_err(0, b); }
+        // the late start is in use at every speed (phases 7 and 8 ask at every clock of 7M's period); at the speeds at
+        // which the write behind a read is asked for before S7 ends (22x), this is what notices a late start that is missing
+        { long late = 0; for (int i = 1; i < 16; i++) late += n_lc[i];
+          if (late < 8) m.bench_err(0, ("no pause: only " + std::to_string(late) + " accesses began late from an idle bus (the late start of 4.11)").c_str()); }
         fprintf(stderr, "no pause: accesses that began from the idle bus, by the clocks left (0: at step 0):");
         for (int i = 0; i < 16; i++) if (n_lc[i]) fprintf(stderr, " %d: %ld (%ld with a new function code)", i, n_lc[i], n_lcfc[i]);
         fprintf(stderr, "; the shortest time from a new function code to AS: %.1f ns\n", m.fc_min);
