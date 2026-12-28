@@ -1,0 +1,9 @@
+# syn/all/simdisk5.txt: KB/s written and read through the file system in simulation (tb/ide/speed.sh, Kickstart 3.1
+# from the card, 512 KB, the 68030 at 12x), for syn/all/readme5.py.  Session D2 fills it in from its own runs.
+# fast: a card that answers at once.  slow: cardfirst=2660 cardeach=325 cardbusy=590 (cardtime=1), set from the
+# board's figures of the owner's slowest card.  before: revision 8 (14935cb); after: revision 9.
+fast_before 1,613 1,846
+fast_after 1,908 3,695
+slow_before 950 1,245
+slow_after running running
+slow_gain -

@@ -71,7 +71,8 @@
 //     heldbg=1      the run must show the bus granted to another master during a held read of the status (with brrand=)
 //     cardlate=N    the card takes a write of sector N and its status then says that it failed; the sector is not
 //                   stored (default 8128, which idetest.c uses; 0: no such sector)
-//     spid=N        the flash's and the card's data arrive N system clocks late (default 1; 0 to 2 must work)
+//     spid=N        the flash's data arrives N system clocks late (default 1; 0 to 2 must work).  (D2) The card's
+//                   data has its own timing in nanoseconds since revision 9: carddly=MIN,MAX (default 6,9)
 //     fault2=N      (only with B64_FAULTS) the IDE board's fault bits, tb/ide/README.md
 //     fault3=N      (only with B64_FAULTS) the cache switch's fault bits, tb/adapter/README.md
 //     from=ns to=ns print every change of the adapter's pins in this span
@@ -122,6 +123,9 @@
 #include "../ide/flash_model.h"
 #include "../ide/sdcard_model.h"
 #include "../led/led_check.h"
+#ifndef TB_GRN_BIT
+#define TB_GRN_BIT 22            // the green LED's own bit of that divider (b64_top's GRN_BIT)
+#endif
 #ifndef TB_LED_BIT
 #define TB_LED_BIT 19            // the bit of the green LED's divider that is the disk light's frame (b64_top's LED_BIT)
 #endif
@@ -224,10 +228,11 @@ int main(int argc, char **argv) {
     SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem, lide_rom;
     // the disk light (tb/led/led_check.h): looked at in every clock of every run of this build
     LedCheck led_chk(1L << TB_LED_BIT);
+    GreenCheck grn_chk(TB_GRN_BIT);       // the green LED: four flashes after the FPGA is loaded, then dark (15.3)
     long led_rq[3] = {0, 0, 0}, led_first = -1, led_last = -1; bool led_rq_q = false;
     const long led_slip = (long)num("ledslip", -1);
     const int spid = (int)num("spid", 1);
-    std::deque<int> fl_q(spid, 1), cd_q(spid, 1);
+    std::deque<int> fl_q(spid, 1);
     auto slurp = [&](const std::string &fn) {
         std::vector<uint8_t> d; FILE *f = fopen(fn.c_str(), "rb");
         if (!f) { perror(fn.c_str()); exit(2); }
@@ -242,6 +247,14 @@ int main(int argc, char **argv) {
     card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;
     { int kind = (int)num("cardkind", 0); card.ver = kind == 2 ? 1 : 2; card.ccs = kind == 0; }
     card.slow = (int)num("cardslow", 2);
+    // (D2) the card in time: cardhs=0 it refuses the switch to high speed (-1: it has no CMD6), carddly=min,max ns of
+    // its output, cardmax=MHz above which it gives nonsense, cardnocrc=1 no CMD59, cardfliprd=N and cardflipwr=N one
+    // block in N with a wrong bit at the fast clock (cardflipall=1: at any clock)
+    { int h = (int)num("cardhs", 1); card.hs_ok = h > 0; card.has_c6 = h >= 0 && card.ver == 2; card.crc_ok = !num("cardnocrc", 0);
+      card.unit_ns = num("cardtime", 0) ? 376.0 : 0.0;       // the card's delays as times (units of a byte at 21.28 MHz)
+      card.max_mhz = (double)num("cardmax", 0); card.flip_rd = (int)num("cardfliprd", 0); card.flip_wr = (int)num("cardflipwr", 0); card.flip_fast = !num("cardflipall", 0);
+      card.fast_ns = (MUL > 14 ? 5.0 : 2.5) * P;               // (between the slow clock's period and the fast one's)
+      if (kv.count("carddly")) sscanf(kv["carddly"].c_str(), "%lf,%lf", &card.dly_min, &card.dly_max); }
     card.rd_first = (int)num("cardfirst", 0); card.rd_each = (int)num("cardeach", 0); card.wr_busy = (int)num("cardbusy", 0);
     if (kv.count("cardirr")) { card.irr = atoi(kv["cardirr"].c_str()); size_t c = kv["cardirr"].find(','); card.irr_n = c == std::string::npos ? 0 : atoi(kv["cardirr"].c_str() + c + 1); }
     card_mem.resize(card_n * 512); for (size_t i = 0; i < card_mem.size(); i++) card_mem[i] = card_byte((uint32_t)i);
@@ -367,6 +380,9 @@ int main(int argc, char **argv) {
         top->cpu_br_n = in.br_n; top->cpu_bgack_n = in.bgack_n; top->cpu_ipl_n = in.ipl_n;
         top->cpu_reset_n = in.reset_n; top->cpu_halt_n = in.halt_n; top->cpu_d = in.d;
         top->sdram_dq = sd_dq(te);
+#ifdef TB_IDE
+        top->sd_d = 6 | card.miso(te);                            // (D2) the card's data at this edge, and at the falling one below
+#endif
         top->uart_rx = dbg.tx();
 #if MUL == 12
         top->clk_12x = 1; top->eval();
@@ -376,10 +392,9 @@ int main(int argc, char **argv) {
 #ifdef TB_IDE
         // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
         flash.pins(top->flash_cs_n, top->rootp->b64_top__DOT__u_mclk__DOT__mclk, top->flash_mosi, te + TCO);
-        card.pins(top->sd_cs_n, top->sd_clk, top->sd_cmd, te + TCO);
-        fl_q.push_back(flash.miso()); cd_q.push_back(card.miso());
+        card.pins(top->sd_cs_n, top->sd_clk, top->sd_cmd, te);             // (the card's delay is the model's: dly_min, dly_max)
+        fl_q.push_back(flash.miso());
         top->flash_miso = fl_q.front(); fl_q.pop_front();
-        top->sd_d = 6 | cd_q.front(); cd_q.pop_front();
         {   // the disk light: the request line, the two faults, the pin, and the clocks in which the divider counts
             auto *r = top->rootp;
             if (led_slip >= 0 && k >= led_slip) { r->b64_top__DOT__u_grid__DOT__slipped = 1; top->eval(); }
@@ -388,6 +403,7 @@ int main(int argc, char **argv) {
             if (rq) led_last = k;
             led_rq_q = rq;
             led_chk.step(rq, r->b64_top__DOT__halted || r->b64_top__DOT__slipped, top->led_r, r->b64_top__DOT__tick_r && r->b64_top__DOT__locked);
+            grn_chk.step(top->led_g, r->b64_top__DOT__tick_r && r->b64_top__DOT__locked);
         }
 #endif
         dbg.rx(top->uart_tx);
@@ -626,6 +642,9 @@ int main(int argc, char **argv) {
                     top->rootp->b64_top__DOT__u_grid__DOT__slipped, top->rootp->b64_top__DOT__u_grid__DOT__lost);
         to12(te + P / 2);
         top->sdram_dq = sd_dq(te + P / 2);
+#ifdef TB_IDE
+        top->sd_d = 6 | card.miso(te + P / 2);
+#endif
 #if MUL == 12
         top->clk_7m = m.pin_7m(te + P / 2 + INS);
         top->clk_12x = 0; top->eval();
@@ -707,9 +726,20 @@ int main(int argc, char **argv) {
             if (card_bad) { fprintf(stderr, "FAIL: the card differs from what the program must have left in %ld bytes\n", card_bad); bad = 1; }
         }
         if (card.stream && card.stream != 3) { card.errors++; fprintf(stderr, "CHECK [SD card]: a stream was left open at the end\n"); }
-        {   // the write errors the debug channel counts (b64_sdspi.v, up to 15) are the card's status reads that showed one
-            long got = (long)((r->b64_top__DOT__sdc_dbg >> 4) & 15), exp = card.n_13bad > 15 ? 15 : card.n_13bad;
-            if (!num("fault2", 0) && got != exp) { fprintf(stderr, "FAIL: the debug channel counts %ld write errors, the card's status showed %ld\n", got, exp); bad = 1; }
+        {   // the write error the debug channel shows (b64_sdspi.v) is a card's status read that showed one
+            long got = (long)((r->b64_top__DOT__sdc_dbg >> 1) & 1), exp = card.n_13bad != 0;
+            if (!num("fault2", 0) && !num("fault4", 0) && !card.flip_wr && got != exp) { fprintf(stderr, "FAIL: the debug channel says %ld for a write error, the card's status showed %ld\n", got, card.n_13bad); bad = 1; }
+        }
+        {   // (D2) the card's clock: what the search found, what was moved at the fast clock, the errors on the lines
+            int d = (int)r->b64_top__DOT__sdc_dbg, fo = (d >> 11) & 1, pt = (d >> 3) & 31;
+            fprintf(stderr, "IDE board: the card's clock: fast %s (point %d), the card %s to high speed, check sums %s, fall-back %s; %ld sectors read and %ld written at the fast clock; "
+                    "%ld wrong bits on the lines, %ld check sums refused by the card; the shortest period %.2f ns\n", fo ? "in use" : "not in use", pt, (d >> 10) & 1 ? "switched" : "did not switch",
+                    (d >> 8) & 1 ? "on" : "off", (d >> 9) & 1 ? "taken" : "not taken", card.n_rd_fast, card.n_wr_fast, card.n_flip, card.n_crcbad, card.per_min);
+            if (kv.count("wantpt") && card.present && (fo ? pt : -1) != (int)num("wantpt", 0)) { fprintf(stderr, "FAIL: the fast clock's sampling point is %d, expected %d\n", fo ? pt : -1, (int)num("wantpt", 0)); bad = 1; }
+            if (kv.count("wantfb") && ((d >> 9) & 1) != (int)num("wantfb", 0)) { fprintf(stderr, "FAIL: the fall-back to the slow clock: %d, expected %d\n", (d >> 9) & 1, (int)num("wantfb", 0)); bad = 1; }
+            if (kv.count("wantfastrd") && (card.n_rd_fast != 0) != (num("wantfastrd", 0) != 0)) { fprintf(stderr, "FAIL: %ld sectors were read at the fast clock\n", card.n_rd_fast); bad = 1; }
+            if (kv.count("wantfastwr") && (card.n_wr_fast != 0) != (num("wantfastwr", 0) != 0)) { fprintf(stderr, "FAIL: %ld sectors were written at the fast clock\n", card.n_wr_fast); bad = 1; }
+            if (card.need13) { card.errors++; fprintf(stderr, "CHECK [SD card]: the status was never read after a write\n"); }
         }
         fprintf(stderr, "IDE board: the card's status was read %ld times after a write, %ld of them showed an error\n", card.n_13, card.n_13bad);
         if (ide_acc) {
@@ -725,10 +755,10 @@ int main(int argc, char **argv) {
             else if (ide_w1bad) { fprintf(stderr, "FAIL: %ld bytes or words written to the IDE board were not answered 5 clocks after their start\n", ide_w1bad); bad = 1; }
         }
         fprintf(stderr, "IDE board: the flash %ld commands, %ld bytes read, %ld rules broken; the SD card %s: %ld commands, %ld sectors read, %ld written, %ld rules broken; "
-                "ROM %s, board %s at $%02X0000, card %s, last command $%02X, refused %d\n",
+                "ROM %s, board %s at $%02X0000, card %s, last command $%02X\n",
                 flash.n_cmd, flash.n_bytes, flash.errors, card.present ? "in" : "absent", card.n_cmd, card.n_rd, card.n_wr, card.errors,
                 r->b64_top__DOT__fl_ok ? "there" : "absent", r->b64_top__DOT__ide_on ? "configured" : "not configured", (int)r->b64_top__DOT__ide_base,
-                r->b64_top__DOT__sdc_present ? "found" : "not found", (int)(r->b64_top__DOT__ide_dbg & 0xFF), (int)(r->b64_top__DOT__ide_dbg >> 16));
+                r->b64_top__DOT__sdc_present ? "found" : "not found", (int)(r->b64_top__DOT__ide_dbg & 0xFF));
         m.errors += flash.errors + card.errors;
     }
 #endif
@@ -748,6 +778,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "disk light: the disk asked the card %ld times for a sector to read, %ld times for one to write, %ld times for a stream's end; "
                     "first at clock %ld, last at clock %ld\n", led_rq[0], led_rq[1], led_rq[2], led_first, led_last);
     if (!led_chk.ok()) { fprintf(stderr, "FAIL: the disk light breaks its rules\n"); bad = 1; }
+    grn_chk.summary(stderr);
+    if (!grn_chk.ok()) { fprintf(stderr, "FAIL: the green light is not four flashes after the start and dark from then on\n"); bad = 1; }
+    if (kv.count("wantgreen") && grn_chk.n_flash != atol(kv["wantgreen"].c_str())) { fprintf(stderr, "FAIL: the green light made %ld flashes, %s were wanted\n", grn_chk.n_flash, kv["wantgreen"].c_str()); bad = 1; }
 #else
     const bool red = top->led_r;
 #endif
@@ -863,7 +896,7 @@ int main(int argc, char **argv) {
         auto hx = [&](long v, int n) { char b[16]; snprintf(b, sizeof b, "%0*lX", n, v); return std::string(b); };
         want("id", kv.count("id") ? kv["id"] : MUL == 12 ? "13C4" : MUL == 14 ? "83E5" : MUL == 16 ? "34E6" : MUL == 20 ? "55E7" : "56E8");
 #ifdef TB_IDE
-#define B_REV "8"
+#define B_REV "9"
 #else
 #define B_REV "1"
 #endif
@@ -888,8 +921,9 @@ int main(int argc, char **argv) {
             int fl = (q->b64_top__DOT__fl_ok << 3) | (q->b64_top__DOT__ide_on << 2) | (q->b64_top__DOT__sdc_present << 1) | q->b64_top__DOT__sdc_starting;
             want("ide", hx(fl, 1) + ":" + hx(q->b64_top__DOT__ide_base, 2));
             want("cmd", hx(q->b64_top__DOT__ide_dbg & 0xFF, 2));
-            want("ab", hx(q->b64_top__DOT__ide_dbg >> 16, 1));
-            if (card.present && !num("fault2", 0)) want("sdc", card.n_13bad ? "40" : "00");   // the card's start-up did not stop; $40: a write failed (the card's status said so), nothing else did
+            want("sp", hx((q->b64_top__DOT__sdc_dbg >> 8) & 15, 1));
+            // the fast clock's sampling point; $40 over it: a write failed (the card's status said so), nothing else did
+            if (card.present && !num("fault2", 0) && !num("fault4", 0) && !card.flip_wr && !card.flip_rd) want("sdc", hx((card.n_13bad ? 0x40 : 0) | ((q->b64_top__DOT__sdc_dbg >> 3) & 31), 2));
         }
 #endif
         want("lock", "1"); want("slip", "0"); want("run", "1"); want("halt", "0"); want("rst", "1"); want("hlt", "1"); want("cfg", "0");

@@ -55,6 +55,19 @@ block. No access answers anything it would not have answered before; only the mo
 Section 2 ("The held read of the status register") has the rule, section 11 the checks, section 12 the size,
 the timing and the speed.
 
+**Revision 9, 28 December 2026** (session D2; the owner's plan of 27 December 2026 for the disk, steps 2 and 3,
+and "go full speed on IDE so we can get that sorted" of 28 December): **the card's clock is doubled and the
+disk has a second buffer.** After its start-up the card is clocked at half the system clock (42.56 MHz at 12x)
+where a search made at every start-up, on the card's own data, finds a moment at which that card's data line
+can be taken with room on both sides; otherwise, and from the moment a transfer at that clock goes wrong, at
+the quarter (21.28 MHz) as before. **Every command and every block now carries a check sum that is checked**:
+the board's on every block it reads, the card's on every command and every block it is sent. The sector
+buffer is two blocks of four sectors, so the card moves one block while the driver moves the other, in both
+directions. What the driver sees is what it saw: the same registers, the same answers, the same rule for when
+a write is done. Section 6 (the buffers), section 7 ("The card's clock, the sampling point and the check
+sums"), section 4 (when DRQ comes in a write; FLUSH CACHE), section 5 (words 53 to 58), section 11 the checks,
+section 12 the size, the timing and the speed.
+
 ## 1. The board in the autoconfig chain
 
 | | Board 3: IDE |
@@ -368,7 +381,7 @@ hosts [M].
 | `$21`, `$31`, `$24`, `$34` | The older and the 48-bit forms of READ and WRITE SECTORS | As above |
 | `$40`, `$41`, `$42` | READ VERIFY SECTORS, and EXT | The range check only; no data |
 | `$EF` | SET FEATURES | Features `$03` (set transfer mode) with a PIO mode in sector count (`$00`, `$01`, `$08` to `$0C`): nothing, no error. Anything else: abort |
-| `$E7`, `$EA` | FLUSH CACHE, and EXT | Nothing, no error (a write is on the card when BSY ends) |
+| `$E7`, `$EA` | FLUSH CACHE, and EXT | Nothing, no error: **nothing is ever held back when it is taken** (a command is taken only when BSY is clear, and after a write BSY ends only when every sector is on the card and the card's status has been read: "Data safety" below) |
 | `$10`, `$70`, `$91` | RECALIBRATE, SEEK, INITIALIZE DEVICE PARAMETERS | Nothing, no error |
 | `$E0` - `$E3`, `$E6`; `$E5` | The power commands; CHECK POWER MODE | Nothing, no error; `$E5` puts `$FF` into sector count |
 | `$90` | EXECUTE DEVICE DIAGNOSTIC | The reset signature, no error |
@@ -385,6 +398,22 @@ hosts [M].
 - **A write**: BSY for a moment, then DRQ; the host gives a block; BSY while it goes to the card; DRQ for
   the next block, or `$50` after the last. **The driver does not read the status after the last block** [L]: a
   write error there is seen by nobody (the next command clears it), so the debug channel counts write errors.
+- **Data safety, and when DRQ comes in a write (revision 9).** With two buffers (section 6) the disk asks for
+  the next block of a write (DRQ, status `$58`) as soon as it has room for it, which is while the block
+  before is still on its way to the card. That is the only thing reported early, and it is not a report of
+  anything being stored. **What "done" means is unchanged:** after the last block of a write command BSY
+  stays set until the card has taken every sector of the command, has left its busy state after the stop
+  byte, and its status has been read and says that nothing failed; only then does the status read `$50`. No
+  sector of a command is still in a buffer when its command reads as ended, so there is nothing for FLUSH
+  CACHE to do, and a power cut after `$50` loses nothing the driver was told was written. **A card error in
+  an earlier block is reported in the middle of a later one:** DRQ ends at once (words written after that
+  are dropped, as every word written without DRQ is), status `$71`, error `$04`, the command is over. A host
+  that waits for the card to come to rest before it looks at the status sees exactly what the model says
+  (the block that failed, `$71`, no further DRQ); a host that does not wait may have been asked for one
+  block more first. In a read the next block is fetched while the host empties the one before; an error in
+  it is shown when the host has taken the block before, not sooner, as the model says. **Never more is read
+  from the card than the command asked for**, and no sector reaches the host before its check sum was right
+  (section 7).
 - **A card error**: in a read, status `$51`, error `$40` (UNC), no DRQ; in a write, status `$71`, error `$04`.
   The command ends there.
 - **A write that the card takes and then fails** (since revision 4; the owner's answer to O-79, 21 December
@@ -437,9 +466,7 @@ All 256 words are zero except these (numbers as ATA writes them; `S` is the card
 | 27 - 46 | `Base64 SD card` | Name, 40 characters. The driver shows it through SCSI INQUIRY |
 | 47 | `$8004` | The largest block: 4 sectors. The driver sets this with SET MULTIPLE MODE at once [L] |
 | 49 | `$0200` | LBA; no DMA |
-| 53 | `$0001` | Words 54 to 58 are valid |
-| 54, 55, 56 | as words 1, 3, 6 | |
-| 57, 58 | cylinders x 1008 | |
+| 53 to 58 | 0 | **Revision 9:** not valid and zero (they were `$0001`, the geometry again and cylinders x 1008). The driver reads none of them, ATA-6 calls them obsolete, and the register that held the product is saved |
 | 59 | `$0100` + the block size | After SET MULTIPLE MODE; zero before |
 | 60, 61 | `S`, at most `$0FFFFFFF` | The driver uses 48 bits only when this reads `$0FFFFFFF` and word 83 has bit 10 [L] |
 | 80 | `$0040` | |
@@ -468,18 +495,37 @@ log):
 
 ## 6. The sector buffer
 
-One block RAM: 1,024 words of 16 bits, four sectors, which is the largest block of word 47. Only one side uses
-it at a time: the card's side while BSY is set, the host's side while DRQ is set. So both of the RAM's ports can
-serve the host during DRQ (word `n` and word `n + 1`), and a long word access costs one RAM read.
+**Revision 9: two blocks, as a ring of eight sectors** [M]. Two block RAMs (2,048 words of 16 bits; one RAM
+holds the upper bytes and one the lower). The host has one port and the card's side the other, so both work
+at the same time. The sectors of a command pass through the ring in order: the card's side has a place where
+it puts (a read) or takes (a write) the next sector, the host a place where it takes or puts the next word,
+and a count of the sectors that lie between them (0 to 8).
 
-**As built** (`rtl/adapter/b64_ide.v`, 21 December 2026): one port is used. The block RAM's output is slow
-(5.8 ns of the 11.75), so the word passes a second register on its way to the host, and a long word access
-reads its two words with two clocks between them; a word is given only when DRQ has been set for two clocks
-(the status shows DRQ first, so a host that waits for DRQ never sees the difference). The card's side takes
-the byte through a register of its own.
+- **A read.** The card's side fetches sector after sector while the ring has room and the command has
+  sectors left; it never fetches a sector the command did not ask for. DRQ is set when every sector of the
+  host's next block is in the ring **and each one's check sum was right** (section 7). The host takes the
+  block; with its last word DRQ ends, and BSY is set if the command has more sectors, for the one or two
+  clocks until the next block is found complete or for as long as the card needs. So while the host empties
+  one block the card fills the other.
+- **A write.** DRQ is set when the ring has room for the whole next block. With the block's last word its
+  sectors belong to the card's side, which sends them one after the other; meanwhile DRQ comes again for the
+  next block if there is one and room for it. After the command's last block BSY stays set until section
+  4's "done". A block is never sent to the card before the host has given all of it.
+- **An error from the card** ends the command (section 4): in a read when the host has taken the blocks
+  that were complete before it; in a write at once.
+- **RESET** drops what is in the ring: a sector that is with the card at that moment is finished, the rest
+  is not sent, the stream is closed (as before, for the one buffer).
+- IDENTIFY DEVICE's words are not in the ring: they are made as they are read.
+- The block RAMs' output is slow, so a word passes a second register on its way to the host and is given
+  only when DRQ has been set for two clocks, as before; the card's side takes its byte through a register
+  of its own.
 
-A larger block (8 or 16 sectors: one or three more block RAMs) is a later choice, after the speed has been
-measured on the board. The driver polls the status once a block; with blocks of four that is a few percent.
+A block is still at most four sectors (word 47): the driver's own rule for a block is not changed, and with
+the ring a larger block would gain nothing.
+
+**Until revision 8** there was one block RAM of 1,024 words, used by one side at a time: the card's side
+while BSY was set, the host's while DRQ was set. The card's clock stood still while the host emptied or
+filled it.
 
 ## 7. The SD card, in SPI mode [G]
 
@@ -539,6 +585,129 @@ the status clears it in the card. It is read once a stream, which is once an ATA
 read inside a stream is not possible (only a block, the stop byte and CMD12 are). Not after a read: a read's
 errors come in place of its data.
 
+**The card's clock, the sampling point and the check sums (revision 9)** [M, G; the board's own figures are
+in `docs/SDHS_TEST.md` section 8]. This replaces "Clock" and the paragraph on check sums above where they
+differ.
+
+*Three rates.* A bit is a whole number of system clocks, the card's clock low in its first half and high in
+its second; the data to the card changes when its clock falls, half a bit before the edge at which the card
+takes it.
+
+| Speed | Start-up (a bit of 256 or 512 clocks) | The slow clock (a bit of 4 or 8 clocks) | The fast clock (2 or 4 clocks) |
+|---|---|---|---|
+| 12x, 85.13 MHz | 332 kHz | 21.28 MHz | **42.56 MHz** |
+| 16x, 113.5 MHz | 222 kHz | 14.19 MHz | 28.38 MHz |
+| 20x, 141.9 MHz | 277 kHz | 17.74 MHz | 35.47 MHz |
+| 22x, 156.1 MHz | 305 kHz | 19.51 MHz | 39.02 MHz |
+
+The limits: 400 kHz while the card starts; 25 MHz for a card in the mode it starts in; 50 MHz for a card
+that has switched to high speed. **No rate of the table is above 42.56 MHz**, the rate at which the owner's
+cards were read on the board (bench test 0f), and none above 50 MHz. **The fast clock is used with a card
+that has not switched as well** (two of the owner's three cards refuse the switch in SPI mode, and one of
+them read 6.5 GB at 42.5 MHz without an error): that is outside the specification by the owner's decision
+(`docs/SDHS_TEST.md` section 9), and it is why nothing is taken on trust at that clock: the sampling point
+is searched on the card itself, every block is checked, and one error ends the fast clock for good.
+
+*The check sums.* After CMD8 the board sends **CMD59** (check sums on). From then on:
+
+- **Every command carries its CRC-7**, calculated as it is sent (the six constants of the first build are
+  gone), and the card refuses a command whose sum is wrong. A wrong sector number can no longer be taken.
+- **Every block the board reads is checked against its CRC-16**: each sector, and the registers and the
+  switch status of the start-up. A sector is written into the ring as it arrives, but it counts as fetched
+  only when its sum was right; DRQ is never set for a block with a sector that was not.
+- **Every sector the board writes is sent with its CRC-16**, and the card answers each one with "taken",
+  "check sum wrong" or "write error". Anything but "taken" is a refused sector.
+- A card that does not take CMD59 (it must, by the specification) is used all the same: its reads are
+  checked as above, and **it is never written at the fast clock**, because it would not check what it is
+  sent.
+
+So, against the question "can a wrong bit reach the driver as good data": **a read** cannot, unless the
+wrong bits also fit the 16-bit sum (one damaged block in 65,536); **a write** cannot reach the card's store
+as good data, on the same terms, because the card checks before it stores; **a command** is covered by 7
+bits. The answers of the card (one byte, or two for the status) have no check sum in the card's protocol: a
+misread answer is taken as a failure, never as a success, except for the single value that means success.
+What happens to a sector inside the card after it was taken is in the card's status, read after every write
+as since revision 4.
+
+*The switch to high speed.* After the size is known, still at the start-up clock: **CMD6** with the order
+for function 1 of group 1 and every other group left alone. A card that answers it sends 64 bytes of
+status; if the field for group 1 says 1 the card has switched. A card that does not know the command, says
+no, or whose status block cannot be read is left as it is. Either way the search below decides; the switch
+only changes where the card's good moment lies.
+
+*The sampling point.* The card's data line is taken at the pin on both edges of the system clock. A
+**point** is a moment counted in half system clocks from the clock in which the card's clock falls at the
+start of a bit: point 0 is that edge, the card's clock rises at point N for a bit of N system clocks, and
+point 2N is the start of the next bit. A point later than the bit's end costs clocks between bytes (a byte
+ends when its last bit has been taken).
+
+*The slow clock's point is fixed*: point 3 at 12x (a bit of 4 clocks) and point 6 at the other speeds (a bit
+of 8), which is 17.6 ns to 26.4 ns after the falling edge of the card's clock and half a system clock or more
+before the next one. It is the point the board has read its cards with since revision 3 (35 ns after the
+edge that made the bit, then; the card's bit is still there, because a card holds its bit until the next
+falling edge). There is no search at the slow clock: the first form of revision 9 had one, and it was taken
+out for its cells (the log, 28 December 2026).
+
+*The search*, at every start-up, **at the fast clock only** (points 0 to N + 2 of a slow bit's N clocks: 0
+to 6 at 12x, 0 to 10 at the other speeds), from the earliest point on:
+
+- At each point the card is asked 16 times for a register, its CSD and its CID in turn (16 bytes and a
+  CRC-16 each, which are never all alike, whatever is stored on the card). The point is **right** if all 16
+  came with the right answer byte, the block's start within 16 bytes and the right check sum.
+- After a read that went wrong the card is not let go and not sent a command: with the card still selected
+  the clock goes back to the start-up rate, where it can always be read, and bytes are clocked until 15 in
+  a row were `$FF` (a block that was under way has then gone by). Only then is the card let go and the next
+  read begun (`docs/SDHS_TEST.md` section 7 says why).
+- **The first row of right points that is long enough is taken, and its middle is the sampling point.** Long
+  enough is three points at 12x and five at the other speeds: 11.75 ns at 12x, 12.8 to 17.6 ns at the
+  others. The chosen point then has a right point on each side at 12x (5.9 ns away) and two on each side at
+  the other speeds (6.4 to 8.8 ns). The search stops at that row; later points are not tried.
+- No such row: the card is used at the slow clock only.
+
+*The fall-back.* Reads use the fast clock when the search found a point. **Writes use it too, but only with a
+card that took CMD59** (the parameter `WFAST`, `SDC_WFAST` of `b64_top`, 1 since 28 December 2026; with 0
+every write is at the slow clock, as in the first file of revision 9, set 5). The board showed it first:
+bench test 0g wrote 65,536 sectors at 42.5 MHz to the owner's four cards on the module alone, 8 runs of 8
+right, no wrong byte and no fall-back (the log, 28 December 2026). What that test does not show (another
+module, the module in the Amiga, heat) is covered by the rule that follows, as it is for reads: the card
+checks every written sector's CRC-16, and one refusal ends the fast clock. When a transfer at the fast clock goes wrong (the answer to the read or write command is
+not "good", **which may also be the card's own refusal: the board cannot tell the two apart, so that too costs
+the fast clock**; a block's start is not as it must be or does not come in 200 ms, a check sum is wrong, the card
+does not take a written sector or does not answer it, or stays busy for a second):
+
+1. The clock goes to the start-up rate with the card still selected. A write stream is sent the stop byte;
+   bytes are clocked until 15 in a row are `$FF`; a stream is then ended with CMD12, and the bytes are
+   waited for again; the card is let go.
+2. **The fast clock is not used again until the FPGA is loaded anew**, for reads and writes alike. The
+   debug line says so.
+3. The same sector is asked for again at the slow clock, with a new stream that begins at that sector. The
+   host sees nothing of it but the time.
+4. If it goes wrong at the slow clock as well, it is the card error of section 4, as before.
+
+A sector that the card took before a later one went wrong stays taken; what became of it is in the card's
+status at the command's end, as always.
+
+*Time-outs* are counted in units of 4,096 system clocks (48 us at 12x) and are up to one unit longer than
+their names: 200 ms for a block's start, 1 s for a busy card, 1.5 s for ACMD41, 2 ms before the first clock.
+
+*What the card's side does not do:* it does not start the card again (a card that is pulled out and put
+back stays gone until the FPGA is loaded, as before; its reads then end with the card error after the
+attempts above, about 0.4 s for the first and at once afterwards); it does not go back to the fast clock;
+it does not read ahead past a command.
+
+*Old cards.* A card of the first version (no CMD8), and one that counts in bytes, go the same way: CMD59,
+CMD6 (refused or not known), the search. A card that is right at no fast point stays at 21.28 MHz and is
+then exactly the card of revision 8, with check sums.
+
+**Pins.** `sd_d[0]` (the card's data out) goes to a pin input that takes both edges (`IDDRX1F`); nothing
+else changed at the pins. `sd_d[1]`, `sd_d[2]` are still inputs.
+
+**The debug line** (field `sdc` and the digit after it, which was `ab`): `sdc`'s lower five bits are, with a
+card, the fast clock's sampling point (0 when there is none), and without one the state in which the
+start-up stopped, as before. The digit `sp`: 8 the fast clock is in use, 4 the card has switched to high
+speed, 2 a transfer went wrong at the fast clock and the board has fallen back, 1 the card checks check
+sums. A healthy card at the fast clock: `sp=9` or `sp=D`.
+
 **As built** (`rtl/adapter/b64_sdspi.v`, 21 December 2026), where it differs from the text above or adds to
 it:
 
@@ -562,6 +731,34 @@ it:
   1 s in the first build; changed after the check against the specification, below). The start-up waits 2 ms
   before its first clock.
 - A card whose size does not fit 32 bits of sectors, or is zero, is "no card".
+
+**As built in revision 9: a program in a block RAM** (`rtl/adapter/b64_sdspi.v`, `tools/ide/sdrom.py`; session
+D2, 28 December 2026). The first form of revision 9 was the machine of revision 8 grown by the search, the check
+sums and the fall-back, as states in logic. It came to 1,545 to 1,687 cells where revision 8 had 893, and the
+68030 build with the FPU no longer fitted the FPGA (24,425 cells asked for, 24,288 there). The second form,
+which is what is built, has three parts:
+
+- **a bit engine**: a byte out and a byte in at one of the three rates, the card's clock, the two pin inputs
+  and the sampling point, the two check sums (seven and sixteen flip-flops, a bit a step);
+- **registers**: the sector's number, the counters and time-outs, the point being tried and the row of right
+  points, what was found;
+- **a program of 379 words of 36 bits** in one block RAM (512 words). A word says which byte is sent (`$FF`, a
+  constant, a byte of the sector number, the check sum, a byte of the ring), whether it is repeated to the
+  end of a block, one of 41 conditions on the byte that came or on the registers, where the program goes when
+  the condition holds, and one of 38 small actions when the word ends (take a byte into a register, start a
+  time-out, give `ack`, and so on). A word takes three clocks besides its byte (the block RAM is read through
+  two registers); at the fast clock a byte is eight clocks, so nothing waits for the program inside a block,
+  where one word repeats.
+
+`tools/ide/sdrom.py` is the program's source and its assembler: it writes the table between two marked lines of
+`b64_sdspi.v`, and `sdrom.py --check` (part of `make -C tb/ide rtl`) fails when the table in the file is not the
+program. The card's side is **667 cells and one block RAM** in the 68030 build (893 cells in revision 8, which
+did less). What the program does is this section, to the letter; where the two differ, the tests of section 11
+are the judge. Two things the program does that the text above leaves open: after a transfer has gone wrong at
+the fast clock the card is brought to rest at the start-up rate, slowly (the stop byte for a write stream, bytes
+until fifteen in a row are `$FF`, CMD12, the bytes again), and a block the card **refuses** at the fast clock
+(its answer says "check sum" or "write error") counts as "gone wrong at the fast clock" like a time-out does:
+the fast clock is given up and the block is sent again at the slow clock, where the card's answer is final.
 
 A simpler first form is allowed if the trial build wants it: one CMD17 or CMD24 a sector. It costs speed, not
 correctness, and the model does not see the difference.

@@ -103,6 +103,13 @@ for S in ${FAST:-16 20 22}; do
     echo "x${S}_ide_card_bytes_whole_flash_image_answers_at_once phase=5 waits=2 seed=3 rom=ide_0 flashimg=$A/fast/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 max=600e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_card_v1_answers_2_clocks_late phase=9 seed=4 rom=ide_0 lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 max=600e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_card_blocks_answers_3_clocks_late phase=4 seed=5 rom=ide_0 lide=$LIDE card=8192 spid=3 cardcheck=1 max=600e6 text=PASS bin=${S}i" >> $L
+    # (D2) the card's clock at this speed (a bit of the fast clock is four system clocks): the sampling point the
+    # search must find for a card in high speed mode (2) and for one that refuses the switch (5), and the way
+    # back to the slow clock when blocks read wrong at the fast one
+    echo "x${S}_ide_card_point phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 wantpt=2 wantfb=0 wantfastrd=1 wantfastwr=1 max=600e6 text=PASS bin=${S}i" >> $L
+    echo "x${S}_ide_card_refuses_the_switch phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 cardhs=0 wantpt=5 wantfb=0 wantfastrd=1 wantfastwr=1 max=600e6 text=PASS bin=${S}i" >> $L
+    echo "x${S}_ide_card_wrong_bits_at_the_fast_clock phase=0 rom=ide_0 lide=$LIDE card=8192 cardfliprd=20 wantfb=1 seed=8 max=900e6 text=PASS bin=${S}i" >> $L
+    echo "x${S}_ide_card_wrong_bits_in_written_blocks phase=0 rom=ide_0 lide=$LIDE card=8192 cardflipwr=20 wantfb=1 wantfastwr=1 seed=9 max=900e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_no_card phase=0 rom=ide_1 lide=$LIDE text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_fault_build_no_fault phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 max=600e6 text=PASS bin=${S}f" >> $L
     echo "%x${S}_card_clock_at_twice_the_speed phase=0 rom=ide_0 lide=$LIDE card=8192 fault4=32 max=600e6 expect=fail bin=${S}f" >> $L

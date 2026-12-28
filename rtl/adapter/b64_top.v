@@ -56,9 +56,10 @@ module b64_top #(
 `ifdef B64_IDE
     parameter integer SDC_MS = (85130 * MUL) / 12,          // b64_sdspi.v: system clocks in a millisecond
     parameter integer IDE_HOLD = (MUL > 14) ? (1023 * MUL + 11) / 12 : 1023,   // b64_ide.v: the most clocks a read of the status is held: 12.02 us at every speed (used with B64_FAST)
+    parameter integer GRN_BIT = 22,      // the green LED's own bit of that divider (a period of 1.18 s)
     parameter integer LED_BIT = 19,      // the disk light's frame is a period of this bit of the green LED's divider
-    parameter integer SDC_QI = (MUL > 14) ? 7 : 6,          // ... a quarter of a bit while the card starts: 2^SDC_QI clocks (400 kHz at most)
-    parameter integer SDC_QF = (MUL > 14) ? 2 : 1,          // ... and afterwards: 1 or 2 clocks (25 MHz at most)
+    parameter integer SDC_NS = (MUL > 14) ? 8 : 4,          // ... clocks in a bit of the card's slow clock (25 MHz at most; the fast clock is twice that)
+    parameter integer SDC_WFAST = 1,                        // ... 1: sectors are written at the fast clock too, with a card that took CMD59 (D2: 1 since bench test 0g passed on the board, 28 December 2026; 0: writes at the slow clock, as in set 5)
     parameter integer FL_Q = (MUL > 14) ? 2 : 1,            // b64_flash.v: a quarter of a bit, 1 or 2 clocks
 `endif
     parameter integer DBG_WD = (MUL >= 20) ? 27 : 26        // ... its watchdog: 2^26 clocks without a bus cycle (2^27 from 20x on)
@@ -141,7 +142,8 @@ module b64_top #(
 `endif
     // (F1; B1: its own register, `fault4=` of the bench, since the cache switch has the third) one for the rules
     // of the test speeds: [3:0] b64_sdram.v (tRCD, tRC, tRAS, the late read), [4] b64_flash.v and [6:5]
-    // b64_sdspi.v (the quarters of their clocks); [31:29] the disk light (b64_led below; tb/led/README.md)
+    // b64_sdspi.v (its clocks); (D2) [24:20] b64_sdspi.v's check sums and search, [28:25] b64_ide.v's ring;
+    // [31:29] the disk light (b64_led below; tb/led/README.md)
 `ifdef B64_FAULTS
     reg  [31:0] tb_fault4 = 32'd0;
 `else
@@ -463,11 +465,12 @@ module b64_top #(
     wire [13:0] ide_xa;
     wire        sdc_starting, sdc_present, sdc_req, sdc_ack, sdc_err, sdc_bw;
     wire [31:0] sdc_sectors, sdc_lba;
-    wire [1:0]  sdc_kind, sdc_slot, sdc_sess;
-    wire [10:0] sdc_ba;
+    wire [1:0]  sdc_kind, sdc_sess;
+    wire [2:0]  sdc_slot;
+    wire [11:0] sdc_ba;
     wire [7:0]  sdc_bwd, sdc_brd;
-    wire [24:0] sdc_dbg;
-    wire [19:0] ide_dbg;
+    wire [11:0] sdc_dbg;
+    wire [7:0]  ide_dbg;
 `ifdef B64_FAST
     b64_ide #(.HOLD(IDE_HOLD)) u_ide (
 `else
@@ -480,26 +483,20 @@ module b64_top #(
         .sd_starting(sdc_starting), .sd_present(sdc_present), .sd_sectors(sdc_sectors),
         .sd_req(sdc_req), .sd_kind(sdc_kind), .sd_lba(sdc_lba), .sd_slot(sdc_slot), .sd_ack(sdc_ack), .sd_err(sdc_err),
         .sd_sess(sdc_sess), .cb_we(sdc_bw), .cb_addr(sdc_ba), .cb_wd(sdc_bwd), .cb_rd(sdc_brd),
-        .dbg(ide_dbg), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[31:23]));
-`ifdef B64_FAST
-    b64_sdspi #(.MS(SDC_MS), .QI(SDC_QI), .QF(SDC_QF)) u_sdc (
-`else
-    b64_sdspi #(.MS(SDC_MS)) u_sdc (
-`endif
+        .dbg(ide_dbg), .rest(), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[31:23]), .fault_r(tb_fault4[28:25]));
+    b64_sdspi #(.MS(SDC_MS), .NS(SDC_NS), .WFAST(SDC_WFAST)) u_sdc (
         .clk(clk), .starting(sdc_starting), .present(sdc_present), .sectors(sdc_sectors),
         .req(sdc_req), .kind(sdc_kind), .lba(sdc_lba), .slot(sdc_slot), .ack(sdc_ack), .err(sdc_err), .sess(sdc_sess),
         .bw(sdc_bw), .baddr(sdc_ba), .bwd(sdc_bwd), .brd(sdc_brd),
         .sd_clk(sd_clk), .sd_mosi(sd_cmd), .sd_cs_n(sd_cs_n), .sd_miso(sd_d[0]),
-`ifdef B64_FAST
-        .dbg(sdc_dbg), .fault({tb_fault4[6:5], tb_fault2[22:20], tb_fault2[17:14]}));
-`else
-        .dbg(sdc_dbg), .fault({tb_fault2[22:20], tb_fault2[17:14]}));
-`endif
+        .dbg(sdc_dbg), .fault({tb_fault4[24:20], tb_fault4[6:5], tb_fault2[22:20], tb_fault2[17:14]}));
     // the debug channel's item `ide` (specification 15.1): the ROM is there, the board is configured, a card is
-    // there, the card is still starting; the board's base; the last command; where the card's start-up stopped,
-    // under three bits that say whether a read, a write or a wait has failed; commands refused
-    wire [31:0] dbg_ide = {fl_ok, ide_on, sdc_present, sdc_starting, ide_base, ide_dbg[7:0],
-                           sdc_dbg[11:8] != 4'd0, sdc_dbg[7:4] != 4'd0, sdc_dbg[3:0] != 4'd0, sdc_dbg[24:20], ide_dbg[19:16]};
+    // there, the card is still starting; the board's base; the last command; three bits that say whether a read,
+    // a write or a wait has failed; the fast clock's sampling point (without a card: where its start-up stopped);
+    // the card's clock (D2, revision 9: 8 the fast clock is in use, 4 the card has switched to high speed, 2 a
+    // transfer went wrong at the fast clock and the slow one is used since, 1 the card checks check sums)
+    wire [31:0] dbg_ide = {fl_ok, ide_on, sdc_present, sdc_starting, ide_base, ide_dbg,
+                           sdc_dbg[2:0], sdc_dbg[7:3], sdc_dbg[11:8]};
 `endif
     b64_ports u_ports (
         .clk(clk), .rst(core_rst),
@@ -583,11 +580,14 @@ module b64_top #(
     // green: blinks while 7M is there; red: the core has halted or the grid slipped; blue: the core runs
     reg [22:0] blink = 23'd0;
     always @(posedge clk) if (tick_r && locked) blink <= blink + 23'd1;
-    assign led_g = blink[22];
 `ifdef B64_IDE
+    // green blinks four times after the FPGA is loaded and is dark from then on (specification 15.3; b64_green is
+    // at the end of this file)
+    b64_green u_green (.clk(clk), .ph(blink[GRN_BIT]), .led(led_g), .fault(tb_fault4[8:7]));
     // red is the disk light as well (specification 15.2; b64_led is at the end of this file): it only listens
     b64_led u_led (.clk(clk), .ph(blink[LED_BIT]), .act(sdc_req), .steady(halted | slipped), .led(led_r), .fault(tb_fault4[31:29]));
 `else
+    assign led_g = blink[22];
     assign led_r = halted | slipped;
 `endif
     assign led_b = ~core_rst;
@@ -611,8 +611,11 @@ module b64_top #(
     // 8: the one design with everything (session B1, 28 December 2026), at every speed: the held read of the
     //    status (12.02 us at most at every speed: IDE_HOLD above), the disk light, the cache switch (CACR's enable
     //    and freeze bits switch the caches; docs/CACHE_SWITCH.md) and, in a build with B64_FAST, the test speeds.
+    // 9: the disk of session D2 (28 December 2026; docs/IDE_SPEC.md revision 9): the card's clock doubled where
+    //    the search finds a sampling point, check sums on every command and block, two buffers as a ring of eight
+    //    sectors; the `ide` item's last digit is now `sp`, the card's clock.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd8;
+    localparam [3:0] DBG_REV = 4'd9;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif
@@ -657,7 +660,7 @@ module b64_top #(
     wire _unused = &{1'b0, cache_ev,
 `else
     wire _unused = &{1'b0, sd_cmd, sd_d, cache_ev,
-`endif tb_fault4[28:7], dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
+`endif tb_fault4[19:9], dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire
 
@@ -698,6 +701,33 @@ module b64_led (
     wire flash = show & ~ph_q;
     assign led = fault == 3'd1 ? 1'b1 : fault == 3'd2 ? 1'b0 : fault == 3'd3 ? (show ? ~ph_q : steady) :
                  fault == 3'd4 ? (steady | act) : fault == 3'd5 ? (steady | show) : (steady | flash);
+endmodule
+`default_nettype wire
+
+// b64_green: the green LED (docs/ADAPTER_SPEC.md section 15.3; session D2, 28 December 2026; the owner's decision
+// passed on by the coordinator that day).  Only in a build with B64_IDE.  Written from scratch for this project.
+//
+// `ph` is the bit of the divider that used to be the green LED itself: it counts periods of 7M while the PLL is
+// locked.  Green shows it for its first four periods (four flashes of 0.59 s in the 4.7 s after the FPGA is
+// loaded and 7M is there) and is dark from then on.  There is no reset input: nothing but loading the FPGA
+// begins the four flashes again.  Four flip-flops.
+`default_nettype none
+module b64_green (
+    input  wire       clk,
+    input  wire       ph,
+    output wire       led,
+    input  wire [1:0] fault              // test bench only (the constant zero in every build for a board): 1 it
+                                         // blinks for ever (the light until this session), 2 it stops after two
+                                         // flashes, 3 it stays lit when it stops
+);
+    reg       ph_q = 1'b0;
+    reg [2:0] n = 3'd0;                  // periods that are over; 4: done
+    wire      done = fault == 2'd2 ? (n[2] | n[1]) : n[2];
+    always @(posedge clk) begin
+        ph_q <= ph;
+        if (ph_q && !ph && !done) n <= n + 3'd1;
+    end
+    assign led = fault == 2'd1 ? ph : fault == 2'd3 ? (ph | done) : (ph & ~done);
 endmodule
 `default_nettype wire
 `endif

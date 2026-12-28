@@ -1,6 +1,6 @@
 #!/bin/bash
 # syn/all/deliver.sh: the hand-over folder of the one design with everything (session B1, 28 December 2026):
-# the 68030 with its MMU, the FPU and the IDE board, revision 8 of the debug line, at four fixed speeds.
+# the 68030 with its MMU, the FPU and the IDE board, revision 9 of the debug line (b=93), at four fixed speeds.
 # From the repository root:
 #   syn/all/deliver.sh DEST SPEED...     DEST: a folder under build/handover (carol68k_4); SPEED: 12, 16, 20, 22
 # The files are built before, by the scripts that build them at each speed:
@@ -21,6 +21,8 @@
 #   LIDE=, SRC=, GPL2=, DISKS=   as syn/carol/deliver.sh.  THE SOURCE ARCHIVE IS COPIED AS A FILE AND ITS SHA-256
 #   IS CHECKED; it is never extracted, listed or read.  Nothing of it or of any bitstream enters the repository.
 #   DSPEED=   where the disk speed program and its floppy image are (default build/dspeed: make -C tools/ide/dspeed adf)
+#   README=   the script that writes README.txt (default syn/all/readme.py, set 4's; syn/all/readme5.py is set 5's:
+#             the 12x file with the disk's second form, session D2)
 set -e -o pipefail
 export PATH="$PWD/.venv/bin:$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 D=$1; shift || { echo "usage: syn/all/deliver.sh DEST SPEED..."; exit 1; }
@@ -45,7 +47,7 @@ root() { case $1 in 12) echo "${CAROL_OUT:-build/carol}" ;; *) echo "${FAST_OUT:
 for S in $SPEEDS; do
   N=$(name "$S")
   if [ "$S" = 12 ]; then syn/carol/deliver.sh prove "$N"; else syn/fast/deliver.sh prove "$N"; fi || { echo "NOTHING WAS WRITTEN"; exit 1; }
-  grep -q ' b=83 ' "$(root "$S")/$N/id.txt" || { echo "$N is not revision 8 of the 68030 with the FPU (b=83)"; exit 1; }
+  grep -q ' b=93 ' "$(root "$S")/$N/id.txt" || { echo "$N is not revision 9 of the 68030 with the FPU (b=93)"; exit 1; }
 done
 mkdir -p "$D/fpucheck" "$D/dspeed"
 for S in $SPEEDS; do
@@ -61,6 +63,6 @@ cp "$GPL2" "$D/COPYING"; cp "$SRC" "$D/lide.device-Release-40.12.tar.gz"
 F=$(ls "$D"/*x/*_flash.bin | head -1)
 python3 -I -c 'import sys; b = open(sys.argv[1], "rb").read()[0x108000:]; open(sys.argv[2], "wb").write(b[:b.index(b"\xff")])' "$F" "$D/LIDE_NOTICE.txt"
 HAVE=$(for S in 12 16 20 22; do if [ -f "$D/${S}x/result.txt" ]; then printf '%s ' "$S"; fi; done)
-python3 syn/all/readme.py "$D" "$(git rev-parse --short HEAD)" "$(date '+%-d %B %Y')" $HAVE > "$D/README.txt"
+python3 "${README:-syn/all/readme.py}" "$D" "$(git rev-parse --short HEAD)" "$(date '+%-d %B %Y')" $HAVE > "$D/README.txt"
 ( cd "$D" && find . -type f ! -name SHA256SUMS.txt ! -name 'READY_*.txt' | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do printf '%s  %s\n' "$(shasum -a 256 < "$f" | cut -d' ' -f1)" "$f"; done > SHA256SUMS.txt )
 echo "written: $D, speeds $HAVE($(wc -l < "$D/SHA256SUMS.txt" | tr -d ' ') files, $(du -sh "$D" | cut -f1))"

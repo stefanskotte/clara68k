@@ -37,7 +37,7 @@ def one(mod):
 dbg, grid, sd = one('b64_dbg'), one('b64_grid'), one('b64_sdram')
 e = 1 if edge == 'rise' else 0
 ID = ofs << 12 | lat << 8 | 3 << 6 | e << 5 | 0 << 4 | 4          # b64_top.v: pair, IPL_SETTLE 3, edge, not PLAIN, 12x
-B = 8 << 4 | (2 if cpu == '030' else 0) | (1 if fpu == 'fpu' else 0)   # revision 8 (the one design, session B1), processor, FPU
+B = 9 << 4 | (2 if cpu == '030' else 0) | (1 if fpu == 'fpu' else 0)   # revision 9 (the disk of session D2), processor, FPU
 for what, got, exp, f in (('id', dbg.get('ID'), ID, '%04X'), ('b', dbg.get('BUILD'), B, '%02X'),
                           ('PHASE_OFS', grid.get('PHASE_OFS'), ofs, '%d'), ('DTACK_LAT', grid.get('DTACK_LAT'), lat, '%d'),
                           ('MUL', grid.get('MUL'), 12, '%d'), ('the SDRAM read edge', sd.get('RD_EDGE'), e, '%d')):

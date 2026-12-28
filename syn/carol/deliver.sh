@@ -238,7 +238,8 @@ THE PLAIN .bit AND THE FLASH IMAGE
   or way 2 must be repeated each time.
 
 THE LEDS
-  green  blinks: the Amiga's clock is there.
+  green  blinks four times after power-up, then stays dark (builds with
+         the disk; without it, it blinks for ever).
   blue   on: the processor is out of reset.  Off during a reset.
   red    off.  On: the processor has halted, or the clock slipped.
 
@@ -256,17 +257,26 @@ THE SERIAL TEXT (115,200 baud, 8 data bits, no parity, 1 stop bit)
   b=$B     THIS design: 7 = with the IDE board (a read of its status held while the disk is busy); $( [ $B = 73 ] && echo "3 = the 68030 with its MMU," || echo "1 = the 68020," )
            with the FPU.  ($( [ $B = 73 ] && echo "b=71 would be the 68020 file." || echo "b=73 would be the 68030 file." ))
   Good is lock=1 slip=0 run=1 halt=0 late=0 sd=1.  At the line's end:
-      ... ide=E:EA cmd=C4 sdc=00 ab=0
+      ... ide=E:EA cmd=C4 sdc=01 sp=D
   ide=f:bb  f is a sum: 8 the ROM was found in the flash; 4 Kickstart has
             configured the board; 2 an SD card was found; 1 the card is
             still being started.  bb is the board's address (EA = \$EA0000).
             ide=0:00: no ROM in the flash (the plain .bit).
   cmd=      the last command the driver gave the disk.
-  sdc=      00 is good.  With 40 added: a write failed at the card.  THE
-            AMIGA MAY SHOW NO ERROR FOR THAT: look at sdc= after every
-            writing test.  80: a read failed; 20: a wait for the card.  A low
-            part other than 00 says where the card's start stopped (02: the
-            card did not answer at all).
+  sdc=XY    X must be 0.  With 8, 4 or 2 added to X: a read, a write, a wait
+            for the card has failed at some time since power-up.  4 (a
+            write): the card refused a block, or said afterwards that it
+            could not store one.  THE AMIGA MAY SHOW NO ERROR FOR THAT:
+            lide.device 40.12 does not look at the disk's status after the
+            last block of a write.  So look at sdc= after every writing
+            test.  Y, with a card: the sampling moment the board found for
+            the fast clock (01 or 03 are usual; 00: none, the card is read
+            at the old clock).  Without a card: where the card's start
+            stopped (02 the card did not answer at all, 03 or 04 its second
+            command, 05 or 06 it never became ready, 07 to 0F its registers).
+  sp=       8 the fast clock is in use, 4 the card has switched to high
+            speed, 2 the fast clock was given up after a fault, 1 the card
+            checks check sums; they add.  A healthy card: sp=D or sp=9.
   If something goes wrong (the processor halts, a bus error, no bus activity
   for 0.8 seconds) a block from "T reason=" to "T end" follows with the last
   64 bus cycles.  Send it.  Keys (no Enter): s status now, d the last 64 bus
@@ -412,12 +422,12 @@ EOF
      a. Without a card: the Amiga starts as before, with no extra wait; the
         board 5194/7 is there (serial: ide=C:.., sdc=02).
      b. With the card: Kickstart shows or boots the card's partitions (boot
-        menu: both mouse buttons at a reset).  Serial: ide=E:.., sdc=00.
+        menu: both mouse buttons at a reset).  Serial: ide=E:.., sdc=01 or 03.
      c. Reading: list drawers, read large files, compare a file with a copy
         whose check sum you know.
      d. Writing (only with the backup made): copy a file of some megabytes
         onto the card, reset, read it back and compare.  Copy and delete a
-        drawer with many small files.  Serial: sdc= must still be 00.
+        drawer with many small files.  Serial: sdc='s first digit must still be 0.
      e. Boot from the card: three cold starts, three resets.
      f. Afterwards: the card back in the computer; does it still read?
      Expected speed, from simulation only: about 1.2 MB/s reading and

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build one bitstream with the IDE board (row A19 of docs/PLAN.md, docs/IDE_SPEC.md): today's b64_top at 12x with
 # B64_IDE, with or without the FPU, as syn/a16/build.sh builds the files without it.  The debug channel says which
-# file it is, in its item b, revision 8: b=82 (68030, no FPU), b=83 (68030 with the FPU); with CPU=020 b=80 and b=81.
+# file it is, in its item b, revision 9: b=92 (68030, no FPU), b=93 (68030 with the FPU); with CPU=020 b=90 and b=91.
 #   CPU=020  the 68020 in the 68030's place (syn/cpu.sh: the 68030 with its MMU is the default since 26 December
 #            2026; the script prints which processor it builds and writes it to build/a19/NAME/cpu.txt)
 #   syn/a19/build.sh NAME [seeds...]     NAME: a19_1_fpu_fall, a19_1_fpu_rise, a19_1_nofpu_fall, a19_1_nofpu_rise
