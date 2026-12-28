@@ -727,10 +727,21 @@ stage images before anything is fetched; its first NA data accesses are not made
 the record's next value, a write is dropped. After that everything is as always, and the record goes on
 growing in case the instruction faults again.
 
-An interrupt or a trace exception that is taken before that instruction starts leaves the frame's work
-undone: the record is dropped and the instruction, when it runs, starts from nothing. (Today the same event
-drops the single substituted read.) An interrupt taken there returns to the same PC, so nothing is lost but
-the completed accesses, which fault again.
+**No interrupt is taken between RTE of a bus fault frame and the instruction that RTE returns to** (session
+X1, 28 December 2026; 10.13). From the moment RTE has read the frame's status word the core does not look at
+the interrupt lines; it looks again when that instruction has been dispatched, so an interrupt that waits is
+taken where that instruction ends, or one instruction later if it is a short one. The hold also ends when a
+bus error or address error is taken in the instruction's place (the fetch of its first word faults), and
+when the pending trace exception of 10.6 is taken there. This is what the chip does: RTE of a long frame
+continues the instruction that was suspended, and interrupts are looked at where an instruction ends
+(MC68030UM, sections 8.1.7, 8.1.9 and 8.2). Until session X1 an interrupt that waited at RTE's end was taken
+first and the record was dropped, so the completed accesses faulted again; a handler that asks for an
+interrupt before every return (MuForce does) then never got past one fault.
+
+A trace exception that is taken before that instruction starts (10.6: the frame's trace pending) leaves the
+rest of the frame's work undone: the record is dropped and the instruction, when it runs, starts from
+nothing. By then RTE has run the frame's write again or dropped it, and a frame with the trace pending has
+no completed read.
 
 **A frame `$A`** carries no record: the instruction before it is over. RTE runs its write again if DF is set
 and takes the stage images by their rerun bits; execution goes on at the stacked PC.
@@ -979,6 +990,63 @@ by running it again from its start with its finished accesses answered from the 
   has built with two throwaway frames in a row, in front of a frame with one more read, would begin an access
   behind seven: the check in simulation stops on it, and on the part a fault in that last access would not
   be continued rightly. The script prints the assumption on every run (question O-212).
+
+### 10.13 What session X1 changed (28 December 2026): no interrupt in front of the continued instruction
+
+**What a board showed.** With MuForce of the MMULib package 47.12 running, a program that reads from address 0
+got the right report and then the same report again without end; writes to illegal addresses were reported
+once and the program went on. Both of the project's probes passed on the same file.
+
+**The cause.** MuForce's handler completes a read: it puts a value into the frame's data input buffer, clears
+DF and returns (row a of 10.1). Just before it returns it asks for a software interrupt, which wakes the task
+that prints the report (its own guide prints that part of the handler: the section on writing debuggers). The
+request is made with the interrupt mask raised, so it is still pending when RTE lowers the mask to the
+program's (seen in simulation: the interrupt comes in the clocks behind RTE's last read of the frame). Until this session the core
+looked at the interrupt lines there, took the interrupt before the instruction that RTE returns to, and dropped
+what RTE had taken from the frame (10.3 said so, and said that the completed accesses would "fault again"). The
+read then faulted again, the handler reported it again and asked for the interrupt again. A write that is an
+instruction's last access was not caught by this, because RTE itself finishes with the write (10.3's table)
+and nothing is left in the record: that is why the writes on the board were reported once.
+
+**What the chip does** (from the manual; the probes ran with interrupts masked and do not show it). A bus error
+inside an instruction gives the long frame, RTE of it loads the processor's state back and the suspended
+instruction goes on (MC68030UM, 8.2 and 8.1.7; a trace exception likewise waits until the instruction that was
+suspended has been resumed and has ended, 8.1.7). Interrupts are looked at once an instruction, where it ends
+(8.1.9). So nothing can come between RTE of a long frame and the rest of its instruction.
+
+**The repair** is the rule now in 10.3: one flip-flop in `rtl/cr68020.v` (`rhold`, only in the 68030 build). It
+is set when RTE reads the status word of a bus fault frame (short or long) and cleared when the next
+instruction is dispatched, when a bus or address error is taken, and when a trace exception is taken; while it
+is set the core's "interrupt pending" stays low. It adds no path to the sequencer: it is one more input of the
+term that already feeds that flip-flop.
+
+**What it does not change.** An interrupt that waits while an instruction faults a second time is taken in
+front of that bus error's handler, as after any exception, unless the handler's first instruction is reached
+with the mask raised. A short frame (the instruction before is over) gets the hold too, for one instruction:
+the chip may take the interrupt at once there; nothing depends on it. The 68020 build is as it was: an
+interrupt at that place drops the one read it can take from a frame (`docs/ARCH.md` section 15; question
+O-471).
+
+**Its tests.**
+
+- The restart sweep's run `-q` (`tb/restart/README.md`): a level 7 interrupt pending at every RTE of the bus
+  error handler, at every point of the 248 forms. Before: 1,306 points of the completing handler never end
+  (398 with one access's bytes left faulting, 238 with a page, 670 with a long word of the instruction stream;
+  the same with trace on). Now: the verdict of every point is the one without the interrupt, and of 7,412
+  interrupts none is taken in front of the instruction.
+- `tb/mmu30/ir.s` on the core with its MMU block, translating: a completed read, CMPM with two completed reads,
+  MOVEM with four completed writes, a completed fetch, a last write, a repaired read; each with the count of
+  bus errors, the count of interrupts and the last interrupt's stacked PC. Waits 0, 1 and 3.
+- Must-fail builds: the hold taken out (`q_first` of `tb/restart/mutants030.sh`, `first` of
+  `tb/mmu30/mutants_x1.sh`: the sweep differs in 514 lines of verdicts, `ir.s` ends with more than eight bus
+  errors in part 1), and a hold that never ends (`q_never`, `never`: no interrupt is taken any more).
+- MuForce itself under Kickstart 3.1 on the whole design (`tb/mu`, a card made from the MMULib package by
+  path): the core as it was reports the read of address 0 without end, as the board did, and the bench's log
+  shows the interrupt in front of the instruction each time; the repaired core gives one report for each of
+  the seven test programs (reads of a long word, a word and a byte in the first page and of a long word at
+  $40000000; writes to address 0, to the ROM and to $40000000) and four for the program with four accesses,
+  and the start-up script ends. The same with MuFastRom's protected ROM under it, and with MuGuardianAngel
+  started behind MuForce.
 
 ## 11. How the rest of the design meets the MMU
 

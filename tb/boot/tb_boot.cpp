@@ -44,6 +44,9 @@
 //     prog=N        a progress line every 2^N clocks (default 25)
 //     dump=FILE     at the end: Chip RAM and the fast RAM regions as files FILE.chip, FILE.z2, FILE.hi (in build/)
 //     quiet=1       no list of the structures at the end
+//     serstop=TEXT  stop 20,000,000 clocks after a line of the serial port that holds TEXT (tb/mu/run.sh)
+//     idlestop=N    stop when fewer than 100,000 instructions began in N clocks (the system waits: for a requester,
+//                   say); checked every N clocks after ExecBase is there
 //     gary=G gjit=J gmiss=N slot=H   the Amiga answers in step with 7M, and chip bus read data is there only in the
 //                   processor's slot (boot_model.h): DTACK G (to G+J) ns after the rising edge that begins S4
 //     diag=1        the ROM is not a Kickstart (DiagROM): the serial port's text is the result
@@ -76,6 +79,13 @@
 //     idestop=N     stop N clocks after the first sector written to the card (default 0: run to max=)
 //     fault2=N      (only in a build with FLT=1: B64_FAULTS) the board's fault bits, tb/ide/README.md; 33554432 (bit
 //                   25) is the board as it was on 26 December 2026, the must-fail case of tb/ide/kick.sh
+// Only in a build of the 68030 (make MMU=1; session X1, 28 December 2026; tb/mu):
+//     mu=N          a log of bus errors and what their handlers do, in full for the first N of them: the frame as the
+//                   core wrote it, every read and write of the frame by the handler, what RTE reads, the instructions
+//                   and events behind RTE (an interrupt or a trace exception that the core takes between RTE of a bus
+//                   fault frame and the instruction it returns to is said so), every change of TC, CRP, SRP, TT0 and
+//                   TT1, every write to a long word that a table search has read (a descriptor), and the flushes.
+//                   Later bus errors get one line each.  Nothing of the handler's code is printed, only its accesses
 // MapROM (session M1, 27 December 2026; tb/maprom/kick.sh):
 //     mapimg=FILE   the MapROM image in the SDRAM holds this file (262,144 bytes: twice) and `active` is set, from the
 //                   start: the state that a program leaves which has loaded the file and set the bit with the keyed
@@ -438,7 +448,18 @@ int main(int argc, char **argv) {
     bool vec_pend = false; int vec_no = 0; uint32_t vec_val = 0; long vec_k = 0;
     uint32_t last_pc = 0; int boots_seen = 0; long sdclk_bad = 0, n_resetinsn = 0; bool ro_was = false;
     long base_k = -1, fast_k = -1; uint32_t base_was = 0;
-    std::string serial_line;
+    const long idlestop = (long)num("idlestop", 0); long idle_n = 0; bool idle_seen = false;
+    std::string serial_line; const std::string serstop = kv.count("serstop") ? kv["serstop"] : std::string();
+#ifdef TB_MMU
+    // (session X1) mu=N: the log of bus errors and their handlers
+    const long mu_max = (long)num("mu", 0); long mu_n = 0, mu_after = 0, mu_chg = 0, mu_four = 0; const long mu_four_max = (long)num("mu4", 1); bool mu_rte = false; uint32_t mu_lo = 0;
+    struct MuA { long k; uint32_t a, d; int sz, fc; bool we, be; }; static MuA mu_ring[64]; int mu_rn = 0;
+    std::unordered_map<uint32_t, bool> mu_desc; uint32_t mu_tc = 0, mu_tt0 = 0, mu_tt1 = 0; uint64_t mu_crp = 0, mu_srp = 0;
+    auto mu_full = [&]() { return mu_n >= 1 && mu_n <= mu_max; };
+    auto mu_acc = [&](const MuA &q, const char *who) {
+        printf("  mu %ld: %s %s $%08X (frame +$%02X) size code %d fc %d data $%08X%s\n", q.k, who, q.we ? "writes" : "reads ", q.a, (unsigned)(q.a - mu_lo) & 0xFF, q.sz, q.fc, q.d, q.be ? "  BUS ERROR" : "");
+    };
+#endif
     // (session Q1) interrupts around the access that takes the request away: the rule of irq_check.h
     IrqCheck chk; long late_seen = 0, late_print = -1, late_iack_k = 0; const long late_max = (long)num("late", 6); const int late_cyc = (int)num("latecyc", 18);
     m.iack_late_ok = [&](int l) { return chk.late_ok(l); };
@@ -655,6 +676,33 @@ int main(int argc, char **argv) {
             if (watch_on && (da & ~3u) == watch)
                 printf("[clock %ld] data port: %s $%08X size code %d fc %d data $%08X (the instruction at $%08X)\n", k, we ? "write" : "read ", da, (int)R(d_size), fc, we ? R(d_wdata) : R(d_rdata), last_pc);
         }
+#ifdef TB_MMU
+        if (mu_max) {
+            uint32_t tc = R(u_mmu__DOT__u_blk__DOT__tc), t0 = R(u_mmu__DOT__u_blk__DOT__tt0), t1 = R(u_mmu__DOT__u_blk__DOT__tt1);
+            uint64_t crp = R(u_mmu__DOT__u_blk__DOT__crp), srp = R(u_mmu__DOT__u_blk__DOT__srp);
+            if (tc != mu_tc || t0 != mu_tt0 || t1 != mu_tt1 || crp != mu_crp || srp != mu_srp) {
+                printf("[clock %ld, %.4f s] mu: the MMU's registers changed: TC $%08X CRP $%016llX SRP $%016llX TT0 $%08X TT1 $%08X (the instruction at $%08X)\n", k, k / CLK_HZ, tc, (unsigned long long)crp, (unsigned long long)srp, t0, t1, last_pc);
+                mu_tc = tc; mu_tt0 = t0; mu_tt1 = t1; mu_crp = crp; mu_srp = srp;
+            }
+            if (R(mmu_chg)) { mu_chg++; if (mu_full()) printf("  mu %ld: the translation changed (a register written, a flush or a load; the instruction at $%08X)\n", k, last_pc); }
+            if (R(d_req) && R(d_ack) && R(d_walk)) mu_desc[R(d_addr) & ~3u] = true;
+            if (R(c_i_berr) && mu_full()) printf("  mu %ld: BUS ERROR on a fetch (the instruction at $%08X)\n", k, last_pc);
+            if (R(c_d_req) && (R(c_d_ack) || R(c_d_berr))) {
+                MuA q = {k, (uint32_t)R(c_d_addr), R(c_d_we) ? (uint32_t)R(c_d_wdata) : (uint32_t)R(c_d_rdata), (int)R(c_d_size), (int)R(c_d_fc), (bool)R(c_d_we), (bool)R(c_d_berr)};
+                mu_ring[mu_rn++ & 63] = q;
+                if (q.be && !q.we && q.a == 4 && q.sz == 2) mu_four++;
+                if (q.be && (q.we || q.a != 4 || q.sz != 2 || mu_four <= 20)) printf("[clock %ld, %.4f s] mu: BUS ERROR on the core's %s of $%08X, size code %d, fc %d (the instruction at $%08X)\n", k, k / CLK_HZ, q.we ? "write" : "read", q.a, q.sz, q.fc, last_pc);
+                if (mu_full()) {
+                    if (mu_rte) mu_acc(q, "RTE");
+                    else if (mu_lo && q.a + 4 > mu_lo && q.a < mu_lo + 92) mu_acc(q, "the handler");
+                    if (q.we && mu_desc.count(q.a & ~3u)) printf("  mu %ld: a descriptor is written: $%08X size code %d data $%08X (the instruction at $%08X)\n", k, q.a, q.sz, q.d, last_pc);
+                }
+            }
+            if (R(core__DOT__evt_take) && (mu_after > 0 || R(core__DOT__rte_v)))
+                printf("  mu %ld: the core takes %s between two instructions%s\n", k, R(core__DOT__tp) ? "a trace exception" : "an interrupt",
+                       R(core__DOT__rte_v) ? ": RTE OF A BUS FAULT FRAME HAS NOT BEEN FOLLOWED BY AN INSTRUCTION YET, what the frame said is dropped" : "");
+        }
+#endif
         if (R(core__DOT__dbg_insn)) {
             uint32_t pc = R(core__DOT__dbg_pc);
             if (vec_pend) {
@@ -669,11 +717,32 @@ int main(int argc, char **argv) {
                                vec_no == 10 ? " line A" : vec_no == 11 ? " line F" : vec_no >= 32 && vec_no < 48 ? " TRAP" : "", pc, last_pc);
                         insns(16); cycles(12);
                     }
+#ifdef TB_MMU
+                    if (mu_max && vec_no == 2) {
+                        // (a long word read at address 4, ExecBase, is completed silently by the library all the time:
+                        // only the first mu4=N of those are logged in full, default 1, and the others are not counted)
+                        bool four = false; for (int i = 0; i < 64; i++) { MuA &q = mu_ring[i]; if (q.be && k - q.k < 600) four = !q.we && q.a == 4 && q.sz == 2; }
+                        if (four && mu_four > mu_four_max) { mu_lo = 0; mu_rte = false; goto mu_done; }
+                        mu_n++; mu_rte = false; mu_lo = 0xFFFFFFFFu;
+                        for (int i = 0; i < 64; i++) { MuA &q = mu_ring[i]; if (q.we && k - q.k < 600 && q.a < mu_lo) mu_lo = q.a; }
+                        printf("[clock %ld, %.4f s] mu: bus error %ld taken; its frame is at $%08X; the handler begins at $%08X; the instruction before began at $%08X\n", k, k / CLK_HZ, mu_n, mu_lo, pc, last_pc);
+                        if (mu_full()) for (int i = 0; i < 64; i++) { MuA &q = mu_ring[(mu_rn + i) & 63]; if (q.we && k - q.k < 600 && q.a >= mu_lo && q.k) mu_acc(q, "the core"); }
+                    }
+                    mu_done:
+                    if (mu_max && mu_after > 0 && vec_no != 2) printf("  mu %ld: exception, vector %d: its handler begins at $%08X\n", k, vec_no, pc);
+#endif
                     if (!irq && vec_no != 8 && vec_no != 11 && stopex && ++n_ex_bad == stopex) stop_at = k + 2000000;
                     if (stopae && (vec_no == 2 || vec_no == 3) && stop_at < 0) stop_at = k + 3000000;
                 }
             }
             if (pchit && pc == pchit && n_pchit++ < 20) printf("[clock %ld, %.4f s] pchit: an instruction begins at $%08X (the one before at $%08X)\n", k, k / CLK_HZ, pc, last_pc);
+#ifdef TB_MMU
+            if (mu_max && mu_n) {
+                if (mu_rte) { mu_rte = false; mu_after = 6; }
+                if (mu_after > 0) { mu_after--; if (mu_full()) printf("  mu %ld: behind RTE an instruction begins at $%08X\n", k, pc); }
+                if (mem(pc, 2) == 0x4E73 && mu_lo) { mu_rte = true; if (mu_full()) printf("  mu %ld: RTE begins at $%08X\n", k, pc); }
+            }
+#endif
             n_insn++; last_pc = pc; ring[ring_n++ & 63] = {k, pc};
             if (k >= tr_a && k <= tr_b) printf("%10ld  %08x\n", k, pc);
         }
@@ -707,7 +776,7 @@ int main(int argc, char **argv) {
             exec_k = -1; last_wr_k = -1; n_romc = n_romw = n_iackc = 0;
         }
         if (!m.serial.empty()) {
-            for (char c : m.serial) { if (c == '\n') { printf("serial: %s\n", serial_line.c_str()); serial_line.clear(); } else serial_line += c; }
+            for (char c : m.serial) { if (c == '\n') { printf("serial: %s\n", serial_line.c_str()); if (!serstop.empty() && serial_line.find(serstop) != std::string::npos && stop_at < 0) stop_at = k + 20000000; serial_line.clear(); } else serial_line += c; }
             m.serial.clear();
             if (diag && serial_line.size() > 200) { printf("serial: %s\n", serial_line.c_str()); serial_line.clear(); }
         }
@@ -732,6 +801,7 @@ int main(int argc, char **argv) {
 #endif
         if (top->sdram_clk != 1) sdclk_bad++;
         if (m.done && stop_at < 0) stop_at = k + 200;
+        if (idlestop && k % idlestop == 0 && base_k >= 0) { if (idle_seen && n_insn - idle_n < 100000 && stop_at < 0) { printf("[clock %ld, %.4f s] idlestop: %ld instructions in the last %ld clocks\n", k, k / CLK_HZ, n_insn - idle_n, idlestop); stop_at = k; } idle_n = n_insn; idle_seen = true; }
         if (stop_at >= 0 && k >= stop_at) break;
         fflush(stdout);
     }

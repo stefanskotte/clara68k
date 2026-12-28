@@ -231,7 +231,7 @@ form('frestore_null','s', 'fp_r1', 'clr.l (%a0)', 'frestore (%a0)')
 
 def main(out):
     s = ['| made by tb/restart/gen.py: do not edit', '        .section .tab,"a"', '        .globl casetab,epilogue', 'casetab:']
-    s.append('        .long %d,epilogue,0,0' % len(F))
+    s.append('        .long %d,epilogue,h_bus,hb_end' % len(F))
     for i, f in enumerate(F):
         s.append('        .long 0,setup_%d,t_%d,%d' % (i, i, 0x2015 if f[1] == 's' else 0x0015))
     for i, (name, mode, cls, setup, insn) in enumerate(F):

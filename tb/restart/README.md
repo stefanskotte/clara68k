@@ -234,7 +234,7 @@ Not a design; only what the numbers bound.
   limits).
 - The forms are a list, not the instruction set: 248 forms, one operand placement each (a few with two).
   Not in it: an FPU instruction that takes an FPU exception with a faulting frame push (the frame `$9`
-  case of section 15), STOP with a write fault pending, interrupts between a fault and its rerun, MOVE16
+  case of section 15), STOP with a write fault pending, interrupts between a fault and its rerun (since session X1: the run `-q`, below), MOVE16
   (not a 68020 instruction), a fault in the reset vectors. BFINS over five bytes ended right at its first
   write; the study's 4.6 lists its flags as a hole, and this operand did not show it.
 - The comparison is with **this core's own run without a fault**, not with a 68020. What the chip does in
@@ -280,13 +280,36 @@ session S8's fetch request, which the 68030 build's check in simulation notices 
 and runs the sweep's first step with each: the results must differ from `expect030.txt` (about three minutes
 for each copy).
 
+## An interrupt that waits at the handler's RTE (session X1, 28 December 2026)
+
+`tb_restart ... -q` is the same sweep with one addition: while every RTE of the bus error handler runs, the
+bench asks for a level 7 interrupt, so that it is pending when RTE ends. The interrupt's handler is one RTE that
+the bench puts into memory itself (nothing in `rt.s` moves; the table's header has the handler's first and last
+address). This is what MuForce's handler does on a board: it asks for a software interrupt before it returns.
+
+`RT_CPU=030 sh tb/restart/run.sh` runs it after the sweep proper and requires three things: the verdict of every
+point is the one of `expect030.txt` (the number of frames may differ, in 86 lines: an interrupt empties the
+queue, so words that a handler had completed are fetched and fault once more); with trace off no interrupt is
+acknowledged before an instruction has begun behind such an RTE; and every interrupt asked for is taken (7,412).
+
+| The core | Completing handler: points that never end, trace off | Interrupts before the instruction (trace off) |
+|---|---|---|
+| the 68030 before session X1 | 398 + 238 + 670 = 1,306 (none without the interrupt) | 51,134 |
+| the 68030 with the hold (`docs/MMU_SPEC.md` 10.3) | 0 | 0 |
+| the 68020 (not changed; `docs/ARCH.md` section 15) | 412 + 252 + 670 (116 + 76 + 291 without the interrupt, and 379 halts) | 52,711 |
+
+The 68020 build is not asked by `run.sh`: there an interrupt at that place still drops the one read that the
+core can take from a frame. `mutants030.sh` has two must-fail builds for the run (`q_first`: the hold taken
+out, 514 lines of verdicts differ; `q_never`: a hold that never ends, 6,656 interrupts asked for and not
+taken).
+
 ## Files
 
 | File | What |
 |---|---|
 | `gen.py` | the forms; writes `build/restart/cases.s` and `cases.txt` |
 | `rt.s`, `rt.ld` | the run-time and the memory layout (code `$08010000`, the forms' blocks `$08030000`, data areas `$08060000` and `$08062000`, the stack under test below `$08064780`, the end state at `$08068000`, the handlers' stack below `$0806C000`) |
-| `tb_restart.cpp` | the bench. `-o n` one form, `-v` the frames and the differing state, `-w n` wait clocks, `-h 2`, `-h 3` the broken handlers; `RT_TRACE=1` lists the instructions |
+| `tb_restart.cpp` | the bench. `-o n` one form, `-v` the frames and the differing state, `-w n` wait clocks, `-h 2`, `-h 3` the broken handlers, `-q` an interrupt at every RTE of the bus error handler (the section above); `RT_TRACE=1` lists the instructions |
 | `report.py` | `build/restart/results.txt` (compared with `expect.txt`) and `build/restart/tables.txt` |
 | `build.sh`, `run.sh` | build; build, run, compare, must-fail |
 | `expect030.txt`, `mutants030.sh` | the 68030's expectation and the must-fail builds of its stream record (the section above) |

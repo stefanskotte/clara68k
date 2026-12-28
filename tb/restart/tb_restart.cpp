@@ -36,18 +36,19 @@ enum { V_OK, V_NOFAULT, V_WRONG, V_NEVER, V_HALT, V_HANG, V_BAD, V_NA };
 static const char *vname[] = {"ok", "nofault", "WRONG", "NEVER", "HALT", "HANG", "WILD", "na"};
 
 struct Run {
-    int cs = 0, hmode = 0, ik = 0, k = 0, waits = 0; bool trace = false; uint32_t lo = 0, hi = 0; int bound = 1000;
+    int cs = 0, hmode = 0, ik = 0, k = 0, waits = 0; bool trace = false, irq = false; int nirq = 0, nearly = 0, nask = 0; uint32_t lo = 0, hi = 0; int bound = 1000;
     // results
     int verdict = V_OK, ninj = 0; std::vector<Acc> acc; std::vector<uint32_t> fet; std::vector<Frm> frm;
     std::vector<uint8_t> dump, r1, r2, st; uint64_t clocks = 0;
 };
-static uint32_t EPI, T, ESR;
+static uint32_t EPI, T, ESR, HB_LO, HB_HI;
+static const uint32_t IRQH = 0x0806E000;     // (-q) where the bench puts the interrupt handler's RTE
 
 static void run(Run &r) {
     memcpy(mem, img, SIZE); bad = false;
     for (uint32_t a = R1; a < SA + 0x1000; a++) mem[a - BASE] = (uint8_t)(a * 7 + (a >> 8) * 13 + 0x35);
     memset(mem + (DUMP - BASE), 0, 0x400);
-    uint32_t n = rd(TAB, 4); (void)n; EPI = rd(TAB + 4, 4);
+    uint32_t n = rd(TAB, 4); (void)n; EPI = rd(TAB + 4, 4); HB_LO = rd(TAB + 8, 4); HB_HI = rd(TAB + 12, 4);
     T = rd(TAB + 16 * (r.cs + 1) + 8, 4); ESR = rd(TAB + 16 * (r.cs + 1) + 12, 4) | (r.trace ? 0x8000 : 0);
     wr(DEV, 2, r.cs); wr(DEV + 2, 1, r.hmode); wr(DEV + 4, 2, ESR); wr(DEV + 8, 1, 1);
     low[0] = HSTOP >> 24; low[1] = HSTOP >> 16; low[2] = HSTOP >> 8; low[3] = HSTOP;
@@ -55,7 +56,8 @@ static void run(Run &r) {
     Vcr68020 *top = new Vcr68020;
     bool p_ireq = false, p_dpend = false, armed = false, past = false, win = false, winclosing = false, fired = false, done = false;
     uint32_t p_iaddr = 0, rng = 4711 + r.cs; int i_wait = 0, d_wait = 0, idx = 0, tdisp = 0;
-    Acc last{}; bool lastfetch = false;
+    Acc last{}; bool lastfetch = false, rte_open = false, vec_next = false;
+    if (r.irq) wr(IRQH, 2, 0x4E73);
     top->rst = 1; top->ipl = 0;
     uint64_t cyc = 0;
     for (; cyc < 400000 && !bad && !done; cyc++) {
@@ -85,9 +87,14 @@ static void run(Run &r) {
             }
             if (dfault) { r.ninj++; last = a; lastfetch = false; }
         }
-        top->d_ack = dack && !dfault; top->d_berr = dfault; top->d_avec = 0;
-        top->d_rdata = (dack && !top->d_we && !dfault) ? rd(da, sz) : 0xDEADBEEF;
-        if (dack && top->d_we && !dfault) {
+        // (X1, -q) the interrupt acknowledge of the level 7 request: the autovector, and the request is taken back
+        const bool iackc = dack && top->d_fc == 7 && r.irq;
+        if (iackc) { dfault = false; top->ipl = 0; r.nirq++; if (rte_open && !r.trace) r.nearly++; vec_next = true; }
+        top->d_ack = dack && !dfault; top->d_berr = dfault; top->d_avec = iackc;
+        top->d_rdata = (dack && !top->d_we && !dfault && !iackc) ? rd(da, sz) : 0xDEADBEEF;
+        // (the interrupt's vector: the first long word read behind the acknowledge.  Its handler is one RTE of the bench's)
+        if (vec_next && dack && !top->d_we && !iackc) { vec_next = false; top->d_rdata = IRQH; }
+        if (dack && top->d_we && !dfault && !iackc) {
             if (da == DEV + 12) {
                 uint32_t sp = top->d_wdata; Frm f{};
                 f.sr = rd(sp, 2); f.pc = rd(sp + 2, 4); f.fmt = rd(sp + 6, 2); f.ssw = rd(sp + 10, 2); f.fa = rd(sp + 16, 4);
@@ -120,6 +127,14 @@ static void run(Run &r) {
         p_dpend = top->d_req && !dack;
         top->clk = 1; top->eval();
         if (top->dbg_insn && getenv("RT_TRACE")) fprintf(stderr, "%6llu %08x %04x\n", (unsigned long long)cyc, top->dbg_pc, rd(top->dbg_pc, 2));
+        // (X1, -q) while an RTE of the bus error handler runs, a level 7 interrupt is asked for: it is pending when RTE
+        // ends.  rte_open: no instruction has begun behind that RTE yet.  An acknowledge then is an interrupt taken
+        // between RTE of a bus fault frame and the instruction it returns to; counted in the runs without trace only
+        // (with trace on, a trace exception may be taken there first, and the interrupt before its handler begins)
+        if (top->dbg_insn) {
+            rte_open = false;
+            if (r.irq && rd(top->dbg_pc, 2) == 0x4E73 && top->dbg_pc >= HB_LO && top->dbg_pc < HB_HI) { if (top->ipl == 0) r.nask++; top->ipl = 7; rte_open = true; }
+        }
         if (top->dbg_insn) {
             if (top->dbg_pc == T && !tdisp) { armed = true; win = true; tdisp = 1; }
             else if (win && top->dbg_pc != T) { win = false; winclosing = top->d_req; }
@@ -208,7 +223,7 @@ static std::string frames(const Run &r, int &rcrb, int &dataf) {
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
-    if (argc < 3) { fprintf(stderr, "usage: tb_restart image.bin cases.txt [-h n] [-o case] [-v] [-w waits]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: tb_restart image.bin cases.txt [-h n] [-o case] [-v] [-w waits] [-q]\n"); return 2; }
     FILE *f = fopen(argv[1], "rb"); if (!f) { perror(argv[1]); return 2; }
     size_t got = fread(img + (LOAD - BASE), 1, SIZE - (LOAD - BASE), f); fclose(f); (void)got;
     std::vector<std::string> names, modes, classes;
@@ -216,12 +231,13 @@ int main(int argc, char **argv) {
     char nm[64], md[8], cl[32], ins[128]; int ix;
     while (fscanf(f, "%d %63s %7s %31s %127s", &ix, nm, md, cl, ins) == 5) { names.push_back(nm); modes.push_back(md); classes.push_back(cl); }
     fclose(f);
-    int broken = 0, only = -1, waits = 0; bool verbose = false;
+    int broken = 0, only = -1, waits = 0; bool verbose = false, irq = false; long nirq = 0, nearly = 0, nlost = 0;
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "-h")) broken = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-o")) only = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-w")) waits = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-v")) verbose = true;
+        else if (!strcmp(argv[i], "-q")) irq = true;
     }
     long runs = 0; uint64_t clocks = 0;
     for (int cs = 0; cs < (int)names.size(); cs++) {
@@ -238,14 +254,14 @@ int main(int argc, char **argv) {
             if (!tr) n0 = c.acc.size();
             int bound = 6 * (int)(c.acc.size() + c.fet.size()) + 12;
             auto one = [&](const char *tag, int hmode, int ik, int k, uint32_t lo, uint32_t hi, const std::string &what) {
-                Run r; r.cs = cs; r.trace = tr; r.waits = waits; r.hmode = hmode; r.ik = ik; r.k = k; r.lo = lo; r.hi = hi; r.bound = bound;
+                Run r; r.cs = cs; r.trace = tr; r.waits = waits; r.irq = irq; r.hmode = hmode; r.ik = ik; r.k = k; r.lo = lo; r.hi = hi; r.bound = bound;
                 // a completing handler needs a supervisor stack that is not in the protected range (both target programs say so)
                 bool na = false;
                 if (ik == 3) { uint32_t slo = sup ? SA : HSLO, shi = sup ? SA + 0x1000 : HSTOP; na = hi > slo && lo < shi; }
                 std::string d, fs; int rcrb = 0, dataf = 0;
                 if (na) r.verdict = V_NA;
                 else {
-                    run(r); runs++; clocks += r.clocks;
+                    run(r); runs++; clocks += r.clocks; nirq += r.nirq; nearly += r.nearly; if (r.verdict == V_OK) nlost += r.nask - r.nirq;
                     if (r.verdict == V_OK) {
                         d = diff(c, r, sup);
                         if (!d.empty()) r.verdict = V_WRONG;
@@ -291,5 +307,6 @@ int main(int argc, char **argv) {
         }
     }
     printf("# %ld runs, %llu clocks, waits 0-%d, handler variant %d\n", runs, (unsigned long long)clocks, waits, broken);
+    if (irq) printf("# -q: %ld interrupts of level 7 asked for at the bus error handler's RTE and taken, %ld of them (trace off) before an instruction had begun behind that RTE, %ld asked for and not taken in a run that ended\n", nirq, nearly, nlost);
     return 0;
 }

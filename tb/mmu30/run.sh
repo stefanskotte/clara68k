@@ -29,6 +29,11 @@ done
 for w in 0 3; do
   $P/tb_p30 $P/rc/rc.bin -o $P/rc/out -c 5000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  rc (the record: counts, values, lists, trace; waits 0 to $w)" || { echo "FAIL  rc, waits 0 to $w"; exit 1; }
 done
+# and the directed program for an interrupt that is pending when RTE of a bus fault frame ends (tb/mmu30/ir.s; session
+# X1: the fault a board showed with MuForce)
+for w in 0 1 3; do
+  $P/tb_p30 $P/ir/ir.bin -o $P/ir/out -c 2000000 -w $w 2>&1 | tail -1 | grep -q 'ended, status 00000000' && echo "pass  ir (an interrupt pending at RTE of a bus fault frame, waits 0 to $w)" || { echo "FAIL  ir, waits 0 to $w"; exit 1; }
+done
 # and the directed program for one page with different code for user and supervisor, and every way from one state to
 # the other on it (tb/mmu30/us.s; S9e, O-272): three runs at a time; then what it expects of its tables against the
 # reference model, and the same with the model's SRE rule broken, which must fail.  (The same program on the whole
