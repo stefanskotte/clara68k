@@ -117,7 +117,7 @@ def check(name, mods, text):
         want('the PHASE_OFS of the 12x grid in front of the PLL', g(g12, 'PHASE_OFS'), 1)
         spd = {16: 6, 20: 7, 22: 8}[mul] + (3 if e == 2 else 0)
         ID = ofs << 12 | lat << 8 | 3 << 6 | (e == 1) << 5 | 0 << 4 | spd
-        B = 9 << 4 | (2 if cpu == '030' else 0) | 1
+        B = 10 << 4 | (2 if cpu == '030' else 0) | 1
         want('id', g(dbg, 'ID'), ID, '%04X'); want('b', g(dbg, 'BUILD'), B, '%02X')
         baud, sec = g(dbg, 'BAUD'), g(dbg, 'SEC')
         serial = baud

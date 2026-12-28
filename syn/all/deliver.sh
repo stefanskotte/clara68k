@@ -1,6 +1,6 @@
 #!/bin/bash
 # syn/all/deliver.sh: the hand-over folder of the one design with everything (session B1, 28 December 2026):
-# the 68030 with its MMU, the FPU and the IDE board, revision 9 of the debug line (b=93), at four fixed speeds.
+# the 68030 with its MMU, the FPU and the IDE board, revision 10 of the debug line (b=A3), at four fixed speeds.
 # From the repository root:
 #   syn/all/deliver.sh DEST SPEED...     DEST: a folder under build/handover (carol68k_4); SPEED: 12, 16, 20, 22
 # The files are built before, by the scripts that build them at each speed:
@@ -47,7 +47,7 @@ root() { case $1 in 12) echo "${CAROL_OUT:-build/carol}" ;; *) echo "${FAST_OUT:
 for S in $SPEEDS; do
   N=$(name "$S")
   if [ "$S" = 12 ]; then syn/carol/deliver.sh prove "$N"; else syn/fast/deliver.sh prove "$N"; fi || { echo "NOTHING WAS WRITTEN"; exit 1; }
-  grep -q ' b=93 ' "$(root "$S")/$N/id.txt" || { echo "$N is not revision 9 of the 68030 with the FPU (b=93)"; exit 1; }
+  grep -q ' b=A3 ' "$(root "$S")/$N/id.txt" || { echo "$N is not revision 10 of the 68030 with the FPU (b=A3)"; exit 1; }
 done
 mkdir -p "$D/fpucheck" "$D/dspeed"
 for S in $SPEEDS; do

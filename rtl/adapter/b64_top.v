@@ -618,8 +618,11 @@ module b64_top #(
     // 9: the disk of session D2 (28 December 2026; docs/IDE_SPEC.md revision 9): the card's clock doubled where
     //    the search finds a sampling point, check sums on every command and block, two buffers as a ring of eight
     //    sectors; the `ide` item's last digit is now `sp`, the card's clock.
+    // 10: the one design of 29 December 2026 (session B1, branch b1-one): revision 9's disk with writes at the
+    //    fast clock, the faster Chip RAM of session R1 (docs/ADAPTER_SPEC.md 4.11) and, in the 68030, session
+    //    X1's repair of the restart behind a bus error (rhold in cr68020.v).  b=A3 with the 68030 and the FPU.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd9;
+    localparam [3:0] DBG_REV = 4'd10;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif
