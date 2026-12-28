@@ -1,5 +1,189 @@
 # Carol68k: log (newest first)
 
+## 28 December 2026: the disk light: the red LED flashes while the SD card is used (row A12, session L1; branch a12-led)
+
+**Goal (the coordinator's task).** The owner, 27 December 2026: "I dont have any SD indicator lights, could
+those be added somehow?" and "I just need activity lights, not read and write separately, so just a harddisk
+light is good enough"; then, told the plan (the module has one three-colour LED; green and blue keep their
+meaning; red blinks while the card is busy; steady red still means halted or slipped): "could you build the
+led activity". In this order: the specification; the RTL, only in builds with `B64_IDE`; tests with must-fail
+cases; the synthesis before and after and at least four placements; the plan and this entry. Not in the
+session: the doubled card clock, the second buffer, four data lines, any other LED meaning, a file for the
+board (the coordinator builds that from the merge with session C1).
+
+**What was read.**
+- `CLAUDE.md`; `docs/ADAPTER_SPEC.md` 15 and 15.1; `docs/IDE_SPEC.md` 3, 4 and 7; `docs/PLAN.md` (row A12, the
+  A20 sessions' sections); this log's newest entry.
+- `rtl/adapter/b64_top.v` (whole), the headers and the request and stream logic of `b64_sdspi.v` and
+  `b64_ide.v` (read only: neither file was changed), `b64_grid.v`'s `tick_r` and `slipped`, the core's
+  `halted`.
+- The benches: `tb/Makefile` (the adapter's and the IDE board's parts), `tb/adapter/tb_adapter.cpp`,
+  `tb/adapter/run.sh`, `tb/adapter/README.md`, `tb/ide/README.md`, `tb/ide/top.sh`, `tb/ide/kick.sh`,
+  `tb/boot/tb_boot.cpp`, `tb/boot/Makefile`; `syn/carol/build.sh`, `syn/synth.sh`, `syn/a7/pick.py`.
+- No manual, no datasheet, no oracle and no other project's source was read or run. `lide.rom` (by path,
+  SHA-256 checked by the scripts) and Kickstart 3.1 (by path, in `make -C tb MMU=1 ide-kick`) were used as
+  the existing benches use them; nothing of either was copied.
+
+**What was decided, and why** (`docs/ADAPTER_SPEC.md` 15.2 is the specification).
+- **Activity is the disk's request line to the card's side** (`sd_req` of `b64_ide.v`, a register; `sdc_req`
+  in `b64_top.v`): a sector to read, a sector to write, a stream's end. The driver's status reads, IDENTIFY,
+  verify and the other commands the board answers itself never reach the card, so they give no light; the
+  card's start-up and an empty socket never raise the line, so they give none either. The other candidate,
+  "a stream is open" (`sdc_sess`), was not taken: a stream stays open while the host fetches a block, and
+  would stay open for ever in a disk that reads ahead, which session D1 may build.
+- **One flash per frame.** A frame is one period of bit 19 of the divider that blinks the green LED (2^20
+  periods of 7M, 147.8 ms); the light is on for the first half (73.9 ms) of a frame if the frame before had
+  activity. So a single access of 0.2 ms is a flash of 73.9 ms, a long transfer is 6.8 flashes a second with
+  dark halves between them and cannot look steady, and idle is dark. The flash begins 0 to 147.8 ms after
+  the access.
+- **Steady red wins**: the pin is the fault or the flash, in every clock.
+- **No new divider** (the green LED's), **no new file** (the module `b64_led` is at the end of `b64_top.v`,
+  so no list of files in any build script or bench had to change, which also keeps the merge with C1, D1
+  and F1 small), **nothing of `b64_ide.v`, `b64_sdspi.v` or `tb/ide` changed**.
+
+**What was produced.**
+- `docs/ADAPTER_SPEC.md` 15 (one bullet) and the new 15.2; a paragraph in `docs/IDE_SPEC.md` 7.
+- `rtl/adapter/b64_top.v`: the parameter `LED_BIT` (19, beside `SDC_MS`, inside `B64_IDE`); the instance
+  `u_led` by the LED assignments in place of `assign led_r`, inside `B64_IDE`, with the old assignment in
+  the `else`; a comment line for fault bits 31 to 29 of the IDE board's fault register; the module
+  `b64_led` at the end of the file, inside `B64_IDE`. Three flip-flops.
+- `tb/led/`: `led_check.h` (the four rules, on what is seen from outside), `tb_led.cpp` and `run.sh` (the
+  light alone), `top.sh` (the light in the whole design), `README.md`.
+- `tb/adapter/tb_adapter.cpp`, under `TB_IDE` only: the rules stepped in every clock, two lines printed at
+  the end, a run fails if a rule broke; `ledslip=N`; the old check "the red LED is off at the end" looks at
+  `halted` and `slipped` themselves in this build, because red may be in a flash when a run ends.
+  `tb/adapter/README.md` says so. `tb/boot/tb_boot.cpp`, under `TB_IDE` only: the same rules with the
+  bitstream's own frame, and its line about the red LED prints the faults and the pin.
+- `tb/Makefile`: the bench builds of the IDE board get `-GLED_BIT=9` (a frame of 12,288 clocks); the targets
+  `led` and `led-unit`.
+- `docs/PLAN.md`: row A12, and the section "A12, session L1".
+
+**Every other build is unchanged, shown by the source.** `verilator -E -P` of `b64_top.v` before (commit
+`5c284af`) and after gives the same text, byte for byte, without `B64_IDE`: with no define, with `CR68030`,
+with `CR68030` and `CR68020_FPU`, and with `B64_FAULTS`. No other RTL file was touched. In the bench,
+everything added is under `TB_IDE` but one line that gives `top->led_r` a name.
+
+**It only listens, shown by the netlist** (`build/l1/after/.../net.json`). The light's cells are three
+flip-flops (`ph_q`, `seen`, `show`), two lookup tables and the lookup table that drives `led_r`. Their inputs
+from outside: the flip-flop `u_ide.sd_req`, the divider's own flip-flop of bit 19, the grid's flip-flop
+`slipped`, and the core's output register `halted`. Their only output is the pin `led_r`. Nothing else in
+the design reads any of them.
+
+**Results in simulation.**
+- **The light alone** (`make -C tb led-unit`): 9 of 9 tests pass: idle from configuration on; one access of
+  one clock at every clock of a frame (exactly one flash, exactly half a frame, within a frame of the
+  access); one access of a sector's length at every clock of a frame (one flash, or two across a frame's
+  start); a long transfer (on for half of the time, never longer than half a frame); a fault alone, during
+  a transfer, of four lengths at every clock of a blinking frame, and for 300 frames; random activity and
+  faults with 15 kinds of divider; the divider standing still; and the bitstream's own numbers (bit 19, a
+  count in 12 clocks: a flash is 6,291,456 clocks, a second of transfer is 6 to 8 flashes). **7 of 7
+  deliberate faults found**: always on (rules 2, 3), never on (1, 4), a flash hides the steady light (1), no
+  fixed length (2, 3, 4), no dark half (2), activity in a frame's first clock lost (4), activity never
+  forgotten (3).
+- **The whole design** (`make -C tb MMU=1 led`, the 68030 with its MMU; frame 1,024 counts): **13 of 13 runs
+  as they must be.** The IDE board's acceptance program with a card: 2,729 flashes, each exactly half a
+  frame, no rule broken, for 1,154 sectors asked to read, 539 to write and 27 streams' ends (so a read and a
+  write each raise the line). No card; no ROM, with and without a card (the card's start-up runs): red
+  never on. The core halts (the debug ROM's double bus fault): dark before, steady for the 257,551 clocks to
+  the end. The grid's `slipped` set by the bench at clock 55,436,110, in the middle of the card's work:
+  steady for the 49,921,319 clocks from there on while the disk went on to clock 105,330,422. Deliberate
+  faults 1, 2, 4, 5 and 7, and 3 with the slip: all found. Fault 6 cannot show there (a request lasts
+  thousands of clocks) and is found by the light's own bench.
+- **The existing IDE bench** (`make -C tb MMU=1 ide`, 39 minutes, one run at a time): passes. The model's
+  tests and `lide.rom`'s routines on it; the RTL beside the model (82 checks); the whole design's run list,
+  30 runs: the test ROM's text, the clocks of the five loads **the same to the clock** as the build without
+  the board (and 1,056,288 clocks later with the ROM fetched, as before), the acceptance program on three
+  kinds of card (1,174 KB/s read and 969 KB/s written in simulation), no card, no ROM. The
+  light's rules were stepped in all 18 runs of the build with the board: none broken; red never on in the 15
+  runs without work for the card.
+- **Kickstart 3.1 on the whole design** (`make -C tb MMU=1 ide-kick`, 45 minutes: the 68030, the FPU, the
+  board, `lide.rom` in the flash model, a card with a bootable partition; **the bitstream's own frame**, bit
+  19): PASS, all seven points (456,813,362 clocks, 5.366 s of the machine's time). The boot read 26 sectors
+  and wrote 4 in 46 commands to the card, and the light gave **4 flashes, each exactly 6,291,456 clocks
+  (73.9 ms)**; red was on in 25,165,824 clocks of the 456.8 million, dark at the end, and no rule was broken.
+  `kick.sh` prints that line and does not judge it (O-435).
+
+**Synthesis and placement** (`syn/carol/build.sh carol68k_030_fpu_rise`, the 68030 with its MMU, the FPU and
+the IDE board; yosys `synth_ecp5 -abc9` as `syn/synth.sh` runs it; nextpnr at 85.13 MHz; outputs in
+`build/l1/`, nothing packed).
+
+| | Cells (of 24,288) | Left | Flip-flops |
+|---|---|---|---|
+| Before (commit `5c284af`) | 23,420 | 868 | 9,490 |
+| After | 23,672 | 616 | 9,493 |
+
+**The light is 3 flip-flops and 2 lookup tables; the other 250 cells are the mapper's.** The core's and the
+FPU's netlists are the same before and after, cell for cell (10,487 and 888 lookup tables); the top module,
+where the adapter and the MMU are mapped as one piece, has 254 more lookup tables and 166 more of the
+multiplexers behind them. To see whether that is the light's doing, five more syntheses:
+
+| Variant | Cells |
+|---|---|
+| Before, the two operands of the old assignment swapped | 23,420 |
+| Before, the blue LED behind a register (one flip-flop that has to do with nothing) | 24,035 |
+| After, the instance under another name | 23,672 |
+| After, the light written into `b64_top` without a module | 23,791 |
+| After, the request line behind one more register in the light | 23,885 |
+
+So a name changes nothing, and any small change of structure moves the result by hundreds of cells, up or
+down by luck: one unrelated flip-flop cost 615. The form in the tree is the smallest of the three forms of
+the light that were tried; it was written first and not chosen by this table (O-431).
+
+| Seed | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Slowest path (ns of 11.75) | 10.60 | 10.65 | 10.70 | 10.78 |
+| To spare (ns) | 1.15 | 1.10 | 1.05 | 0.97 |
+
+All four meet 11.75 ns, each with more than 0.5 ns. 23,672 cells, 9,493 flip-flops, 50 block RAMs, 8
+multipliers in each. The slowest path of seed 4 runs from the MMU's "translation on" to the instruction
+cache's next-line flag; nothing of the light is in any path the reports list. (The build before the light
+was not placed in this session; session I1's eight placements of it were 23,433 cells and up to 11.34 ns.)
+
+**What was run, and what was left out.**
+- Run: `make -C tb led-unit`; `make -C tb MMU=1 led`; `make -C tb MMU=1 ide`; `make -C tb MMU=1 ide-kick`;
+  seven syntheses and four placements.
+- Left out: **the adapter's own regression** (`make -C tb adapter`, with and without `MMU=1`). Its builds have
+  no `B64_IDE`, their RTL is the same text after the preprocessor, and the bench's code for them is the same
+  but for one named value; 12 runs of those builds are part of `make -C tb MMU=1 ide` (the test ROM twice,
+  the five loads, and the five again with another refresh phase) and pass with the old check of the red LED.
+- Left out: **`make -C tb ide-mutants`** (the IDE board's own deliberate faults, about two hours one at a
+  time). Its fault bits are untouched (the light has 31 to 29); the same build with no bit set passes
+  (`top.sh`'s run `f0`, which is that list's `m00`).
+- Left out: the 68020 build's benches (`make -C tb ide` and `led` without `MMU=1`). The light's logic and its
+  inputs are the same in both; the adapter's part of the two builds differs only in the MMU block.
+- Left out: `tb/mmu30/mutants_s9b.sh` (builds the bench with `TB_IDE` and no `LED_BIT`: the frame is then
+  bit 19 on both sides, as in `tb/boot`, which was built and run).
+- **Not run on a board. No bitstream was made, nothing was copied to a hand-over folder or a USB drive.**
+
+**Open questions, each with a recommendation.**
+- **O-430. The rate.** 6.8 flashes a second, each 73.9 ms (bit 19). Bit 20 would be 3.4 flashes of 148 ms,
+  calmer, but a flash would begin up to 0.3 s after the access; bit 18 would be 13.5 a second and closer to
+  a flicker. Recommendation: keep bit 19 and let the owner judge it by eye on the board; it is the one
+  parameter `LED_BIT`.
+- **O-431. The mapper moves by hundreds of cells for any small change, and 616 cells are left.** One
+  unrelated flip-flop cost 615 cells in the experiment above, which would leave 253. The merge with C1 will
+  give yet another number, better or worse. Recommendation: the coordinator looks at the cell count of the
+  merged build first; if it is near the limit, a small session on the mapping step (`syn/synth.sh`: the
+  script between `&scorr` and `&mfs` is where a structure change turns into another result) before more
+  features are added. Not this session's to change.
+- **O-432. The debug channel's revision (`DBG_REV`, 6) was not raised.** The RTL of builds with `B64_IDE`
+  changed, and the rule is to raise it when files for the board are built. Recommendation: the coordinator
+  raises it to 7 in the merged build, with C1's change.
+- **O-433. What does not light the LED.** IDENTIFY, verify, the status register and every other access that
+  the board answers by itself; so a driver that only polls is dark, as asked, and so is the driver's
+  first look at the drive until it reads the partition table. Recommendation: keep it; the alternative
+  (every command written to the task file) would also flash for commands that never reach the card.
+- **O-434. Red has two meanings now, and the tester's README must say so.** A tester who knew "red is
+  trouble" will see red flicker at every boot from the card. Recommendation for the hand-over README of the
+  merged build: "Red flickering or blinking: the SD card is being read or written. Red on without a
+  break: the processor has halted or the clock slipped, as before." While red is steady the disk light
+  cannot be seen; with one LED there is no way around that.
+- **O-435. Two gaps in the tests that are not this session's files.** (a) `tb/ide/kick.sh` (session D1's
+  directory) prints the light's line and does not judge it; one more point there ("disk light: rules broken
+  0 times") would make the Kickstart boot a test of the light. (b) No bench drives a real slip of 7M
+  (`tb/adapter/README.md`, "Not modelled"): here the bench sets the grid's `slipped` register by hand.
+  Recommendation: (a) after the merge with D1, one line; (b) leave.
+
 ## 27 December 2026: bench test 0f, an SD card read at 42.5 MHz: built, simulated, placed; not run on a module (row A12, session H1; branch a12-sdhs)
 
 **Goal (the coordinator's task).** The owner asked what 10 MB/s from the SD card would need and answered the

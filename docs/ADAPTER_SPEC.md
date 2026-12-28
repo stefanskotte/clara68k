@@ -1800,6 +1800,9 @@ in the frame before, and dark otherwise. So:
 | No card, or a card the start-up gave up | dark for ever: the disk never asks such a card for anything |
 | The Amiga's RESET | changes nothing in the light. A sector that was on its way is finished and its stream is closed (IDE_SPEC section 3), which is activity like any other and may give one last flash. A flash that has begun is finished |
 
+The frame's bit is the parameter `LED_BIT` of `b64_top` (19). The
+simulation's builds set 9, so that a run sees thousands of frames.
+
 The same in exact terms, which is what the tests check (`tb/led`), with
 H = 2^19 counts of the divider:
 
@@ -1818,6 +1821,22 @@ so no list of files changes). It only listens: its inputs are the
 divider's bit, the request line and the two fault signals, all of them
 registers' outputs, and its one output is the LED's pin. Nothing in the
 core, the caches, the bus or the card's side reads anything of it.
+
+**What it costs** (28 December 2026, `carol68k_030_fpu_rise`: the 68030
+with its MMU, the FPU and the IDE board). The light is 3 flip-flops and
+2 lookup tables; the red LED's own lookup table gets two more inputs.
+The whole design came out 252 cells larger all the same (23,420 before,
+23,672 after, of 24,288), and none of that is the light's: the core's
+and the FPU's netlists are the same cell for cell, and the adapter's
+part, which the mapper handles as one piece, was mapped differently.
+The mapper does that for any small change: the design before the light
+with one unrelated flip-flop added (the blue LED behind a register)
+came out at 24,035 cells, the light written into `b64_top` without a
+module of its own at 23,791, the light with the request line behind one
+more register at 23,885; a changed name or operand order changes
+nothing. Four placements, seeds 1 to 4: 10.60, 10.65, 10.70 and
+10.78 ns of 11.75; the slowest path is the MMU's and the instruction
+cache's as before, and no path of the light is among the reported ones.
 
 **When the divider stands.** The divider counts 7M's periods once the
 grid is locked. If 7M stops, the green LED stands still and the disk
