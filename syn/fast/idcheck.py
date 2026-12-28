@@ -12,7 +12,7 @@ shortest clock periods are checked with NTSC's 139.68 ns / MUL, which is 0.9 % s
     earliest precharge behind a write (T_RCD + 3 + T_WRX clocks), tDPL 12 ns; CAS latency 3 needs a period of
     6 ns; the start-up wait 200 us; 8,192 refreshes in 64 ms;
   - the serial rate 115,200 baud within 1 %;
-  - the SD card's clock at most 400 kHz while it starts and 25 MHz afterwards; the flash's at most 50 MHz;
+  - the SD card's clock at most 400 kHz while it starts and 25 MHz afterwards; the flash's no faster than in the 12x file (47 ns a bit);
   - the PLL: phase detector at 14.19 MHz (10 at least), oscillator 400 to 800 MHz;
   - the power-up hold and the debug channel's second.
 The grid's settings (REF_STEP, M7_DLY, PHASE_OFS, DTACK_LAT) are those of docs/ADAPTER_SPEC.md 3.2, or one of
@@ -125,7 +125,9 @@ def check(name, mods, text):
         qi, qf, ms, q = g(sp, 'QI'), g(sp, 'QF'), g(sp, 'MS'), g(fl, 'Q')
         atleast('the SD card\'s clock period while it starts', None if qi is None else 4 * 2 ** qi * Tn, 2500.0, 'ns')
         atleast('the SD card\'s clock period', None if qf is None else 4 * qf * Tn, 40.0, 'ns')
-        atleast('the flash\'s clock period', None if q is None else 4 * q * Tn, 20.0, 'ns')
+        # the chip itself would take 20 ns; the way to it and back (the clock through the configuration pin, the
+        # data's return, taken a fixed number of clocks later) is proven on the board with the 12x file's 47 ns
+        atleast('the flash\'s clock period', None if q is None else 4 * q * Tn, 47.0, 'ns')
         atleast('the SD card module\'s millisecond', None if ms is None else ms * T / 1e6, 0.99, 'ms')
         atmost('the SD card module\'s millisecond', None if ms is None else ms * T / 1e6, 1.01, 'ms')
         def has(mod): return re.search(r'Generating RTLIL representation for module `(\$paramod\S*)?\\%s\'' % mod, text) is not None
@@ -154,7 +156,7 @@ if __name__ == '__main__':
             for key in keys:
                 for d in mods.get(mod, []):
                     if key not in d: continue
-                    if name.startswith('fast_sdram') and key in ('REF_STEP', 'M7_DLY'): continue     # no bus in the memory test
+                    if name.startswith('fast_sdram') and key in ('REF_STEP', 'M7_DLY', 'PHASE_OFS'): continue     # no bus in the memory test
                     if mod == 'b64_grid' and key == 'DTACK_LAT' and d.get('MUL', 12) == 12: continue      # the 12x grid in front of the PLL looks at no DTACK
                     old = d[key]
                     # one less (a wait a clock short); the big counts by 2 % (their limits are 1 %)

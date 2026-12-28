@@ -34,6 +34,7 @@ git rev-parse HEAD > "$O/commit.txt"; git status --porcelain -- rtl syn fw >> "$
 synth "$O/net" fast_sdram "chparam -set MUL $MUL fast_sdram; chparam -set SD_RD_EDGE $E fast_sdram;" -DB64_FAST $SRC
 mv "$O/net.log" "$O/yosys.log"
 python3 syn/fast/idcheck.py "$N" "$O/yosys.log" | tee "$O/id.txt"
+python3 syn/fast/idcheck.py selftest "$O/yosys.log" "$N" > "$O/idself.txt" || { cat "$O/idself.txt"; exit 1; }
 grep -q "^id ok: $N " "$O/id.txt"
 for s in $SEEDS; do
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 5; done

@@ -1,5 +1,270 @@
 # Carol68k: log (newest first)
 
+## 27 and 28 December 2026: fixed-speed test files at 16x, 20x and 22x of 7M (row A9, session F1; branch a9-fast)
+
+**Goal (the coordinator's task).** Files for the owner's board at 113.5, 141.9 and 156.1 MHz, outside the
+design rule on purpose (the owner, 27 December 2026: overclocking the core "was possible up to 22x in some
+cases, so here we will not abide by design rules, but rather test if it works outside spec"). A placement at
+these speeds is not rejected because its worst path is longer than the period: the ratio is reported and the
+board decides. The board's clock chip stays at 12x and the FPGA's PLL makes the higher clock from it (the
+owner, 26 December 2026). What is not the core's own logic must be right by its real limits: the SDRAM chip's
+data sheet, the 68000 bus in nanoseconds, the clock crossing. The 12x files must not change. In order:
+(1) the design in `docs/ADAPTER_SPEC.md`; (2) the SDRAM controller; (3) the benches with must-fail cases;
+(4) a memory test file for each speed; (5) the 68030 with FPU and IDE at each speed, eight placements or more;
+(6) small changes for pins and crossings if they cost nothing at 12x; (7) the hand-over folder, the documents,
+and half a page on a switch at run time. Questions O-380 to O-389.
+
+**What was read.**
+- The IS42S16160J data sheet (`~/Devel/m68k-docs/`, the -6 column: clock period at latency 2 and 3, access
+  and hold times, tRC, tRAS, tRP, tRCD, tRRD, tDPL, set-up and hold of the inputs). Its text was extracted into
+  the gitignored `build/f1/doc/` and deleted at the end of the session; nothing of it is in the repository
+  (the numbers are in our own table, specification 12.5).
+- Lattice's ECP5 family data sheet (the -6 column: the pin registers' clock-to-output and set-up with the PLL,
+  the PLL's input and VCO ranges), the same way.
+- nextpnr-ecp5's list of primitives, through the documentation service (it gave only the list; how a register
+  is packed into a pin cell was found by experiment, below).
+- This repository's own documents and RTL; `~/Devel/cleanroom-68020-bitstreams/carol68k_2` (the 12x files and
+  their README, for the way back). `lide.rom` of Release-40.12 by path, SHA-256 checked, for the bench and the
+  flash images; its source archive copied as a file, unopened.
+- No oracle was run. No forbidden source was opened; nothing under `~/Devel/base64_gateware020/` was touched,
+  and no text about that project was in my context.
+
+**What was built, and why.**
+
+1. *The design* (`docs/ADAPTER_SPEC.md` 3.2, 3.3, 12.5, 15.1; `tools/fast/clkplan.py`). The PLL makes the new
+   clock from a reference that the 12x clock's own logic produces (the PLL cannot take 7M itself, and the
+   owner keeps the clock chip): feedback divider MUL/2, output divider 6 at 16x and 4 at 20x and 22x. The bus
+   grid's settings put the bus edges and the look at DTACK where the 12x pair 1 and 3 of the owner's board
+   puts them, in nanoseconds: 16x `REF_STEP` 5, `M7_DLY` 7, `PHASE_OFS` 3, `DTACK_LAT` 4 (`id=34E6`); 20x 5, 8,
+   5, 5 (`id=55E7`); 22x 3, 10, 5, 6 (`id=56E8`); an earlier and a later neighbour of each are defined and
+   tested in simulation. Every constant that is a time follows the speed: the SDRAM's waits, the refresh, the
+   start-up wait, the debug channel's bit time, the card's and the flash's clocks (half the rate above 14x,
+   so their nanoseconds are those of 12x or longer), the grid's counters.
+2. *The RTL behind the define `B64_FAST`.* Without the define Yosys reads the text it read before, and
+   `b64_top.v` refuses a `MUL` above 14. Two proofs that 12x is what it was: `tb/fast/same12.sh` (every
+   changed module against commit b63066e as the same machine, clock for clock, 14 of 14 with three must-differ
+   cases) and `syn/fast/same12net.sh` (the four 12x netlists the same circuits by a name-independent
+   comparison, with a must-differ case).
+3. *The SDRAM at the test speeds* (specification 12.5). CAS latency 3; tRP and tRCD 3 clocks; tRC 7, 9 and 10
+   clocks; one more clock behind a write at 20x and 22x (tDPL); the refresh count by the speed. **The pins by
+   construction:** the first routed placement showed that the 12x structure cannot be used at 6.4 ns: its
+   read capture register and its one output enable are flip-flops in the fabric, with 0.9 to 2.4 ns of wire to
+   the capture and 2.0 to 4.7 ns from the enable to the sixteen pins. With `B64_FAST` every register at an
+   SDRAM pin is in the pin's own cell: the 36 outputs (as before), a data enable for each of the sixteen data
+   pins, and the capture register of either edge. `syn/fast/paths.py` refuses a placement in which one of the
+   68 is not there. The loop delay is then the pin cells' own, estimated at 2.5 to 5 ns from the family data
+   sheet and from the board's 12x result (both edges passed there). The rising edge's window holds that
+   estimate at all three speeds (16x 1.9 to 7.8 ns, 20x 1.0 to 5.2, 22x 0.7 to 4.2), so **the rising edge is
+   the default**; "late" (the rising edge a clock later: 6.3 to 12.2, 4.6 to 8.7, 3.9 to 7.4 ns) is the
+   alternative. At 22x the estimate's upper end is outside the rising window and its lower end outside the
+   late one: the memory test decides on the board.
+4. *The benches* (`tb/fast/`): the adapter bench at each speed, the caches alone with the speed's SDRAM
+   controller, the memory test's bench. The SDRAM model checks its rules in nanoseconds and now also the
+   clock period against the latency. Must-fail cases: one clock too few of tRCD, tRC, the clock behind a
+   write, the late read without its extra clock, the flash's and the card's clocks at twice the rate, the
+   card's start-up at full speed, CAS latency 2 at 8.8 ns, the loop delay beyond each end of each window, the
+   other edges outside their windows, the debug id of another build.
+5. *The memory test* (`rtl/fast/fast_sdram.v`, `syn/fast/memtest.sh`): the test of A7's step 2 with the
+   speed's PLL, controller and pins, for the rising and the late edge at each speed. Its banner names the
+   file; its time is right at each speed.
+6. *The processor files* (`syn/fast/build.sh`): the 68030 with its MMU, the FPU and the IDE board, eight
+   placements each, the lowest ratio packed, a flash image with `lide.rom` at `$100000`. `syn/fast/idcheck.py`
+   proves from the synthesis log that a file's name, its settings, its times in nanoseconds and its `id` and
+   `b` agree (`b=73`: revision 7). Its self-test changes every constant of a log by one in turn and each must be
+   refused (22 of 22 for a processor file, 9 of 9 for a memory test, on all twelve builds). The self-test
+   found one constant that was accepted, the flash's clock at the full rate: the limit there was the chip's
+   20 ns and is now the 12x file's 47 ns a bit, which is what the board has proved for the way to the flash
+   and back.
+
+**Results.**
+
+*The benches at the test speeds* (the 68030 build, `make -C tb MMU=1 fast`, one run at a time):
+
+| Speed | Runs | Pass | Remarks |
+|---|---|---|---|
+| 16x | 105 | 105 | |
+| 20x | 104 | 104 | |
+| 22x | 113 | 113 | with the late edge, its fault build and the look at DTACK a clock earlier (`DTACK_LAT` 5) as well |
+
+Each list: all 12 phases of 7M plain and with random waits, the new clock at twelve places across the
+crossing's window and one beyond each end, DTACK from 60 to 340 ns, 7M skewed, interrupts, another master, a
+load under a running Amiga, the ROM link, the debug commands, the 68030's translation, the FPU's ROM, both
+neighbours of the grid, the SDRAM's loop delay at four places in the read edge's window and one beyond each
+end (must fail), the other edges inside and outside their windows, the IDE set with `lide.rom` (a card of
+each kind, answers up to 3 clocks late, no card, no ROM, the whole flash image), the caches alone with
+40 million random accesses, and the must-fail cases of item 4. The memory test's bench: 53 of 53
+(`make -C tb fastmem`: each file's edge across its window, beyond it, a flipped bit, a stuck bit).
+
+The lists did not pass at the first run. What was wrong, each time in the bench and not in the RTL: two
+"new clock outside the window" cases were written as must-fail, but the window is a whole period wide, so
+a place beyond it is the same machine a clock away (now must-pass, and the specification says what the
+window does protect: `m7`'s edge against the sampling edge); the power-up hold's expected length did not
+allow for the flash loader at half the clock; the flash fault shows in the test ROM and not in a checker;
+the caches' bench at 16x and 20x was still built with the falling edge (the model objected at 20x, rightly);
+at 22x a run with another master every 6 clocks needed more than the bench's 40 million clocks; the missing
+clock behind a write never meets its worst case in the test ROM (given to the caches' bench, where the model
+names tRAS 38.4 ns and tRC 57.7 ns); a read taken a clock early shows as wrong data. The corrected lines were
+run again at all three speeds (11 of 11).
+
+*One finding that is not of this session:* a load of the FPGA under a running Amiga at clock 6,000,011 of the
+12x list is at another moment of the machine at 16x. With the moment scaled by the speed all three pass. But
+the unchanged 12x bench of commit b63066e fails in the same way when the moment is 4,500,008 ("BG did not
+come within 100 clocks of 7M after BR"): the FPGA is loaded while another master's request is in progress.
+Question O-385.
+
+*The placements* (eight each for the processor files, four for the memory tests; yowasp-nextpnr-ecp5, the
+`-6` speed grade's worst case). Ratio = worst register-to-register path on the system clock over the period:
+
+| File | Period | Ratios of the placements | Packed | Cells of 24,288 |
+|---|---|---|---|---|
+| `carol68k_030_fpu_16x_rise` | 8.81 ns | 1.184 to 1.240 | seed 7: 10.43 ns, **1.184** | 23,787 |
+| `carol68k_030_fpu_16x_late` | 8.81 | 1.181 to 1.315 | seed 6: 10.41 ns, 1.181 | 23,407 |
+| `carol68k_030_fpu_20x_rise` | 7.05 | 1.455 to 1.621 | seed 4: 10.26 ns, **1.455** | 23,578 |
+| `carol68k_030_fpu_20x_late` | 7.05 | 1.481 to 1.563 | seed 8: 10.44 ns, 1.481 | 23,419 |
+| `carol68k_030_fpu_22x_rise` | 6.41 | 1.611 to 1.808 | seed 3: 10.32 ns, **1.611** | 23,605 |
+| `carol68k_030_fpu_22x_late` | 6.41 | 1.673 to 1.747 | seed 4: 10.72 ns, 1.673 | 23,137 |
+| `fast_sdram_16x_rise`, `_late` | 8.81 | 1.144 to 1.221, 1.195 to 1.225 | 1.144, 1.195 | 9,493, 9,463 |
+| `fast_sdram_20x_rise`, `_late` | 7.05 | 1.511 to 1.544, 1.467 to 1.513 | 1.511, 1.467 | 9,533, 9,483 |
+| `fast_sdram_22x_rise`, `_late` | 6.41 | 1.613 to 1.710, 1.618 to 1.678 | 1.613, 1.618 | 9,473, 9,440 |
+
+All have 50 block RAMs and 8 DSPs (the memory tests 36 and 4). The worst path of each packed file is between
+registers of the core or of the caches in front of it: in the core (16x rise, 20x late, 22x late), in the
+32-bit multiplier (20x rise), from the data cache to the port's acknowledge (16x late), from the instruction
+cache's RAM into the core (22x rise). None is at a pin. The memory test, which is the 68020 system of A7's step 2, has nearly the same worst path in
+nanoseconds as the whole design: **a memory test that fails at 20x or 22x may be failing in its processor**
+(the README says so and how to tell; question O-389).
+
+*What is not register to register on the system clock, with its real limit* (`syn/fast/paths.py`, run on
+every placement; a file is refused if a MUST line fails; its self-test changes a report in five ways and
+each is noticed):
+
+| What | Limit | Found, all six processor files |
+|---|---|---|
+| The 12x clock's own logic (the grid in front of the PLL, the reference, the lock) | 11.75 ns | 4.1 to 5.2 ns |
+| SDRAM: 36 outputs, 16 data enables, 16 data inputs in the pins' own cells | all 68, no routed wire to a pad | 36, 16, 16 in every placement |
+| SDRAM write: the chip wants 1.5 ns of set-up and 0.8 ns of hold; its clock is the system clock inverted, and clock, commands and data all leave from pin cells | half a period each way, less the skew between two pin cells | half a period is 4.4, 3.5 and 3.2 ns |
+| The crossing of `m7` (12x clock to system clock): wire plus clock-to-output below the late end of its window plus 2.75 ns | 4.22, 3.93, 3.82 ns | 1.72 to 1.80 ns |
+| The other crossings (lock, slip): levels through two flip-flops | none | 1.2 ns |
+| Amiga side, pin to the first flip-flop (asynchronous inputs, synchronised) | none in clocks; in nanoseconds as in the 12x files | DTACK 1.3 to 1.6, IPL 1.1 to 2.5, BR up to 4.3, 7M to the 12x sampler 3.4 to 4.6 ns |
+| Amiga side, flip-flop to pin (strobes from pin cells; data 3.7 to 4.1 ns; the drive enables from `own`, 6.2 to 8.1 ns) | as in the 12x files: these are wires behind a register, the same nanoseconds at any clock; the enables change only at a bus hand-over | listed in each `paths.txt` |
+| Resets | none is asynchronous: no flip-flop of the netlist has an asynchronous set or reset (0 in `net.json`); the PLL's lock opens the system clock's gate and the resets are released by counters behind it | nothing to meet |
+
+So for no speed is there a pin or crossing that misses its real limit **on paper**. What paper cannot give:
+the SDRAM's loop delay (question O-380) and where the PLL's clock sits against the 12x clock (O-381); both
+are what the memory test and the red LED are for.
+
+*The 12x files are unchanged*: `same12.sh` 14 of 14 and `same12net.sh` four of four after the last RTL
+change (commit d68083f); no RTL was changed after it (`git diff d68083f HEAD -- rtl` is empty). No 12x placement was made in this session: none was needed, the netlists are the same circuits.
+
+**The hand-over folder** `build/handover/fast/` of this worktree (68 files, 21 MB; made by
+`syn/fast/deliver.sh`, which proves every file again before it copies a byte: the name against the synthesis
+log, the pins and crossings of the placement that was packed, the bitstream packed again from the router's
+file, the flash image). Nothing of it is in the repository, nothing was copied to a USB drive, nothing was
+sent. It holds: the six memory tests and the six processor files, each in its own folder with its
+`result.txt`, `seeds.txt` and `paths.txt`, the processor files with their flash image (as `_flash.bit` and
+`_flash.bin`, the same bytes); `back_to_12x/` (the two 12x files of `carol68k_2`, by their SHA-256);
+`fpucheck/`; `COPYING`, `LIDE_NOTICE.txt` and the unopened source archive of Release-40.12 (SHA-256 checked);
+`README.txt` (what it is, the order 16x, 20x, 22x, at each speed first the memory test with both edges, the
+LEDs and the serial lines, the six points of the test list, the way back to 12x, what to report; commands
+for Windows and Mac); `SHA256SUMS.txt`.
+
+| File | SHA-256 |
+|---|---|
+| `fast_sdram_16x_rise.bit` | `45af580f8e9512f18a40fb57159c12f4fe8ef694205fafec6fd9253b124c89f8` |
+| `fast_sdram_16x_late.bit` | `332cf5f0cf268e07fd9df261a19a1d4987985e7f8dbac3d868fb7056ac670bb6` |
+| `fast_sdram_20x_rise.bit` | `b2799af8f48cd27f5450d3cf83e22769581193c87d2a6788bcc75feeb9344461` |
+| `fast_sdram_20x_late.bit` | `b955b251098a2b34bd0b9c735a55ba800d48f736f391864f2eba75f6ec017575` |
+| `fast_sdram_22x_rise.bit` | `a1c9500084619b1b93836b167d7041504afc38cb2ed5c985486466dbb7a17200` |
+| `fast_sdram_22x_late.bit` | `52d1adf31832fae688b08e27d9b356dd05cdd9659094251761c29ff834651b17` |
+| `carol68k_030_fpu_16x_rise.bit`, `_flash.bit` | `30f313925b2bf13ae3b802f566c8d9b7aea76d3984c360f49015aea00c8a572b`, `eb2762d8bdfcdbfd8762af7f36cc03d7ce38edfa19568d51f7c872adf75b3d2d` |
+| `carol68k_030_fpu_16x_late.bit`, `_flash.bit` | `aaa4430b4cc3d91473b04e453c42737635d9a47fdf7b70b8c26927db6b5ec46b`, `823901777edecb930e6ce0941bf5105e72d792e74eb9f363cd48aeb66995bcca` |
+| `carol68k_030_fpu_20x_rise.bit`, `_flash.bit` | `5906033d4f3b0ae58615e11615c25d028f674810286102efb7e4cdae17b49fa3`, `d4ab71e3f25bffde4ad4038f4f03cf7d90d210898d16433d9a536e595bdd5ad8` |
+| `carol68k_030_fpu_20x_late.bit`, `_flash.bit` | `91428297570f0fb956f97d5cbca6c0389df94a64da9c561067bd8fa40d57f787`, `ed6665035c333ffb4381d99f5da9e644b7a6c98d290396cc6d24d70a3849edf0` |
+| `carol68k_030_fpu_22x_rise.bit`, `_flash.bit` | `f41cc5ffc86f52e46f0ed5b703f25d3fc7510a471866818dcfff207c2629a21a`, `adfea4b8e981c8489fd0eb33a0b258110c19a1ae43b7990401b037fa13a6ea06` |
+| `carol68k_030_fpu_22x_late.bit`, `_flash.bit` | `b62ea6d35cf1ea9a7c35d774e50b7229ae3149bfbc96d60853365ac863a9a316`, `70a718f0369dcdc15b6aba79530cc03c8c53ed1652a74f0821abe3e60952f2ee` |
+| `README.txt` | `bda635ec1048965aefb27cdc084a46fb603b08a69406253f4c9eb72dc537d2f0` |
+
+The RTL of all twelve is that of commit d68083f (the builds' `result.txt` name the commits they were made
+at, 48ff7d6 to 6d4d372, between which only benches, scripts and documents changed).
+
+**Not one of these files has run on a board.** A file is not ready until the owner has run it.
+
+**What a switch at run time would need** (row B-3; not built): specification 3.3. In short: the clock is the
+small part (a second clock source and a gate, the PLL given another divider while the core is in reset);
+the SDRAM must be parked and its refresh made good across the lock wait; every time constant of 3.2's table
+becomes a register (this session gave each one place of use, so the list is complete); the read edge is in
+the pins, so a file has one; and the file's timing is that of its fastest speed. The safe first form takes
+effect with a reset of the Amiga. It should wait for the board's answer on which speeds work at all.
+
+**The 12x regressions after the benches were changed** (`tb/adapter/tb_adapter.cpp`, `sdram_model.h`,
+`ecp5_sim.v`, `run.sh`, the caches' bench): `make -C tb MMU=1 adapter` 251 of 251; `make -C tb adapter` (the
+68020) 245 of 245; `make -C tb MMU=1 ide` 82 checks and 27 of 27 runs of the whole design with the IDE board;
+`make -C tb a7` passes (the memory test's bench of step 2 and 76 of 76 of the others); `sh syn/busdef.sh`
+passes.
+
+**What was not done.**
+- No file has run on a board; that is the owner's.
+- **No 68020 set** (the task: "if time allows; it comes last"). The scripts build one
+  (`syn/fast/build.sh carol68k_020_fpu_16x_rise`), but the bench lists of the test speeds were run with the
+  68030 only, and a file whose list has not run is not handed over.
+- The grid's neighbours (`_e`, `_l`) and 22x with `DTACK_LAT` 5 are defined, simulated and known to the
+  scripts, but **not built as bitstreams**: about 40 minutes each when the board asks for one (O-382).
+- The falling read edge (the 12x files' edge) is not built for the board: its window ends at 3.4, 1.6 and
+  1.0 ns of loop delay, below the estimate.
+- NTSC: the settings and the benches are PAL's. The waits were chosen to hold for NTSC's shorter period too
+  (the clock more behind a write at 20x is there for it), but no list was run at it (O-388).
+- The worst system-clock path of each block separately (the SDRAM controller, the bus machine, the caches):
+  the router's report gives the worst path of a clock pair only. The controller's commands leave from pin
+  cells, so what could miss inside it is logic like the core's.
+- The 12x list has no case for a load of the FPGA in the middle of another master's request (O-385): found,
+  shown to be in the unchanged 12x bench, not changed.
+- The machine was full for most of the session (load 10 to 90): the lists ran one run at a time, which is
+  where the time went. For about three hours two of my jobs ran while the load was above 7 (they were
+  started when it was under 7, and stopping a placement half way would have thrown its work away); once I
+  started three placements by mistake and stopped them by PID.
+
+**Questions for the owner** (each with a recommendation):
+
+- **O-380. Which read edge of the SDRAM at each speed?** On paper the rising edge at all three (windows
+  1.9 to 7.8, 1.0 to 5.2 and 0.7 to 4.2 ns of loop delay against an estimate of 2.5 to 5 ns). *Recommend:*
+  run `fast_sdram_NNx_rise` and `_late` of each speed, ten minutes cold and ten warm, and use the processor
+  file of the edge that passes (rise if both do). The result also tells the real loop delay to within a
+  window, which the 12x files' question O-384 needs.
+- **O-381. Where the PLL's clock sits against the 12x clock** is not known to the tools (the PLL's phase,
+  two clock trees). The design keeps `m7`'s edge more than a nanosecond from the edge that samples it at
+  every speed, by the estimate in specification 3.2, and shows a wrong step as `slip=1` and the red LED.
+  *Recommend:* if a file shows `slip=1`, or locks at some starts and not at others, report it with the
+  file's name; a file with `M7_DLY` one more is then built. Nothing to do before.
+- **O-382. The neighbours of the bus timing** (`_e`, `_l`; at 22x also `DTACK_LAT` 5). *Recommend:* don't
+  build them now. If a processor file shows bus errors or no start while its memory test passes, build the
+  two neighbours of that speed and try `_l` first.
+- **O-383. How long is "works"?** The README's list (ten cold starts, ten resets, xSysInfo, a memory test,
+  fpucheck, the disk with copy and compare, 15 minutes of load) is about an hour a speed. *Recommend:* that
+  list as it is for a first answer; a speed that passes it gets an overnight run before anyone relies on it.
+- **O-384. The 12x files' SDRAM pins.** In the 12x files the read capture register and the output enable are
+  in the fabric, with routed wires of up to 2.4 and 4.7 ns; on paper the enable leaves about 4.4 ns. They
+  work on the owner's board. With `B64_FAST` these registers are in the pin cells. *Recommend:* take the same
+  structure into the 12x build in the next 12x round (it changes the 12x netlist, so it was not done here),
+  after the board has shown it works at a test speed.
+- **O-385. A load of the FPGA in the middle of another master's bus request** fails in the bench of main
+  (b63066e) with `reload=4500008`: BG does not come within 100 clocks of 7M after BR. It may be the bench's
+  model (a master that asked before the FPGA existed), or a real case (a load under a running Amiga while the
+  blitter or the disk has asked for the bus). *Recommend:* a look by the session that owns the bus machine;
+  not F1's, and nothing here depends on it.
+- **O-386. A 68020 set at the test speeds?** *Recommend:* only if the 68030 files fail where a smaller
+  design might not; then with its bench lists first (about six hours of machine time).
+- **O-387. The first flip-flop behind the 7M pin is in the fabric**, 3.4 to 4.6 ns of wire that differs from
+  placement to placement, so the grid's place against 7M moves by up to a nanosecond between two files of
+  the same settings (true of the 12x files as well). *Recommend:* put it in the pin's cell in the next 12x
+  round, with O-384; until then, a file that needs another `PHASE_OFS` than its sister is explained by this.
+- **O-388. NTSC.** *Recommend:* nothing until someone with an NTSC machine wants a test speed; then the
+  lists at NTSC's period first.
+- **O-389. A memory test without a processor.** The memory test is a 68020 system, whose own worst path is
+  as long as the whole design's; at 20x and 22x a failure can be the processor's. *Recommend:* if a memory
+  test fails at a speed in a way the README's rule cannot assign (both edges fail, or nonsense on the serial
+  line), build a tester that is a small state machine (a pattern generator and a comparer, a few hundred
+  cells, which meets 6.4 ns honestly) before anything is concluded about the SDRAM at that speed.
+
 ## 26 and 27 December 2026: the IDE board did not boot by itself on the Amiga: the cause, the repair, and the test that would have found it (row A12, session I1; branch a12-i1)
 
 **Goal (the coordinator's task).** The IDE board does not start the disk by itself on the real Amiga. Repair

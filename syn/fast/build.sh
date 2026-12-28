@@ -72,6 +72,7 @@ PINS
   synth "$O/net" b64_top "$P" $DEF $SRC
   mv "$O/net.log" "$O/yosys.log"
   python3 syn/fast/idcheck.py "$N" "$O/yosys.log" > "$O/id.tmp" || { cat "$O/id.tmp"; exit 1; }
+  python3 syn/fast/idcheck.py selftest "$O/yosys.log" "$N" > "$O/idself.txt" || { cat "$O/idself.txt"; exit 1; }
   echo "netlist $(sha "$O/net.json")" >> "$O/id.tmp"; mv "$O/id.tmp" "$O/id.txt"
 fi
 # what was synthesised must be what the name says, and the netlist the one the check was made for
