@@ -256,7 +256,7 @@ with trapdoor memory and on an A500+.
 | 0b | **Passed on both edges on the tester's module too** (reported by the tester on 21 December 2026: `fall` 56 passes, `rise` 52 passes, 0 errors, 14.2 s a pass). **Passed on both edges** on the owner's module at 85.00 MHz, board warm: `a7_0_sdram_fall` 46 passes, `a7_0_sdram_rise` 48 passes, both "errors 0, wrong bits 00000000", 14.2 s a pass as simulated. The bench does not choose between the edges; step 2 in the Amiga does |
 | 0c, 0d | **Built, not run** (21 December 2026): `a7_0c_flash` (the configuration flash) and `a7_0d_sd` (an SD card in SPI mode), for the disk of row A12; the module alone on USB. They wait for a tester with a module; they do not wait for steps 1 to 3. 0d's bitstream was built a second time on the same day (a false "FAILED" on a good card, found against the SD specification; below) |
 | 0e | **Built, not run** (21 December 2026, the owner's "do write test", O-73): `a7_0e_sdwrite`, the SD card **write** test, for the disk of row A12; the module alone on USB. It writes to four sectors at about 70 % of the card and puts their old contents back. **For a card that is backed up, or a spare one.** It waits for a tester with a module and comes after 0d |
-| 0f | **Built, not run** (27 December 2026, session H1, after the owner's "All good proceed" to the study of 10 MB/s from the card): `a7_0f_sdhs`, **an SD card read at 42.5 MHz**, twice today's card clock, for the disk of row A12; the module alone on USB. It asks the card for its high speed function, switches it on, and reads 16 MB at each of 24 sampling points against the same 16 MB read at 21.25 MHz. **It only reads.** 0d should have read the card first. Specification: `docs/SDHS_TEST.md`. **Run once, 28 December 2026** (the owner's module, revision 1): an 8 GB SDHC card of 2008 runs to the end and says NO HIGH SPEED; a 64 GB SDXC card stops every run at the first mark of step 5 with "the card stopped answering", **a fault of the test** (it left a read that it had misread and did not wait for the card). **Revision 2** (session H2, the same day) repairs it: only the program in the block RAM is new, the configuration is otherwise the delivered one's; 50 of 50 bench runs; **not run on a module yet** |
+| 0f | **Built, not run** (27 December 2026, session H1, after the owner's "All good proceed" to the study of 10 MB/s from the card): `a7_0f_sdhs`, **an SD card read at 42.5 MHz**, twice today's card clock, for the disk of row A12; the module alone on USB. It asks the card for its high speed function, switches it on, and reads 16 MB at each of 24 sampling points against the same 16 MB read at 21.25 MHz. **It only reads.** 0d should have read the card first. Specification: `docs/SDHS_TEST.md`. **Run once, 28 December 2026** (the owner's module, revision 1): an 8 GB SDHC card of 2008 runs to the end and says NO HIGH SPEED; a 64 GB SDXC card stops every run at the first mark of step 5 with "the card stopped answering", **a fault of the test** (it left a read that it had misread and did not wait for the card). **Revision 2** (session H2, the same day) repairs it: only the program in the block RAM is new, the configuration is otherwise the delivered one's; 50 of 50 bench runs. **Revision 2 ran on the owner's module** (28 December 2026): it runs to the end with three cards; a 32 GB SDHC card has the function and is right at 42.5 MHz; an 8 GB SDHC and a 64 GB SDXC card of one maker say they have no high speed function, and revision 2 stopped there. **Revision 3** (session H3, the same day, branch `a12-sdhs3`): such a card is tried at 42.5 MHz all the same, WITHOUT THE SWITCH (the owner's rule: test whether it works outside the specification), and every card with a right point gets a longer check (128 MB in 64 places over the whole card, each read at 21.25 and at 42.5 MHz); the result line keeps GOOD, GOOD WITHOUT THE SWITCH and NO apart; 58 of 58 bench runs; a new netlist (the memory is 32 KB); **revision 3 has not run on a module yet** |
 | 1 | **Passed** (reported by the tester, Glen, "CRG", on 21 December 2026, on an A500+ with Kickstart 3.1): green blinks with the clock, red stays off, blue shows groups of flashes with J2 open and is steady with the jumper on J2's pins 2 and 3, blue goes off during a reset and comes back when it is released. The serial lines and measurements at the socket were not part of the report |
 | 2 | Built (again in part 3). **Not run yet** (21 December 2026); step 1 has passed, so it is the next to load |
 | 3 | Built and simulated, eleven files, all again in part 3. Loaded only after step 2 has passed (step 1 has) |
@@ -424,6 +424,7 @@ card, `tb/a7/run_b.sh`).
 | `a7_0e_sdwrite.bit` | 2 | 9.91 ns | 1.85 ns | 10.72 | 7417 | `243397c3c240d1a2e26f032d26fa305c0af6b540cc54bf573de1c29028705d59` |
 | `a7_0f_sdhs.bit`, revision 1 (27 December; **replaced**: it stops too early with a card that is slow to its first block) | 1 | 9.94 ns | 1.81 ns (of 11.75) | 10.02 | 7371 | `c79d85af49184071cd4eb7e9edb931035d28220200c7ee63703620b7fd200158` |
 | **`a7_0f_sdhs.bit`, revision 2** (28 December, session H2: the same netlist and the same placement, seed 1; only the program in 16 block RAMs differs) | 1 | 9.94 ns | 1.81 ns (of 11.75) | 10.02 (revision 1's eight seeds; only seed 1 was placed again) | 7371 | `7081ef268bc922a5d43594ec84a0a857f4ac3e665b993872beda797fc469a5a1` (in `build/handover/a7_0f_sdhs`, not yet in the bitstream folder) |
+| **`a7_0f_sdhs.bit`, revision 3** (28 December, session H3: a new netlist, the test's memory is 32 KB; the twelve sampling flip-flops fixed in place, `syn/a7/a7_0f_sdhs.bels`) | 1 | 9.93 ns | 1.82 ns (of 11.75) | 10.23 (9.93 9.51 10.23 9.37 9.90 9.85 10.09 10.10) | 7326 | `cfd2ee3ea5a66df0819612930b3a6f74437d6962cfd235b2fbb576f9f03ed722` (in `build/handover/a7_0f_sdhs_r3`, not yet in the bitstream folder) |
 
 (Limit 11.76 ns: these run at 85.00 MHz, as step 0b does. All 8 seeds of each meet it; the smallest margin
 of the first two builds' 16 is 0.65 ns, of the 16 of 0d's second build and 0e 1.04 ns. 25 block RAMs and 4
@@ -583,7 +584,32 @@ question, the measurements and the words of the report are in `docs/SDHS_TEST.md
   its functions lie in the writable part of the block RAM (`fw/a7b/a7b.ld`, section `.high`; O-441); seed 1
   placed again gives a configuration that is the delivered file's in all 2,110 sections outside the block
   RAMs' contents (16 of 25 block RAMs differ), so the placement, its 9.94 ns and the sampling wires are
-  revision 1's. **Not run on a module.**
+  revision 1's.
+- **Revision 2 on the module, and revision 3** (28 December 2026, session H3, branch `a12-sdhs3`;
+  `docs/SDHS_TEST.md` sections 8 and 9; folder `build/handover/a7_0f_sdhs_r3`). Revision 2 runs to the end
+  with all three cards tried. The 64 GB card's first block began 3.4 to 3.6 ms after the command in seven
+  runs, where revision 1 had waited 0.9 ms: **the cause of O-440 is shown on the card**. A 32 GB SDHC card
+  (maker FE, 2025) has the function and is right at 42.5 MHz. The 8 GB SDHC and the 64 GB SDXC card (maker
+  03) answer command 6 with a status that offers only function 0 in group 1: NO HIGH SPEED, where
+  revision 2 stopped. **Revision 3 does not stop there**: it prints what the card said and runs steps 10 to
+  12 in the mode the card starts in (the same 24 points, two whole clock periods; the same counts against
+  the same reference), then for every card with a right point, switched or not, **step 13, the longer
+  check**: 64 places spread over the whole card, 4,096 sectors at each (128 MB), read at 21.25 MHz and at
+  42.5 MHz at the chosen point and compared by check sums. **The result line:** GOOD (after the switch),
+  GOOD WITHOUT THE SWITCH (outside the specification; LEDs green and blue), NARROW, BAD, NO (no function
+  and no usable point, or errors in the longer check), each with the window in ns and KB/s. A run takes
+  about two and a half minutes. Revision 2's recovery serves all the new reads. **The bench: 58 runs**
+  (8 more: cards without the function that are right, never right, or right with a rare error in the longer
+  check; a card with the function and a wrong bit there; a card taken out there; and three deliberate
+  faults that must be noticed). **The memory** of the test system is 32 KB (`rtl/a7/a7_sdhs_sys.v`,
+  `fw/a7b/a7b_0f.ld`): the program is 16.4 KB; the SPI master and its guard are unchanged; this settles
+  O-441 (no code in the writable part any more). **Placement:** a new netlist, 7,326 cells of 24,288
+  (16,962 left), 41 block RAMs of 56, 4 multipliers; 8 of 8 seeds meet 11.75 ns (9.37 to 10.23 ns), seed 1
+  is packed (9.93 ns, 1.82 ns to spare). Placed freely, none of 16 seeds had the sampling wires within the
+  check's 0.45 ns (all 16 met the clock), so **the twelve sampling flip-flops are fixed in place** by a
+  build step (`syn/a7/a7_0f_sdhs.bels`, `syn/a7/sdhs_bels.py`; no RTL changed for it): the data pin's six
+  wires are then 0.94 to 1.32 ns in all eight seeds; 3 of 8 pass the whole check (the clock pin's wires
+  still vary with the router). **Revision 3 has not run on a module.**
 
 
 ### Step 1: pins only (`a7_1_pins.bit`)

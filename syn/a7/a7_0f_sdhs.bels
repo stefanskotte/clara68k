@@ -1,0 +1,19 @@
+# Where the twelve sampling flip-flops of bench test 0f lie (syn/a7/sdhs.sh, syn/a7/sdhs_bels.py), revision 3.
+# A sampling point's real moment is its nominal one less the wire from the pin to its flip-flop, so the six
+# of one pin must lie alike.  Until revision 2 they were placed freely and a seed was chosen whose wires
+# fitted (2 of 8); with revision 3's netlist none of 16 seeds fitted, so they are fixed here.  The places are
+# the router's own from two free placements of this netlist: the clock pin's six from seed 13 (wires 1.68 to
+# 1.88 ns), the data pin's six from seed 11 (0.94 to 1.26 ns).  syn/a7/sdhs_check.py still checks every seed.
+# cell (a name ending in this)        place
+u_spi.u_sc.a0_TRELLIS_FF_Q   X69/Y27/SLICEA.FF1
+u_spi.u_sc.a1_TRELLIS_FF_Q   X66/Y28/SLICEC.FF1
+u_spi.u_sc.a2_TRELLIS_FF_Q   X70/Y28/SLICED.FF1
+u_spi.u_sc.a3_TRELLIS_FF_Q   X69/Y26/SLICED.FF0
+u_spi.u_sc.a4_TRELLIS_FF_Q   X70/Y26/SLICEA.FF1
+u_spi.u_sc.a5_TRELLIS_FF_Q   X66/Y26/SLICED.FF1
+u_spi.u_sd.a0_TRELLIS_FF_Q   X69/Y28/SLICEA.FF1
+u_spi.u_sd.a1_TRELLIS_FF_Q   X70/Y32/SLICEB.FF1
+u_spi.u_sd.a2_TRELLIS_FF_Q   X70/Y30/SLICEA.FF1
+u_spi.u_sd.a3_TRELLIS_FF_Q   X68/Y30/SLICED.FF0
+u_spi.u_sd.a4_TRELLIS_FF_Q   X70/Y27/SLICEC.FF0
+u_spi.u_sd.a5_TRELLIS_FF_Q   X68/Y31/SLICEC.FF1

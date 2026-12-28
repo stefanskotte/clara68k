@@ -1,5 +1,136 @@
 # Carol68k: log (newest first)
 
+## 28 December 2026: bench test 0f, revision 3: 42.5 MHz without the switch, and a longer check (row A12, session H3; branch a12-sdhs3)
+
+**Goal (the coordinator's task, questions O-450 to O-454).** Revision 2 ran on the owner's module and the
+repair works. Two of three cards say they have no high speed function, and revision 2 stopped there. The
+owner's rule: test whether it works outside the specification, do not reject it because a rule says no. So:
+a card that does not know command 6, has no function or refuses the switch is tried at 42.5 MHz all the
+same, with the same sweep and the same counts; the result line keeps the cases apart; a longer check at the
+chosen point; the module's facts into `docs/SDHS_TEST.md`; a bitstream in `build/handover/a7_0f_sdhs_r3`.
+
+**What was read.**
+- `CLAUDE.md`; `docs/SDHS_TEST.md`, `fw/a7b/a7_0f_sdhs.c`, `tb/a7/tb_sdhs.cpp`, `tb/a7/run_f.sh`,
+  `tb/a7/a7.mk`, `syn/a7/sdhs.sh`, `syn/a7/sdhs_check.py`, `rtl/a7/a7_sdhs_sys.v`, `fw/a7b/crt0.s` and the
+  linker scripts. `rtl/a7/a7_sdhs_spi.v` (the master and its guard) was not changed.
+- The module's results as the coordinator gave them in the task, and the delivered README of revision 2.
+- The SD Association's Physical Layer Simplified Specification 9.10, for the coordinator's guess: the
+  switch command's section (4.3.10), the SPI chapter's opening and its two short sections on the switch
+  command and on high speed mode in SPI mode (7.2.13, 7.2.14), and the passage that introduces UHS-I. A
+  text extract was made in `build/h3/` and deleted in the session. Nothing of it is copied here.
+- No oracle was run (no processor work). Nothing forbidden was opened, listed or searched for.
+
+**What the specification says to the guess** (that this maker's cards have high speed in SD bus mode and
+deny it only in SPI mode). In our words: the SPI chapter says the switch command and high speed mode work
+in SPI mode as in SD mode, with two exceptions that concern when a command is valid and timing, not which
+functions a card offers; UHS-I is described for SD mode; functions that came after version 2.00 are not
+supported in SPI mode. **Nothing found says that a card may deny high speed in SPI mode only, and nothing
+says that a UHS-I card must offer it in SPI mode.** The guess stays a guess (O-450). What the two cards
+said, byte for byte, is in `docs/SDHS_TEST.md` section 8.
+
+**What was produced.**
+- **The program** (`fw/a7b/a7_0f_sdhs.c`, revision 3). After step 7 or 8 a card is in one of four states:
+  switched; no command 6; no function; the order refused. In the last three it prints
+  `NO HIGH SPEED: ... 42.5 MHz is tried all the same, WITHOUT THE SWITCH, which is outside the
+  specification` and goes on. Steps 10 to 12 are one piece of code for both kinds of card: 24 points (two
+  whole periods of 42.5 MHz), 32 sectors first, the whole test area at each point that read those, counts
+  against the 21.25 MHz reference, sums over all runs with the card. "No point is right" is a result
+  (`RESULT: NO`), not a failure. **Step 13, the longer check**, for every card with a right point: 64
+  places spread evenly over the card, 4,096 sectors at each, read at 21.25 MHz and then at 42.5 MHz at the
+  chosen point (the system clock edge with the most room, else the middle of the longest row), compared by
+  the card's CRC-16 of every sector and the CRC-32 of every 256 sectors; one mark for each place, the
+  counts, KB/s, how lively the data was, how many places were nearly empty, the sums over all runs. Any
+  error there makes the result BAD (a switched card) or NO. The result words: GOOD; GOOD WITHOUT THE SWITCH
+  (outside the specification: ...); NARROW; BAD; NO; FAILED; no card, each good one with the window in ns
+  and KB/s. LEDs: green and blue for GOOD WITHOUT THE SWITCH. Revision 2's recovery (never let a card go in
+  a read, wait at 5.31 MHz, three status questions) serves all the new reads, which use the same two
+  reading functions.
+- **The memory: 32 KB** (`rtl/a7/a7_sdhs_sys.v`: 8,192 long words, writable from `$6000`;
+  `fw/a7b/a7b_0f.ld`; `crt0.s` takes the stack's top from the assembler's command line, `$4000` if nothing
+  is given, so the hex files of 0c, 0d and 0e are byte for byte what they were). The program is 16,364
+  bytes, about 2.8 KB more than revision 2's; 260 bytes were left. The seven functions that revision 2 had
+  in the writable part are back below the line (`fw/a7b/a7b.ld` is as it was before H2). **Why the RTL was
+  changed after all:** the program does not fit 12 KB, and more code in the writable part was the worse
+  choice (O-441). The cost is below (O-451).
+- **The card model** (`tb/a7/tb_sdhs.cpp`): `no42=1`, a card whose output is never valid in its starting
+  mode when the clock is faster than 25 MHz; a clock above 25 MHz in the starting mode is a complaint for a
+  card that switches and a printed remark for one that does not; above 50 MHz it is a complaint for all.
+- **The bench** (`tb/a7/run_f.sh`, `tb/a7/a7.mk`): 58 runs, 8 more. New: a card without the function that
+  is right at 42.5 MHz (GOOD WITHOUT THE SWITCH, 10 points, LEDs 5); one never right (`RESULT: NO`); one
+  with a wrong check sum at one sector of the longer check (`NO`, mark `x`); a card with the function and
+  a wrong bit under a fitting check sum there (`BAD`); a card taken out in the longer check; the cards
+  without command 6, of version 1 and that refuse the order now expect the run without the switch. Three
+  deliberate faults that must be noticed: a card that has the function is not switched (the card complains
+  of 42.5 MHz in its starting mode); the longer check's errors are not counted; good without the switch is
+  called plain GOOD.
+- **The build** (`syn/a7/sdhs.sh`, `syn/a7/sdhs_bels.py`, `syn/a7/a7_0f_sdhs.bels`): see the placement.
+- **Documents:** `docs/SDHS_TEST.md` (sections 3 and 4 for the new result words and lines, section 8: what
+  three real cards said, section 9: revision 3), `docs/PLAN.md` (row 0f, the file line, the step).
+- **The hand-over folder** `build/handover/a7_0f_sdhs_r3` (outside the repository): `a7_0f_sdhs.bit`,
+  `README.txt` (for a tester: what changed, Windows and Mac commands, what should be seen, the result words,
+  the SHA-256), `SHA256.txt`; its line in `build/handover/READY3.txt`.
+
+**Results.**
+- **The bench: 58 of 58 runs pass** (`make -C tb a7f`). The first whole run had two failures, both wrong
+  expectations in the list and not faults of the program: the wrong-bit case had been given the good
+  card's LED text, and the taken-out case took the card out exactly between two reads (the model queues
+  one block ahead), where there is no read to report. The pull count was moved into a read.
+- In the bench the usual card: `RESULT: GOOD: 10 point(s) ...; the longer check at point -3: 48 sectors
+  without error, 4285 KB/s`. The same card without the function: `RESULT: GOOD WITHOUT THE SWITCH (outside
+  the specification: the card has not agreed to high speed): 10 point(s) ...; best clock edge: point 3
+  (5.9 ns), room 7.9 ns before, 9.7 ns after; right from -2.1 to 15.6 ns`: its window lies half a clock
+  period later than the switched card's, as it must.
+- **A mistake of mine on the way:** I took a model card with a 13 ns output delay for one that cannot be
+  read at 42.5 MHz without the switch; it reads at six points. Hence the model's `no42`.
+- **Placement.** The netlist is new: **7,326 cells of 24,288 (16,962 left), 2,814 flip-flops, 41 block
+  RAMs of 56 (25 before), 4 multipliers, one PLL.** Placed freely, seeds 1 to 8 all meet 11.75 ns (10.37
+  9.63 10.30 10.01 9.98 9.58 9.55 9.80), and so do seeds 9 to 16 (9.84 9.79 9.96 10.29 9.91 10.15 10.06
+  10.00), but **none of the 16 passes the build's own check on the sampling wires** (the six of one pin
+  within 0.45 ns; the nearest had 0.46 to 0.50; revision 1 had 2 of 8). That check is not the clock limit;
+  it keeps a sampling point's moment the same between builds. More seeds would have been a search, so
+  **the twelve sampling flip-flops are fixed in place** instead: `sdhs_bels.py` writes the attribute `BEL`
+  onto the twelve cells of the synthesised netlist from `a7_0f_sdhs.bels`; no RTL was changed for it. The
+  places are the router's own from free placements: the data pin's from seed 11, the clock pin's from
+  seed 8 (two earlier tries failed: the clock pin's places of seed 13 share a tile with a data flip-flop,
+  which the placer refuses; those of seed 7 gave wires up to 2.01 ns). **With the places fixed: 8 of 8
+  seeds meet 11.75 ns (9.93 9.51 10.23 9.37 9.90 9.85 10.09 10.10), the data pin's six wires are 0.94 to
+  1.32 ns in all eight and differ by 0.26 to 0.32 ns in each; the clock pin's six still depend on the
+  router's wires (differ by 0.26 to 0.75 ns), so seeds 1, 2 and 4 pass the whole check.** Seed 1 is
+  packed: 9.93 ns, **1.82 ns to spare**; data 1.00 to 1.26 ns, clock 1.35 to 1.63 ns; the hand-over wires
+  1.77 ns at most; the pin check is right (11 pins of the module, none of the carrier). SHA-256
+  `cfd2ee3ea5a66df0819612930b3a6f74437d6962cfd235b2fbb576f9f03ed722`, 313,539 bytes.
+- **The run time** is reckoned, not measured: the reference 7 s, about 4 s for each right point, the
+  longer check about 85 s: about two and a half minutes with ten right points.
+- The machine was full throughout (load 15 to 90): one heavy job at a time, with `nice`. No process was
+  stopped. `build/` holds well under 10 GB. No bitstream is in the repository.
+
+**Not done, and why.**
+- **Not run on a module or a real card.** That is the owner's.
+- The run time on a real card is not measured.
+- The clock pin's six wires are not within 0.45 ns in every seed (3 of 8); they serve only line 4 of the
+  report. Not pursued further.
+- Writing at 42.5 MHz and four data lines stay out, as before (O-420, O-421).
+
+**Questions.**
+- **O-450. The guess that these cards deny high speed only in SPI mode is not proven.** The specification
+  does not say it may happen and does not forbid it. Recommendation: leave it marked as a guess; revision 3
+  on the cards answers what matters (whether they read at 42.5 MHz), and asking the same cards in SD bus
+  mode would need the four-line interface of O-420.
+- **O-451. The test system's memory was doubled (RTL: `rtl/a7/a7_sdhs_sys.v`).** The cost: 16 block RAMs
+  more (41 of 56), a new netlist and so a new placement. The SPI master and the guard are untouched.
+  Recommendation: accept; it also ends O-441.
+- **O-452. The sampling flip-flops are fixed in place by a build step.** It answers O-424 for the data
+  pin. Recommendation: accept, and keep `a7_0f_sdhs.bels` with any later build of this test, so that
+  results of different revisions can be compared point for point.
+- **O-453. May the lasting disk logic use 42.5 MHz with a card that is GOOD WITHOUT THE SWITCH?** That is
+  the owner's to decide once the cards have spoken. Recommendation: only with a check at every start (ask
+  for the switch first; without it, read a few blocks at both speeds and compare) and a fall back to
+  21.25 MHz at the first wrong check sum; and writing at that speed needs its own test first (O-421).
+- **O-454. A wording wart, left in.** When a card is taken out exactly between two reads, the report says
+  `NOTE: ... the card gave no answer after a read that went wrong` and then `seen: no read had gone
+  wrong`. The second is the true one. Recommendation: correct the NOTE's words if there is a revision 4;
+  not worth a bitstream of its own.
+
 ## 28 December 2026: bench test 0f, revision 2: it stopped too early with a real card (row A12, session H2; branch a12-sdhs2)
 
 **Goal (the coordinator's task).** Bench test 0f (`a7_0f_sdhs`, session H1) ran on the owner's module for the

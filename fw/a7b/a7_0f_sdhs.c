@@ -33,6 +33,19 @@
        another wait of QUIET_MS, and after being told to stop (command 12);
      - when a run fails, the report says what was seen: the command, the clock and point, the answers.
 
+   REVISION 3 (session H3, 28 December 2026).  On the module two cards of one maker said they have no high
+   speed function, and revision 2 stopped there.  The owner's rule: try whether it works outside the
+   specification.  So a card that does not know command 6, has no such function or refuses the switch is now
+   read at 42.5 MHz all the same, WITHOUT the switch, with the same sweep, the same test area and the same
+   counts; and for every card with a right point a LONGER CHECK follows at the point a design would use:
+   places spread over the whole card, each read at 21.25 MHz and at 42.5 MHz and compared by the check sums.
+   The result line keeps apart GOOD (after the switch), GOOD WITHOUT THE SWITCH and NO.  The program has
+   32 KB now (rtl/a7/a7_sdhs_sys.v, fw/a7b/a7b_0f.ld): revision 2's functions above $3000 are back in place.
+   CFG bits 3-1: the longer check's places as a power of two (0: 64); its sectors at each place are an
+   eighth of the test area (4,096).
+   More must-fail runs: -DMUT_NOSWITCH (a card that has the function is not switched), -DMUT_LONGOK (the
+   longer check's errors do not count), -DMUT_SAYGOOD (good without the switch is called GOOD).
+
    For the bench's must-fail runs: -DTRY=1 to 4 (a program that tries what the guard must refuse),
    -DMUT_NOLONG (the points are judged by the first look alone), -DMUT_LEAVE (revision 1's way of
    leaving a read that went wrong) and -DMUT_NOTAIL (the card's true answer, coming late at a point that
@@ -46,8 +59,7 @@
 #define SLOW_H 128                       /* start-up: the clock divided by 256 */
 #define SAFE_H 8                         /* between the trials: the clock divided by 16, point 0 */
 #define FAST (CFG & 1)
-#define REV "2"
-#define HIGH __attribute__((section(".high")))   /* the program has outgrown $0000-$2FFF: these functions lie above it (a7b.ld) */
+#define REV "3"
 #define TOKEN_MS (FAST ? 3 : 300)        /* how long a block's token is waited for */
 #define QUIET_MS (FAST ? 4 : 250)        /* silence after which no block comes any more: the specification gives a card 100 ms */
 #define NPT 24                           /* sampling points of two bits at 42.5 MHz */
@@ -57,7 +69,8 @@ static u8 buf[64];
 static u32 size, ccs, ver2;
 static u32 href[MAXCH];                  /* the reference's second check sums */
 static u32 tot_err[NPT], tot_blk[NPT];   /* since this card was put in */
-static u32 tot_runs, card_id;
+static u32 tot_runs, card_id, tot_lsec, tot_lerr;   /* (the longer check's sectors and errors) */
+static int card_nosw;
 static int unclean, gone;
 static int cfg_h, cfg_n;                 /* the clock and the point that are set */
 static u32 w_last, w_max;                /* clocks from a read's answer to its block's token: the last, the longest of this run */
@@ -185,7 +198,7 @@ __attribute__((unused)) static void quiet(void) {
    let go.  how: 0 a read has ended as it should; 1 a read went wrong, and its block has gone by or the card
    has been told to stop; 2 a single read went wrong before its block was seen: the block is still to come.
    -1: the card does not answer (see the top of this file) */
-HIGH static int settle(int how) {
+static int settle(int how) {
     u8 r = 0xFF, s = 0xFF;
     u32 n;
     int t;
@@ -243,7 +256,7 @@ static int one(u32 sector) {
 static void mhz(int h) { put(h == 1 ? "42.50 MHz" : h == 2 ? "21.25 MHz" : h == SAFE_H ? "5.31 MHz" : "0.33 MHz"); }
 /* what was seen at the last read that went wrong; notes on recoveries that needed more than waiting for the block */
 static void seen(void);
-HIGH static void tell(void) {
+static void tell(void) {
     if (!n_late) return;
     put("   NOTE: "); dec(n_late); put(" time(s) the card gave no answer after a read that went wrong, and was waited for");
     if (n_stop) { put("; "); dec(n_stop); put(" time(s) it then had to be told to stop (command 12)"); }
@@ -252,7 +265,7 @@ HIGH static void tell(void) {
     ev = ev_late; said = 0;
     seen();
 }
-HIGH static void seen(void) {
+static void seen(void) {
     int t;
     if (said) return;
     said = 1;
@@ -273,12 +286,13 @@ HIGH static void seen(void) {
     }
     put("\n");
 }
-/* nsec sectors from sector 0 in reads of ch sectors (command 18) at clock h, point n.
+/* nsec sectors from sector `base` in reads of ch sectors (command 18) at clock h, point n.
    mode 0: the first look (CRC-16 only); 1: the reference (the second check sums are kept);
    2: compared with the reference.  e[0]: sectors with a wrong CRC, e[1]: sectors that did not come,
    e[2]: blocks whose second check sum is not the reference's.  The return value: all of them */
 static u32 n_trans, t_clk;
-HIGH static u32 area(int h, int n, u32 nsec, u32 ch, int mode, u32 *e) {
+static u32 kbps(u32 nsec) { return t_clk / 1000 ? nsec * (CLK_HZ / 2000) / (t_clk / 1000) : 0; }
+static u32 area(int h, int n, u32 base, u32 nsec, u32 ch, int mode, u32 *e) {
     u32 s, i, c = 0, t0;
     e[0] = e[1] = e[2] = 0; n_trans = 0; t_clk = 0;
     for (s = 0; s < nsec && !gone; s += ch, c++) {
@@ -288,7 +302,7 @@ HIGH static u32 area(int h, int n, u32 nsec, u32 ch, int mode, u32 *e) {
         spi_cfg(h, n, 0);
         t0 = now();
         spi_cs(1);
-        r = sd_cmd(18, addr(s));
+        r = sd_cmd(18, addr(base + s));
         SPI_H32 = 0;
         if (r != 0) { lost = cnt; k = -4; }
         for (i = 0; !lost && i < cnt; i++) {
@@ -327,7 +341,7 @@ static int row(const u8 *ok, int n, int *a, int *b) {
 #define ORDER "the sampling phases are not in order (a fault of this test or of the FPGA's PLL: please report it)"
 static void fail(const char *s) { put("RESULT: FAILED: "); put(s); put("\n"); }
 /* sector 0 at every point of clock h: the marks, the row of right points, its middle */
-HIGH static int scan(int h, int *lo, int *hi) {
+static int scan(int h, int *lo, int *hi) {
     static u8 ok[48];
     int np = 24 * h, i, a = 0, b = 0;
     put("      ");
@@ -373,12 +387,14 @@ static void try_it(void) {
 }
 #endif
 
-/* 0: no card; 1: good; 2: failed or bad; 3: narrow or no high speed */
+/* 0: no card; 1: good after the switch; 2: failed or bad; 3: narrow, or no (no function and not right without it);
+   4: good without the switch */
 static int run(void) {
     u8 r, x[4];
-    u32 i, n, t0, us, e[3], nsec, ch, nq, id, kbs, hs_field;
-    int k, lo, hi, tries, p, refp, ck_a = -1, np_ok = 0, best = -100, a, b;
+    u32 i, n, t0, us, e[3], nsec, ch, nq, id, kbs, hs_field, kb = 0;
+    int k, lo, hi, tries, p, refp, ck_a = -1, np_ok = 0, best = -100, a, b, nosw = 0, pt, wa = 0, wb = 0;
     long room = -1, rb = 0, ra = 0;
+    a = b = 0;
     static u8 mark[NPT], okv[NPT];
 
     gone = 0; w_max = 0; n_late = n_stop = 0; ev.cmd = 0; ev.tries = 0;
@@ -448,7 +464,7 @@ static int run(void) {
     for (id = 0, i = 0; i < 16; i++) id = (id << 5) + (id >> 27) + buf[i];
     if (id != card_id) {
         if (tot_runs) put("   ANOTHER CARD than in the run before: the sums start again\n");
-        card_id = id; tot_runs = 0;
+        card_id = id; tot_runs = 0; tot_lsec = tot_lerr = 0; card_nosw = 0;
         for (i = 0; i < NPT; i++) tot_err[i] = tot_blk[i] = 0;
     }
     spi_cs(1); r = sd_cmd(55, 0); sd_off();
@@ -502,9 +518,9 @@ static int run(void) {
     if (k == 2) { put("\n"); fail(ORDER); return 2; }
     refp = (lo + hi) / 2;
     put("; used: point "); sdec(refp); put("\n");
-    area(2, refp, nsec, ch, 1, e);
+    area(2, refp, 0, nsec, ch, 1, e);
     if (gone) goto away;
-    kbs = t_clk / 1000 ? nsec * (CLK_HZ / 2000) / (t_clk / 1000) : 0;
+    kbs = kbps(nsec);
     put(" 6 the reference: "); dec(nsec); put(" sectors from sector 0 at "); mhz(2); put(": wrong "); dec(e[0]);
     put(", not come "); dec(e[1]); put("; "); dec(kbs); put(" KB/s; a bit differs from the bit before it in ");
     dec(n_trans / (nsec * 41)); put(" of 100 places\n");
@@ -513,52 +529,62 @@ static int run(void) {
     if (n_trans / (nsec * 41) < 5)
         put("      NOTE: this part of the card is nearly empty, which makes the test weak; a card with files on it is better\n");
 
-    /* ---- the switch */
+    /* ---- the switch.  nosw: 0 the card switches; 1 it does not know command 6; 2 it has no high speed
+       function; 3 it refuses the order.  Since revision 3 the run goes on in every case */
     k = sd_reg(6, 0x00FFFFF1UL, buf, 64, &r);
     put(" 7 command 6, the question: answer "); hex2(r);
     if (k) {
         put(": "); put(why(k)); put("\n");
         if (gone) goto away;
         if (k != -4) { tell(); seen(); fail("the card knows command 6 but its status block did not come rightly"); return 2; }
-        put("RESULT: NO HIGH SPEED: the card does not know the switch command (a card from before version 1.10); 42.5 MHz is not tried\n");
-        unclean = 0;
-        return 3;
+        nosw = 1;
+    } else {
+        put(", status "); bytes(buf, 18); put("\n      high speed function: "); put(buf[13] & 2 ? "YES" : "NO");
+        put("; it would switch now: "); put((buf[16] & 15) == 1 ? "yes" : "NO"); put("\n");
+        if (!(buf[13] & 2) || (buf[16] & 15) != 1) nosw = 2;
     }
-    put(", status "); bytes(buf, 18); put("\n      high speed function: "); put(buf[13] & 2 ? "YES" : "NO");
-    put("; it would switch now: "); put((buf[16] & 15) == 1 ? "yes" : "NO"); put("\n");
-    if (!(buf[13] & 2) || (buf[16] & 15) != 1) {
-        put("RESULT: NO HIGH SPEED: the card says it has no high speed function; 42.5 MHz is not tried\n");
-        unclean = 0;
-        return 3;
+#ifdef MUT_NOSWITCH
+    if (!nosw) nosw = 2;
+#endif
+    if (!nosw) {
+        k = sd_reg(6, 0x80FFFFF1UL, buf, 64, &r);
+        spi_skip(2);                             /* the switch takes effect within 8 clocks */
+        put(" 8 command 6, the order: answer "); hex2(r);
+        if (k) { put(": "); put(why(k)); put("\n"); if (gone) goto away; tell(); seen(); fail("the order to switch was not answered with a status"); return 2; }
+        put(", status "); bytes(buf, 18); put("\n      ");
+        if ((buf[16] & 15) != 1) { put("function "); hexn(buf[16] & 15, 1); put("\n"); nosw = 3; }
     }
-    k = sd_reg(6, 0x80FFFFF1UL, buf, 64, &r);
-    spi_skip(2);                                 /* the switch takes effect within 8 clocks */
-    put(" 8 command 6, the order: answer "); hex2(r);
-    if (k) { put(": "); put(why(k)); put("\n"); if (gone) goto away; tell(); seen(); fail("the order to switch was not answered with a status"); return 2; }
-    put(", status "); bytes(buf, 18); put("\n      ");
-    if ((buf[16] & 15) != 1) {
-        put("function "); hexn(buf[16] & 15, 1); put("\nRESULT: NO HIGH SPEED: the card REFUSES the switch (it had said yes to the question); 42.5 MHz is not tried\n");
-        unclean = 0;
-        return 3;
-    }
-    k = sd_reg(9, 0, buf, 16, &r);
-    put("the card CONFIRMS high speed (function 1); speed field now "); if (k) put(why(k)); else hex2(buf[3]);
-    put(k || buf[3] == 0x5A ? "\n" : " (5A was expected)\n");
+    if (nosw) {
+        put("   NO HIGH SPEED: ");
+        put(nosw == 1 ? "the card does not know the switch command (a card from before version 1.10)" :
+            nosw == 2 ? "the card says it has no high speed function" : "the card REFUSES the switch (it had said yes to the question)");
+        put(".  42.5 MHz is tried all the same, WITHOUT THE SWITCH, which is outside the specification\n");
+    } else {
+        k = sd_reg(9, 0, buf, 16, &r);
+        put("the card CONFIRMS high speed (function 1); speed field now "); if (k) put(why(k)); else hex2(buf[3]);
+        put(k || buf[3] == 0x5A ? "\n" : " (5A was expected)\n");
 
-    /* ---- high speed mode at the old clock: where the card's output lies now */
-    put(" 9 "); mhz(2); put(", high speed mode, points -24 to 23:\n");
-    if ((k = scan(2, &lo, &hi)) == 2) { put("\n"); fail(ORDER); return 2; }
-    if (k) {
-        long mid = (t_of(ck_a - 1) + t_of(ck_a)) / 2;
-        put("\n      so the card's output is right from about "); ns(t_of(lo) + 4706 - mid); put(" ns after its clock rises until about ");
-        ns(t_of(hi) - mid); put(" ns after the next rise (give or take 2 ns)\n");
-    } else if (gone) goto away;
-    else put("      NO POINT reads sector 0 in high speed mode at 21.25 MHz\n");
+        /* ---- high speed mode at the old clock: where the card's output lies now */
+        put(" 9 "); mhz(2); put(", high speed mode, points -24 to 23:\n");
+        if ((k = scan(2, &lo, &hi)) == 2) { put("\n"); fail(ORDER); return 2; }
+        if (k) {
+            long mid = (t_of(ck_a - 1) + t_of(ck_a)) / 2;
+            put("\n      so the card's output is right from about "); ns(t_of(lo) + 4706 - mid); put(" ns after its clock rises until about ");
+            ns(t_of(hi) - mid); put(" ns after the next rise (give or take 2 ns)\n");
+            refp = (lo + hi) / 2;                /* where 21.25 MHz is read from now on */
+        } else if (gone) goto away;
+        else { put("      NO POINT reads sector 0 in high speed mode at 21.25 MHz\n"); refp = 100; }
+    }
+    if (nosw != card_nosw) {                     /* (the same card answering otherwise: the sums start again) */
+        card_nosw = nosw; tot_runs = 0; tot_lsec = tot_lerr = 0;
+        for (i = 0; i < NPT; i++) tot_err[i] = tot_blk[i] = 0;
+    }
 
     /* ---- the answer: half the system clock */
-    put("10 "); mhz(1); put(", high speed mode, points -12 to 11, first "); dec(nq); put(" sectors at each:\n      ");
+    put("10 "); mhz(1); put(nosw ? ", WITHOUT the switch (the mode the card starts in)" : ", high speed mode");
+    put(", points -12 to 11, first "); dec(nq); put(" sectors at each:\n      ");
     for (i = 0; i < NPT && !gone; i++) {
-        okv[i] = area(1, (int)i - 12, nq, nq, 0, e) == 0;
+        okv[i] = area(1, (int)i - 12, 0, nq, nq, 0, e) == 0;
         mark[i] = okv[i] ? 'o' : '.';
         putch(mark[i]);
     }
@@ -569,7 +595,7 @@ static int run(void) {
     for (i = 0; i < NPT && !gone; i++) {
         if (!okv[i]) continue;
 #ifndef MUT_NOLONG
-        area(1, (int)i - 12, nsec, ch, 2, e);
+        area(1, (int)i - 12, 0, nsec, ch, 2, e);
 #endif
         if (gone) break;
         tot_blk[i] += nsec; tot_err[i] += e[0] + e[1] + e[2];
@@ -577,7 +603,7 @@ static int run(void) {
         if (e[0] | e[1] | e[2]) {
             mark[i] = 'x';
             put("sectors with a wrong check sum "); dec(e[0]); put(", not come "); dec(e[1]); put(", blocks unlike the reference "); dec(e[2]);
-        } else { put("no error, "); dec(t_clk / 1000 ? nsec * (CLK_HZ / 2000) / (t_clk / 1000) : 0); put(" KB/s"); }
+        } else { put("no error, "); dec(kbps(nsec)); put(" KB/s"); }
         put("\n");
         tell();
     }
@@ -595,9 +621,9 @@ static int run(void) {
     }
     put("\n   status at the end: "); hex2((u32)k >> 8); putch(' '); hex2((u32)k & 0xFF);
     put("; the longest wait for a block in this run: "); ms1(w_max); put(" ms\n");
-    unclean = 0;
 
-    /* ---- the verdict, from all runs with this card: the system clock's own edges (every third point) */
+    /* ---- the point to build on, from all runs with this card: the system clock's own edges (every third
+       point), the one with the most room; if no right point is such an edge, the middle of the longest row */
     for (i = 0; i < NPT; i += 3) {
         long x0, x1, m;
         if (!okv[i]) continue;
@@ -605,15 +631,86 @@ static int run(void) {
         for (b = (int)i; b < NPT - 1 && okv[b + 1]; b++) ;
         x0 = t_of((int)i - 12) - t_of(a - 12); x1 = t_of(b - 12) - t_of((int)i - 12);
         m = x0 < x1 ? x0 : x1;
-        if (m > room) { room = m; best = (int)i - 12; rb = x0; ra = x1; }
+        if (m > room) { room = m; best = (int)i - 12; rb = x0; ra = x1; wa = a - 12; wb = b - 12; }
     }
-    if (!np_ok) { put("RESULT: BAD: no sampling point reads the test area without error at 42.5 MHz\n"); return 2; }
-    put(room >= 350 ? "RESULT: GOOD: " : "RESULT: NARROW: ");
-    dec((u32)np_ok); put(" point(s) without error in "); dec(tot_runs * nsec); put(" sectors ("); dec(tot_runs * nsec / 2048); put(" MB) each");
-    if (best < -12) { put("; but none of them is an edge of the system clock\n"); return 3; }
-    put("; best clock edge: point "); sdec(best); put(" ("); ns(t_of(best)); put(" ns), room "); ns(rb); put(" ns before, "); ns(ra);
-    put(" ns after\n");
-    return room >= 350 ? 1 : 3;
+    pt = best;
+    if (np_ok && best < -12) { row(okv, NPT, &a, &b); wa = a - 12; wb = b - 12; pt = (wa + wb) / 2; }
+
+    /* ---- the longer check at that point: places spread over the whole card, each read at 21.25 MHz and at
+       42.5 MHz and compared by the check sums */
+    if (np_ok && refp > 99) put("13 the longer check is left out: 21.25 MHz cannot be read in high speed mode\n");
+    else if (np_ok) {
+        u32 places = (CFG >> 1) & 7 ? 1UL << ((CFG >> 1) & 7) : 64, step, len = nsec / 8, j, tr;
+        u32 lsec = 0, lclk = 0, ltr = 0, nref = 0, nempty = 0, le[3];
+        if (places > size) places = size;
+        step = size / places;
+        if (len > step) len = step;
+        if (!len) len = 1;
+        le[0] = le[1] = le[2] = 0;
+        put("13 the longer check at point "); sdec(pt); put(": "); dec(places); put(" places spread over the whole card, "); dec(len);
+        put(" sectors at each, read at "); mhz(2); put(" and at "); mhz(1);
+        put("\n   (o the same; e the same, but the place is nearly empty; x errors; r the 21.25 MHz read went wrong):\n      ");
+        for (j = 0; j < places && !gone; j++) {
+            u32 er = area(2, refp, j * step, len, ch, 1, e);
+            tr = n_trans;
+            if (gone) break;
+            if (er) { nref++; putch('r'); continue; }
+            area(1, pt, j * step, len, ch, 2, e);
+            if (gone) break;
+            lsec += len; lclk += t_clk / 1000; ltr += tr / 41;
+            le[0] += e[0]; le[1] += e[1]; le[2] += e[2];
+            if (e[0] | e[1] | e[2]) putch('x');
+            else if (tr / (len * 41) < 5) { nempty++; putch('e'); }
+            else putch('o');
+        }
+        put("\n");
+        tell();
+        if (gone) goto away;
+        tot_lsec += lsec; tot_lerr += le[0] + le[1] + le[2];
+        kb = lclk ? lsec * (CLK_HZ / 2000) / lclk : 0;
+        put("      "); dec(lsec); put(" sectors ("); dec(lsec / 2048); put(" MB): ");
+        if (le[0] | le[1] | le[2]) {
+            put("sectors with a wrong check sum "); dec(le[0]); put(", not come "); dec(le[1]); put(", blocks unlike the 21.25 MHz read "); dec(le[2]);
+        } else put("no error");
+        put("; "); dec(kb); put(" KB/s; a bit differs from the bit before it in "); dec(lsec ? ltr / lsec : 0);
+        put(" of 100 places; nearly empty: "); dec(nempty); put(" of "); dec(places); put(" places");
+        if (nref) { put("; the 21.25 MHz read went wrong at "); dec(nref); put(" place(s), which do not count"); }
+        put("\n   all "); dec(tot_runs); put(" run(s) with this card: "); dec(tot_lsec); put(" sectors in the longer check, errors: "); dec(tot_lerr); put("\n");
+        k = settle(0);
+        if (gone) goto away;
+    }
+    unclean = 0;
+
+    /* ---- the verdict */
+    if (!np_ok) {
+        if (nosw) { put("RESULT: NO: the card has no high speed function, and WITHOUT THE SWITCH no sampling point reads the test area without error at 42.5 MHz\n"); return 3; }
+        put("RESULT: BAD: no sampling point reads the test area without error at 42.5 MHz\n");
+        return 2;
+    }
+#ifndef MUT_LONGOK
+    if (tot_lerr) {
+        put(nosw ? "RESULT: NO: the card has no high speed function, and WITHOUT THE SWITCH " : "RESULT: BAD: ");
+        put("the longer check found errors at 42.5 MHz at the chosen point ("); sdec(pt); put("): "); dec(tot_lerr);
+        put(" in "); dec(tot_lsec); put(" sectors\n");
+        return nosw ? 3 : 2;
+    }
+#endif
+    k = room >= 350;
+    put(k ? "RESULT: GOOD" : "RESULT: NARROW");
+#ifndef MUT_SAYGOOD
+    if (nosw) put(" WITHOUT THE SWITCH (outside the specification: the card has not agreed to high speed)");
+#endif
+    put(": "); dec((u32)np_ok); put(" point(s) without error in "); dec(tot_runs * nsec); put(" sectors ("); dec(tot_runs * nsec / 2048); put(" MB) each");
+    if (best < -12) put("; but none of them is an edge of the system clock");
+    else {
+        put("; best clock edge: point "); sdec(best); put(" ("); ns(t_of(best)); put(" ns), room "); ns(rb); put(" ns before, "); ns(ra);
+        put(" ns after");
+    }
+    put("; right from "); ns(t_of(wa)); put(" to "); ns(t_of(wb)); put(" ns");
+    if (tot_lsec) { put("; the longer check at point "); sdec(pt); put(": "); dec(tot_lsec); put(" sectors without error, "); dec(kb); put(" KB/s"); }
+    else put("; the longer check was not made");
+    put("\n");
+    return !k || best < -12 ? 3 : nosw ? 4 : 1;
 away:
     tell(); seen();
     fail("the card stopped answering in the middle of the run (taken out?); this run does not count");
@@ -637,7 +734,7 @@ int main(void) {
         }
         spi_cfg(SAFE_H, 0, 0);
         for (k = 0; k < 6; k++) {
-            LEDS = res == 1 ? GREEN : res == 2 ? RED : res == 3 ? GREEN | RED : (k & 1 ? BLUE : 0);
+            LEDS = res == 1 ? GREEN : res == 2 ? RED : res == 3 ? GREEN | RED : res == 4 ? GREEN | BLUE : (k & 1 ? BLUE : 0);
             wait_ms(fast ? 1 : 500);
         }
     }
