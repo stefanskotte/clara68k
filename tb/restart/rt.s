@@ -11,7 +11,7 @@
         .equ    DONE,   DEV+16          | long, written: the run is over
         .equ    DUMP,   0x08068000
         .equ    HSTOP,  0x0806C000
-        .globl  _start, epilogue, casetab, regdef, fpdef
+        .globl  _start, epilogue, casetab, regdef, fpdef, h_bus, hb_end
 
         .text
 _start: lea     vtab,%a0
@@ -196,6 +196,8 @@ hb_drop: btst   #0,0xA(%sp)
         bne.s   hb_rte
         bclr    #0,0xA(%sp)
         rte
+hb_end:         | (session X1: the bench's run -q asks for a level 7 interrupt while an RTE between h_bus and here runs;
+                | that interrupt's handler is an RTE of the bench's own, so that nothing here moves)
 
         .data
         .balign 4

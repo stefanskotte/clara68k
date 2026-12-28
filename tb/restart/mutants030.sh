@@ -45,6 +45,9 @@ L = [
  ('fq_next',    "(* keep *) wire fq_n = fq_c & fq_f0;", "(* keep *) wire fq_n = fq_c & fq_f1;", "without an answer the fetch request looks at the other pair's slots"),
  ('fq_half',    "wire       fq_kk = fq_c & (rhalf ? fq_f0 : fq_f1) & ~(hpre & jv);", "wire       fq_kk = fq_c & fq_f1 & ~(hpre & jv);", "a record that ends with a long word's first word does not ask for the same long word again"),
  ('fq_err',     "(rp_on ? fq_kk : (fq_c & fq_f0 & spx))", "(rp_on ? fq_kk : (fq_c & fq_f0))", "the fetch request stays up behind an answer with a bus error"),
+ # (session X1) the hold of interrupts behind RTE of a bus fault frame: noticed by the sweep's run -q only (names q_*)
+ ('q_first',    "& ~(redir & r0[0]) & ~rhold;", "& ~(redir & r0[0]);", 'an interrupt that is pending when RTE of a bus fault frame ends is taken before the instruction: what the frame said is dropped (the fault a board showed with MuForce)'),
+ ('q_never',    "(bf_ssw | (rhold & ~ld_disp & ~flt_r & ~evt_take))", "(bf_ssw | rhold)", 'the hold of interrupts behind RTE of a bus fault frame never ends'),
  ('fq_rep',     "(rp_on ? fq_kk : (fq_c & fq_f0 & spx))", "(fq_c & fq_f0 & spx)", "an answer the record replaces counts as a bus error when the port says so"),
 ]
 for name, a, b, why in L:
@@ -61,6 +64,14 @@ for m in $(cat $M/list.txt); do
   nice verilator --cc --exe --build -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68020 \
     +define+CR68020_FPU +define+CR68030 +define+CR68030_STUB -CFLAGS "-O2 -DCPU030" $M/$m/rtl/cr68020.v rtl/cr_fpu.v rtl/cr_mmu_stub.v \
     tb/restart/tb_restart.cpp --Mdir $M/$m/obj -o ../tb_restart > $M/$m/verilator.log 2>&1 || { echo "FAIL  $m: no build"; bad=1; continue; }
+  case $m in q_*)   # judged as run.sh judges the run -q: the verdicts, no interrupt before the instruction, none lost
+    nice $M/$m/tb_restart build/restart030/rt.bin build/restart030/cases.txt -q > $M/$m/out.txt 2>/dev/null || true
+    python3 tb/restart/report.py $M/$m/out.txt build/restart030/cases.txt $M/$m/results.txt > $M/$m/tables.txt 2>/dev/null || true
+    sed -E 's#/[A-Z0-9]+##g' tb/restart/expect030.txt > $M/$m/e_v.txt; sed -E 's#/[A-Z0-9]+##g' $M/$m/results.txt > $M/$m/r_v.txt
+    if diff -q $M/$m/e_v.txt $M/$m/r_v.txt > /dev/null 2>&1 && tail -1 $M/$m/out.txt | grep -q ' taken, 0 of them (trace off) before an instruction had begun behind that RTE, 0 asked for and not taken'; then echo "FAIL  $m: not noticed ($(cat $M/$m/why.txt))"; bad=1
+    else echo "noticed  $m: $(diff $M/$m/e_v.txt $M/$m/r_v.txt | grep -c '^>') lines of verdicts differ; $(tail -1 $M/$m/out.txt | cut -c3-) ($(cat $M/$m/why.txt))"; fi
+    continue;;
+  esac
   nice $M/$m/tb_restart build/restart030/rt.bin build/restart030/cases.txt > $M/$m/out.txt 2>/dev/null || true
   python3 tb/restart/report.py $M/$m/out.txt build/restart030/cases.txt $M/$m/results.txt > $M/$m/tables.txt 2>/dev/null || true
   if diff -q tb/restart/expect030.txt $M/$m/results.txt > /dev/null 2>&1; then echo "FAIL  $m: not noticed ($(cat $M/$m/why.txt))"; bad=1
