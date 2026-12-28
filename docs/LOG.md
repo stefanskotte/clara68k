@@ -1,5 +1,134 @@
 # Carol68k: log (newest first)
 
+## 28 December 2026: bench test 0f, revision 2: it stopped too early with a real card (row A12, session H2; branch a12-sdhs2)
+
+**Goal (the coordinator's task).** Bench test 0f (`a7_0f_sdhs`, session H1) ran on the owner's module for the
+first time. With a 64 GB SDXC card every run ended at the first mark of step 5 with "the card stopped
+answering in the middle of the run". Find the cause as far as the code, the serial text and a simulation can
+show it, repair it without touching the guard, build the bitstream again and bring the hand-over folder and
+the documents up to date. Small and urgent: the owner was at the bench.
+
+**What was read.**
+- `CLAUDE.md`, `docs/SDHS_TEST.md`, `fw/a7b/a7_0f_sdhs.c`, `a7b.h`, `a7b.ld`, `crt0.s`, `rtl/a7/a7_sdhs_spi.v`
+  (read, not changed), `tb/a7/tb_sdhs.cpp`, `run_f.sh`, `a7.mk`, `syn/a7/sdhs.sh`, `sdhs_check.py`.
+- The bench's serial text and card list, read only:
+  `~/Devel/cleanroom-68020-bitstreams/a7/a7_0f_sdhs_results/serial_cards_1_2_first_build.txt` and
+  `cards.txt`; the delivered folder `~/Devel/cleanroom-68020-bitstreams/a7/a7_0f_sdhs/` (its README as the
+  base of the new one; its bitstream unpacked into the gitignored `build/h2/` for the comparison below).
+- The SD Association's Physical Layer Simplified Specification 9.10
+  (`~/Devel/m68k-docs/Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf`): its text was
+  extracted into the gitignored `build/h2/`, searched, and **the extract deleted in this session**. Read:
+  4.6.2 and 4.6.2.1 (the time a card may take for a read: 100 ms), the end of 4.3.10 (the same time for
+  the switch command's status block), the head of 7.2 (bytes are counted from chip select) and 7.2.3 (reads
+  in SPI mode). Nothing of its text or figures is in the repository. It says nothing of what a card does
+  when chip select is raised in the middle of a read or a command is sent before the block has come.
+- No oracle was run, no other source was used. Nothing about `~/Devel/base64_gateware020` was seen.
+
+**What the serial text shows.** 9 runs of card 1 (SanDisk 8 GB SDHC, "SDSU08G", 2008-7): the first after it
+was put in (run 19; 160 times command 41, 86 ms) fails like card 2; the other 8 run to the end, NO HIGH SPEED
+(the status block's group 1 has function 0 only). 29 runs of card 2 (SanDisk Ultra 64 GB SDXC, "SDACLCE",
+2017-7): all print one `-` in step 5 and "the card stopped answering". Start-up, registers and step 4 are
+right every time.
+
+**The cause.** The coordinator's guess is right in its main point, and one more fault of the same kind was
+found on the way.
+1. Step 5's first point is -24: every byte is taken one bit late, so the answer `00` to command 17 reads as
+   `7F`. Revision 1 (`one()`, `scan()`, `settle()`) then raised chip select at once, lowered it, sent 600
+   bytes at 5.31 MHz (0.9 ms), took the first `$FF` for "finished", sent command 13 once, and set "gone"
+   when no answer came. A card that had taken command 17 rightly and needed longer than about 1 ms to its
+   block was still busy. That the 8 GB card fails only directly after power-on and the 64 GB card after
+   every start-up fits a first read after start-up that is slow; the texts cannot prove it, because
+   revision 1 does not print what the card answered.
+2. **Shown in the bench before anything was changed:** the card model got a settable time to a read's first
+   block (`acc`, `acc1`), goes on with a read when chip select is raised and lowered, and gives no answer to
+   a command in the middle of a read. With `acc=2000` (2 ms) the program as delivered prints `-` and
+   `RESULT: FAILED: the card stopped answering in the middle of the run`, the same as on the module. With
+   no delay it runs to the end as before, and the stricter card counts 12 times that revision 1 let it go in
+   the middle of a read.
+3. **A second fault, found by the bench in the first repair:** at a point that reads noise, the bytes taken
+   for the answer end before the card's true answer has come (a card may answer up to eight bytes after the
+   command). The true `00` then arrived while the program waited for the block, was taken for the block's
+   first byte, and the status was asked for while the card was still busy. The card's true answer is now
+   taken first.
+4. **The same weakness elsewhere:** `area()` (reads of several sectors: the stop was sent at the trial clock
+   and chip select raised before the status was asked) and the registers and the switch command
+   (`sd_reg()`: let go at once on any error, then the fixed 600 bytes). All three now go the same way as
+   `one()`. The waits for a token were already 300 ms; the start-up's were not touched.
+
+**What was changed** (`docs/SDHS_TEST.md` section 7 has the rules).
+- `fw/a7b/a7_0f_sdhs.c`, revision 2: `after_cmd()`, `wait_first()`, `quiet()`, a new `settle()`; `one()`,
+  `sd_reg()` and `area()` keep the card selected until the read is over; a card is called gone only after
+  three unanswered status questions (at once, after 250 ms more, after command 12); `seen()` and `tell()`
+  print what was seen; the first read after start-up is done at 5.31 MHz and its time printed; the longest
+  wait for a block is printed in line 12; the revision is in the first line and in every run's first line.
+  Must-fail switches `MUT_LEAVE` (revision 1's way) and `MUT_NOTAIL` (fault 3).
+- **The program no longer fits below `$3000`** (12,288 bytes; revision 1's code and texts were 11,013 bytes besides the start-up code's 300, revision 2's are 12,028 below `$3000` and 1,824 above it, start-up code included): `fw/a7b/a7b.ld` has
+  a section `.high` in the writable part of the block RAM, and seven functions of this program are put
+  there (1,824 bytes; 992 bytes of variables; the stack has the rest up to `$4000`). The other programs'
+  hex files (`a7_0c`, `0d`, `0e`) come out byte for byte as before. The compiler's `-mrtd`, tried to save
+  space, makes this GCC (16.2.0) stop with an internal error; not used.
+- `tb/a7/tb_sdhs.cpp`: `acc`, `acc1`, `wedge`, `late`, `trace`; the card complains when it is let go or sent
+  a command in the middle of a read. `tb/a7/a7.mk`: `tb_0f_leave`, `tb_0f_notail`, `tb_0f_real` (the real
+  file's waits). `tb/a7/run_f.sh`: 8 new runs.
+- **Not changed:** `rtl/` (the guard, the SPI master, the system), the pin file, the build script.
+
+**Results.**
+- `make -C tb a7f`: **50 of 50 runs pass** (42 before). New: every read takes 2 ms; the first read after
+  each start-up takes 2.5 ms, two runs; the real waits with a first read of 100 ms (39.8 million clocks);
+  a card slower than allowed (6 ms against the bench's shortened 4 ms) is said with what was seen and comes
+  back after the second question; a card that must be told to stop comes back after command 12; revision
+  1's way is noticed and stops at the same mark as on the module; the true answer taken for the block is
+  noticed. Both cards taken out are reported with a `seen:` line of three unanswered questions. `make -C tb
+  a7b` and the rest of `make -C tb a7` were not run again: their sources and hex files did not change.
+- A run with a card that answers at once: 28.5 million clocks in the bench against revision 1's 20.1
+  million (about 100 points that cannot read, about 85,000 clocks more each): **0.1 s more per run** in the
+  real file. With the real waits a card taken out is reported after the token's 300 ms and two waits of
+  250 ms, under a second. A point with a right token and a wrong check sum costs 250 ms.
+- **The bitstream.** Only the program changed, so only seed 1 (the delivered one) was placed again:
+  `syn/a7/sdhs.sh 1`: 9.94 ns of 11.75 (1.81 ns to spare), 7,371 cells of 24,288 (16,917 left), 2,813
+  flip-flops, 25 block RAMs, 4 multipliers; the sampling wires 1.06 to 1.32 ns (data) and 1.40 to 1.77 ns
+  (clock), the check says "may be packed"; the pin check is right. **How it is known that the placement was
+  kept:** the delivered bitstream and the new one were both unpacked (`ecpunpack`) and compared section by
+  section: all 2,110 sections outside the block RAMs' contents are identical, and 16 of the 25 block RAMs'
+  contents differ. So the other seven seeds of session H1 (9.48 to 10.02 ns) stand for this netlist too;
+  they were not placed again. (`ecpbram` could not swap the program in the delivered configuration: the old
+  program's contents are not random enough for it to find the bits.)
+- `a7_0f_sdhs.bit`, revision 2: 275,612 bytes, SHA-256
+  `7081ef268bc922a5d43594ec84a0a857f4ac3e665b993872beda797fc469a5a1`, in `build/handover/a7_0f_sdhs` with
+  `README.txt` (revision, what changed, the new lines, Windows and Mac) and `SHA256.txt`; one line in
+  `build/handover/READY.txt`. Nothing was copied to a USB drive or into the bitstream folder.
+- **Not run on a module.**
+
+**Not done.** The other seven seeds (see above). A bench run in which every read takes the full 100 ms with
+the real waits (about 120 reads of 8.5 million clocks each; the first-read case stands for it). The disk's
+own SD logic (`rtl/adapter/b64_sdspi.v`, session D1's) was not looked at (O-443).
+
+**A mistake of this session, for the record.** Three bench runs were started from the wrong directory, found
+no program and ran to their clock limit; the one still running was stopped with `pgrep -f` on its command
+line (`a7/tb_0f_leave acc=2000`) and `kill`, which is by pattern and not by a PID noted beforehand. The
+binary's name was new in this session and exists in this worktree only; the three processes stopped were
+this session's own (the simulation and the two shells of the same command).
+
+**Questions for the owner or the coordinator.**
+- **O-440. The cause is shown in the bench, not on the cards.** Revision 1 did not print what the cards
+  answered. Recommendation: run revision 2 with both cards; the line "the first read after the start-up ...
+  its block began N ms" says at once whether the 64 GB card is slow to its first block, and a `seen:` line
+  says what it answers if a run still fails.
+- **O-441. Program code in the writable part of the block RAM.** The program is 260 bytes short of `$3000`
+  and has seven functions above it. Recommendation: accept for this throw-away test; if it has to grow
+  again, give the system a larger memory (a change of logic, all eight seeds again).
+- **O-442. Only seed 1 was placed again.** Recommendation: accept, because the configuration is identical
+  outside the block RAMs' contents; if the rule is to be kept to the letter, `syn/a7/sdhs.sh` with no
+  argument places all eight (about ten minutes on a free machine).
+- **O-443. The disk's own SD logic may have the same weakness** (`rtl/adapter/b64_sdspi.v`, `b64_ide.v`;
+  session D1's files, not opened here): how long it waits for a read's first block (the specification:
+  100 ms at least), and whether it ever lets a card go or sends a command before the block has come.
+  Recommendation: session D1 checks both; the 64 GB card is a good test card for it.
+- **O-444. The 8 GB SDHC card says it has no high speed function** (the status block's group 1 offers
+  function 0 only, the function field is `F`), although its register of sizes names the switch command.
+  Recommendation: take it as that card's statement in SPI mode and test further cards; the 64 GB card's
+  answer is the one that matters next.
+
 ## 27 December 2026: bench test 0f, an SD card read at 42.5 MHz: built, simulated, placed; not run on a module (row A12, session H1; branch a12-sdhs)
 
 **Goal (the coordinator's task).** The owner asked what 10 MB/s from the SD card would need and answered the

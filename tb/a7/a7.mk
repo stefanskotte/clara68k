@@ -146,6 +146,10 @@ $(A7)/fw/a7_0f_try%.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
 	$(call a7b_prog,a7_0f_sdhs,$@,-DTRY=$*)
 $(A7)/fw/a7_0f_nolong.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
 	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOLONG)
+$(A7)/fw/a7_0f_leave.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_LEAVE)
+$(A7)/fw/a7_0f_notail.hex: $(ROOT)/fw/a7b/a7_0f_sdhs.c $(BFW)
+	$(call a7b_prog,a7_0f_sdhs,$@,-DMUT_NOTAIL)
 # $(1): the binary's name; $(2): more settings
 define a7f_sim
 	mkdir -p $(A7)
@@ -161,6 +165,14 @@ $(A7)/tb_0f_big: $(B0F)
 	$(call a7f_sim,tb_0f_big,-GCFG="32'h08000401")
 $(A7)/tb_0f_nolong: $(B0F) $(A7)/fw/a7_0f_nolong.hex
 	$(call a7f_sim,tb_0f_nolong,-GFW='"build/$(A7D)/fw/a7_0f_nolong.hex"')
+# session H2: revision 1's way of leaving a read that went wrong (a must-fail run), and the program with the
+# waits of the real file (CFG bit 0 clear; the areas stay short), for a card that takes the 100 ms it may
+$(A7)/tb_0f_leave: $(B0F) $(A7)/fw/a7_0f_leave.hex
+	$(call a7f_sim,tb_0f_leave,-GFW='"build/$(A7D)/fw/a7_0f_leave.hex"')
+$(A7)/tb_0f_notail: $(B0F) $(A7)/fw/a7_0f_notail.hex
+	$(call a7f_sim,tb_0f_notail,-GFW='"build/$(A7D)/fw/a7_0f_notail.hex"')
+$(A7)/tb_0f_real: $(B0F)
+	$(call a7f_sim,tb_0f_real,-GCFG="32'h00600430")
 # the programs that try what the guard must refuse, with the guard as it is and with the fault that lets each through
 $(A7)/tb_0f_try%: $(B0F) $(A7)/fw/a7_0f_try%.hex
 	$(call a7f_sim,tb_0f_try$*,-GFW='"build/$(A7D)/fw/a7_0f_try$*.hex"')
@@ -172,7 +184,7 @@ $(A7)/tb_0f_try3_off: $(B0F) $(A7)/fw/a7_0f_try3.hex
 	$(call a7f_sim,tb_0f_try3_off,-GFW='"build/$(A7D)/fw/a7_0f_try3.hex"' -GSPI_FAULT=7)
 $(A7)/tb_0f_try4_off: $(B0F) $(A7)/fw/a7_0f_try4.hex
 	$(call a7f_sim,tb_0f_try4_off,-GFW='"build/$(A7D)/fw/a7_0f_try4.hex"' -GSPI_FAULT=1)
-A7F := $(A7)/tb_0f $(A7)/tb_0f_big $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/tb_0f_nolong \
+A7F := $(A7)/tb_0f $(A7)/tb_0f_big $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/tb_0f_nolong $(A7)/tb_0f_leave $(A7)/tb_0f_notail $(A7)/tb_0f_real \
        $(foreach t,1 2 3 4,$(A7)/tb_0f_try$(t) $(A7)/tb_0f_try$(t)_off)
 .PHONY: a7f
 a7f: $(A7F)
