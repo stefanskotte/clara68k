@@ -17,7 +17,8 @@
 # ends is a run that goes on to max=.  ea makes the assigns ENVARC: and ENV: (mmu.library reads its configuration
 # from ENVARC:).
 #   MU=  PROGS=  KICK=  LIDE_ROM=  BOOT=  MAX=  MUOPT="options of MuForce"  WAIT=fiftieths of a second for MuForce
-#   PRE="lines of the script before MuForce is started"  POST="lines behind the programs"  NOFORCE=1: no MuForce
+#   PRE="lines of the script before MuForce is started"  MID="lines behind MuForce and its pause"  POST="lines behind
+#   the programs"  NOFORCE=1: no MuForce
 # The verdict is tb/mu/judge.sh's.
 N=${1:?name}; LIST=${2:-h2 h5 h7 h1 h3 h4 h6}; shift; shift
 KICK=${KICK:-$HOME/Devel/m68k-docs/rom/kick40063.rom}
@@ -42,6 +43,7 @@ done
   [ -z "$PRE" ] || printf '%s\n' "$PRE"
   [ -n "$NOFORCE" ] || echo "run >NIL: DH0:MuForce $MUOPT"
   echo "DH0:wt"
+  [ -z "$MID" ] || printf '%s\n' "$MID"
   for p in $LIST; do echo "DH0:$p"; echo "DH0:mk"; done
   [ -z "$POST" ] || printf '%s\n' "$POST"
   echo 'echo "END" >DH0:end.txt'
