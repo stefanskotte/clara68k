@@ -79,6 +79,19 @@ for S in ${FAST:-16 20 22}; do
                    for d in 100 160 220 280; do echo "x22_dtack_lat_5_dtack_${d}ns phase=$((d % 12)) dtack=$d data=$((d + 106)) seed=$d bin=22lat5 id=55E8" >> $L; done; }
   [ $S = 16 ] && echo "!x16_cas_latency_2_at_8.8ns phase=0 expect=fail max=9000000 bin=16cl2" >> $L
   # the moments of the 12x list, at the same time of the machine (a moment is in clocks of the system clock)
+  # (B1, with session R1's bus change: specification 4.11) no pause between two accesses on the Amiga bus, at
+  # this speed: the runs of tb/adapter/run.sh's list with this speed's builds, and the five planted faults
+  for p in 0 1 2 3 4 5 6 7 8 9 10 11; do echo "x${S}_no_pause_phase_$p phase=$p rom=nogap nogap=1 bin=$S" >> $L; done
+  echo "x${S}_no_pause_random_waits phase=5 waits=3 seed=101 rom=nogap nogap=1 bin=$S" >> $L
+  echo "x${S}_no_pause_second_master_random_waits phase=9 waits=1 brrand=20 seed=102 rom=nogap nogap=1 bin=$S" >> $L
+  echo "x${S}_no_pause_second_master_every_6_clocks phase=4 waits=1 brrand=6 seed=103 rom=nogap nogap=1 bin=$S" >> $L
+  echo "x${S}_no_pause_dtack_60ns phase=7 dtack=60 data=160 rom=nogap nogap=1 bin=$S" >> $L
+  echo "x${S}_no_pause_fault_build_no_fault phase=0 rom=nogap nogap=1 bin=${S}f" >> $L
+  echo "%x${S}_no_pause_without_the_early_answer phase=0 fault4=32768 rom=nogap nogap=1 expect=fail bin=${S}f" >> $L
+  echo "%x${S}_no_pause_without_the_late_start phase=0 fault4=65536 rom=nogap nogap=1 expect=fail bin=${S}f" >> $L
+  echo "%x${S}_no_pause_answer_a_clock_too_soon phase=0 fault4=131072 rom=nogap nogap=1 expect=fail max=3000000 bin=${S}f" >> $L
+  echo "%x${S}_no_pause_start_up_to_15_clocks_late phase=0 fault4=262144 rom=nogap nogap=1 expect=fail bin=${S}f" >> $L
+  echo "%x${S}_no_pause_start_although_another_master_asks phase=0 fault4=524288 rom=nogap nogap=1 expect=fail bin=${S}f" >> $L
   for c in 1500007 6000011; do cc=$((c * S / 12)); echo "x${S}_loaded_under_a_running_amiga_at_$cc phase=$((c % 12)) reload=$cc waits=1 bin=$S" >> $L; done
   echo "x${S}_rom_link phase=0 rom=link link=1 bin=$S" >> $L
   echo "x${S}_rom_link_second_master phase=9 waits=1 brrand=20 seed=82 rom=link link=1 bin=$S" >> $L

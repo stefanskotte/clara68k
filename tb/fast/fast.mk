@@ -67,7 +67,7 @@ $(FASTC): $(A)/tb_cache_rt%: $(A)/tb_cache_rt Makefile fast/fast.mk
 	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=$(or $(FM_$*),$*)" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt$* -o ../tb_cache_rt$* >/dev/null
 
 .PHONY: fast fast-bins
-fast-bins: $(FASTB) $(FASTC) $(A)/rom.bin $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(if $(MMU),$(A)/xlat.bin) $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin
+fast-bins: $(FASTB) $(FASTC) $(A)/nogap.bin $(A)/rom.bin $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(if $(MMU),$(A)/xlat.bin) $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin
 fast: fast-bins
 	cd $(ROOT) && FAST="$(FAST)" sh tb/fast/run.sh
 
