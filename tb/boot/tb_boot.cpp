@@ -99,6 +99,7 @@
 #ifdef TB_IDE
 #include "../ide/flash_model.h"
 #include "../ide/sdcard_model.h"
+#include "../led/led_check.h"
 #include <cstring>
 #endif
 #include <deque>
@@ -305,6 +306,7 @@ int main(int argc, char **argv) {
     long exec_k = -1, last_wr_k = -1;                          // in this boot: when ExecBase was first there; the last sector written
 #ifdef TB_IDE
     SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem;
+    LedCheck led_chk(1L << 19);          // the disk light with the bitstream's own frame (docs/ADAPTER_SPEC.md 15.2; tb/led)
     const int spid = (int)num("spid", 1);
     std::deque<int> fl_q(spid, 1), cd_q(spid, 1);
     auto slurp = [&](const std::string &fn) {
@@ -489,6 +491,7 @@ int main(int argc, char **argv) {
         fl_q.push_back(flash.miso()); cd_q.push_back(card.miso());
         top->flash_miso = fl_q.front(); fl_q.pop_front();
         top->sd_d = 6 | cd_q.front(); cd_q.pop_front();
+        led_chk.step(R(sdc_req), R(halted) || R(slipped), top->led_r, R(tick_r) && R(locked));
         if (R(ctl_start) && R(ide_hit)) { ide_t0 = k; ide_a = R(d_addr) & 0xFFFF; ide_sz = R(d_size); ide_we = R(d_we); ide_wd = R(d_wdata); }
         else if (R(ide_ld) && ide_t0 >= 0) {
             uint32_t d = ide_we ? ide_wd : (uint32_t)R(u_ide__DOT__ld_data); d &= ide_sz == 0 ? 0xFFu : ide_sz == 1 ? 0xFFFFu : 0xFFFFFFFFu;
@@ -639,7 +642,13 @@ int main(int argc, char **argv) {
            "(clock 0: %ld, 1: %ld, 2: %ld), later inside one: %ld; acknowledges that found the lines changed by that access: %ld\n",
            chk.n_take, chk.n_acc, chk.n_pre, chk.n_win[0] + chk.n_win[1] + chk.n_win[2], chk.n_win[0], chk.n_win[1], chk.n_win[2], chk.n_bad, m.n_iack_late);
     printf("boards: fast RAM map $%04X base $%X, control board %s at $%02X0000; cfgout_n %d; the model's board behind: $%06X\n", (int)Z2MAP, (int)R(z2_base), R(io_on) ? "on" : "off", (int)R(io_base), (int)top->cfgout_n, m.xbase());
+#ifdef TB_IDE
+    // (with the IDE board red is the disk light as well, docs/ADAPTER_SPEC.md 15.2: the two faults themselves are printed)
+    printf("red LED %d (halted or grid slipped; the pin, which also flashes for the disk, is %d); SDRAM clock wrong %ld times\n",
+           (int)(R(halted) || R(slipped)), (int)top->led_r, sdclk_bad);
+#else
     printf("red LED %d (halted or grid slipped); SDRAM clock wrong %ld times\n", (int)top->led_r, sdclk_bad);
+#endif
     printf("cycles answered with DTACK: %ld of 4 clocks of 7M, %ld of 5, %ld of 6, %ld longer; chip bus reads %ld, of them taken after the slot's data had gone: %ld\n",
            n_len[0], n_len[1], n_len[2], n_len[3], m.n_slot_reads, n_lost);
     m.summary(stdout); sd.summary(stdout);
@@ -647,6 +656,8 @@ int main(int argc, char **argv) {
     else if (!diag && !num("quiet", 0)) structures();
 #ifdef TB_IDE
     acc_flush(); if (idelog) fclose(idelog);
+    led_chk.summary(stdout);
+    if (!led_chk.ok()) printf("FAIL: the disk light breaks its rules\n");
     printf("IDE: flash %ld commands, %ld bytes read, %ld rule(s) broken; the loader says %d; the board is %s at $%02X0000; card %s%s\n", flash.n_cmd, flash.n_bytes, flash.errors,
            (int)R(fl_ok), R(ide_on) ? "configured" : "not configured", (int)R(ide_base), R(sdc_present) ? "there" : "not there", R(sdc_starting) ? " (starting)" : "");
     printf("IDE: accesses to the board %ld (the first at clock %ld): %ld to the registers' addresses, the ROM read %ld times at even and %ld times at odd addresses; the first register written at clock %ld\n",

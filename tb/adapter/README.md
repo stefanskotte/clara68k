@@ -197,7 +197,9 @@ HALT:
   until it is high again.
 
 Also checked by the bench: the SDRAM clock pin is the inverted system
-clock; the red LED (core halted, grid slipped) is off at the end.
+clock; the red LED (core halted, grid slipped) is off at the end (in a
+build with the IDE board, where red is the disk light as well, the two
+faults themselves are looked at, and the light by its rules: `tb/led`).
 
 ## The runs (`run.sh`)
 
