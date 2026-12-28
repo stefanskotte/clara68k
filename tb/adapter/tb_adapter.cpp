@@ -55,6 +55,8 @@
 //     card=N        an SD card of N sectors is in the socket (sdcard_model.h); without it the socket is empty
 //     cardkind=K    0 a card that counts in blocks, 1 one of the second version that counts in bytes, 2 the first version
 //     cardcheck=1   at the end the card must hold what tb/ide/fw/idetest.c leaves on it
+//     ledslip=N     (the disk light, docs/ADAPTER_SPEC.md 15.2; tb/led) from clock N on the grid's "slipped" is set by
+//                   the bench: red must be steady from there on, and the run ends with the bench's complaint about it
 //     cardslow=N    the card lets 1 to N bytes pass before an answer, a block or the end of busy (default 2; 1: always one,
 //                   so that two runs can be compared to the clock)
 //     cardlate=N    the card takes a write of sector N and its status then says that it failed; the sector is not
@@ -108,6 +110,10 @@
 #ifdef TB_IDE
 #include "../ide/flash_model.h"
 #include "../ide/sdcard_model.h"
+#include "../led/led_check.h"
+#ifndef TB_LED_BIT
+#define TB_LED_BIT 19            // the bit of the green LED's divider that is the disk light's frame (b64_top's LED_BIT)
+#endif
 #endif
 #include <memory>
 #include <algorithm>
@@ -199,6 +205,10 @@ int main(int argc, char **argv) {
 #endif
 #ifdef TB_IDE
     SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem, lide_rom;
+    // the disk light (tb/led/led_check.h): looked at in every clock of every run of this build
+    LedCheck led_chk(1L << TB_LED_BIT);
+    long led_rq[3] = {0, 0, 0}, led_first = -1, led_last = -1; bool led_rq_q = false;
+    const long led_slip = (long)num("ledslip", -1);
     const int spid = (int)num("spid", 1);
     std::deque<int> fl_q(spid, 1), cd_q(spid, 1);
     auto slurp = [&](const std::string &fn) {
@@ -347,6 +357,15 @@ int main(int argc, char **argv) {
         fl_q.push_back(flash.miso()); cd_q.push_back(card.miso());
         top->flash_miso = fl_q.front(); fl_q.pop_front();
         top->sd_d = 6 | cd_q.front(); cd_q.pop_front();
+        {   // the disk light: the request line, the two faults, the pin, and the clocks in which the divider counts
+            auto *r = top->rootp;
+            if (led_slip >= 0 && k >= led_slip) { r->b64_top__DOT__u_grid__DOT__slipped = 1; top->eval(); }
+            bool rq = r->b64_top__DOT__sdc_req;
+            if (rq && !led_rq_q) { led_rq[r->b64_top__DOT__sdc_kind % 3]++; if (led_first < 0) led_first = k; }
+            if (rq) led_last = k;
+            led_rq_q = rq;
+            led_chk.step(rq, r->b64_top__DOT__halted || r->b64_top__DOT__slipped, top->led_r, r->b64_top__DOT__tick_r && r->b64_top__DOT__locked);
+        }
 #endif
         dbg.rx(top->uart_tx);
         if (DBG(stop_now)) dbg.stopped(k);
@@ -668,7 +687,17 @@ int main(int argc, char **argv) {
     if (sdclk_bad) { fprintf(stderr, "FAIL: the SDRAM clock is not the inverted system clock (%ld samples)\n", sdclk_bad); bad = 1; }
     // E never stops: one edge every 5 clocks of 7M on average
     if (std::labs(m.n_e - k / (5 * MUL)) > 2) { fprintf(stderr, "FAIL: E made %ld edges in %ld clocks\n", m.n_e, k); bad = 1; }
-    if (top->led_r && !(kv.count("trig") && kv["trig"] == "H" && !top->rootp->b64_top__DOT__halted)) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
+#ifdef TB_IDE
+    // (in this build red is the disk light as well: the faults themselves are looked at, and the light by its rules)
+    const bool red = top->rootp->b64_top__DOT__halted || top->rootp->b64_top__DOT__slipped;
+    led_chk.summary(stderr);
+    fprintf(stderr, "disk light: the disk asked the card %ld times for a sector to read, %ld times for one to write, %ld times for a stream's end; "
+                    "first at clock %ld, last at clock %ld\n", led_rq[0], led_rq[1], led_rq[2], led_first, led_last);
+    if (!led_chk.ok()) { fprintf(stderr, "FAIL: the disk light breaks its rules\n"); bad = 1; }
+#else
+    const bool red = top->led_r;
+#endif
+    if (red && !(kv.count("trig") && kv["trig"] == "H" && !top->rootp->b64_top__DOT__halted)) { fprintf(stderr, "FAIL: the red LED is on (halted or grid slip)\n"); bad = 1; }
     sd_dq(T0 + k * P + 1e9); sd.finish(T0 + k * P);
     if (lnk) lnk->finish();
     sd.summary(stderr);
