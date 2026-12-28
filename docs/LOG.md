@@ -125,7 +125,7 @@ semaphore of that name and does nothing else of SetPatch. The board runs the rea
 | `make -C tb CPU=030 irqt` | Pass: 900 runs, 5,264,741 interrupts, 0 with a failure |
 | `make -C tb mmu` (the block alone) and `make -C tb mmu-ref` | Pass, both |
 | `make -C tb mmu30` | Pass: `ir` with the other programs of core and block; both probes against the chip's files (539 cases of the first, 233 of the second: 0 differ) and against the model (1,227 the same); `lf` with line fills and on the whole design; the board's own files; `us` on the whole design |
-| `sh tb/restart/mutants030.sh` (all), `tb/mmu30/mutants_s6.sh`, `_s7.sh`, `_s8.sh`, `make -C tb mmu30-whole` | Running when this entry was first committed; the result is put here by the session's last commit |
+| `sh tb/restart/mutants030.sh` (all), `tb/mmu30/mutants_s6.sh`, `_s7.sh`, `_s8.sh`, `make -C tb mmu30-whole` | Pass, all. The sweep's 29 must-fail builds are noticed (the 27 of before and `q_first`, `q_never`); 6, 17 and 7 of the frames', the record's and the fetch request's. Probe 1 on the whole design: 2,382,822,285 clocks, 539 cases, 0 differ from the chip, 539 the same as the board's file. Probe 2: 3,276,854,469 clocks, 233 cases, 0 differ from the chip, 232 the same as the board's file (the one is R00, the registers as found, as in session T1) |
 | Synthesis and one placement of `carol68k_030_fpu_rise` | 23,703 cells, 585 left; seed 1: 10.23 ns of 11.75 ns |
 
 **Not done.**
