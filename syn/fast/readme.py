@@ -61,6 +61,7 @@ p('''
 WHAT YOU NEED
   - The Amiga 500 or 500+ with the Base64 board and the iCESugar-Pro module,
     in which the 12x file carol68k_030_fpu_rise runs.  Kickstart 3.1 first.
+    A PAL machine: the files' settings are made for PAL's clock (7.09 MHz).
   - A computer (Windows or Mac) and the USB-C lead.
     THE MODULE MUST BE OUT OF THE AMIGA WHEN IT IS ON A NORMAL USB LEAD.
     NEVER BOTH SUPPLIES AT ONCE.  The serial text can only be seen while the
@@ -90,7 +91,7 @@ HOW TO LOAD A FILE (the module out of the Amiga, on USB)
 THE SERIAL TEXT (115,200 baud, 8 data bits, no parity, 1 stop bit)
   Windows:  Device Manager, "Ports (COM & LPT)": a "USB Serial Device (COMn)".
             With PuTTY: connection type Serial, line COMn, speed 115200.
-  Mac:      ls /dev/cu.usbmodem*      then      screen -L NAME 115200
+  Mac:      ls /dev/cu.usbmodem*      then      screen -L /dev/cu.usbmodemNNNN 115200
             (leave screen with Ctrl-A, then K, then Y).
 
 FOR EACH SPEED, IN THIS ORDER: FIRST THE MEMORY TEST, THEN THE PROCESSOR FILE
