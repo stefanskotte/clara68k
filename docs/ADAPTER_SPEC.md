@@ -792,6 +792,17 @@ for the bus master to be idle, not for its answer (section 7), so it still begin
 `docs/LOG.md`): a fill by words takes 4 clocks a word (6 before), a fill by long words 8 (10), a span through
 masks in five bitplanes with five bitplanes of display DMA 34 % fewer clocks at 12x.
 
+**Tests** (`tb/adapter/README.md`). `tb/adapter/rom/nogap.s` with `gap_check.h` (`nogap=1`; the runs `no_pause`
+of `tb/adapter/run.sh`): the order, the strobes and the written data of every data cycle of eight phases
+(words, long words, registers and a register read between writes, read-and-write instructions on words, bytes
+and long words, another master in the middle, code in Chip RAM, a read from an idle bus after 48 lengths of
+code), no clock of 7M between the queued writes and between a read and its instruction's write, and 100 ns
+from a new function code to AS. Five faults can be planted (`tb_fault4` bits 16 to 20): no early answer, no
+late start, the answer a clock too soon, a start up to 15 clocks after step 0, a start at S7's end although
+another master asks; each makes a run fail. The measurement of the slots before the change was repeated on
+the owner's A500 at 12x (`tools/chipprobe`'s floppy, 28 December 2026): the board's numbers are the bench's
+within 0.25 %.
+
 ## 5. Bus arbitration
 
 Devices on the expansion connector take the bus with BR, BG and BGACK,

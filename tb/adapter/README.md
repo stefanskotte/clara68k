@@ -21,6 +21,7 @@ step 3 and a bitstream loaded in the middle of a run.
 | `link_check.h`, `rom/link.s` | The ROM link (specification 8.1): a small ROM that reads a window of the ROM space in every way a program does, with interrupts arriving, and the list the bus cycles must equal |
 | `rom/fputime.s` | A small ROM for the build with the FPU: the timing loops of the 68882 probe, run from fast RAM; the bench counts each instruction's clocks (`iprof=1`). Not part of the regression: `tb/fpu/chiptime.sh` runs it (`docs/FPU_ARCH.md` 10.6) |
 | `irq_check.h` | The rule for an interrupt around an access that takes its request away (specification 6.1), checked in every run of `tb_adapter` and `tb_boot` |
+| `gap_check.h`, `rom/nogap.s` | No pause between two accesses on the Amiga bus (specification 4.11, session R1): a small ROM that writes and reads Chip RAM and chip registers from fast RAM in eight phases, and the list its data cycles must equal (order, strobes, the writes' data), with the cycles that must begin in the clock of 7M in which the one before ends. `nogap=1`. It also holds this design's 100 ns from a new function code to AS, and prints where in 7M's period the accesses from an idle bus began |
 | `rom/irqoff.s` | A small ROM for that rule (session Q1): from fast RAM with warm caches, an interrupt request at every clock around the write that disables it; the bench notes for every trial when the request reached the pins and the core, when the core decided and when it acknowledged (`irqoff=1`) |
 | `rom/dbg.s` | A small ROM that brings the machine into the situations that stop the debug channel's trace |
 | `tb_decode.cpp` | Unit test of `rtl/adapter/b64_decode.v` against the memory map |
@@ -440,7 +441,7 @@ each exists only in a build with `B64_FAULTS` and is the constant zero in every 
 | `tb_fault` | `fault=` | the adapter's (bus, queue, caches, SDRAM, autoconfig, MapROM, ...) | this file |
 | `tb_fault2` | `fault2=` | the IDE board's, the card's side and the flash loader's; bits 28 to 31 the held read of the status | `tb/ide/README.md` |
 | `tb_fault3` (12 bits) | `fault3=` | the cache switch's | below |
-| `tb_fault4` | `fault4=` | bits 0 to 6 the test speeds' (the SDRAM's waits, the flash's and the card's clocks); bits 29 to 31 the disk light's | `tb/fast/README.md`, `tb/led/README.md` |
+| `tb_fault4` | `fault4=` | bits 0 to 6 the test speeds' (the SDRAM's waits, the flash's and the card's clocks); bits 16 to 20 the Amiga bus's hand-over (16 no early answer, 17 no late start, 18 the answer a clock too soon, 19 a start up to 15 clocks after step 0, 20 a start at S7's end although another master asks); bits 29 to 31 the disk light's | `tb/fast/README.md`, `tb/led/README.md`, `run.sh` (the `no_pause` runs) |
 
 Before the merge the test speeds' register was also called `tb_fault3`, and the disk light's three bits were bits
 29 to 31 of `tb_fault2`, which the held read's faults 29 to 31 use too (two sessions that ran side by side): a

@@ -137,7 +137,7 @@ module b64_bus #(
     output wire [15:0] dbg_d,
     input  wire [8:0]  fault,            // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
     input  wire [4:0]  fault_r           // (R1) the same, for section 4.11: [0] no early answer, [1] no late start, [2] the answer
-                                         // a clock too soon, [3] a late start twice as late, [4] a start at S7's end although BR asks
+                                         // a clock too soon, [3] a late start up to 15 clocks after step 0, [4] a start at S7's end although BR asks
 );
     localparam [3:0] B_IDLE = 4'd0, B_S0 = 4'd1, B_S1 = 4'd2, B_S2 = 4'd3, B_S3 = 4'd4, B_S4 = 4'd5,
                      B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10, B_ST = 4'd11;
@@ -260,7 +260,7 @@ module b64_bus #(
         // (R1) the early answer: one clock after the strobes went high (`cap` is high in the clock between)
         pre <= 1'b0;
         if (pre && !abort) begin done <= 1'b1; berr <= 1'b0; avec <= 1'b0; pos <= 2'd0; fin <= 1'b1; end
-        if (tick_r) lc <= fault_r[1] ? 4'd0 : fault_r[3] ? {LATE[2:0], 1'b0} : LATE; else if (lc != 4'd0) lc <= lc - 4'd1;
+        if (tick_r) lc <= fault_r[1] ? 4'd0 : fault_r[3] ? 4'd15 : LATE; else if (lc != 4'd0) lc <= lc - 4'd1;
         if (abort && st != B_IDLE) kill <= 1'b1;
         if (!en) own <= 1'b0;
         else if (arb == A_OWN) own <= 1'b1;
