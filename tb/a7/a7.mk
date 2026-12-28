@@ -204,6 +204,11 @@ A7F := $(A7)/tb_0f $(A7)/tb_0f_big $(foreach f,2 3 4 5,$(A7)/tb_0f_f$(f)) $(A7)/
 .PHONY: a7f
 a7f: $(A7F)
 	cd $(ROOT) && sh tb/a7/run_f.sh
+# ---- bench test 0g (session D2): an SD card written at 42.5 MHz by the design's own card side
+# (rtl/a7/a7_0g_sdfast.v, rtl/adapter/b64_sdspi.v with WFAST = 1); the script builds its own benches
+.PHONY: a7g
+a7g:
+	cd $(ROOT) && VJ=$(VJ) sh tb/a7/run_g.sh
 # (faults 3 and 6, the CRC and the burst's length, cannot show in the flash test: it compares two CRCs of its own)
 A7B := $(A7)/tb_0c $(A7)/tb_0d $(foreach f,2 4 5,$(A7)/tb_0c_f$(f)) $(foreach f,2 3 4 5 6,$(A7)/tb_0d_f$(f)) \
        $(A7)/tb_0c_wr $(A7)/tb_0c_wr1 $(A7)/tb_0d_wr $(A7)/tb_0d_wr1 \
