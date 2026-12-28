@@ -729,6 +729,34 @@ it:
   before its first clock.
 - A card whose size does not fit 32 bits of sectors, or is zero, is "no card".
 
+**As built in revision 9: a program in a block RAM** (`rtl/adapter/b64_sdspi.v`, `tools/ide/sdrom.py`; session
+D2, 28 December 2026). The first form of revision 9 was the machine of revision 8 grown by the search, the check
+sums and the fall-back, as states in logic. It came to 1,545 to 1,687 cells where revision 8 had 893, and the
+68030 build with the FPU no longer fitted the FPGA (24,425 cells asked for, 24,288 there). The second form,
+which is what is built, has three parts:
+
+- **a bit engine**: a byte out and a byte in at one of the three rates, the card's clock, the two pin inputs
+  and the sampling point, the two check sums (seven and sixteen flip-flops, a bit a step);
+- **registers**: the sector's number, the counters and time-outs, the point being tried and the row of right
+  points, what was found;
+- **a program of 379 words of 36 bits** in one block RAM (512 words). A word says which byte is sent (`$FF`, a
+  constant, a byte of the sector number, the check sum, a byte of the ring), whether it is repeated to the
+  end of a block, one of 41 conditions on the byte that came or on the registers, where the program goes when
+  the condition holds, and one of 38 small actions when the word ends (take a byte into a register, start a
+  time-out, give `ack`, and so on). A word takes three clocks besides its byte (the block RAM is read through
+  two registers); at the fast clock a byte is eight clocks, so nothing waits for the program inside a block,
+  where one word repeats.
+
+`tools/ide/sdrom.py` is the program's source and its assembler: it writes the table between two marked lines of
+`b64_sdspi.v`, and `sdrom.py --check` (part of `make -C tb/ide rtl`) fails when the table in the file is not the
+program. The card's side is **667 cells and one block RAM** in the 68030 build (893 cells in revision 8, which
+did less). What the program does is this section, to the letter; where the two differ, the tests of section 11
+are the judge. Two things the program does that the text above leaves open: after a transfer has gone wrong at
+the fast clock the card is brought to rest at the start-up rate, slowly (the stop byte for a write stream, bytes
+until fifteen in a row are `$FF`, CMD12, the bytes again), and a block the card **refuses** at the fast clock
+(its answer says "check sum" or "write error") counts as "gone wrong at the fast clock" like a time-out does:
+the fast clock is given up and the block is sent again at the slow clock, where the card's answer is final.
+
 A simpler first form is allowed if the trial build wants it: one CMD17 or CMD24 a sector. It costs speed, not
 correctness, and the model does not see the difference.
 

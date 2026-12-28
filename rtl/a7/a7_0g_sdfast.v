@@ -72,7 +72,7 @@ module a7_sdfast #(
     // ---- two buffers of eight sectors: the work buffer and the kept sectors ----
     (* ram_style = "block" *) reg [7:0] mw [0:4095];
     (* ram_style = "block" *) reg [7:0] mk [0:4095];
-    reg  [7:0]  qw = 8'd0, qk = 8'd0;
+    reg  [7:0]  qw = 8'd0, qk = 8'd0, qw2 = 8'd0, qk2 = 8'd0;       // a block RAM's output is slow: a second register
     reg         sv = 1'b0;                       // the card's side works on the kept sectors
     reg         twe = 1'b0;
     reg  [11:0] ta = 12'd0;
@@ -83,8 +83,9 @@ module a7_sdfast #(
         if (req && bw && sv) mk[ma] <= bwd;
         qw <= mw[ma];
         qk <= mk[ma];
+        qw2 <= qw; qk2 <= qk;
     end
-    assign brd = sv ? qk : qw;
+    assign brd = sv ? qk2 : qw2;                 // two clocks after the address
 
     // ---- the pattern: a 32-bit shift generator, a byte a step, started from the round's number ----
     reg  [31:0] px = 32'd1;
@@ -102,6 +103,8 @@ module a7_sdfast #(
     reg         xerr = 1'b0, xw = 1'b0;          // a transfer: something failed; one idle clock
     reg  [12:0] bi = 13'd0;                      // the byte of a fill or a comparison
     reg  [1:0]  cph = 2'd0;
+    reg  [7:0]  pb = 8'd0;                       // the pattern's byte for the comparison
+    reg         ne = 1'b0, lastb = 1'b0;         // the byte differs; it is the last one
     reg         vbad = 1'b0;                     // the kept sectors came back different
     reg  [3:0]  fres = 4'd0;                     // the first thing that failed in the rounds
     wire        card = st == S_KEEP || st == S_WR || st == S_RD || st == S_BACK || st == S_VRD;
@@ -161,22 +164,23 @@ module a7_sdfast #(
         end
         default: ;
         endcase
-        // a comparison: three clocks a byte (the address, the RAM, the byte)
+        // a comparison: four clocks a byte (the address; the RAM, and the pattern's byte; are they the same; the
+        // verdict)
         if (st == S_CMP || st == S_VCMP) begin
-            cph <= cph == 2'd2 ? 2'd0 : cph + 2'd1;
+            cph <= cph + 2'd1;
             if (cph == 2'd0) ta <= bi[11:0];
-            if (cph == 2'd2) begin
-                if (st == S_CMP ? qw != pn[7:0] : qw != qk) begin
+            if (cph == 2'd1) begin pb <= pn[7:0]; px <= pn; end
+            if (cph == 2'd2) begin ne <= st == S_CMP ? qw != pb : qw != qk; lastb <= bi == 13'd4095; bi <= bi + 13'd1; end
+            if (cph == 2'd3) begin
+                if (ne) begin
                     if (st == S_CMP) begin if (bad != 16'hFFFF) bad <= bad + 16'd1; end
                     else vbad <= 1'b1;
                 end
-                px <= pn; bi <= bi + 13'd1;
-                if (bi == 13'd4095) begin
-                    cph <= 2'd0;
-                    if (st == S_VCMP) begin res <= (vbad || qw != qk) ? 4'd9 : fres != 4'd0 ? fres : wfs == ROUNDS * 8 ? 4'd1 : 4'd2; st <= S_DONE; end
+                if (lastb) begin
+                    if (st == S_VCMP) begin res <= (vbad || ne) ? 4'd9 : fres != 4'd0 ? fres : wfs == ROUNDS * 8 ? 4'd1 : 4'd2; st <= S_DONE; end
                     else begin
                         rnd <= rnd + 16'd1;
-                        if (bad != 16'd0 || (qw != pn[7:0])) begin fres <= 4'd7; st <= S_BACK; xi <= 4'd0; xerr <= 1'b0; sv <= 1'b1; end
+                        if (bad != 16'd0 || ne) begin fres <= 4'd7; st <= S_BACK; xi <= 4'd0; xerr <= 1'b0; sv <= 1'b1; end
                         else if (rnd + 16'd1 == ROUNDS) begin st <= S_BACK; xi <= 4'd0; xerr <= 1'b0; sv <= 1'b1; end
                         else begin px <= 32'h9E3779B9 ^ {16'd0, rnd + 16'd1}; bi <= 13'd0; st <= S_FILL; end
                     end
