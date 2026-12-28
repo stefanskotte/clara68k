@@ -140,17 +140,19 @@ cache's next-line flag; nothing of the light is in any path the reports list. (T
 was not placed in this session; session I1's eight placements of it were 23,433 cells and up to 11.34 ns.)
 
 **What was run, and what was left out.**
-- Run: `make -C tb led-unit`; `make -C tb MMU=1 led`; `make -C tb MMU=1 ide`; `make -C tb MMU=1 ide-kick`;
-  seven syntheses and four placements.
+- Run, each to its end, one heavy job at a time (the machine's load was 17 to 90 all night): `make -C tb
+  led-unit`; `make -C tb MMU=1 led` (64 minutes); `make -C tb MMU=1 ide` (39 minutes); `make -C tb MMU=1
+  ide-kick` (45 minutes); `make -C tb MMU=1 ide-mutants` (61 minutes: 17 of 17 mutants of the model, 23 of
+  23 fault bits of the RTL beside the model and 2 of 2 by the count of clocks, 13 of 13 runs of the whole
+  design with fault bits as they must be); `make -C tb led` on the 68020 build (44 minutes: 13 of 13, with
+  the same numbers as the 68030 build, whose translation is off in these programs); seven syntheses and
+  four placements.
 - Left out: **the adapter's own regression** (`make -C tb adapter`, with and without `MMU=1`). Its builds have
   no `B64_IDE`, their RTL is the same text after the preprocessor, and the bench's code for them is the same
   but for one named value; 12 runs of those builds are part of `make -C tb MMU=1 ide` (the test ROM twice,
   the five loads, and the five again with another refresh phase) and pass with the old check of the red LED.
-- Left out: **`make -C tb ide-mutants`** (the IDE board's own deliberate faults, about two hours one at a
-  time). Its fault bits are untouched (the light has 31 to 29); the same build with no bit set passes
-  (`top.sh`'s run `f0`, which is that list's `m00`).
-- Left out: the 68020 build's benches (`make -C tb ide` and `led` without `MMU=1`). The light's logic and its
-  inputs are the same in both; the adapter's part of the two builds differs only in the MMU block.
+- Left out: `make -C tb ide` and `ide-kick` on the 68020 build. The light's logic and its inputs are the same
+  in both builds, and the light's own run list passed on both.
 - Left out: `tb/mmu30/mutants_s9b.sh` (builds the bench with `TB_IDE` and no `LED_BIT`: the frame is then
   bit 19 on both sides, as in `tb/boot`, which was built and run).
 - **Not run on a board. No bitstream was made, nothing was copied to a hand-over folder or a USB drive.**
