@@ -38,6 +38,11 @@ module a7_memtest #(
     parameter integer RST_BIT    = 17,           // the core's reset: 2^17 clocks, 1.5 ms
     parameter integer WD_BIT     = 29,           // 6.3 s
     parameter integer BLUE_BIT   = 24            // blue changes at most every 2^24 clocks (0.2 s)
+`ifdef B64_FAST
+    // (F1) the test speeds (rtl/fast/fast_sdram.v, built with the define B64_FAST): the SDRAM controller's
+    // settings for the speed, as b64_top.v has them.  Without the define this module is the text of before.
+    , parameter integer SD_CL = 3, SD_REF = 853, SD_TRP = 3, SD_TRCD = 3, SD_TRC = 7, SD_TWRX = 0
+`endif
 ) (
     input  wire        clk,
     output wire [12:0] sdram_a,
@@ -46,6 +51,9 @@ module a7_memtest #(
     output wire        sdram_cke, sdram_cs_n, sdram_ras_n, sdram_cas_n, sdram_we_n,
     output wire [15:0] dq_o,
     output wire        dq_oe,
+`ifdef B64_FAST
+    output wire [15:0] dq_t,
+`endif
     input  wire [15:0] dq_i,
     output wire        led_r, led_g, led_b,
     output wire        uart_tx
@@ -56,7 +64,12 @@ module a7_memtest #(
     wire [1:0]  sd_rd_n, sd_rd_idx;
     wire [31:0] sd_rd_data;
     wire [58:0] wb_din;
+`ifdef B64_FAST
+    b64_sdram #(.INIT_CLKS(SD_INIT), .REF_CLKS(SD_REF), .CL(SD_CL), .RD_EDGE(SD_RD_EDGE),
+                .T_RP(SD_TRP), .T_RCD(SD_TRCD), .T_RC(SD_TRC), .T_WRX(SD_TWRX)) u_sdram (
+`else
     b64_sdram #(.INIT_CLKS(SD_INIT), .RD_EDGE(SD_RD_EDGE)) u_sdram (
+`endif
         .clk(clk), .ready(sd_ready),
         .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
         .rd_data(sd_rd_data), .rd_done(sd_rd_done),
@@ -64,7 +77,11 @@ module a7_memtest #(
         .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
         .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
         .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+`ifdef B64_FAST
+        .dq_o(dq_o), .dq_oe(dq_oe), .dq_t(dq_t), .dq_i(dq_i), .fault(7'd0));
+`else
         .dq_o(dq_o), .dq_oe(dq_oe), .dq_i(dq_i), .fault(3'd0));
+`endif
 
     // ---------------------------------------------------------------- reset
     reg [RST_BIT:0] rcnt = 0;
@@ -130,7 +147,11 @@ module a7_memtest #(
 
     // ------------------------------------- the block RAM and the registers
     (* ram_style = "block" *) reg [31:0] mem [0:2047];
+`ifdef B64_FAST
+    initial $readmemh("fw/memtest_fast.hex", mem);     // the same program with the speed in its first line
+`else
     initial $readmemh("fw/memtest.hex", mem);
+`endif
     // An access of 1 to 4 bytes at any address is done as two long words of the RAM, at ab_addr and
     // behind it.  Clock (ac) 0, 1: the two reads; 3, 4: the two writes; 5: the answer.
     reg  [2:0]  ac = 3'd0;
@@ -188,7 +209,11 @@ module a7_memtest #(
     wire        alive   = io_wr && ab_addr[4:2] == 3'd4;
     a7_uart_tx #(.DIV(BAUD)) u_tx (.clk(clk), .start(tx_go), .data(ab_wdata[7:0]), .busy(tx_busy), .tx(uart_tx));
     wire [31:0] io_q = ab_addr[4:2] == 3'd0 ? {31'd0, tx_busy} : ab_addr[4:2] == 3'd2 ? clocks :
+`ifdef B64_FAST
+                       ab_addr[4:2] == 3'd3 ? MEM_BYTES : ab_addr[4:2] == 3'd5 ? {26'd0, SD_RD_EDGE == 2, SD_RD_EDGE == 1, ID} : 32'd0;   // (bit 5: the falling edge a clock later)
+`else
                        ab_addr[4:2] == 3'd3 ? MEM_BYTES : ab_addr[4:2] == 3'd5 ? {27'd0, SD_RD_EDGE ? 1'b1 : 1'b0, ID} : 32'd0;
+`endif
     reg  [31:0] io_r;
 
     always @(posedge clk) begin

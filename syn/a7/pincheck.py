@@ -100,13 +100,16 @@ if name.startswith('a7_0f'):                     # as 0d, but the clock's pin is
         if want.get(p) != d: bad.append('%s is not %s' % (p, d.lower()))
 if name.startswith('a7_0c') and (want.get('flash_miso') != 'INPUT' or want.get('flash_cs_n') != 'BIDIR' or want.get('flash_mosi') != 'BIDIR'):
     bad.append('the flash pins: chip select and data in must be two-way (let go between readings), data out an input')
-if name.startswith(('a7_1', 'a7_2')):
+if name.startswith(('a7_1', 'a7_2', 'fast_sdram')):
     sw = [p for p in want if p.startswith('cbt_oe')]
     if len(sw) != 5 or any(level[p] != '1' for p in sw): bad.append('bus switches not constantly off: %s' % {p: level[p] for p in sw})
     if any(p.startswith(('cpu_a[', 'cpu_d[', 'cpu_as', 'cpu_uds', 'cpu_lds', 'cpu_rw', 'cfgout')) for p in driven):
         bad.append('an address, data or strobe pin is driven')
 if name.startswith('a7_2') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x']):
     bad.append('step 2 uses other carrier pins than the switches, BG and the clock')
+# (F1) the memory test of a test speed (rtl/fast/fast_sdram.v): as step 2, and 7M is read too (the PLL's reference follows it)
+if name.startswith('fast_sdram') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x', 'clk_7m']):
+    bad.append('the memory test of a test speed uses other carrier pins than the switches, BG and the two clocks')
 ide = name.startswith(A19)                          # the IDE build: the SD socket in SPI mode and the configuration flash
 if name.startswith(('a7_3', 'a10_1', 'a16_1') + A19):  # everything the board's table has, but for the 25 MHz oscillator and the SD socket
     left = sorted(p for p in table if p not in want and (ide or not p.startswith('sd_')) and p != 'clk_25m')

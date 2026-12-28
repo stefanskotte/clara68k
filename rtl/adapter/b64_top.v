@@ -19,7 +19,8 @@
 
 module b64_top #(
     // The system clock in multiples of 7M.  12: the board's clock as it comes.  14: made by a PLL
-    // (b64_clk.v; specification 3.1).  Everything that counts clocks follows from it.
+    // (b64_clk.v; specification 3.1).  16, 20, 22: the test speeds of session F1, by the same PLL (specification
+    // 3.2: outside the design rule for the core's own paths; every constant below is a time and follows from MUL).
     parameter integer MUL = 12,
     parameter integer PWRUP_BIT = (MUL == 12) ? 25 : 26,    // power-up hold, 394 ms: 2^25 clocks at 12x;
     parameter integer PWRUP_FROM = (PWRUP_BIT == 26) ? 67108864 - 2796202 * MUL : 0,   // above it from here to 2^26
@@ -28,26 +29,39 @@ module b64_top #(
     // real A500s; 1 and 3 takes it in the 68000's clock, was run on the owner's board, and costs no cells (the look
     // stays registered).  This is the one place for every 12x build: the 68020 and the 68030, with and without the
     // FPU and the IDE board; syn/busdef.sh checks that no build script or bench sets another pair unlisted.
-    // Above 12x nothing has changed (8 and 3, not tried on a board).
-    parameter [3:0]   PHASE_OFS = (MUL == 12) ? 4'd1 : 4'd8,   // b64_grid.v; above 12x it belongs to REF_STEP
-    parameter [3:0]   OFS12 = 4'd3,      // ... of the 12x grid in front of the PLL (b64_clk.v)
-    parameter integer REF_STEP = 4,      // b64_clk.v: where the new clock stands against 7M
+    // At 14x nothing has changed (8 and 3 behind a 12x grid with 3; not tried on a board).  At 16x, 20x and 22x the
+    // 12x grid in front of the PLL has the proven 1, and REF_STEP, M7_DLY, PHASE_OFS and DTACK_LAT belong together:
+    // specification 3.2 has the table of settings and tools/fast/clkplan.py computes it.
+    parameter [3:0]   PHASE_OFS = (MUL == 12) ? 4'd1 : (MUL == 14) ? 4'd8 : (MUL == 16) ? 4'd3 : 4'd5,   // b64_grid.v; above 12x it belongs to REF_STEP
+    parameter [3:0]   OFS12 = (MUL == 14) ? 4'd3 : 4'd1,      // ... of the 12x grid in front of the PLL (b64_clk.v)
+    parameter integer REF_STEP = (MUL == 14) ? 4 : (MUL == 22) ? 3 : 5,      // b64_clk.v: where the new clock stands against 7M
+    parameter integer M7_DLY = (MUL == 16) ? 7 : (MUL == 20) ? 8 : (MUL == 22) ? 10 : 0,   // b64_clk.v: 7M's copy behind the reference
     parameter integer LOCK_BIT = 16,     // b64_clk.v
-    parameter [3:0]   DTACK_LAT = 4'd3,   // b64_bus.v, b64_grid.v; with PHASE_OFS (above)
+    parameter [3:0]   DTACK_LAT = (MUL == 16) ? 4'd4 : (MUL == 20) ? 4'd5 : (MUL == 22) ? 4'd6 : 4'd3,   // b64_bus.v, b64_grid.v; with PHASE_OFS (above)
     parameter [1:0]   IPL_SETTLE = 2'd3, // b64_bus.v
     parameter integer SD_INIT = 1425 * MUL,   // b64_sdram.v: clocks before the SDRAM's first command (200 us)
     parameter integer SD_REF = (160 * MUL) / 3,   // ... between two refreshes (7.52 us)
     parameter integer SD_CL = (MUL == 12) ? 2 : 3,   // ... CAS latency (2 needs a period of 10 ns)
-    parameter         SD_RD_EDGE = (MUL != 12),     // b64_sdram.v: read data taken at the falling (0) or rising (1) edge
+    // b64_sdram.v: read data taken at the falling (0) or rising (1) edge, or (2) at the falling edge a clock later
+    parameter         SD_RD_EDGE = (MUL != 12),
+    // ... its waits in clocks (specification 3.2 and 12.5): tRP and tRCD (18 ns), tRC (60 ns), and a clock more behind a write (tRAS, 42 ns)
+    parameter integer SD_TRP = (MUL > 14) ? 3 : 2,
+    parameter integer SD_TRCD = (MUL > 14) ? 3 : 2,
+    parameter integer SD_TRC = (MUL == 16) ? 7 : (MUL == 20) ? 9 : (MUL == 22) ? 10 : 6,
+    parameter integer SD_TWRX = (MUL >= 20) ? 1 : 0,
     parameter         PLAIN = 0,         // 1: a 68000 replacement and nothing else: no boards, no fast RAM
     parameter         DEBUG = 1,         // the debug channel on the serial pins (b64_dbg.v)
-    parameter integer DBG_BAUD = (MUL == 12) ? 739 : (MUL == 14) ? 862 : 985,    // ... clocks per bit (115,200 baud)
+    parameter integer DBG_BAUD = (MUL == 12) ? 739 : (MUL == 14) ? 862 : (MUL == 16) ? 985 : (MUL == 20) ? 1232 : 1355,    // ... clocks per bit (115,200 baud)
     parameter integer DBG_SEC = (85130000 / 12) * MUL + 85130000 % 12, // ... clocks per second
 `ifdef B64_IDE
     parameter integer SDC_MS = (85130 * MUL) / 12,          // b64_sdspi.v: system clocks in a millisecond
+    parameter integer IDE_HOLD = (MUL > 14) ? (1023 * MUL + 11) / 12 : 1023,   // b64_ide.v: the most clocks a read of the status is held: 12.02 us at every speed (used with B64_FAST)
     parameter integer LED_BIT = 19,      // the disk light's frame is a period of this bit of the green LED's divider
+    parameter integer SDC_QI = (MUL > 14) ? 7 : 6,          // ... a quarter of a bit while the card starts: 2^SDC_QI clocks (400 kHz at most)
+    parameter integer SDC_QF = (MUL > 14) ? 2 : 1,          // ... and afterwards: 1 or 2 clocks (25 MHz at most)
+    parameter integer FL_Q = (MUL > 14) ? 2 : 1,            // b64_flash.v: a quarter of a bit, 1 or 2 clocks
 `endif
-    parameter integer DBG_WD = 26        // ... its watchdog: 2^26 clocks without a bus cycle
+    parameter integer DBG_WD = (MUL >= 20) ? 27 : 26        // ... its watchdog: 2^26 clocks without a bus cycle (2^27 from 20x on)
 ) (
     input  wire        clk_12x, clk_7m,
     inout  wire [23:1] cpu_a,
@@ -91,7 +105,11 @@ module b64_top #(
     end else begin : g_pll
         wire s12;
         reg  [1:0] s = 2'b00;
+`ifdef B64_FAST
+        b64_clk #(.MUL(MUL), .OFS12(OFS12), .REF_STEP(REF_STEP), .M7_DLY(M7_DLY), .LOCK_BIT(LOCK_BIT)) u_clk (
+`else
         b64_clk #(.MUL(MUL), .OFS12(OFS12), .REF_STEP(REF_STEP), .LOCK_BIT(LOCK_BIT)) u_clk (
+`endif
             .clk_12x(clk_12x), .clk_7m(clk_7m), .clk(clk), .m7(pin_7m), .slip12(s12));
         always @(posedge clk) s <= {s[0], s12};
         assign slip12 = s[1];
@@ -111,10 +129,27 @@ module b64_top #(
 `else
     wire [11:0] tb_fault3 = 12'd0;
 `endif
+    // (F1) The test speeds are built with the define B64_FAST, which hands the SDRAM controller, the card's side
+    // and the flash loader their settings for the speed.  Without it the three are instantiated with the text of
+    // before, so a 12x or 14x build is the same circuit as before the test speeds, cell for cell (Yosys names a
+    // module after its parameter list and maps in the order of the names: syn/fast/same12net.sh).  A speed above
+    // 14x without the define does not build: the module below does not exist.
+`ifndef B64_FAST
+    generate if (MUL > 14) begin : g_need_fast
+        b64_top_above_14x_needs_the_define_B64_FAST u_refused ();
+    end endgenerate
+`endif
+    // (F1; B1: its own register, `fault4=` of the bench, since the cache switch has the third) one for the rules
+    // of the test speeds: [3:0] b64_sdram.v (tRCD, tRC, tRAS, the late read), [4] b64_flash.v and [6:5]
+    // b64_sdspi.v (the quarters of their clocks); [31:29] the disk light (b64_led below; tb/led/README.md)
+`ifdef B64_FAULTS
+    reg  [31:0] tb_fault4 = 32'd0;
+`else
+    wire [31:0] tb_fault4 = 32'd0;
+`endif
 `ifdef B64_IDE
     // the same for the IDE board (tb/ide/README.md): [13:1] and [31:23] b64_ide.v, [17:14] and [22:20] b64_sdspi.v,
     // [19:18] b64_flash.v
-    // [31:29] the disk light (b64_led below; tb/led/README.md)
 `ifdef B64_FAULTS
     reg  [31:0] tb_fault2 = 32'd0;
 `else
@@ -141,14 +176,24 @@ module b64_top #(
     wire [58:0] p_wb_din, fl_din;
     assign wb_push = p_wb_push | fl_push;
     assign wb_din  = fl_push ? fl_din : p_wb_din;
+`ifdef B64_FAST
+    b64_flash #(.Q(FL_Q)) u_flash (
+`else
     b64_flash u_flash (
+`endif
         .clk(clk), .sd_ready(sd_ready), .done(fl_done), .ok(fl_ok), .wb_push(fl_push), .wb_din(fl_din),
-        .cs_n(flash_cs_n), .mosi(flash_mosi), .sck(fl_sck), .sck_ts(fl_ts), .miso(flash_miso), .fault(tb_fault2[19:18]));
+        .cs_n(flash_cs_n), .mosi(flash_mosi), .sck(fl_sck), .sck_ts(fl_ts), .miso(flash_miso), .fault({tb_fault4[4], tb_fault2[19:18]}));
     USRMCLK u_mclk (.USRMCLKI(fl_sck), .USRMCLKTS(fl_ts));
 `endif
     wire [15:0] sd_dq_o;
     wire        dbg_ref;
+`ifdef B64_FAST
+    wire [15:0] sd_dq_t, sd_dq_in;
+    b64_sdram #(.INIT_CLKS(SD_INIT), .REF_CLKS(SD_REF), .CL(SD_CL), .RD_EDGE(SD_RD_EDGE),
+                .T_RP(SD_TRP), .T_RCD(SD_TRCD), .T_RC(SD_TRC), .T_WRX(SD_TWRX)) u_sdram (
+`else
     b64_sdram #(.INIT_CLKS(SD_INIT), .REF_CLKS(SD_REF), .CL(SD_CL), .RD_EDGE(SD_RD_EDGE)) u_sdram (
+`endif
         .clk(clk), .ready(sd_ready),
         .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
         .rd_data(sd_rd_data), .rd_done(sd_rd_done),
@@ -156,8 +201,18 @@ module b64_top #(
         .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
         .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
         .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
-        .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_i(sdram_dq), .fault(tb_fault[10:8]));
+`ifdef B64_FAST
+        .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_t(sd_dq_t), .dq_i(sd_dq_in), .fault({tb_fault4[3:0], tb_fault[10:8]}));
+    // each data pin's enable from its own register in the pin's cell (b64_sdram.v), through the pin's buffer
+    // itself, so that nothing stands between the pin and its three registers (out, enable, in)
+    genvar gdq;
+    generate for (gdq = 0; gdq < 16; gdq = gdq + 1) begin : g_dq
+        BB u_bb (.I(sd_dq_o[gdq]), .T(sd_dq_t[gdq]), .O(sd_dq_in[gdq]), .B(sdram_dq[gdq]));
+    end endgenerate
+`else
+        .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_i(sdram_dq), .fault({tb_fault4[3:0], tb_fault[10:8]}));
     assign sdram_dq = sd_dq_oe ? sd_dq_o : 16'bz;
+`endif
 
     // -------------------------------------------------------------- grid, E
     wire tick_r, tick_f, tick_s, locked, slip_g, e_q, e_vma, e_end;
@@ -413,7 +468,11 @@ module b64_top #(
     wire [7:0]  sdc_bwd, sdc_brd;
     wire [24:0] sdc_dbg;
     wire [19:0] ide_dbg;
+`ifdef B64_FAST
+    b64_ide #(.HOLD(IDE_HOLD)) u_ide (
+`else
     b64_ide u_ide (
+`endif
         .clk(clk), .amiga_rst(amiga_rst), .core_rst(core_rst),
         .p_start(ctl_start && ide_hit), .p_addr(d_addr[15:0]), .p_size(d_size), .p_we(d_we), .p_wdata(d_wdata),
         .ld(ide_ld), .ld_data(ide_ld_data),
@@ -422,12 +481,20 @@ module b64_top #(
         .sd_req(sdc_req), .sd_kind(sdc_kind), .sd_lba(sdc_lba), .sd_slot(sdc_slot), .sd_ack(sdc_ack), .sd_err(sdc_err),
         .sd_sess(sdc_sess), .cb_we(sdc_bw), .cb_addr(sdc_ba), .cb_wd(sdc_bwd), .cb_rd(sdc_brd),
         .dbg(ide_dbg), .fault(tb_fault2[13:1]), .fault_q(tb_fault2[31:23]));
+`ifdef B64_FAST
+    b64_sdspi #(.MS(SDC_MS), .QI(SDC_QI), .QF(SDC_QF)) u_sdc (
+`else
     b64_sdspi #(.MS(SDC_MS)) u_sdc (
+`endif
         .clk(clk), .starting(sdc_starting), .present(sdc_present), .sectors(sdc_sectors),
         .req(sdc_req), .kind(sdc_kind), .lba(sdc_lba), .slot(sdc_slot), .ack(sdc_ack), .err(sdc_err), .sess(sdc_sess),
         .bw(sdc_bw), .baddr(sdc_ba), .bwd(sdc_bwd), .brd(sdc_brd),
         .sd_clk(sd_clk), .sd_mosi(sd_cmd), .sd_cs_n(sd_cs_n), .sd_miso(sd_d[0]),
+`ifdef B64_FAST
+        .dbg(sdc_dbg), .fault({tb_fault4[6:5], tb_fault2[22:20], tb_fault2[17:14]}));
+`else
         .dbg(sdc_dbg), .fault({tb_fault2[22:20], tb_fault2[17:14]}));
+`endif
     // the debug channel's item `ide` (specification 15.1): the ROM is there, the board is configured, a card is
     // there, the card is still starting; the board's base; the last command; where the card's start-up stopped,
     // under three bits that say whether a read, a write or a wait has failed; commands refused
@@ -519,7 +586,7 @@ module b64_top #(
     assign led_g = blink[22];
 `ifdef B64_IDE
     // red is the disk light as well (specification 15.2; b64_led is at the end of this file): it only listens
-    b64_led u_led (.clk(clk), .ph(blink[LED_BIT]), .act(sdc_req), .steady(halted | slipped), .led(led_r), .fault(tb_fault2[31:29]));
+    b64_led u_led (.clk(clk), .ph(blink[LED_BIT]), .act(sdc_req), .steady(halted | slipped), .led(led_r), .fault(tb_fault4[31:29]));
 `else
     assign led_r = halted | slipped;
 `endif
@@ -537,10 +604,15 @@ module b64_top #(
     // 5: the IDE board's inputs behind registers, one clock more per access to it (b64_ide.v; O-100), 22 December 2026.
     // 6: the IDE board shows its ROM at every address from RESET until the first write to a register (b64_ide.v),
     //    26 December 2026: the board of revision 5 did not boot by itself.
-    // 7: the IDE board holds a read of the status register while BSY is set, 1,023 clocks at most (b64_ide.v;
-    //    docs/IDE_SPEC.md section 2, revision 7), 27 December 2026: the driver no longer sleeps once for every block.
+    // 7: used twice, by two sessions that ran side by side, for two different designs, neither with the other's
+    //    part: on the 12x files of session D1 it says that the IDE board holds a read of the status register while
+    //    BSY is set, 1,023 clocks at most (b64_ide.v; docs/IDE_SPEC.md section 2), 27 December 2026; on the files
+    //    of session F1 (16x, 20x, 22x) it says only that the file is one of the test speeds, without that hold.
+    // 8: the one design with everything (session B1, 28 December 2026), at every speed: the held read of the
+    //    status (12.02 us at most at every speed: IDE_HOLD above), the disk light, the cache switch (CACR's enable
+    //    and freeze bits switch the caches; docs/CACHE_SWITCH.md) and, in a build with B64_FAST, the test speeds.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd7;
+    localparam [3:0] DBG_REV = 4'd8;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif
@@ -556,9 +628,13 @@ module b64_top #(
 `else
     localparam       DBG_030 = 1'b0;
 `endif
+    // (F1) the id's last digit: 4 12x, 5 14x, 6 16x, 7 20x, 8 22x; 3 more (9, A, B) when the SDRAM's read data are taken
+    // at the falling edge a clock later (SD_RD_EDGE 2; the edge bit is then 0)
+    localparam [3:0] DBG_SPD = ((MUL == 12) ? 4'd4 : (MUL == 14) ? 4'd5 : (MUL == 16) ? 4'd6 : (MUL == 20) ? 4'd7 : 4'd8) +
+                               ((SD_RD_EDGE == 2) ? 4'd3 : 4'd0);
     generate if (DEBUG) begin : g_dbg
         (* keep_hierarchy *) b64_dbg #(
-            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE != 0, PLAIN != 0, (MUL == 12) ? 4'd4 : (MUL == 14) ? 4'd5 : 4'd6}),
+            .ID({PHASE_OFS, DTACK_LAT, IPL_SETTLE, SD_RD_EDGE == 1, PLAIN != 0, DBG_SPD}),
             .BUILD({DBG_REV, 2'd0, DBG_030, DBG_FPU}),
             .BAUD(DBG_BAUD), .SEC(DBG_SEC), .REF(SD_REF), .WD(DBG_WD)) u_dbg (
             .clk(clk), .tick_r(tick_r), .beg(dbg_beg), .cap(dbg_cap), .fin(dbg_fin), .how(dbg_how),
@@ -581,7 +657,7 @@ module b64_top #(
     wire _unused = &{1'b0, cache_ev,
 `else
     wire _unused = &{1'b0, sd_cmd, sd_d, cache_ev,
-`endif dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
+`endif tb_fault4[28:7], dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire
 

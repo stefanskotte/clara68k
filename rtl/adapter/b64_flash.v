@@ -11,7 +11,8 @@
 // halves of the SDRAM word at ROM_LA * 4 + 2k, so a read of the board's
 // offset o finds file byte o >> 1 there, at even and at odd o.
 //
-// What happens, at the system clock divided by 4 (21.28 MHz at 12x):
+// What happens, at the system clock divided by 4 (21.28 MHz at 12x; above 14x by 8, Q = 2: a quarter of a bit
+// is two clocks and its work is done in the second, so that the flash's answer has 7 clocks):
 //   1. 64 clocks of nothing, then 8 clocks with the chip select high.
 //   2. Command $13 (read, with an address of four bytes: it does not depend on
 //      the address mode a programmer may have left the flash in), the address,
@@ -32,6 +33,7 @@
 `default_nettype none
 
 module b64_flash #(
+    parameter integer Q     = 1,               // a quarter of a bit: 1 or 2 clocks
     parameter [31:0] ADDR   = 32'h0010_0000,
     parameter [22:0] ROM_LA = 23'h24_0000      // $0900000 as a long word's address in the SDRAM
 ) (
@@ -46,7 +48,8 @@ module b64_flash #(
     output reg         sck,              // to USRMCLK
     output reg         sck_ts,           // ... its tristate input: a register, as Lattice asks
     input  wire        miso,
-    input  wire [1:0]  fault             // test bench only: [0] offered without the two marks, [1] one half of the word only
+    input  wire [2:0]  fault             // test bench only: [0] offered without the two marks, [1] one half of the word only,
+                                         // (F1) [2] with Q 2: a quarter of one clock
 );
     localparam [2:0] F_WAIT = 3'd0, F_IDLE8 = 3'd1, F_CMD = 3'd2, F_HDR = 3'd3, F_RDY = 3'd4, F_BODY = 3'd5, F_END = 3'd6;
     reg  [2:0]  st = F_WAIT;
@@ -79,6 +82,14 @@ module b64_flash #(
     wire        is_liv2 = si_nx == "LIV2";
     wire        is_lide = si_nx == "LIDE";
 `endif
+    wire        ce;                      // (Q 2) the second clock of a quarter: things move
+    generate if (Q != 1) begin : g_q2
+        reg q2 = 1'b0;
+        always @(posedge clk) q2 <= ~q2;
+        assign ce = q2 || fault[2];
+    end else begin : g_q1
+        assign ce = 1'b1;
+    end endgenerate
     always @(posedge clk) begin
         miso_q <= miso;
         wb_push <= 1'b0;
@@ -123,6 +134,12 @@ module b64_flash #(
             end
             default: ;
             endcase
+        end
+        // (F1) Q 2: every second clock nothing moves.  Written behind the rest, and absent with Q 1, so that the
+        // 12x build is the text above and nothing else (tb/fast/same12.sh, syn/fast/isonet.py).
+        if (Q != 1) if (!ce) begin
+            p <= p; sck <= sck; n <= n; st <= st; cs_n <= cs_n; so <= so; mosi <= mosi; bn <= bn; si <= si;
+            body <= body; done <= done; ok <= ok; head_ok <= head_ok; b0 <= b0; wb_push <= 1'b0; wb_din <= wb_din;
         end
     end
 endmodule

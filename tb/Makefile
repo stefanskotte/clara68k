@@ -400,6 +400,8 @@ led-unit:
 led: $(A)/tb_adapter_ide $(A)/tb_adapter_ideflt $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin $(A)/dbg.bin
 	cd $(ROOT) && sh tb/led/run.sh
 	cd $(ROOT) && sh tb/led/top.sh
+# the test speeds 16x, 20x and 22x (session F1): make MMU=1 fast
+include fast/fast.mk
 # Kickstart 3.1 on the whole design with the IDE board, lide.rom in the flash and a card with a bootable partition
 # (ide/kick.sh; session I1): always the 68030 with its MMU and the FPU.  About 45 minutes on one core.
 .PHONY: ide-kick

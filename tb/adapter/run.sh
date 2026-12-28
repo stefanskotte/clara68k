@@ -267,10 +267,13 @@ esac
 (head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
 # ONLY=text: just the runs with that text in their line
 [ -z "$ONLY" ] || { grep -e "$ONLY" $L > $L.only; mv $L.only $L; }
+# (F1) RUNLIST=file: that list in place of the one above, with its results in RUNRES (tb/fast/run.sh)
+[ -z "$RUNLIST" ] || L=$RUNLIST
+R=${RUNRES:-$A/results.txt}
 # eight runs at a time
 xargs < $L -P ${TBJ:-8} -L 1 sh -c '
   A=${ADIR:-build/adapter}
-  name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp
+  name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp; want=
   case $name in
     ~%*) must=fail; bin=$A/tb_cache_rt ;;
     ~*) bin=$A/tb_cache_rt ;;
@@ -281,10 +284,11 @@ xargs < $L -P ${TBJ:-8} -L 1 sh -c '
     +*) bin=$A/tb_adapter_re ;;
   esac
   for a in "$@"; do case $a in
-    bin=cache_rt14) bin=$A/tb_cache_rt14 ;;
+    bin=cache_rt*) bin=$A/tb_${a#bin=} ;;
     bin=*) bin=$A/tb_adapter_${a#bin=} ;;
     rom=*) rom=${a#rom=}; exp=/dev/null ;;
     text=plain) exp=$A/plain.exp ;;
+    text=PASS) exp=; want=PASS ;;
   esac; done
   f=$A/run_$(echo $name | tr -d "!@%+~")
   case $name in
@@ -294,13 +298,13 @@ xargs < $L -P ${TBJ:-8} -L 1 sh -c '
     *)  if $bin $A/$rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi ;;
   esac
   if [ $must = pass ]; then
-    if [ $st = 0 ] && cmp -s $exp $f.out; then echo "pass  $name: $(grep "checker errors" $f.err | sed "s/.*clocks; //")"
+    if [ $st = 0 ] && { [ -z "$exp" ] || cmp -s $exp $f.out; } && { [ -z "$want" ] || grep -q "^$want\$" $f.out; }; then echo "pass  $name: $(grep "checker errors" $f.err | sed "s/.*clocks; //")"
     else echo "FAIL  $name"; tail -4 $f.err; fi
   else
     if [ $st = 0 ]; then echo "pass  $name (the run fails, as it must; first message: $( (grep -m1 CHECK $f.err || grep -m1 FAIL $f.out || grep -m1 "DEBUG CHANNEL" $f.err) | sed "s/.*]: //"))"
     else echo "FAIL  $name: the run did not fail"; fi
-  fi' > $A/results.txt
-grep -v '^pass' $A/results.txt
-n=$(grep -c '^pass' $A/results.txt); t=$(wc -l < $L | tr -d ' ')
-echo "adapter: $n of $t runs pass"
+  fi' > $R
+grep -v '^pass' $R
+n=$(grep -c '^pass' $R); t=$(wc -l < $L | tr -d ' ')
+echo "${RUNNAME:-adapter}: $n of $t runs pass"
 [ "$n" = "$t" ]

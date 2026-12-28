@@ -15,11 +15,14 @@ WANT_OFS=1; WANT_LAT=3
 #   tb/Makefile                         the regression's neighbours of the default and its must-fail builds
 #   tb/boot/Makefile                    the slot check's must-fail build (3 and 3)
 #   syn/carol/mustfail.sh               the hand-over's must-fail synthesis (1 and 2 under a file's name, which must be refused)
-ALLOW="syn/a7/build.sh syn/a7/window.sh tb/Makefile tb/boot/Makefile syn/busdef.sh syn/carol/mustfail.sh"
+#   tb/fast/same12.sh                   the proof that the 12x grid is what it was, with the old pair and the new one
+#   syn/fast/build.sh                   the test speeds' files (16x, 20x, 22x): the settings of specification 3.2, by name
+ALLOW="syn/a7/build.sh syn/a7/window.sh tb/Makefile tb/boot/Makefile syn/busdef.sh syn/carol/mustfail.sh tb/fast/same12.sh tb/fast/fast.mk tb/fast/run.sh syn/fast/build.sh syn/fast/memtest.sh"
 R=${ROOT:-.}
 bad=0
 ofs=$(sed -n "s/^ *parameter \[3:0\] *PHASE_OFS = (MUL == 12) ? 4'd\([0-9]*\) :.*/\1/p" $R/rtl/adapter/b64_top.v)
-lat=$(sed -n "s/^ *parameter \[3:0\] *DTACK_LAT = 4'd\([0-9]*\),.*/\1/p" $R/rtl/adapter/b64_top.v)
+# (F1: above 14x DTACK_LAT follows the speed; the 12x value is the last of the line)
+lat=$(sed -n "s/^ *parameter \[3:0\] *DTACK_LAT = .* : 4'd\([0-9]*\),.*/\1/p" $R/rtl/adapter/b64_top.v)
 [ "$ofs" = $WANT_OFS ] || { echo "busdef: PHASE_OFS's 12x default in b64_top.v is '$ofs', not $WANT_OFS"; bad=1; }
 [ "$lat" = $WANT_LAT ] || { echo "busdef: DTACK_LAT's default in b64_top.v is '$lat', not $WANT_LAT"; bad=1; }
 for f in $(cd $R && find syn tb -type f \( -name '*.sh' -o -name '*.mk' -o -name Makefile -o -name '*.ys' \)) $BUSDEF_EXTRA; do

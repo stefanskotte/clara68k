@@ -55,6 +55,15 @@
 // last clock.  Nothing else is held, and no access answers anything it would
 // not have answered before: only later.
 //
+// The bound at the test speeds (revision 8, session B1, 28 December 2026; only
+// in a build with B64_FAST).  1,023 clocks are 12.02 us at 12x and would be 6.56
+// us at 22x: the driver's 1,000 reads would cover 6.6 ms in place of 12.3 ms,
+// and a card that is busy for longer than that is sooner met.  The bound is a
+// time, so the build gives it in clocks of its speed (`HOLD`: 1,364 at 16x,
+// 1,705 at 20x, 1,876 at 22x: 12.02 us each) and the counter has the bits for
+// it.  Without B64_FAST the text is the one of revision 7, so a 12x build is
+// the same circuit as before.
+//
 // The disk.  Status: $80 while busy and nothing else with it; otherwise $50
 // with DRQ ($08), ERR ($01) and DF ($20).  A flag changes in the clock of the
 // step that causes it.  The sector buffer is one block RAM of 1,024 words; the
@@ -73,7 +82,13 @@
 // stream is closed.  A command that comes before that is done waits (BSY).
 `default_nettype none
 
+`ifdef B64_FAST
+module b64_ide #(
+    parameter integer HOLD = 1023        // the most clocks a read of the status is held (b64_top.v: 12.02 us at every speed)
+) (
+`else
 module b64_ide (
+`endif
     input  wire        clk,
     input  wire        amiga_rst,        // the RESET line is low
     input  wire        core_rst,
@@ -257,9 +272,16 @@ module b64_ide (
     wire        s_reg  = hs == H_STEP && !s_rom && in_tf;             // a step at the task file, in this clock
     // the step of a read of the status is repeated while the disk is busy (looked at only where !s_rom, so a byte
     // at an odd address and the ROM's time are not here; a long word's two steps are never held)
+`ifdef B64_FAST
+    localparam integer HW = $clog2(HOLD + 1);
+    reg  [HW-1:0] hcnt = {HW{1'b0}};     // how often this access's step has been repeated
+    wire        s_hold = in_tf && !d_we && ((rn == 3'd7 && d_size != 2'd2) || fault_q[31]) &&
+                         present && !starting && !drv1 && bsy && !(hcnt == HOLD[HW-1:0] && !fault_q[29]) && !fault_q[28];
+`else
     reg  [9:0]  hcnt = 10'd0;            // how often this access's step has been repeated
     wire        s_hold = in_tf && !d_we && ((rn == 3'd7 && d_size != 2'd2) || fault_q[31]) &&
                          present && !starting && !drv1 && bsy && !(&hcnt && !fault_q[29]) && !fault_q[28];
+`endif
     wire        d_step = s_reg && rn == 3'd0 && present && !drv1 && drq && !starting;
     wire        d_rd   = d_step && !d_we && dir_in && d_ok;          // a word leaves the buffer
     wire        d_wrw  = d_step && d_we && !dir_in;                  // a word comes
@@ -400,7 +422,11 @@ module b64_ide (
         // ---- an access
         case (hs)
         H_IDLE: begin
+`ifdef B64_FAST
+            hcnt <= {HW{1'b0}};
+`else
             hcnt <= 10'd0;
+`endif
             if (start) begin oa <= {d_addr[15:1], d_addr[0] && (d_size == 2'd0)}; second <= 1'b0; hs <= H_STEP; end
         end
         H_STEP: begin
@@ -408,10 +434,18 @@ module b64_ide (
                 if (d_we) hs <= H_GAP;
                 else begin x_want <= 1'b1; hs <= H_ROM; end
             end else begin
+`ifdef B64_FAST
+                if (s_hold) hcnt <= hcnt + 1'b1;                     // the status, and the disk is busy: this step once more
+`else
                 if (s_hold) hcnt <= hcnt + 10'd1;                    // the status, and the disk is busy: this step once more
+`endif
                 else hs <= H_GAP;
                 if (d_we && !fault_q[26]) rom_all <= 1'b0;           // a write to a register of either channel: the registers from now on
+`ifdef B64_FAST
+                if (!(fault_q[30] && |hcnt))
+`else
                 if (!(fault_q[30] && hcnt != 10'd0))
+`endif
                     res <= a_byte ? {24'd0, s_word[15:8]} : {res[15:0], (fault[2] && second) ? res[15:0] : s_word};
                 // the data register: a word leaves or comes; the last one ends DRQ
                 if ((d_rd || d_wrw) && !(fault[2] && second)) begin

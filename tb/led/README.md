@@ -64,7 +64,7 @@ a flash when a run ends.
   (`ledslip=N`); red is steady from there on, and the disk goes on. The run ends with the bench's complaint
   about the red LED, which is what this run must show. (No bench drives a real slip of 7M: `tb/adapter/README.md`,
   "Not modelled".)
-- Must-fail, the build with `B64_FAULTS`: the module's faults 1, 2, 4, 5 and 7 through `fault2` bits 31 to 29,
+- Must-fail, the build with `B64_FAULTS`: the module's faults 1, 2, 4, 5 and 7 through `fault4` bits 31 to 29,
   and 3 together with the slip. Fault 6 cannot show in the whole design (a request lasts thousands of clocks);
   the light's own bench finds it.
 

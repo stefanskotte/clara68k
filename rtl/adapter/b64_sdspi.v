@@ -21,6 +21,8 @@
 // is looked at in the last clock of the next bit, before its falling edge.  A quarter is 64 system clocks
 // during the start-up (332 kHz at 12x) and one system clock afterwards
 // (21.28 MHz).  The clock stops, low, whenever there is nothing to move.
+// Above 14x (specification 3.2) a quarter is 2^QI = 128 clocks during the start-up (the card's limit is 400 kHz)
+// and QF = 2 clocks afterwards (its limit in this mode is 25 MHz); a quarter's work is done in its last clock.
 //
 // Start-up, once after the FPGA is loaded (the Amiga's RESET does not repeat
 // it): PWR clocks of nothing, 80 clocks with the card not selected, CMD0 (up to
@@ -56,6 +58,8 @@
 
 module b64_sdspi #(
     parameter integer MS     = 85130,            // system clocks in a millisecond
+    parameter integer QI     = 6,                // a quarter of a bit during the start-up: 2^QI clocks
+    parameter integer QF     = 1,                // ... and afterwards: 1 or 2 clocks
     parameter integer PWR    = 2 * MS,           // before the first clock
     parameter integer T_INIT = 1500 * MS,        // ACMD41 is given up: a card may take a second, and the limit
                                                  // has to be more than that (the SD specification, 4.2.3, 6.4.1.1)
@@ -85,7 +89,11 @@ module b64_sdspi #(
     input  wire        sd_miso,
     // debug channel: {where the start-up stopped (5), last answer byte (8), read errors (4), write errors (4), time-outs (4)}
     output wire [24:0] dbg,
+`ifdef B64_FAST
+    input  wire [8:0]  fault             // as below, and [7] with QF 2: a quarter of one clock, [8] the start-up at full speed
+`else
     input  wire [6:0]  fault             // test bench only: [0] no shift for a byte-addressed card, [1] the two
+`endif
                                          // checksum bytes not skipped, [2] busy not waited for, [3] no stop,
                                          // [4] the status is not read after a write, [5] what it says is not
                                          // looked at, [6] an error is reported after every write
@@ -104,7 +112,11 @@ module b64_sdspi #(
 
     reg  [5:0]  st = S_PWR, ret = S_PWR, stop_at = S_PWR;
     reg         fast = 1'b0;             // the start-up is over: a quarter is one clock
+`ifdef B64_FAST
+    reg  [QI-1:0] pre = 0;
+`else
     reg  [5:0]  pre = 6'd0;
+`endif
     reg  [1:0]  p = 2'd0;                // the quarter
     reg  [2:0]  bn = 3'd0;               // the bit
     reg         ba = 1'b0;               // a byte is moving
@@ -130,7 +142,16 @@ module b64_sdspi #(
     initial begin starting = 1'b1; present = 1'b0; sectors = 32'd0; ack = 1'b0; err = 1'b0; sess = 2'd0; bw = 1'b0;
                   sd_clk = 1'b0; sd_mosi = 1'b1; sd_cs_n = 1'b1; end
 
+`ifdef B64_FAST
+    wire        tick;
+    generate if (QF == 1) begin : g_q1
+        assign tick = fast || pre == {QI{1'b0}};
+    end else begin : g_q2
+        assign tick = fast ? (!pre[0] || fault[7]) : (pre == {QI{1'b0}} || fault[8]);
+    end endgenerate
+`else
     wire        tick = fast || pre == 6'd0;
+`endif
     wire [7:0]  rx   = {rxs[6:0], miso_q};
     wire        bend = ba && tick && p == 2'd3 && bn == 3'd7;       // the byte's last quarter ends: rx is the byte
     wire [31:0] arg  = (ccs || fault[0]) ? lba : {lba[22:0], 9'd0};
@@ -145,7 +166,11 @@ module b64_sdspi #(
         miso_q <= sd_miso;
         brd_q <= brd;
         sd_mosi <= txs[7];                                        // the bit that is moving, one clock after the bit's start
+`ifdef B64_FAST
+        pre <= pre + {{(QI-1){1'b0}}, 1'b1};
+`else
         pre <= pre + 6'd1;
+`endif
         ack <= 1'b0; bw <= 1'b0;
         if (tmo != 28'd0) tmo <= tmo - 28'd1;
         if (tick) sd_clk <= ba && (p == 2'd1 || p == 2'd2);       // high in the bit's last two quarters
