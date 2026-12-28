@@ -124,9 +124,17 @@ def check(name, mods, text):
         atleast('the debug channel\'s second', None if sec is None else sec * T / 1e9, 0.99, 's')
         atmost('the debug channel\'s second', None if sec is None else sec * T / 1e9, 1.01, 's')
         sp, fl = one('b64_sdspi'), one('b64_flash')
-        qi, qf, ms, q = g(sp, 'QI'), g(sp, 'QF'), g(sp, 'MS'), g(fl, 'Q')
-        atleast('the SD card\'s clock period while it starts', None if qi is None else 4 * 2 ** qi * Tn, 2500.0, 'ns')
-        atleast('the SD card\'s clock period', None if qf is None else 4 * qf * Tn, 40.0, 'ns')
+        ns, wf, ms, q = g(sp, 'NS'), g(sp, 'WFAST'), g(sp, 'MS'), g(fl, 'Q')
+        # (B1, with D2's card side, revision 9: b64_sdspi.v) a bit is NS system clocks at the slow clock, NS / 2 at
+        # the fast one, and NS ticks of 64 clocks while the card starts (the 64 is the module's own: pre[5:0]).
+        # The limits: 400 kHz while it starts; 25 MHz for the slow clock (a card that is not in high-speed mode);
+        # for the fast clock the period of the 12x file, 2 clocks of 85.13 MHz (23.49 ns, 42.56 MHz), which is what
+        # ran on the board (bench test 0g for writes) and is inside a high-speed card's 50 MHz
+        want('the SD card module\'s NS', ns, 8)
+        want('the SD card module\'s WFAST', wf, 1)
+        atleast('the SD card\'s clock period while it starts', None if ns is None else 64 * ns * Tn, 2500.0, 'ns')
+        atleast('the SD card\'s slow clock period', None if ns is None else ns * Tn, 40.0, 'ns')
+        atleast('the SD card\'s fast clock period', None if ns is None else (ns // 2) * Tn, 2 * P7 / 12, 'ns')
         # the chip itself would take 20 ns; the way to it and back (the clock through the configuration pin, the
         # data's return, taken a fixed number of clocks later) is proven on the board with the 12x file's 47 ns
         atleast('the flash\'s clock period', None if q is None else 4 * q * Tn, 47.0, 'ns')
@@ -158,7 +166,7 @@ if __name__ == '__main__':
         if bad: sys.exit('idcheck selftest: the log itself is refused: %s' % '; '.join(bad))
         n = k = 0
         for mod, keys in (('b64_sdram', ('RD_EDGE', 'CL', 'T_RP', 'T_RCD', 'T_RC', 'T_WRX', 'INIT_CLKS', 'REF_CLKS')), ('b64_clk', ('MUL', 'REF_STEP', 'M7_DLY')), ('b64_grid', ('PHASE_OFS', 'DTACK_LAT')),
-                          ('b64_dbg', ('ID', 'BUILD', 'BAUD', 'SEC')), ('b64_sdspi', ('QI', 'QF', 'MS')), ('b64_flash', ('Q',)), ('b64_ide', ('HOLD',))):
+                          ('b64_dbg', ('ID', 'BUILD', 'BAUD', 'SEC')), ('b64_sdspi', ('NS', 'MS')), ('b64_flash', ('Q',)), ('b64_ide', ('HOLD',))):
             for key in keys:
                 for d in mods.get(mod, []):
                     if key not in d: continue
