@@ -27,12 +27,12 @@
 // The sampling point `e`, in half clocks from the edge that begins a bit: the
 // bit is taken from `q1` (e odd) or `q0` (e even), e/2 + 1 clocks after the
 // bit's first clock.  A byte is over when its last bit has been sent and taken
-// (`bend`), which is when the state machine acts and the next byte begins.  At the
-// start-up rate the point is fixed (a tick after the rising edge).  For the
-// other two it is searched once, after the start-up, on the card's own CSD and
-// CID registers: 16 reads at each point, the longest row of right points, its
-// middle; a row shorter than three is not used.  No row at the slow clock: no
-// card.  None at the fast clock: the slow clock only.
+// (`bend`), which is when the program's word is over.  At the start-up rate the
+// point is fixed (a tick after the rising edge), and at the slow clock too
+// (ES: about 18 ns after the falling edge).  For the fast clock it is searched
+// once, after the start-up, on the card's own CSD and CID registers: 16 reads at
+// each point from the earliest on, the first row of RN right points, its
+// middle.  No such row: the slow clock only.
 //
 // Check sums.  CMD59 switches them on.  Every command is sent with its CRC-7;
 // every block that is read (a sector, a register, the switch status) is checked
@@ -43,7 +43,7 @@
 // three times), CMD8, CMD59, CMD55 and ACMD41 until the card is ready or T_INIT
 // has passed, CMD58 (does the card count in blocks?), CMD16 for a card that
 // counts in bytes, CMD9 (the size), CMD6 (the switch to high speed, if the card
-// has it), the two searches.  Then `starting` falls, with `present` and
+// has it), the search.  Then `starting` falls, with `present` and
 // `sectors`, or without.
 //
 // Afterwards the disk asks for one thing at a time with `req` and `kind`, and

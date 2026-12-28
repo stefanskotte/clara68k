@@ -90,7 +90,13 @@ struct SdCard {
     double per = 1e9, per_min = 1e9;
     int ob_old = 1, ob_new = 1; double t_lo = -1e18, t_hi = -1e18; bool garble = false;
     bool flip_now(int n) { if (n <= 0 || (flip_fast && per >= fast_ns)) return false; if (rnd() % (unsigned)n) return false; n_flip++; return true; }
-    int extra(int base) { int e = base; if (irr > 0 && rnd() % (unsigned)irr == 0) { e += irr_n; n_irr++; } return e; }
+    double unit_ns = 0;         // 0: the four counts above are bytes, whatever the clock.  Else they are times, in units of
+                                // this many ns (376: a byte at 21.28 MHz), as a real card's are: at a faster clock more bytes pass
+    int extra(int base) {
+        int e = base; if (irr > 0 && rnd() % (unsigned)irr == 0) { e += irr_n; n_irr++; }
+        if (unit_ns > 0 && per > 0 && per < 1e5) e = (int)(e * unit_ns / (8 * per) + 0.5);
+        return e;
+    }
 
     // ---- state
     long errors = 0, n_cmd = 0, n_rd = 0, n_wr = 0, n_13 = 0, n_13bad = 0;   // n_13: status reads; n_13bad: those that showed an error

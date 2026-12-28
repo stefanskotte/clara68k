@@ -47,6 +47,57 @@ is 1,000 clocks here (`MS`), so its time-outs are short.
   4b) use such cards, and the card model counts how often its status was read and how often it showed an
   error.
 
+## The ring and the card's clock (session D2, revision 9)
+
+`docs/IDE_SPEC.md` sections 6 and 7 say what was built. What the tests have for it:
+
+- **The card model has time** (`sdcard_model.h`). Its data line is asked for at a time in ns, at both edges
+  of the system clock (`miso(t)`; the benches model the pin's two flip-flops with `tb/adapter/ecp5_sim.v`'s
+  `IDDRX1F`). A bit leaves the card `dly_min` to `dly_max` ns (6 to 9) after its clock edge: the falling
+  edge, or, once the card has switched to high speed, the rising edge half a bit before. That is how the
+  owner's cards behaved in bench test 0f (`docs/SDHS_TEST.md` section 8). The model answers CMD59 (and then
+  checks the CRC-7 of every command and the CRC-16 of every written block, and refuses what is wrong), CMD6
+  (it switches, refuses, or does not know the command), CMD10; it counts the bits it was clocked faster
+  than 25 MHz without the switch, and a clock above 50 MHz, or above 400 kHz during the start-up, is a
+  broken rule. It can give nonsense above a clock rate (`max_mhz`), and put one wrong bit in about one block
+  in N that is read or written (`flip_rd`, `flip_wr`; at the fast clock only, or at any clock).
+- **The card's delays can be times** (`unit_ns`, the benches' `cardtime=1`): the bytes a card lets pass
+  before a block, and its busy bytes, then count in units of 376 ns (a byte at 21.28 MHz), so that a slow
+  card stays as slow in time when the clock doubles. Without it they are bytes, as before.
+- `tb_ide.cpp` (`rtl_test`): `IDE_HS=0` (a card that refuses the switch), `-1` (no CMD6), `IDE_DLY=a,b`,
+  `IDE_MAXMHZ=`, `IDE_NOCRC=1`, `IDE_FLIPRD=`, `IDE_FLIPWR=`, `IDE_FLIPALL=1`; `IDE_WANT_PT=` (the sampling
+  point every start-up must find; -1: none), `IDE_WANT_FB=`, `IDE_WANT_FASTWR=`. It prints what the card saw
+  of the clock.
+- `tb_ide_time.cpp`, section G: a host that takes every block the moment DRQ comes. The data of long reads
+  and writes in blocks of 1, 2 and 4 sectors; both sides at work at the same time (a transfer must take
+  less than 0.7 of the same transfer with one side waiting for the other); the card's error inside what was
+  read ahead, and a refused block while the host has given more; the search's result; seven kinds of card
+  started from power-up (one that refuses the switch, one without CMD6, one that gives nonsense above
+  25 MHz, one without check sums, one whose row of right points is one too short, wrong bits in read
+  blocks and in written blocks at the fast clock).
+- The same bench is built for the test speeds (`rtl_time_h1364`, `_h1705`, `_h1876`: a bit of 8 clocks at
+  the slow clock, the system clock's period of that speed) and with writes at the fast clock
+  (`rtl_time_wf`, the parameter `WFAST`).
+- **The program in the block RAM** (`tools/ide/sdrom.py`) is checked against the table in `b64_sdspi.v` by
+  `make -C tb/ide rtl` (`sdrom.py --check`).
+
+Fault bits (`IDE_FAULT=n`, `make -C tb/ide rtl-mutants`; in the whole design `fault4=`, `tb/ide/top.sh
+mutants`):
+
+| Bit | In `b64_top` | The fault | Found by |
+|---|---|---|---|
+| 32 | `fault4` bit 25 | the card's side does not read ahead while the host has a block | G2 (time) |
+| 33 | bit 26 | no block is taken from the host while one is with the card | G2 (time) |
+| 34 | bit 27 | DRQ a sector before the block is complete | G1 (data) |
+| 35 | bit 28 | the ring's room for a block is counted wrongly | G1 (data) |
+| 36 | bit 5 | (a bit of 8 clocks) every bit half as long: 57 to 78 MHz | the card's rule, at a test speed |
+| 37 | bit 6 | the start-up at full speed | the card's rule |
+| 38 | bit 20 | a block's check sum is not looked at | G4, wrong bits in a read block |
+| 39 | bit 21 | the first right point of the row is taken, not its middle | G0 |
+| 40 | bit 22 | no second try at the slow clock | G4 |
+| 41 | bit 23 | a sector is sent with `$FFFF` for its check sum | section A |
+| 42 | bit 24 | a row one too short is enough | G0, G4 |
+
 ## The time of an access
 
 The board takes the data port's inputs through registers (the owner's answer to O-100, 22 December 2026;
