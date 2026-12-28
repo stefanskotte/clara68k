@@ -129,7 +129,8 @@ p('''    red    comes on at the first error and stays on (also if the processor
 
 STEP 2.  THE PROCESSOR FILE  carol68k_030_fpu_NNx_rise  (or _late, by step 1)
   LEDs, as at 12x:
-    green  blinks: the Amiga's clock is there and the PLL has locked.
+    green  blinks four times after power-up (the Amiga's clock is there and
+           the PLL has locked), then stays dark.
     blue   on: the processor is out of reset.  Off during a reset.
     red    off.  On: the processor has halted, or the clock slipped.
   Serial, as at 12x: a heading, then two lines every second.  The first
@@ -167,7 +168,7 @@ p('''  (b=73: the build of the test speeds with the IDE board, the 68030 with it
          compare with the original (for example with a check sum program, or
          "copy" and then a byte compare tool); do it three times;
       c. copy and delete a drawer with many small files;
-      d. the serial line's sdc= must still be 00.
+      d. the serial line's sdc= must still begin with 0.
    6. Leave Workbench running with a program that works the processor (a
       module player, a benchmark in a loop) for 15 minutes.
   A speed counts as working when all six points pass.  Then go to the next

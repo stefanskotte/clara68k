@@ -167,7 +167,8 @@ HOW TO SEE THE SERIAL TEXT (115,200 baud, 8 data bits, no parity, 1 stop bit)
 
 WHAT YOU SHOULD SEE
   The LEDs, as in steps 3 and 4:
-    green  blinks: the Amiga's clock is there.
+    green  blinks four times after power-up, then stays dark (builds with
+         the disk; without it, it blinks for ever).
     blue   on: the processor is out of reset.  Off during a reset.
     red    off.  On: the processor has halted, or the clock slipped.
   The serial port: a heading, then two lines every second, as in step 4.  The
@@ -175,7 +176,7 @@ WHAT YOU SHOULD SEE
       S t=0012 id=$ID b=$B lock=1 slip=0 run=1 halt=0 ...
   b=$B says: this design (the 5), $F.  Good is lock=1 slip=0 run=1
   halt=0 late=0 sd=1, as before.  New are four items at the line's end:
-      ... ide=E:EA cmd=C4 sdc=00 ab=0
+      ... ide=E:EA cmd=C4 sdc=01 sp=D
   ide=f:bb  f is a sum: 8 the ROM was found in the flash; 4 Kickstart has
             configured the board; 2 an SD card was found; 1 the card is
             still being started.  bb is the board's address (EA = \$EA0000).
@@ -184,17 +185,20 @@ WHAT YOU SHOULD SEE
             was found.
   cmd=      the last command the driver gave the disk (EC identify, C4 read,
             C5 write, C6 set the block size, 20 and 30 single sectors).
-  sdc=      00 is good.  With 80, 40 or 20 added: a read, a write, a wait for
-            the card has failed at some time since power-up.  40 (a write):
-            the card refused a block, or said afterwards that it could not
-            store one (the design asks the card after every write).  THE
-            AMIGA MAY SHOW NO ERROR FOR THAT: lide.device 40.12 does not
-            look at the disk's status after the last block of a write.  So
-            look at sdc= after every writing test.  A low part other than 00 says
-            where the card's start stopped: 02 the card did not answer at
-            all, 03 or 04 its second command, 05 or 06 it never became ready,
-            07 to 0F its registers.
-  ab=       how many commands the disk has refused (it stays at F).
+  sdc=XY    X must be 0.  With 8, 4 or 2 added to X: a read, a write, a wait
+            for the card has failed at some time since power-up.  4 (a
+            write): the card refused a block, or said afterwards that it
+            could not store one.  THE AMIGA MAY SHOW NO ERROR FOR THAT:
+            lide.device 40.12 does not look at the disk's status after the
+            last block of a write.  So look at sdc= after every writing
+            test.  Y, with a card: the sampling moment the board found for
+            the fast clock (01 or 03 are usual; 00: none, the card is read
+            at the old clock).  Without a card: where the card's start
+            stopped (02 the card did not answer at all, 03 or 04 its second
+            command, 05 or 06 it never became ready, 07 to 0F its registers).
+  sp=       8 the fast clock is in use, 4 the card has switched to high
+            speed, 2 the fast clock was given up after a fault, 1 the card
+            checks check sums; they add.  A healthy card: sp=D or sp=9.
   If something goes wrong (the processor halts, a bus error, no bus activity
   for 0.8 seconds) a block from "T reason=" to "T end" follows with the last
   64 bus cycles.  Send it.  Single letters you can type (no Enter):
@@ -229,7 +233,7 @@ WHAT TO DO AND REPORT
       the step 4 file, with no extra wait.  The S line: ide=C:.. and sdc=02
       once Kickstart has run.
    2. WITH the card: switch on.  The S line after a few seconds: ide=E:..,
-      sdc=00, cmd= not 00.  Send the line.
+      sdc=01 or 03 (the first digit 0), cmd= not 00.  Send the line.
    3. Does Kickstart show or boot the card's partitions?  (Kickstart 2.04 and
       later: hold both mouse buttons at a reset for the boot menu and its
       list of devices.)  If you start from a floppy: the partitions' names in
@@ -241,8 +245,8 @@ WHAT TO DO AND REPORT
       copy whose check sum you know.  Any read error or requester: report it.
    5. Writing (only with the backup made): copy a file of some megabytes
       onto the card, reset, read it back and compare.  Copy a drawer with
-      many small files.  Delete them.  Then send the S line: sdc= must
-      still be 00.  If it shows 40 (or 60), a write failed at the card even
+      many small files.  Delete them.  Then send the S line: sdc='s first
+      digit must still be 0.  If it shows 4 (or 6), a write failed at the card even
       if the Amiga said nothing: say which card (make, size) and what you
       had copied.
    6. Speed: a disk speed program of your choice (or SysInfo's drive test),

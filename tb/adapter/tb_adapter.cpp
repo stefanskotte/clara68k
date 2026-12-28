@@ -71,7 +71,8 @@
 //     heldbg=1      the run must show the bus granted to another master during a held read of the status (with brrand=)
 //     cardlate=N    the card takes a write of sector N and its status then says that it failed; the sector is not
 //                   stored (default 8128, which idetest.c uses; 0: no such sector)
-//     spid=N        the flash's and the card's data arrive N system clocks late (default 1; 0 to 2 must work)
+//     spid=N        the flash's data arrives N system clocks late (default 1; 0 to 2 must work).  (D2) The card's
+//                   data has its own timing in nanoseconds since revision 9: carddly=MIN,MAX (default 6,9)
 //     fault2=N      (only with B64_FAULTS) the IDE board's fault bits, tb/ide/README.md
 //     fault3=N      (only with B64_FAULTS) the cache switch's fault bits, tb/adapter/README.md
 //     from=ns to=ns print every change of the adapter's pins in this span

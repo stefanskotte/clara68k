@@ -75,3 +75,21 @@ a flash when a run ends.
 two faults and, beside them, the pin. `tb/ide/kick.sh` does not judge the light's line: look for "rules
 broken 0 times" in `build/ide/kick/kick/out.txt`. On 28 December 2026: 4 flashes, each whole, for 26 sectors
 read and 4 written.
+
+## The green light (session D2, `docs/ADAPTER_SPEC.md` section 15.3)
+
+In a build with the IDE board the green LED shows the divider's bit 22 for that bit's first four periods after
+the FPGA is loaded (four flashes of 0.59 s, 4.73 s in all) and is dark from then on; the Amiga's reset does
+not start it again (the module `b64_green` at the end of `rtl/adapter/b64_top.v` has no reset input).
+
+- **The rule** (`led_check.h`, `GreenCheck`): with T the count of the divider's steps since the FPGA was
+  loaded, the light is lit exactly when bit 22 of T is set and T is less than four periods. It is checked in
+  every clock, with the number of flashes and the clock of the last one.
+- **The light alone** (`tb_green.cpp`, run by `run.sh` with the disk light's tests, `make -C tb led-unit`):
+  seven tests (the divider counting in every clock, in every n-th and at random; the first clocks; a long
+  time after the fourth flash; resets of everything else), then the module's three deliberate faults, each
+  of which must fail: 1 the light never stops, 2 two flashes only, 3 lit at the end.
+- **The whole design**: `tb_adapter.cpp` and `tb_boot.cpp` step the same rule in every clock of every run of a
+  build with the board (the divider's bit is 12 there, `GRN_BIT`, so that a run sees all four flashes), and
+  `wantgreen=4` asks for exactly four. The three faults in the whole design are `fault4` bits 8 and 7
+  (`tb/ide/top.sh mutants`, the runs `mg1` to `mg3`).
