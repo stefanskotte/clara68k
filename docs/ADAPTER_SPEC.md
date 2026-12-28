@@ -797,7 +797,7 @@ of `tb/adapter/run.sh`): the order, the strobes and the written data of every da
 (words, long words, registers and a register read between writes, read-and-write instructions on words, bytes
 and long words, another master in the middle, code in Chip RAM, a read from an idle bus after 48 lengths of
 code), no clock of 7M between the queued writes and between a read and its instruction's write, and 100 ns
-from a new function code to AS. Five faults can be planted (`tb_fault4` bits 16 to 20): no early answer, no
+from a new function code to AS. Five faults can be planted (`tb_fault4` bits 15 to 19): no early answer, no
 late start, the answer a clock too soon, a start up to 15 clocks after step 0, a start at S7's end although
 another master asks; each makes a run fail. The measurement of the slots before the change was repeated on
 the owner's A500 at 12x (`tools/chipprobe`'s floppy, 28 December 2026): the board's numbers are the bench's

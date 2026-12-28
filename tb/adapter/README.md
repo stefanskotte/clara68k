@@ -441,7 +441,7 @@ each exists only in a build with `B64_FAULTS` and is the constant zero in every 
 | `tb_fault` | `fault=` | the adapter's (bus, queue, caches, SDRAM, autoconfig, MapROM, ...) | this file |
 | `tb_fault2` | `fault2=` | the IDE board's, the card's side and the flash loader's; bits 28 to 31 the held read of the status | `tb/ide/README.md` |
 | `tb_fault3` (12 bits) | `fault3=` | the cache switch's | below |
-| `tb_fault4` | `fault4=` | bits 0 to 6 the test speeds' (the SDRAM's waits, the flash's and the card's clocks); bits 16 to 20 the Amiga bus's hand-over (16 no early answer, 17 no late start, 18 the answer a clock too soon, 19 a start up to 15 clocks after step 0, 20 a start at S7's end although another master asks); bits 29 to 31 the disk light's | `tb/fast/README.md`, `tb/led/README.md`, `run.sh` (the `no_pause` runs) |
+| `tb_fault4` | `fault4=` | bits 0 to 6 the test speeds' (the SDRAM's waits, the flash's and the card's clocks); bits 15 to 19 the Amiga bus's hand-over (15 no early answer, 16 no late start, 17 the answer a clock too soon, 18 a start up to 15 clocks after step 0, 19 a start at S7's end although another master asks); bits 29 to 31 the disk light's | `tb/fast/README.md`, `tb/led/README.md`, `run.sh` (the `no_pause` runs) |
 
 Before the merge the test speeds' register was also called `tb_fault3`, and the disk light's three bits were bits
 29 to 31 of `tb_fault2`, which the held read's faults 29 to 31 use too (two sessions that ran side by side): a

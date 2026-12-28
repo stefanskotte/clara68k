@@ -214,11 +214,11 @@ echo "no_pause_dtack_lat_2 phase=2 waits=2 seed=104 rom=nogap nogap=1 bin=lat2 i
 echo "no_pause_dtack_lat_4 phase=10 waits=2 seed=105 rom=nogap nogap=1 bin=lat4 id=14C4" >> $L
 echo "x14_no_pause phase=0 rom=nogap nogap=1 bin=14" >> $L
 echo "x14_no_pause_second_master_random_waits phase=7 waits=2 brrand=20 seed=106 rom=nogap nogap=1 bin=14" >> $L
-echo "%no_pause_without_the_early_answer phase=0 fault4=65536 rom=nogap nogap=1 expect=fail" >> $L
-echo "%no_pause_without_the_late_start phase=0 fault4=131072 rom=nogap nogap=1 expect=fail" >> $L
-echo "%no_pause_answer_a_clock_too_soon phase=0 fault4=262144 rom=nogap nogap=1 expect=fail max=3000000" >> $L
-echo "%no_pause_start_up_to_15_clocks_late phase=0 fault4=524288 rom=nogap nogap=1 expect=fail" >> $L
-echo "%no_pause_start_although_another_master_asks phase=0 fault4=1048576 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_without_the_early_answer phase=0 fault4=32768 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_without_the_late_start phase=0 fault4=65536 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_answer_a_clock_too_soon phase=0 fault4=131072 rom=nogap nogap=1 expect=fail max=3000000" >> $L
+echo "%no_pause_start_up_to_15_clocks_late phase=0 fault4=262144 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_start_although_another_master_asks phase=0 fault4=524288 rom=nogap nogap=1 expect=fail" >> $L
 # (session Q1) the interrupt just behind the write that disables it (rom/irqoff.s, irq_check.h, specification 6.1):
 # a request at every clock around the write, the write at each of 7M's twelve clocks, levels 1 to 6.  The first run
 # is the whole sweep (107,640 trials); sel=1 is a third of it.  The must-fail runs: the level not hidden during the

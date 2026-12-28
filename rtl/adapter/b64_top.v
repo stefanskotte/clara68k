@@ -142,7 +142,7 @@ module b64_top #(
     // (F1; B1: its own register, `fault4=` of the bench, since the cache switch has the third) one for the rules
     // of the test speeds: [3:0] b64_sdram.v (tRCD, tRC, tRAS, the late read), [4] b64_flash.v and [6:5]
     // b64_sdspi.v (the quarters of their clocks); [31:29] the disk light (b64_led below; tb/led/README.md);
-    // (R1) [20:16] the bus master's rules of docs/ADAPTER_SPEC.md 4.11 (b64_bus.v `fault_r`)
+    // (R1) [19:15] the bus master's rules of docs/ADAPTER_SPEC.md 4.11 (b64_bus.v `fault_r`)
 `ifdef B64_FAULTS
     reg  [31:0] tb_fault4 = 32'd0;
 `else
@@ -561,7 +561,7 @@ module b64_top #(
         .br_n_i(cpu_br_n), .bgack_n_i(cpu_bgack_n), .bg_n_o(bg_q), .own(own),
         .ipl_n_i(cpu_ipl_n), .ipl(ipl), .ipl7(ipl7),
         .dbg_beg(dbg_beg), .dbg_cap(dbg_cap), .dbg_fin(dbg_fin), .dbg_how(dbg_how), .dbg_a(dbg_a), .dbg_uds_n(dbg_uds_n),
-        .dbg_lds_n(dbg_lds_n), .dbg_d(dbg_d), .fault({tb_fault[26], tb_fault[7:0]}), .fault_r(tb_fault4[20:16]));
+        .dbg_lds_n(dbg_lds_n), .dbg_d(dbg_d), .fault({tb_fault[26], tb_fault[7:0]}), .fault_r(tb_fault4[19:15]));
 
     // The adapter drives the bus while it owns it: from the end of the power-up hold on, and not
     // while the bus is granted to another master.  `own` falls one clock before the BG pin goes
@@ -661,7 +661,7 @@ module b64_top #(
     wire _unused = &{1'b0, cache_ev,
 `else
     wire _unused = &{1'b0, sd_cmd, sd_d, cache_ev,
-`endif tb_fault4[28:21], tb_fault4[15:7], dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
+`endif tb_fault4[28:20], tb_fault4[14:7], dbg_insn, dbg_pc, uart_rx, ri_active, sd_ready, wb_idle, 1'b0};
 endmodule
 `default_nettype wire
 
