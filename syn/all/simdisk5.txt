@@ -5,5 +5,5 @@
 fast_before 1,613 1,846
 fast_after 1,908 3,695
 slow_before 950 1,245
-slow_after running running
-slow_gain -
+slow_after 947 1,745
+slow_gain 1.4
