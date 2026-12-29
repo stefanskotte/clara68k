@@ -92,22 +92,24 @@ if [ "$1" = mutants ]; then
     go; run mg2 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=256 max=400e6 &
     go; run mg3 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=384 max=400e6 &
     # (S4, revision 12) the card's own mode, b64_sdc.v's fault 14 to 17 (bits 9 to 12 of fault4): 9 the own mode is
-    # not tried; 10 four lines are kept though their check failed, with a card that has a data line stuck; 11 the
-    # card's word on a written block is not looked at, with wrong bits in every 20th block written; 12 the check
+    # not tried; 10 four lines are kept though their check failed, with a card that has a data line stuck (the ways
+    # back still end on one line with right data, so the run also asks for the fast clock, which the fault costs);
+    # 11 the card's word on a written block is not looked at, with wrong bits in every second block written at the
+    # fast clock (wrong bits at ANY clock end in the card's error at the last step of the ways back, as they
+    # must, so that is no run to judge a fault against); 12 the check
     # sums of data lines 1 to 3 are not looked at, with wrong bits on line 2 in every 20th block read.  (The three
     # faults of reading ahead, b64_ide.v's fault_a, need reads that follow on or a write in between, which the
     # acceptance program does not make in the right order: they are the unit bench's, make -C tb/ide SD4=1
     # sd4-mutants.)
     go; run m9  tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 wantmode=own4 fault4=512 max=400e6 &
-    go; run m10 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=2 cardbadline=3 fault4=1024 max=600e6 &
-    go; run m11 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardflipwr=20 cardflipall=1 fault4=2048 max=600e6 &
+    go; run m10 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=2 cardbadline=3 wantmode=own1 wantfastrd=1 fault4=1024 max=600e6 &
+    go; run m11 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardflipwr=2 fault4=2048 max=900e6 &
     go; run m12 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 cardflipall=1 cardflipline=2 fault4=4096 max=600e6 &
-    go; run m0s tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=2 cardbadline=3 wantmode=own1 max=600e6 &
-    go; run m0t tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardflipwr=20 cardflipall=1 max=900e6 &
+    go; run m0s tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=2 cardbadline=3 wantmode=own1 wantfastrd=1 max=600e6 &
     go; run m0l tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 cardflipall=1 cardflipline=2 wantmode=own1 max=900e6 &
     # ... and the runs that the faults are judged against must pass without them
     go; run m0f tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=2 wantfb=1 max=900e6 &
-    go; run m0w tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardflipwr=2 wantfb=1 wantfastwr=1 max=900e6 &
+    go; run m0w tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardflipwr=2 wantfb=1 wantfastwr=1 max=900e6 &
     go; run m0r tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 carddly=0.5,14.7 wantfastrd=0 max=400e6 &
     go; run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
     go; run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 max=400e6 &
@@ -125,7 +127,7 @@ if [ "$1" = mutants ]; then
   if [ -f $O/m0f.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0f.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, wrong bits on the lines in every second block read: passes"; else echo "no fault bit, wrong bits on the lines: FAILS"; fi; fi
   if [ -f $O/m0w.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0w.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, wrong bits on the lines in every second block written: passes"; else echo "no fault bit, wrong bits on the lines in written blocks: FAILS"; fi; fi
   if [ -f $O/m0r.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0r.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, a card whose row of right points is one too short: passes"; else echo "no fault bit, a short row: FAILS"; fi; fi
-  for x in "m0s:a card with a data line stuck" "m0t:wrong bits in every 20th block written, at any clock" "m0l:wrong bits on data line 2 in every 20th block read, at any clock"; do
+  for x in "m0s:a card with a data line stuck" "m0l:wrong bits on data line 2 in every 20th block read, at any clock"; do
     n=${x%%:*}; [ -f $O/$n.rc ] || continue
     t=$((t + 1)); if [ "$(cat $O/$n.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, ${x#*:}: passes"; else echo "no fault bit, ${x#*:}: FAILS"; fi
   done
