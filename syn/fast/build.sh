@@ -10,7 +10,8 @@
 # THESE FILES ARE OUTSIDE THE DESIGN RULE, by the owner's decision of 27 December 2026: a placement is not
 # refused because its worst path is longer than the clock's period.  Every seed is placed; for each the script
 # prints the worst path of the system clock and its ratio to the period, and the placement with the lowest
-# ratio is packed.  What is NOT allowed to miss is everything else, and the script fails if it does:
+# ratio is packed (since session T2: where files have run on a board at that speed, the lowest ratio among the
+# placements inside the rule of syn/fast/iside.py; pick.py says which it was).  What is NOT allowed to miss is everything else, and the script fails if it does:
 #   - the 12x clock's own logic (the grid in front of the PLL, the reference): 11.75 ns;
 #   - the name against what was built: syn/fast/idcheck.py reads the id, the grid's settings and every constant
 #     that is a time from Yosys' log and checks the times in nanoseconds;
@@ -106,6 +107,7 @@ grep -q '^pins ok' "$O/pins.txt"
 python3 -I tools/ide/mkflash.py --bit "$O/$N.bit" --rom "$LIDE" -o "$O/${N}_flash.bin"
 python3 -I tools/ide/mkflash.py --check "$O/${N}_flash.bin"
 { echo "name $N"; head -1 "$O/id.txt"; echo "commit $(head -1 "$O/commit.txt")"
+  grep "^chosen by:" "$O/seeds.txt"
   grep "^used:" "$O/seeds.txt"
   grep "^seed $S:" "$O/seeds.txt"
   echo "bit $(sha "$O/$N.bit")"; echo "flash $(sha "$O/${N}_flash.bin")"; } > "$O/result.txt"
