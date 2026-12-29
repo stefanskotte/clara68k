@@ -124,17 +124,19 @@ SD4P_22     := $(S4FAST)
 SD4P_spi    := -GOWN=0 -GRA=0
 SD4P_spira  := -GOWN=0 -GRA=1
 SD4P_nora   := -GRA=0
-SD4P_22spi  := $(S4FAST) -GOWN=0 -GRA=0
-SD4P_22nora := $(S4FAST) -GRA=0
+# at 22x the bench's 200,000 clocks of the read limit are 1.28 ms: the table's builds get the 2.35 ms of 12x
+SD4P_22spi  := $(S4FAST) -GOWN=0 -GRA=0 -GT_RD=366700
+SD4P_22nora := $(S4FAST) -GRA=0 -GT_RD=366700
+SD4P_22ra   := $(S4FAST) -GT_RD=366700
 $(B)/rtl_sd4_%: $(S4DEP)
 	mkdir -p $(B)/obj_sd4_$*
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 $(SD4P_$*) --top-module ide_unit $(RTLV) tb/ide/tb_sd4.cpp --Mdir build/ide$(E)/obj_sd4_$* -o ../rtl_sd4_$* >/dev/null
 sd4: $(B)/rtl_sd4_12 $(B)/rtl_sd4_22
 	$(B)/rtl_sd4_12
 	$(B)/rtl_sd4_22
-sd4-speed: $(B)/rtl_sd4_12 $(B)/rtl_sd4_22 $(B)/rtl_sd4_spi $(B)/rtl_sd4_spira $(B)/rtl_sd4_nora $(B)/rtl_sd4_22spi $(B)/rtl_sd4_22nora
+sd4-speed: $(B)/rtl_sd4_12 $(B)/rtl_sd4_22 $(B)/rtl_sd4_spi $(B)/rtl_sd4_spira $(B)/rtl_sd4_nora $(B)/rtl_sd4_22spi $(B)/rtl_sd4_22nora $(B)/rtl_sd4_22ra
 	@for x in "spi:SPI mode, no reading ahead (as revision 11), 12x" "spira:SPI mode, reading ahead, 12x" "nora:own mode, four lines, no reading ahead, 12x" "12:own mode, four lines, reading ahead, 12x" \
-	          "22spi:SPI mode, no reading ahead (as revision 11), 22x" "22nora:own mode, four lines, no reading ahead, 22x" "22:own mode, four lines, reading ahead, 22x"; do \
+	          "22spi:SPI mode, no reading ahead (as revision 11), 22x" "22nora:own mode, four lines, no reading ahead, 22x" "22ra:own mode, four lines, reading ahead, 22x"; do \
 	  n=$${x%%:*}; SD4_SPEED=1 SD4_LABEL="$${x#*:}" $(B)/rtl_sd4_$$n 2>/dev/null || exit 1; done
 	@SD4_SPEED=1 SD4_W4=1 SD4_LABEL="own mode, one line, reading ahead, 12x" $(B)/rtl_sd4_12 2>/dev/null
 # 14 to 17, 20 to 22 and 36 to 46 are b64_sdc.v's (its fault[0] to [17]: README.md), 47 to 49 b64_ide.v's reading

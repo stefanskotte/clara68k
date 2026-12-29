@@ -87,6 +87,20 @@ if [ "$1" = mutants ]; then
     go; run mg1 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=128 max=400e6 &
     go; run mg2 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=256 max=400e6 &
     go; run mg3 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=384 max=400e6 &
+    # (S4, revision 12) the card's own mode, b64_sdc.v's fault 14 to 17 (bits 9 to 12 of fault4): 9 the own mode is
+    # not tried; 10 four lines are kept though their check failed, with a card that has a data line stuck; 11 the
+    # card's word on a written block is not looked at, with wrong bits in every 20th block written; 12 the check
+    # sums of data lines 1 to 3 are not looked at, with wrong bits on line 2 in every 20th block read.  (The three
+    # faults of reading ahead, b64_ide.v's fault_a, need reads that follow on or a write in between, which the
+    # acceptance program does not make in the right order: they are the unit bench's, make -C tb/ide SD4=1
+    # sd4-mutants.)
+    go; run m9  tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 wantmode=own4 fault4=512 max=400e6 &
+    go; run m10 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=2 cardbadline=3 fault4=1024 max=600e6 &
+    go; run m11 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardflipwr=20 cardflipall=1 fault4=2048 max=600e6 &
+    go; run m12 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 cardflipall=1 cardflipline=2 fault4=4096 max=600e6 &
+    go; run m0s tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=2 cardbadline=3 wantmode=own1 max=600e6 &
+    go; run m0t tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardflipwr=20 cardflipall=1 max=900e6 &
+    go; run m0l tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 cardflipall=1 cardflipline=2 wantmode=own1 max=900e6 &
     # ... and the runs that the faults are judged against must pass without them
     go; run m0f tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 wantfb=1 max=400e6 &
     go; run m0w tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardflipwr=20 wantfb=1 wantfastwr=1 max=400e6 &
@@ -96,7 +110,7 @@ if [ "$1" = mutants ]; then
   fi
   wait
   k=0; t=0
-  for n in m18 m19 m1 m16 m20 m21 m22 m23 m25 m26 m27 m28 m29 m30 m31 m34 m38 m39 m40 m41 m42 m43 m44 mg1 mg2 mg3; do
+  for n in m18 m19 m1 m16 m20 m21 m22 m23 m25 m26 m27 m28 m29 m30 m31 m34 m38 m39 m40 m41 m42 m43 m44 m9 m10 m11 m12 mg1 mg2 mg3; do
     [ -f $O/$n.rc ] || continue
     t=$((t + 1))
     if [ "$(cat $O/$n.rc)" != 0 ]; then k=$((k + 1)); echo "fault bit ${n#m}: found ($(grep -m1 -E '^FAIL|CHECK' $O/$n.err $O/$n.out | cut -d: -f2- | cut -c1-90))"; else echo "fault bit ${n#m}: MISSED"; fi
@@ -107,6 +121,10 @@ if [ "$1" = mutants ]; then
   if [ -f $O/m0f.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0f.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, wrong bits on the lines in every 20th block read: passes"; else echo "no fault bit, wrong bits on the lines: FAILS"; fi; fi
   if [ -f $O/m0w.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0w.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, wrong bits on the lines in every 20th block written: passes"; else echo "no fault bit, wrong bits on the lines in written blocks: FAILS"; fi; fi
   if [ -f $O/m0r.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0r.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, a card whose row of right points is one too short: passes"; else echo "no fault bit, a short row: FAILS"; fi; fi
+  for x in "m0s:a card with a data line stuck" "m0t:wrong bits in every 20th block written, at any clock" "m0l:wrong bits on data line 2 in every 20th block read, at any clock"; do
+    n=${x%%:*}; [ -f $O/$n.rc ] || continue
+    t=$((t + 1)); if [ "$(cat $O/$n.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, ${x#*:}: passes"; else echo "no fault bit, ${x#*:}: FAILS"; fi
+  done
   echo "$k of $t runs of the whole design with fault bits as they must be"
   [ $k = $t ]; exit
 fi
@@ -142,7 +160,7 @@ if [ $have = 1 ]; then
   # (D2) the card's clock: a card that has switched to high speed (the runs above: the point must be 1), one that
   # refuses the switch, one without the command, one without check sums, one that gives nonsense above 25 MHz,
   # wrong bits on the lines at the fast clock, and a slow card at the fast clock
-  go; run a_card_point       tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 wantpt=1 wantfb=0 wantfastrd=1 wantfastwr=1 wantgreen=4 max=400e6 &
+  go; run a_card_point       tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 wantmode=own4 wantpt=1 wantfb=0 wantfastrd=1 wantfastwr=1 wantgreen=4 max=400e6 &
   go; run a_card_refuses     tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardhs=0 wantpt=3 wantfb=0 wantfastrd=1 wantfastwr=1 max=400e6 &
   go; run a_card_no_cmd6     tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardkind=1 cardhs=-1 wantpt=3 wantfb=0 seed=5 max=400e6 &
   go; run a_card_no_crc      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardnocrc=1 wantpt=1 wantfb=0 wantfastrd=1 wantfastwr=0 seed=6 max=400e6 &
@@ -153,6 +171,18 @@ if [ $have = 1 ]; then
   # the slow clock; the card must hold what the program wrote
   go; run a_card_bad_writes  tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardflipwr=20 wantfb=1 wantfastwr=1 seed=9 max=600e6 &
   go; run a_card_slow_fast   tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 cardhs=0 cardfirst=2500 cardeach=40 cardbusy=600 wantpt=3 max=900e6 &
+  # (S4, revision 12) the card's own mode: four lines (the runs above; a_card_point asks for it), a card that
+  # refuses four lines, one with a data line stuck, a card left in SPI mode by an earlier file, cards found in
+  # other states (at rest in their own mode, in a read stream, in a write), wrong bits on one data line alone at
+  # any clock (the board ends on one line), an answer two clocks early
+  go; run a_card_one_line    tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=1 wantmode=own1 wantfb=0 wantfastrd=1 max=600e6 &
+  go; run a_card_stuck_line  tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardw4=2 cardbadline=3 wantmode=own1 seed=3 max=600e6 &
+  go; run a_card_left_in_spi tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardspi=1 wantmode=spi wantfb=0 wantfastrd=1 wantfastwr=1 max=600e6 &
+  go; run a_card_found_idle  tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardpre=1 wantmode=own4 seed=4 max=600e6 &
+  go; run a_card_found_read  tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardpre=2 wantmode=own4 seed=5 max=600e6 &
+  go; run a_card_found_write tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardpre=4 wantmode=own4 seed=6 max=600e6 &
+  go; run a_card_bad_line    tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardfliprd=20 cardflipall=1 cardflipline=2 wantmode=own1 seed=7 max=900e6 &
+  go; run a_card_early       tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardearly=1 wantmode=own4 seed=8 max=600e6 &
   go; run a_no_card          tb_adapter_ide    ide_1.bin lide=$LIDE &
 fi
 go; run a_no_rom             tb_adapter_ide    ide_2.bin &
@@ -187,7 +217,7 @@ for l in bench_c cc copy os fp; do
     if [ $d = 1055700 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1055700 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1055700"; fi
   fi
 done
-for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_card_slow a_card_irregular a_card_busmaster a_card_point a_card_refuses a_card_no_cmd6 a_card_no_crc a_card_25mhz a_card_bad_reads a_card_bad_writes a_card_slow_fast a_no_card a_no_rom a_no_rom_card; do
+for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_card_slow a_card_irregular a_card_busmaster a_card_point a_card_refuses a_card_no_cmd6 a_card_no_crc a_card_25mhz a_card_bad_reads a_card_bad_writes a_card_slow_fast a_card_one_line a_card_stuck_line a_card_left_in_spi a_card_found_idle a_card_found_read a_card_found_write a_card_bad_line a_card_early a_no_card a_no_rom a_no_rom_card; do
   [ -f $O/$n.rc ] || continue
   if [ "$(cat $O/$n.rc)" = 0 ] && grep -q '^PASS$' $O/$n.out; then res pass "$n: $(grep -E '^IDE: ' $O/$n.err | sed -e 's/^IDE: //' -e 's/ by the driver//' | tr '\n' ';' | cut -c1-160) $(grep -m1 '^IDE board: reads of the status held' $O/$n.err | sed -e 's/^IDE board: //' | cut -c1-200)"
   else res FAIL "$n: $(grep -m1 -E '^FAIL' $O/$n.out $O/$n.err | cut -c1-120)"; fi

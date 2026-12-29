@@ -751,6 +751,10 @@ int main(int argc, char **argv) {
                     (d >> 8) & 1 ? "on" : "off", (d >> 9) & 1 ? "taken" : "not taken", card.n_rd_fast, card.n_wr_fast, card.n_flip, card.n_crcbad, card.per_min);
             if (kv.count("wantpt") && card.present && (fo ? pt : -1) != (int)num("wantpt", 0)) { fprintf(stderr, "FAIL: the fast clock's sampling point is %d, expected %d\n", fo ? pt : -1, (int)num("wantpt", 0)); bad = 1; }
             if (kv.count("wantfb") && ((d >> 9) & 1) != (int)num("wantfb", 0)) { fprintf(stderr, "FAIL: the fall-back to the slow clock: %d, expected %d\n", (d >> 9) & 1, (int)num("wantfb", 0)); bad = 1; }
+            // (S4) wantmode=own4, own1 or spi: the mode the card runs in at the end
+            if (kv.count("wantmode") && card.present) { const char *is = !((d >> 15) & 1) ? "spi" : (d >> 14) & 1 ? "own4" : "own1";
+                fprintf(stderr, "IDE board: the card's mode: %s\n", is);
+                if (kv["wantmode"] != is) { fprintf(stderr, "FAIL: the card runs in mode %s, expected %s\n", is, kv["wantmode"].c_str()); bad = 1; } }
             if (kv.count("wantfastrd") && (card.n_rd_fast != 0) != (num("wantfastrd", 0) != 0)) { fprintf(stderr, "FAIL: %ld sectors were read at the fast clock\n", card.n_rd_fast); bad = 1; }
             if (kv.count("wantfastwr") && (card.n_wr_fast != 0) != (num("wantfastwr", 0) != 0)) { fprintf(stderr, "FAIL: %ld sectors were written at the fast clock\n", card.n_wr_fast); bad = 1; }
             if (card.need13) { card.errors++; fprintf(stderr, "CHECK [SD card]: the status was never read after a write\n"); }

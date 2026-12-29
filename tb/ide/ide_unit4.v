@@ -3,7 +3,7 @@
 // Original work for the clean-room 68020 project.  The bench plays the data port, the ROM in the SDRAM and the card.
 `default_nettype none
 module ide_unit #(parameter integer MS = 1000, parameter integer HOLD = 1023, parameter integer NS = 4, parameter integer WFAST = 0,
-                  parameter integer OWN = 1, parameter integer RA = 1) (
+                  parameter integer OWN = 1, parameter integer RA = 1, parameter integer T_RD = 200 * MS) (
     input  wire        clk, amiga_rst, core_rst, start,
     input  wire [15:0] d_addr,
     input  wire [1:0]  d_size,
@@ -50,7 +50,7 @@ module ide_unit #(parameter integer MS = 1000, parameter integer HOLD = 1023, pa
         .sd_req(req), .sd_kind(kind), .sd_lba(lba), .sd_slot(slot), .sd_ack(ack), .sd_err(err), .sd_sess(sess),
         .cb_we(bw), .cb_addr(ba), .cb_wd(bwd), .cb_rd(brd), .dbg(ide_dbg), .rest(rest), .fault(fault[13:1]), .fault_q(fault[31:23]),
         .fault_r(fault2[3:0]), .fault_a(fault2[17:15]));
-    b64_sdc #(.MS(MS), .NS(NS), .WFAST(WFAST), .OWN(OWN)) u_sdc (
+    b64_sdc #(.MS(MS), .NS(NS), .WFAST(WFAST), .OWN(OWN), .T_RD(T_RD)) u_sdc (
         .clk(clk), .starting(starting), .present(present), .sectors(sectors),
         .req(req), .kind(kind), .lba(lba), .slot(slot), .ack(ack), .err(err), .sess(sess),
         .bw(bw), .baddr(ba), .bwd(bwd), .brd(brd),

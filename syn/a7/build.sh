@@ -3,7 +3,7 @@
 #   syn/a7/build.sh NAME [seeds...]      NAME: a7_0_hello, a7_0_sdram_fall, a7_0_sdram_rise, a7_1_pins,
 #                                        a7_2_sdram_fall, a7_2_sdram_rise,
 #                                        a7_3_plain, a7_3_X_fall, a7_3_X_rise with X = full, ofs2, ofs4, lat2, lat4,
-#                                        a7_0c_flash, a7_0d_sd, a7_0e_sdwrite, a7_0g_sdfast, a7_0h_sd4 (the bench tests for the disk of row A12)
+#                                        a7_0c_flash, a7_0d_sd, a7_0e_sdwrite, a7_0g_sdfast, a7_0h_sd4, a7_0i_sd4w (the bench tests for the disk of row A12)
 # Every seed is placed; the one with the shortest worst path is packed into build/a7/NAME/NAME.bit and
 # its pins are checked in the bitstream itself (syn/a7/pincheck.py).
 set -e -o pipefail
@@ -23,6 +23,8 @@ case $N in
                    SRC="rtl/cr68020.v rtl/a7/a7_uart_tx.v rtl/a7/a7_spi.v rtl/a7/a7_bench.v rtl/a7/a7_clk85.v rtl/a7/$N.v" ;;
   a7_0g_sdfast)    TOP=$N; LPF=$N; FREQ=85.13       # (D2) the card written at the fast clock by the design's own card side
                    SRC="rtl/adapter/b64_sdspi.v rtl/a7/a7_uart_tx.v rtl/a7/a7_clk85.v rtl/a7/$N.v" ;;
+  a7_0i_sd4w)      TOP=$N; LPF=$N; FREQ=85.13       # (S4) the card written in its own mode with four lines by the design's own card side
+                   SRC="rtl/adapter/b64_sdc.v rtl/a7/a7_uart_tx.v rtl/a7/a7_clk85.v rtl/a7/$N.v" ;;
   a7_0h_sd4)       TOP=$N; LPF=$N; FREQ=85.13       # (D2) the card read in its own mode, one data line and four, read only
                    SRC="rtl/a7/a7_uart_tx.v rtl/a7/a7_clk85.v rtl/a7/$N.v" ;;
   a7_1_pins)       TOP=a7_pins;    LPF=a7_1_pins;  FREQ=85.13; SRC="rtl/a7/a7_uart_tx.v rtl/adapter/b64_grid.v rtl/adapter/b64_reset.v rtl/a7/a7_pins.v" ;;

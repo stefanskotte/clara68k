@@ -209,6 +209,11 @@ a7f: $(A7F)
 .PHONY: a7g
 a7g:
 	cd $(ROOT) && VJ=$(VJ) sh tb/a7/run_g.sh
+# bench test 0i (session S4): an SD card written in its own mode with four data lines by the design's own card
+# side (rtl/a7/a7_0i_sd4w.v, rtl/adapter/b64_sdc.v); the script builds its own benches
+.PHONY: a7i
+a7i:
+	cd $(ROOT) && VJ=$(VJ) sh tb/a7/run_i.sh
 # bench test 0h (session D2): an SD card read in its own mode with one data line and with four, read only
 # (rtl/a7/a7_0h_sd4.v) on a model of a card in that mode (tb/a7/sdmode_model.h)
 .PHONY: a7h

@@ -66,7 +66,7 @@ static double unit = 32 * TCK;
 // ---- the card's contents
 static std::unordered_map<uint64_t, std::array<uint8_t, 512>> store;
 static std::set<uint64_t> bad_rd, bad_wr, late_wr, hang_wr;
-static void pat(uint64_t lba, uint8_t *s) { for (int i = 0; i < 512; i++) s[i] = (uint8_t)(lba * 131 + i * 31 + (lba >> 8) * 7 + (i >> 5) * 3 + 0x5a); }
+static void pat(uint64_t lba, uint8_t *s) { for (int i = 0; i < 512; i++) s[i] = (uint8_t)(lba * 131 + i * 31 + (lba >> 8) * 7 + (lba >> 16) * 13 + (lba >> 24) * 29 + (i >> 5) * 3 + 0x5a); }
 static void card_get(uint64_t lba, uint8_t *s) { auto it = store.find(lba); if (it == store.end()) pat(lba, s); else memcpy(s, it->second.data(), 512); }
 static int card_io(uint64_t lba, uint8_t *s, int w)
 {
@@ -357,6 +357,7 @@ int main(int argc, char **argv)
         part = "A";
         store.clear(); bad_rd.clear(); bad_wr.clear(); late_wr.clear(); hang_wr.clear();
         Opt o; o.rd_first = 400; o.rd_each = 20; boot(o);
+        long a_open = n_open_rd, a_rack = n_rack;
         // A1: commands that follow each other: one stream
         { long o0 = n_open_rd, c0 = sd->n_c18; uint32_t a = 20000;
           static const int sz[] = { 1, 2, 8, 64, 1, 1, 3, 16, 255, 1 };
@@ -411,7 +412,7 @@ int main(int argc, char **argv)
         { rd_ok("A8 a read", 70000, 8); rest(); rd_ok("A8 65,536 sectors behind the next", 70008 + 65536, 8); rd_ok("A8 the next of the first", 70008, 4);
           rd_ok("A8 a read", 0x0080FFF8, 8); rest(); rd_ok("A8 at the low 24 bits of the next", 0x00000000, 4); }
         rest(); rules("at the end");
-        fprintf(stderr, "SD4: A: reading ahead: %ld streams opened for %ld sectors the disk took; the card gave %ld sectors in %ld read commands\n", n_open_rd, n_rack, sd->n_rd, sd->n_c18);
+        fprintf(stderr, "SD4: A: reading ahead: %ld streams opened for %ld sectors the disk took; the card gave %ld sectors in %ld read commands\n", n_open_rd - a_open, n_rack - a_rack, sd->n_rd, sd->n_c18);
     }
 
     // ---- W: written means taken and no longer busy
@@ -532,13 +533,38 @@ int main(int argc, char **argv)
         static const int gaps[] = { 0, 12, 30 };
         printf("# clocks of %.4f ns; a transfer of 128 sectors in two commands of 64 that follow each other; KB/s = 65536 / time\n", TCK);
         printf("# %s\n", getenv("SD4_LABEL") ? getenv("SD4_LABEL") : "the card's own mode, four lines, reading ahead");
-        for (const Pz &p : pz) for (int g : gaps) {
-            store.clear(); Opt o; o.rd_first = p.first; o.rd_each = p.each; o.wr_busy = p.busy; boot(o);
+        // SD4_PZ=first,each,busy (in units of 376 ns): one more row with these pauses
+        std::vector<Pz> rows(pz, pz + 4);
+        static char pzn[80];
+        if (const char *e = getenv("SD4_PZ")) { Pz x = { pzn, 0, 0, 0 }; if (sscanf(e, "%d,%d,%d", &x.first, &x.each, &x.busy) == 3) { snprintf(pzn, sizeof pzn, "%.0f us between sectors, %.2f ms before a stream, %.2f ms busy", x.each * 0.376, x.first * 376e-6, x.busy * 376e-6); rows.assign(1, x); } }
+        // In SPI mode the card model counts its pauses in bytes that the board clocks (sdcard_model.h), and a byte
+        // of waiting takes the board more clocks than a byte of data.  So that a row is the same time in both
+        // modes, the time of such a byte is measured first (kr: before a block, kw: while busy) and the row's
+        // pauses are turned into bytes with it.
+        double kr = 0, kw = 0;
+        {
+            long a[2], b[2];
+            for (int k = 0; k < 2; k++) {
+                store.clear(); Opt o; o.rd_each = k * 200; o.wr_busy = k * 200; boot(o);
+                fill(64); xfer(true, 1000, 64, 4, 0, R.data(), &b[k]); rest(); xfer(false, 1000, 64, 4, 0, B.data(), &a[k]); rest();
+            }
+            if (!(top->sdc_dbg >> 15)) { kr = (a[1] - a[0]) * TCK / (63 * 200.0); kw = (b[1] - b[0]) * TCK / (64 * 200.0);
+                printf("# SPI mode: a byte of waiting takes the board %.0f ns before a block and %.0f ns while the card is busy; the rows' pauses are counted in such bytes\n", kr, kw); }
+        }
+        for (const Pz &p : rows) for (int g : gaps) {
+            store.clear(); Opt o; o.rd_first = p.first; o.rd_each = p.each; o.wr_busy = p.busy;
+            if (kr > 0) { o.rd_first = (int)(p.first * 376.0 / kr + 0.5); o.rd_each = (int)(p.each * 376.0 / kr + 0.5); o.wr_busy = (int)(p.busy * 376.0 / kw + 0.5); }
+            boot(o);
             long c1 = 0, c2 = 0, c3 = 0, c4 = 0;
             fill(128);
-            xfer(true, 1000, 64, 4, g, R.data(), &c3); xfer(true, 1064, 64, 4, g, R.data() + 64 * 512, &c4);
+            uint32_t s3 = xfer(true, 1000, 64, 4, g, R.data(), &c3), s4 = xfer(true, 1064, 64, 4, g, R.data() + 64 * 512, &c4);
             rest();
-            xfer(false, 1000, 64, 4, g, B.data(), &c1); xfer(false, 1064, 64, 4, g, B.data() + 64 * 512, &c2);
+            uint32_t s1 = xfer(false, 1000, 64, 4, g, B.data(), &c1), s2 = xfer(false, 1064, 64, 4, g, B.data() + 64 * 512, &c2);
+            // a figure counts only when all four commands ended well, at the speed the row is for (no time limit of
+            // the bench's short millisecond ran out, the fast clock was not given up)
+            if (getenv("SD4_DBG")) fprintf(stderr, "S %s gap %d: status %X %X %X %X, clocks %ld %ld %ld %ld, debug $%04X\n", p.name, g, s3, s4, s1, s2, c3, c4, c1, c2, top->sdc_dbg);
+            EQ(s1 | s2 | s3 | s4, 0x50, "S %s, gap %d: the four commands end without an error", p.name, g);
+            EQ(top->sdc_dbg & 0x0207, 0, "S %s, gap %d: no error noted and the fast clock not given up", p.name, g);
             eq("S the data", memcmp(B.data(), R.data(), 128 * 512), 0);
             double tr = (c1 + c2) * TCK * 1e-9, tw = (c3 + c4) * TCK * 1e-9;
             printf("%-62s gap %2d: read %6.0f KB/s, written %6.0f KB/s  (debug $%04X)\n", p.name, g, 64.0 / tr, 64.0 / tw, top->sdc_dbg);

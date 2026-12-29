@@ -87,7 +87,7 @@ for p, d in sorted(want.items()):
 for b, d in sorted(used.items()):
     if port_of.get(b) not in want: bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), d))
 
-own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e', 'a7_0f', 'a7_0g', 'a7_0h') + A19) else ())
+own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e', 'a7_0f', 'a7_0g', 'a7_0h', 'a7_0i') + A19) else ())
 module = lambda p: p.startswith(own) or p in ('uart_tx', 'clk_25m')
 driven = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d != {'INPUT'} and not module(p))
 inputs = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d == {'INPUT'} and not module(p))
@@ -98,6 +98,9 @@ if name.startswith(('a7_0d', 'a7_0e', 'a7_0g')):  # the card: clock, data in and
 if name.startswith('a7_0h'):                     # (D2) the card's own mode, read only: the clock is an output, the command line two-way, ALL FOUR DATA LINES INPUTS
     for p, d in (('sd_clk', 'OUTPUT'), ('sd_cmd', 'BIDIR'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT'), ('sd_d3', 'INPUT')):
         if want.get(p) != d: bad.append('%s is not %s' % (p, d.lower()))
+if name.startswith('a7_0i'):                     # (S4) the card's own mode with writes: the clock is an output, the command line and ALL FOUR DATA LINES two-way
+    for q, d in (('sd_clk', 'OUTPUT'), ('sd_cmd', 'BIDIR'), ('sd_d[0]', 'BIDIR'), ('sd_d[1]', 'BIDIR'), ('sd_d[2]', 'BIDIR'), ('sd_d[3]', 'BIDIR')):
+        if want.get(q) != d: bad.append('%s is not %s' % (q, d.lower()))
 if name.startswith('a7_0f'):                     # as 0d, but the clock's pin is also read (a two-way pad that is always driven)
     for p, d in (('sd_clk', 'BIDIR'), ('sd_cmd', 'OUTPUT'), ('sd_d3', 'OUTPUT'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT')):
         if want.get(p) != d: bad.append('%s is not %s' % (p, d.lower()))
@@ -121,12 +124,14 @@ if name.startswith(('a7_3', 'a10_1', 'a16_1') + A19):  # everything the board's 
     if len(sw) != 5 or any(level[p] in ('0', '1') for p in sw): bad.append('a bus switch is constant: %s' % {p: level[p] for p in sw})
     if (level['cfgout_n'] == '1') != (name == 'a7_3_plain'): bad.append('cfgout_n: %s' % level['cfgout_n'])
     if not ide and (any(want[p] != 'INPUT' for p in want if p == 'sd_cmd' or p.startswith('sd_d[')) or level['sd_clk'] != '0'): bad.append('the SD socket is driven')
-    if ide:                                              # SPI mode: clock, command (MOSI) and D3 (chip select) out, D0 to D2 in
-        io = {p: want.get(p) for p in ('sd_clk', 'sd_cmd', 'sd_cs_n', 'sd_d[0]', 'sd_d[1]', 'sd_d[2]', 'flash_cs_n', 'flash_mosi', 'flash_miso')}
-        if io != {'sd_clk': 'OUTPUT', 'sd_cmd': 'OUTPUT', 'sd_cs_n': 'OUTPUT', 'sd_d[0]': 'INPUT', 'sd_d[1]': 'INPUT', 'sd_d[2]': 'INPUT',
+    if ide:                                              # (revision 12) the card's own mode: the clock out, the command line and the four data lines two-way
+        io = {q: want.get(q) for q in ('sd_clk', 'sd_cmd', 'sd_d[0]', 'sd_d[1]', 'sd_d[2]', 'sd_d[3]', 'flash_cs_n', 'flash_mosi', 'flash_miso')}
+        if io != {'sd_clk': 'OUTPUT', 'sd_cmd': 'BIDIR', 'sd_d[0]': 'BIDIR', 'sd_d[1]': 'BIDIR', 'sd_d[2]': 'BIDIR', 'sd_d[3]': 'BIDIR',
                   'flash_cs_n': 'OUTPUT', 'flash_mosi': 'OUTPUT', 'flash_miso': 'INPUT'}: bad.append('the SD socket or the flash: %s' % io)
-        if any(level[p] in ('0', '1') for p in ('sd_clk', 'sd_cmd', 'sd_cs_n', 'flash_cs_n', 'flash_mosi')): bad.append('an SD or flash output is constant')
-        if (table.get('sd_cs_n'), table.get('flash_cs_n'), table.get('flash_mosi'), table.get('flash_miso')) != ('G12', 'N8', 'T8', 'T7'): bad.append('SD chip select or flash pins not at G12, N8, T8, T7')
+        if 'sd_cs_n' in want: bad.append('the design has a chip select for the card (revision 11 and before)')
+        if any(level[q] in ('0', '1') for q in ('sd_clk', 'flash_cs_n', 'flash_mosi')): bad.append('an SD or flash output is constant')
+        if (table.get('sd_cmd'), table.get('sd_d[0]'), table.get('sd_d[1]'), table.get('sd_d[2]'), table.get('sd_d[3]')) != ('H12', 'K12', 'L12', 'F12', 'G12'): bad.append('the card\'s lines are not at H12, K12, L12, F12, G12')
+        if (table.get('flash_cs_n'), table.get('flash_mosi'), table.get('flash_miso')) != ('N8', 'T8', 'T7'): bad.append('flash pins not at N8, T8, T7')
         if not any(c['type'] == 'USRMCLK' for c in top['cells'].values()): bad.append('no USRMCLK: the flash has no clock')
     if level['uart_tx'] in ('0', '1'): bad.append('the debug channel does not reach uart_tx')
 print('%s: %d pins used (%d of the module, %d of the carrier), %d of the carrier\'s pins not used' % (

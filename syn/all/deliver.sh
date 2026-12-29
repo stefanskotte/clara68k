@@ -47,7 +47,7 @@ root() { case $1 in 12) echo "${CAROL_OUT:-build/carol}" ;; *) echo "${FAST_OUT:
 for S in $SPEEDS; do
   N=$(name "$S")
   if [ "$S" = 12 ]; then syn/carol/deliver.sh prove "$N"; else syn/fast/deliver.sh prove "$N"; fi || { echo "NOTHING WAS WRITTEN"; exit 1; }
-  grep -q ' b=B3 ' "$(root "$S")/$N/id.txt" || { echo "$N is not revision 11 of the 68030 with the FPU (b=B3)"; exit 1; }
+  grep -q " b=${IDB:-B3} " "$(root "$S")/$N/id.txt" || { echo "$N is not the revision asked for (b=${IDB:-B3}; IDB=C3 is revision 12, the card with four lines)"; exit 1; }
 done
 mkdir -p "$D/fpucheck" "$D/dspeed"
 for S in $SPEEDS; do
