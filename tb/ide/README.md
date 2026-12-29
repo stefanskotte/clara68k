@@ -245,6 +245,42 @@ It needs the Kickstart image and `lide.rom` by path and amitools; without one of
 must-fail case is fault bit 25 (`ARGS=fault2=33554432` on a build with `B64_FAULTS`), which is the board as it
 was: the failure screen is seen and the driver is not in the list.
 
+## Code loaded from the card and called at once (the bench for a design fault of the instruction side)
+
+`sh tb/ide/stress.sh NAME` (session T2, 29 December 2026). On 29 December a 22x file failed on the owner's
+board with the instruction cache on, and no simulation could say whether the design or the placement's timing
+was at fault (it was the placement: another placement of the same netlist ran). This run does in simulation
+what the owner's steps did, reduced to a number that can be checked: Kickstart 3.1 starts from the card with
+both caches on, and the start-up script runs `tools/ide/cstress` twice. The program
+
+- reads 40 pieces of code of 4 KB each from the card, **every one into the same buffer** (every fourth into a
+  second one), clears the caches (`CacheClearU`, for the odd pieces `CacheClearE`), calls the piece at once
+  with two seeds and compares each result with the generator's; and all of that a second time;
+- meanwhile lets two more tasks of priority -1 run long routines and compare their results (they get the
+  processor whenever the program waits for the disk, and take turns), and
+- has a CIA timer interrupt it about 3,300 times a second, whose code takes other cache lines each time.
+
+The pieces come from `tools/ide/cstress/gen.py`: chains of operations with instruction lengths of 2, 4, 6 and
+10 bytes, short branches over an ILLEGAL word, DBF loops and calls, all pieces of one shape with other
+constants. So a line of the piece before that the cache still holds, one long word of a line taken wrong, or
+an interrupt that disturbs a line fill gives another result, an illegal instruction, or a halt.
+`make -C tools/ide/cstress selftest` runs every piece on the core alone against the generator's model (and one
+changed constant must be noticed), so the model is known to be right before the long run.
+
+`tb_boot` counts for it (its last lines): the instruction line fills, and how often an interrupt request rose
+at the core inside a fill, by the fill's clock, and in which state of the cache each interrupt was taken.
+
+Judged: both runs say GOOD with the generator's check sum and both caches on; enough timer interrupts and
+task rounds; interrupt requests inside line fills in several different clocks of a fill; no halt, no
+exception other than interrupts after the program's first mark (exec's own privilege violations, its way
+into supervisor state, are left out), the card model's rules kept. `MUL=22` runs it at 22x.
+
+The must-fail case is `MUSTFAIL=1 BOOT=build/boot030fpuideflt ARGS=markfault=139328`: at the program's first
+mark the bench sets three fault bits of the design (`markfault=`, new in `tb_boot`), after which the
+instruction cache neither follows writes nor obeys the two cache clears. The program must then count wrong
+results. (One of the three alone is not noticed and must not be: the cache follows writes by itself, so a
+cache clear that is ignored changes nothing as long as the snoop works.)
+
 ## The file system's speed under Kickstart
 
 `sh tb/ide/speed.sh NAME` (27 December 2026) builds `tools/ide/dspeed` (a small AmigaDOS program of this

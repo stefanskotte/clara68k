@@ -404,6 +404,9 @@ int main(int argc, char **argv) {
                     // the translation, as PMOVE would have left it (the block's own registers; `d_gate` follows TC's E
                     // when the block is idle, and is put here because the clearing after reset may still go on)
                     MB(tc) = G_TC[m_geo]; MB(crp) = 0x8000000240000000ull; MB(d_gate) = 0;
+                    // (T2, revision 11) the page mask is a set of flip-flops written with TC (docs/MMU_SPEC.md 12.8): what
+                    // PMOVE would have left in them for this TC, since the register is put here and not written
+                    { const unsigned ps = (G_TC[m_geo] >> 20) & 7; unsigned pm = 0; for (unsigned i = 0; i < 7; i++) if (ps > i) pm |= 1u << i; MB(pgm_r) = pm; }
                     if (n_rec % 8) MB(m_st) = 0;        // (S_IDLE: the clearing is cut short)
                     // (S9g) the block's register that says "idle, the gate closed, translating, no change" follows what was put
                     MB(pd_a) = !(MB(m_st) & 32) && !MB(x_chg) && (MB(tc) >> 31);
