@@ -206,7 +206,8 @@ Before the change the 22x figures were the 12x ones within 4 clocks.
 **Messages of the day.** The coordinator: the board's two tables; the 300 cells to be kept free are no longer
 a limit (the owner, 28 December 2026); the owner wants one design with this change, the new disk and the
 MuForce repair, built by session B1 in `b1-one`; at most two heavy jobs at night. Session B1 merged this
-branch at ffaf3e6, and was told of 8171c4e (the check for the fault at 22x) after its question. This session answered both with the commit, what had passed and what had not, the tables
+branch at ffaf3e6, and was told of 8171c4e (the check for the fault at 22x) after its question and of 365d840 (the constant of
+`tb/ide/top.sh`) when the disk board's list had shown it. This session answered both with the commit, what had passed and what had not, the tables
 and the commands (`build/handover/R1_STATUS.txt`). At the start of the evening this session had begun the
 adapter list with eight runs at a time on a full machine, against the task's rule of one heavy job; it
 stopped that run after a few minutes and ran the lists one run at a time.
