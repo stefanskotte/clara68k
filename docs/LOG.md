@@ -220,8 +220,69 @@ planted faults are found at 22x (22 of 22 no_pause runs as they must be).
 52 block RAMs; eight placements, ratios 1.217, 1.278, 1.273, 1.198, 1.239, 1.306, 1.189, 1.216; the file is
 seed 7, 10.48 ns of 8.81, **1.189**; its worst path is the disk's own (`u_ide.blk` to `u_ide.nblk`, the
 compare D2 named); flash image SHA-256 `27da068c0142fe0dba95887ffaced4bc7cf9f63f36c8210c6f8a6afd1f7e4991`;
-netlist from commit `3bc9b27`. **When this entry was written the 16x list was running and 20x was being
-placed; neither is handed over. Their results are added below this entry's end when they are in.**
+netlist from commit `3bc9b27`. 20x (`id=55E7 b=A3`): 23,472 cells (816 left); eight placements, ratios 1.599, 1.492,
+1.629, 1.586, 1.524, 1.552, 1.545 and 1.533; the file is seed 2, 10.51 ns of 7.05, **1.492**; flash image SHA-256
+`fcd7e1a797c8be3dd3cc4775b34984e9de5bc60ab80b6c3e6fae86e95836a504`. **Lists:** 16x: 130 of 131, then with the
+new check (below) the no_pause runs 22 of 22; 20x: **130 of 130** (the 22 must-fail runs fail, all five planted bus faults found). Not run at 16x and 20x: Kickstart from the card,
+the Chip RAM probe. `READY_ONE_16x.txt` (29 December, 09:35) and `READY_ONE_20x.txt` are in `carol68k_7`.
+The worst path of the 16x file is the disk's own compare (`u_ide.blk` to `u_ide.nblk`): **an open item for
+the next revision**, nothing was changed for it.
+
+**The remaining 12x placements of revision 10** (seeds 4 to 8, placed and rated, the packed file not
+touched): 10.87, 10.66, 10.52, 10.48, 11.12 ns. **All eight meet 11.75 ns** (10.48 to 11.25 ns: every one
+has 0.50 ns or more to spare). The file stays seed 3 (10.96 ns), the
+one that was tested and handed over; seed 7 would be 0.48 ns better. This answers O-469.
+
+**A second gap in a check, at 16x, and the check that closes it** (commit `802f8a2`, tests only). The run
+that plants "a start up to 15 clocks late" (`fault4=262144`) did not fail at 16x. At 12x and 22x that fault
+is found by the time of a new function code before AS (94.0 and 89.7 ns). At 16x the nine accesses of
+`nogap.s` that change the function code never begin in the clocks that shorten that time (5 to 7 late), so
+it stayed 105.7 ns at all twelve phases and no rule of the bus was broken. The design without the fault:
+215 accesses from the idle bus, 196 at step 0, 19 within the 4 clocks of 16x. The coordinator's session
+asked for the gap to be closed here (R1 had ended): `gap_check.h` now refuses an access that begins from an
+idle bus with more clocks left to begin in than the specification's `LATE` of the bench's speed (3 at 12x,
+4 at 14x and 16x, 5 at 20x, 6 at 22x: the bench's own table, not the design's parameter, so a wrong
+parameter is noticed too). With it: the no_pause runs at 12x 25 of 25, at 16x 22 of 22, at 22x 22 of 22, at
+20x in the list; no run without a fault complains and the five planted faults are found at every speed.
+
+**The board, 29 December (all of it passed on by the coordinator's session; this session ran nothing on a
+board).** 12x of revision 10: good (Workbench from the card with a network stack; the card 1,329 KB/s
+written, about 2,170 KB/s read; the probe within 12 clocks of its table). **22x of revision 10, the file
+of seed 1 (ratio 1.667): fails with the instruction cache on** (a network stack's start from the card: 4 of
+4 with both caches on, exception vectors 6 and 4, a halt; good with the instruction cache off). Revision
+8's 22x file (seed 2, 1.641) had run the same steps.
+
+**What the placements' reports show** (`syn/fast/iside.py`, new: for every placement the latest arrival of
+data, in ns, at the instruction cache's answer `u_ports.u_ic.i_ack` and at the MMU's instruction request,
+address and state `u_mmu.u_blk.x_ireq`, `x_iaddr`, `i_st`; the tool's slow-corner figures):
+
+| 22x file | i_ack | x_ireq | x_iaddr | i_st | worst of all | on the board |
+|---|---|---|---|---|---|---|
+| revision 8, seed 2 | 9.69 | 9.37 | 10.49 | 10.51 | 10.51 (1.641) | ran |
+| revision 10, seed 1 | 10.66 | 10.55 | 10.68 | 10.59 | 10.68 (1.667) | **failed with the instruction cache on** |
+| revision 10, seed 2 (test file) | 9.72 | 10.01 | 10.26 | 10.05 | 10.83 (1.690), in the disk | **ran** (11 of 11 starts, the FPU check, MuForce) |
+
+The instruction cache and the MMU are the same source text in revisions 8 and 10 (between the netlist
+commits `e37c6a5` and `22bc59b` only `b64_bus.v`, `b64_ide.v`, `b64_sdspi.v`, 11 lines of `cr68020.v` and
+wiring in `b64_top.v` differ), and nothing was found in those changes that could give a wrong instruction
+word only with the instruction cache on. Seed 2 of the same netlist was packed as a test file
+(`build/handover/carol68k_7_test22_seed2/`, flash image SHA-256
+`f6c4e93c5f8f94a72759b13feefc37c84b4a4e08baf5e61bc14966f632c910f9`) and ran: **the failure was seed 1's
+timing, not the design.** The lowest ratio was the wrong way to choose: seed 1 had the lowest ratio of the
+eight and the latest instruction side but one. **The rule since then** (in `iside.py`'s header, with the
+three points, which are points and not a limit): at a test speed take a placement whose `i_ack` and `x_ireq`
+are at or below those of a file that ran at that speed, and only then the lowest ratio. At 16x and 20x the
+same registers take about 10 ns too, against periods of 8.81 and 7.05 ns, so both files have more room
+there than the 22x file that ran. `READY_ONE_22x.txt` and the README say at their top that the seed 1 file
+is not to be used.
+
+**Proposal for the repair by structure (revision 11; not built here, a fresh session T2 has it).** The
+three MMU registers all take their inputs through `i_same` (a 31-bit compare of what the core asks in this
+clock with what the MMU took; in seed 1 nine levels, 8.05 of 10.68 ns wire); `i_ack` takes the tag hits of
+the address that comes out of the MMU's address choice in the same clock. (A) keep "what the core asks is
+still what was taken" as a register in place of the compare; (B) a copy of the supervisor bit beside the
+MMU; (C) the cache's hit from the MMU's registered address where the MMU owns the fetch. None adds a clock
+to a hit; each changes the 12x netlist and needs the MMU's whole lists.
 
 **What was left out, and why.** 
 - **On revision 8 (the task's design, `carol68k_4`):** the fast list at 20x beyond its first 30 runs and the
@@ -318,6 +379,13 @@ worktree and in the worktree of `b1-one` inside it (`build/one`); from `~/Devel/
   on each). Recommendation: place seeds 4 to 8 before the file is called the normal build; D2's note that
   the disk's own compare (`u_ide.left` to the block-size choice) was the worst path on two seeds of its own
   placement says where to look if one misses.
+  **Answered in this session:** seeds 4 to 8 were placed afterwards; all eight meet (above).
+- **O-470. At a test speed the lowest ratio is not the right choice of a placement** (the board, 29 December:
+  above). Recommendation: the rule of `syn/fast/iside.py`; `syn/fast/build.sh`'s pack step still takes the
+  lowest ratio by itself and should be given the rule by the session that builds revision 11.
+- **O-471. The disk's compare (`u_ide.blk` to `u_ide.nblk` and `u_ide.left`) is the worst path of the 16x file
+  and of 22x seed 2.** D2 offered to register it (about 10 cells, the IDE lists again). Recommendation: with
+  revision 11.
 
 ## 28 and 29 December 2026: the disk's second form: the card read and written at 42.56 MHz where a search finds the point, check sums everywhere, a ring of eight sectors; a write test for the module, passed on the board; four data lines studied and a read-only bench test of the card's own mode (row A12, session D2; branch a12-d2)
 

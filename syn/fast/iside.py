@@ -6,10 +6,12 @@ data, in ns after the clock's edge, at four registers of the instruction side: t
 (u_ports.u_ic.i_ack), and the MMU's instruction request, address and state (u_mmu.u_blk.x_ireq, x_iaddr, i_st);
 then the latest arrival of the whole placement, its ratio to the period and where it ends.
 
-Why (29 December 2026, the owner's A500, the 68030 with MMU, FPU and IDE at 22x; two points, not a proven limit):
+Why (29 December 2026, the owner's A500, the 68030 with MMU, FPU and IDE at 22x; three points, not a proven limit):
   revision 8,  seed 2, ratio 1.641:  i_ack  9.69, x_ireq  9.37, x_iaddr 10.49, i_st 10.51: ran (8 starts of a network stack)
   revision 10, seed 1, ratio 1.667:  i_ack 10.66, x_ireq 10.55, x_iaddr 10.68, i_st 10.59: failed with the instruction
                                      cache on (vector 6, vector 4, a halt), good with it off; its 12x file ran.
+  revision 10, seed 2, ratio 1.690:  i_ack  9.72, x_ireq 10.01, x_iaddr 10.26, i_st 10.05: ran (11 of 11 starts, the FPU
+                                     check, MuForce; the same netlist as seed 1, so seed 1's failure was its timing)
 THE RULE FOR CHOOSING A PLACEMENT AT A TEST SPEED since then: not the lowest ratio alone.  Among the placements, take
 one whose i_ack and x_ireq are at or below those of a file that ran at that speed, and only then the lowest ratio;
 say in the hand-over which it was and show this table.  The figures are the tool's slow-corner numbers: they order

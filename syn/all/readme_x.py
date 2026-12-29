@@ -32,13 +32,30 @@ bs = sorted(set(ident(s)[1] for s in speeds))
 if len(bs) != 1 or bs[0] not in ('93', 'A3'): sys.exit('readme_x.py: the files are not all b=93 or all b=A3: %s' % bs)
 B = bs[0]; ONE = B == 'A3'
 fast = [s for s in speeds if s != 12]
+RESULT = '''RESULT: not run yet.  NO FILE OF THIS FOLDER HAS RUN ON ANY BOARD.'''
+if ONE: RESULT = '''RESULT ON THE OWNER'S A500 (29 December 2026, as the coordinator passed it on):
+  12x: GOOD.  Workbench from the card with the network; the card 1,329 KB/s
+       written and about 2,170 KB/s read, no wrong word; the Chip RAM probe
+       equal to its table within 12 clocks.
+  22x: THE FILE OF THIS FOLDER (seed 1) FAILS WITH THE INSTRUCTION CACHE ON.
+       DO NOT USE IT.  With both caches on a network stack's start from the
+       card failed in 4 of 4 runs (exception vector 6, a halt, a black screen);
+       with the instruction cache off it ran.  The same steps ran at 12x, and
+       at 22x with set 4's file.  The cause is this placement's timing on the
+       instruction side (the cache's answer and the MMU's instruction request
+       arrive about 1 ns later than in the 22x file that ran), not the design:
+       see READY_ONE_22x.txt.  ANOTHER PLACEMENT OF THE SAME NETLIST (seed 2,
+       the test file of carol68k_7_test22_seed2) RUNS at 22x: 11 of 11
+       starts.  A repair by structure (revision 11) is being built.
+  16x, 20x: not run on a board.  By the same measure both have more room
+       than the 22x file that ran.'''
 p = print
 p('Carol68k 030, %s' % ('THE ONE DESIGN: FAST DISK, FASTER CHIP RAM, MUFORCE REPAIR (revision 10)' if ONE else 'THE FAST DISK AT A TEST SPEED (revision 9)'))
 p('''(%s; this folder was written from commit %s; each file's result.txt names
 the commit its netlist was made from)
 Carol68k: a clean-room 68020/68030 core for the Amiga.
 
-RESULT: not run yet.  NO FILE OF THIS FOLDER HAS RUN ON ANY BOARD.
+%s
 READY_*.txt beside this file says which checks had passed in simulation when
 each file was put here, which were still running and which had not started.
 
@@ -46,7 +63,7 @@ WHAT THIS IS
   The 68030 with its MMU, the 68882 FPU and the IDE disk on the module's SD
   card, for the Base64 board in an Amiga 500 or 500+ (PAL): the design of set
   4 (the cache switch, the disk light, the held read of the disk's status)
-  with''' % (day, commit))
+  with''' % (day, commit, RESULT))
 p('''    - THE DISK'S SECOND FORM (revision 9, which runs at 12x on the owner's
       board since 28 December as set 5): the card is clocked twice as fast
       wherever a search at its start finds a point at which its bits can be
