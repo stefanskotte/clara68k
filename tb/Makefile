@@ -350,12 +350,12 @@ fpu-int: $(B)/tb_ref_fpu
 #                     the acceptance program, and the test ROM and the profiler's loads, whose clocks must be
 #                     those of the build without the board
 #   make ide-mutants  each deliberate fault of the model and of the RTL must be found
-IRTL  := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_flash.v
+IRTL  := rtl/adapter/b64_ide.v rtl/adapter/b64_sdc.v rtl/adapter/b64_flash.v
 # (the card's side with a short millisecond: its waits and time-outs are 85 times shorter; its clocks are not)
 # (and the disk light's frame 1,024 counts of the divider and not 1,048,576: tb/led)
 # (and the green LED's bit 12 and not 22: its four flashes are over after 393,216 clocks: ADAPTER_SPEC 15.3)
 IGEN  := -GSDC_MS=1000 -GLED_BIT=9 -GGRN_BIT=12 -CFLAGS -DTB_LED_BIT=9 -CFLAGS -DTB_GRN_BIT=12
-IDEP  := $(A)/tb_adapter $(addprefix $(ROOT)/,$(IRTL)) ide/flash_model.h ide/sdcard_model.h $(ROOT)/fw/dbgtext_ide.hex
+IDEP  := $(A)/tb_adapter $(addprefix $(ROOT)/,$(IRTL)) ide/flash_model.h ide/sdcard_model.h ide/sdcard4_model.h $(ROOT)/fw/dbgtext_ide.hex
 $(ROOT)/fw/dbgtext_ide.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@ ide
 $(A)/tb_adapter_ide: $(IDEP)

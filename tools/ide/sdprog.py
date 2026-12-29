@@ -159,8 +159,12 @@ R1 = (dict(op='r1a'), dict(op='r1b'), None, None)
 
 # ------------------------------------------------------------------ the start-up
 lab('pwr'); w(br=('!tmo0', 'pwr'))
-w(op='cntld', imm=6)
-lab('qdummy'); w(send='ff', cinc=1, br=('!cnt15', 'qdummy'))           # 80 clocks with every line let go
+# 256 clocks with every line let go: a card that was left in the middle of an answer (the longest has 136
+# bits) ends it before the first command is sent; and the 74 clocks a card wants after its power came
+w(op='cntld', imm=0)
+lab('qdummy'); w(send='ff', cinc=1, br=('!cnt15', 'qdummy'))
+w(op='cntld', imm=0)
+lab('qdummy2'); w(send='ff', cinc=1, br=('!cnt15', 'qdummy2'))
 w(br=('own', 'qgo'))
 w(br='tospi')                                                          # (a build that is asked for SPI mode only)
 # a card that was left in the middle of something stops, and finishes what it is programming

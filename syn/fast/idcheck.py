@@ -117,13 +117,13 @@ def check(name, mods, text):
         want('the PHASE_OFS of the 12x grid in front of the PLL', g(g12, 'PHASE_OFS'), 1)
         spd = {16: 6, 20: 7, 22: 8}[mul] + (3 if e == 2 else 0)
         ID = ofs << 12 | lat << 8 | 3 << 6 | (e == 1) << 5 | 0 << 4 | spd
-        B = 11 << 4 | (2 if cpu == '030' else 0) | 1
+        B = 12 << 4 | (2 if cpu == '030' else 0) | 1
         want('id', g(dbg, 'ID'), ID, '%04X'); want('b', g(dbg, 'BUILD'), B, '%02X')
         baud, sec = g(dbg, 'BAUD'), g(dbg, 'SEC')
         serial = baud
         atleast('the debug channel\'s second', None if sec is None else sec * T / 1e9, 0.99, 's')
         atmost('the debug channel\'s second', None if sec is None else sec * T / 1e9, 1.01, 's')
-        sp, fl = one('b64_sdspi'), one('b64_flash')
+        sp, fl = one('b64_sdc'), one('b64_flash')
         ns, wf, ms, q = g(sp, 'NS'), g(sp, 'WFAST'), g(sp, 'MS'), g(fl, 'Q')
         # (B1, with D2's card side, revision 9: b64_sdspi.v) a bit is NS system clocks at the slow clock, NS / 2 at
         # the fast one, and NS ticks of 64 clocks while the card starts (the 64 is the module's own: pre[5:0]).
@@ -166,7 +166,7 @@ if __name__ == '__main__':
         if bad: sys.exit('idcheck selftest: the log itself is refused: %s' % '; '.join(bad))
         n = k = 0
         for mod, keys in (('b64_sdram', ('RD_EDGE', 'CL', 'T_RP', 'T_RCD', 'T_RC', 'T_WRX', 'INIT_CLKS', 'REF_CLKS')), ('b64_clk', ('MUL', 'REF_STEP', 'M7_DLY')), ('b64_grid', ('PHASE_OFS', 'DTACK_LAT')),
-                          ('b64_dbg', ('ID', 'BUILD', 'BAUD', 'SEC')), ('b64_sdspi', ('NS', 'MS')), ('b64_flash', ('Q',)), ('b64_ide', ('HOLD',))):
+                          ('b64_dbg', ('ID', 'BUILD', 'BAUD', 'SEC')), ('b64_sdc', ('NS', 'MS')), ('b64_flash', ('Q',)), ('b64_ide', ('HOLD',))):
             for key in keys:
                 for d in mods.get(mod, []):
                     if key not in d: continue

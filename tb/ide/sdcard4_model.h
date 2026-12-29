@@ -24,7 +24,8 @@
 //   early             the first block of a read begins under the answer to the read command
 //   tok110            a block the card itself refuses is answered with the bits 110 (else: with nothing; the card
 //                     status has the error either way)
-//   flip_line         the wrong bits of flip_rd and flip_wr are on this data line only (-1: any line in use)
+//   flip_line         the wrong bits of flip_rd and flip_wr are on this data line only (-1: any line in use; with one
+//                     line in use, a line above 0 gives none)
 //   The pauses rd_first, rd_each, wr_busy and irr are times here, each unit `unit_ns` (376 ns if that is 0), and
 //   they pass whether the board clocks the card or not.
 //
@@ -65,8 +66,8 @@ struct SdCard4 : SdCard {
     int dq_kind = 0;                    // what dq holds: 1 a block of a read stream, 2 a single block, 3 the answer to a block (busy follows), 4 the same without busy
     double d_ready = 0, busy_until = 0;
     bool busy4 = false;
-    int din = -1; std::vector<uint8_t> rxn;
-    long nclk = 0, resp_end = -100, n_pending = 0, n_wide_rd = 0, n_wide_wr = 0, n_one_rd = 0, n_one_wr = 0, n_spi_enter = 0, n_ill = 0, n_cmd4 = 0, n_acmd6 = 0, n_ssr = 0;
+    int din = -1, blk_i = -1; std::vector<uint8_t> rxn;
+    long nclk = 0, resp_end = -100, n_pending = 0, n_wide_rd = 0, n_wide_wr = 0, n_one_rd = 0, n_one_wr = 0, n_spi_enter = 0, n_ill = 0, n_cmd4 = 0, n_acmd6 = 0, n_ssr = 0, n_past = 0, n_c18 = 0, n_c25 = 0;
     struct Ln {
         int o = 1, n = 1; double lo = -1e18, hi = -1e18; bool drv = false;
         void set(int v, bool d, double t, double a, double b, uint32_t r) { o = t >= hi ? n : (int)(r & 1); n = v; drv = d; lo = t + a; hi = t + b; }
@@ -75,6 +76,7 @@ struct SdCard4 : SdCard {
 
     double p4[4] = { 1e9, 1e9, 1e9, 1e9 };      // the last four periods: the clock stops between a block's parts
     bool fastc() { double m = p4[0]; for (int i = 1; i < 4; i++) if (p4[i] < m) m = p4[i]; return m < fast_ns; }
+    bool flip4(int n) { if (n <= 0 || (flip_fast && !fastc()) || (!wide && flip_line > 0)) return false; if (rnd() % (unsigned)n) return false; n_flip++; return true; }
     bool powered = false;
     static int envi4(const char *n, int d) { const char *s = getenv(n); return s ? atoi(s) : d; }
     // (the options a bench does not set itself: SD4_SPI=1 a card left in SPI mode, SD4_PRE, SD4_W4, SD4_BADLINE,
@@ -84,6 +86,7 @@ struct SdCard4 : SdCard {
         if (envi4("SD4_SPI", 0)) sdmode_ok = false;
         pre = envi4("SD4_PRE", pre); w4kind = envi4("SD4_W4", w4kind); badline = envi4("SD4_BADLINE", badline);
         early = envi4("SD4_EARLY", early) != 0; tok110 = envi4("SD4_TOK110", tok110) != 0; flip_line = envi4("SD4_FLIPLINE", flip_line);
+        if (!present) return;                       // (no card: nothing to be found in a state)
         if (!sdmode_ok) { spi_m = true; idle = false; inited = true; hi_clocks = 100; return; }
         if (pre >= 1) { st = S_TRAN; wide = w4kind == 0; hs = hs_ok && has_c6; rca = 0xB368; inited = true; crc = true; }
         if (pre == 2) { st = S_DATA; multi = true; stream = 1; pos = sectors / 3; rd_new = false; }
@@ -104,7 +107,7 @@ struct SdCard4 : SdCard {
         rq.push_back(-1);
     }
     uint32_t status() { return cst | ((uint32_t)st << 9) | (busy4 ? 0 : 0x100) | (appc ? 0x20 : 0); }
-    void r1(int c) { uint32_t s = status(); if (cst & ~0x00C00000u) { n_13bad += c == 13; need13 = false; } cst = 0; respond({c, (int)(s >> 24), (int)((s >> 16) & 255), (int)((s >> 8) & 255), (int)(s & 255)}); }
+    void r1(int c) { uint32_t s = status(); if (cst & ~0x00C00000u) { n_13bad += c == 13 || c == 12 || c == 25; need13 = false; } cst = 0; respond({c, (int)(s >> 24), (int)((s >> 16) & 255), (int)((s >> 8) & 255), (int)(s & 255)}); }
     void r2(const uint8_t *r) {
         for (int i = gapc(); i > 0; i--) rq.push_back(-1);
         rq.push_back(0); rq.push_back(0); for (int i = 0; i < 6; i++) rq.push_back(1);
@@ -131,11 +134,12 @@ struct SdCard4 : SdCard {
     }
     void next_block4(double t) {
         uint8_t s[512];
+        if (pos >= sectors) n_past++;
         if (pos >= sectors || io(pos, s, 0)) { cst |= pos >= sectors ? 1u << 31 : 1u << 21; return; }     // nothing comes; the status says why
         n_rd++; pos++; if (fastc()) n_rd_fast++; if (wide) n_wide_rd++; else n_one_rd++;
         d_ready = t + pause_ns(rd_new ? rd_first : rd_each); rd_new = false;
         for (int i = gapc(); i > 0; i--) dq.push_back(-1);
-        block_out(s, 512, 1, flip_now(flip_rd));
+        block_out(s, 512, 1, false);                  // (a wrong bit is decided on when the block is on its way: launch4)
     }
     uint64_t addr4(uint32_t a) {
         if (ccs) return a;
@@ -148,7 +152,7 @@ struct SdCard4 : SdCard {
         bool a = appc; appc = false; n_cmd++; n_cmd4++; cmd[0] = b[0];
         if (!(b[0] & 0x40)) { bad("a command without its transmission bit"); return; }
         if (!(b[5] & 1)) bad("a command without its end bit");
-        if ((uint8_t)((crc7(b, 5) << 1) | 1) != b[5]) { bad("a wrong checksum on a command"); n_crcbad++; cst |= 1u << 23; return; }
+        if ((uint8_t)((crc7(b, 5) << 1) | 1) != b[5]) { if (seen0) bad("a wrong checksum on a command"); n_crcbad++; cst |= 1u << 23; return; }
         if (need13 && c != 12 && c != 25 && c != 0 && c != 55 && !(a && c == 6)) { if (c != 13) bad("the status was not read after a write: CMD13 must be the next command"); need13 = false; }
         if (c == 0) {
             if (busy4 && seen0) bad("CMD0 to a card that is programming");
@@ -208,7 +212,7 @@ struct SdCard4 : SdCard {
             if (dead_after_init) break;
             pos = addr4(arg);
             if (pos >= sectors) { cst |= 1u << 31; r1(c); break; }
-            r1(c); st = S_DATA; multi = c == 18; stream = 1; rd_new = true;
+            r1(c); st = S_DATA; multi = c == 18; stream = 1; rd_new = true; n_c18++;
             if (early) { dq.push_back(-1); dq.push_back(-1); } else for (int i = 60; i > 0; i--) dq.push_back(-1);
             next_block4(t);
             break;
@@ -217,7 +221,7 @@ struct SdCard4 : SdCard {
             if (dead_after_init) break;
             pos = addr4(arg);
             if (pos >= sectors) { cst |= 1u << 31; r1(c); break; }
-            r1(c); st = S_RCV; multi = c == 25; stream = 2; wfail = false; din = -1;
+            r1(c); st = S_RCV; multi = c == 25; stream = 2; wfail = false; din = -1; n_c25++;
             break;
         default: illegal(); break;
         }
@@ -226,7 +230,7 @@ struct SdCard4 : SdCard {
     void block_in(double t) {
         int n = wide ? 1024 : 4096, m = wide ? 15 : 1;
         if ((rxn[n + 16] & m) != m) bad("a block to the card without its end bit");
-        if (flip_now(flip_wr)) { int at = (int)(rnd() % (unsigned)(n + 16)); int k = wide ? (flip_line >= 0 ? flip_line : (int)(rnd() & 3)) : 0; rxn[at] ^= 1 << k; }
+        if (flip4(flip_wr)) { int at = (int)(rnd() % (unsigned)(n + 16)); int k = wide ? (flip_line >= 0 ? flip_line : (int)(rnd() & 3)) : 0; rxn[at] ^= 1 << k; }
         bool ok = true;
         for (int k = 0; k < (wide ? 4 : 1); k++) { int c = 0; for (int i = 0; i < n + 16; i++) c = crc16b(c, (rxn[i] >> k) & 1); if (c) ok = false; }
         if (wide && w4kind == 2) ok = false;
@@ -263,6 +267,11 @@ struct SdCard4 : SdCard {
             int f = dq.front();
             if (!(f >= 0 && (f & 0x100) && t < d_ready)) {
                 e = f; dq.pop_front();
+                // a wrong bit in a block of a read stream: decided eight clocks into the block, by the clock it has then
+                if (f >= 0 && (f & 0x100)) blk_i = 0; else if (blk_i >= 0 && ++blk_i == 8) {
+                    blk_i = -1;
+                    if (dq_kind == 1 && dq.size() > 40 && flip4(flip_rd)) { size_t at = (size_t)(rnd() % (unsigned)(dq.size() - 3)); int k = wide ? (flip_line >= 0 ? flip_line : (int)(rnd() & 3)) : 0; dq[at] ^= 1 << k; }
+                }
                 if (dq.empty()) {
                     int k = dq_kind; dq_kind = 0;
                     if (k == 1 && st == S_DATA) { if (multi) next_block4(t); else { st = S_TRAN; stream = 0; } }

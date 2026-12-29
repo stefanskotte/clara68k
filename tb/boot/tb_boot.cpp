@@ -111,7 +111,7 @@
 #include "sdram_model.h"
 #ifdef TB_IDE
 #include "../ide/flash_model.h"
-#include "../ide/sdcard_model.h"
+#include "../ide/sdcard4_model.h"
 #include "../led/led_check.h"
 #include <cstring>
 #endif
@@ -362,7 +362,7 @@ int main(int argc, char **argv) {
     const int end_boot = (int)num("endboot", 0); const long end_exec = (long)num("endexec", 0), end_wr = (long)num("endwr", 0);
     long exec_k = -1, last_wr_k = -1;                          // in this boot: when ExecBase was first there; the last sector written
 #ifdef TB_IDE
-    SpiFlash flash; SdCard card; std::vector<uint8_t> card_mem;
+    SpiFlash flash; SdCard4 card; std::vector<uint8_t> card_mem;
     GreenCheck grn_chk(22);              // the green LED with the bitstream's own bit (15.3)
     LedCheck led_chk(1L << 19);          // the disk light with the bitstream's own frame (docs/ADAPTER_SPEC.md 15.2; tb/led)
     const int spid = (int)num("spid", 1);
@@ -400,6 +400,10 @@ int main(int argc, char **argv) {
       card.max_mhz = (double)num("cardmax", 0); card.flip_rd = (int)num("cardfliprd", 0); card.flip_wr = (int)num("cardflipwr", 0); card.flip_fast = !num("cardflipall", 0);
       card.fast_ns = (MUL > 14 ? 5.0 : 2.5) * P;               // (between the slow clock's period and the fast one's)
       if (kv.count("carddly")) sscanf(kv["carddly"].c_str(), "%lf,%lf", &card.dly_min, &card.dly_max); }
+    // (S4) the card with all its lines (sdcard4_model.h): cardspi=1 a card left in SPI mode, cardpre= the state it is
+    // found in, cardw4= 1 it refuses four lines, 2 a data line is stuck (cardbadline=), cardearly=1, cardflipline=
+    card.sdmode_ok = !num("cardspi", 0); card.pre = (int)num("cardpre", 0); card.w4kind = (int)num("cardw4", 0); card.badline = (int)num("cardbadline", 2);
+    card.early = num("cardearly", 0) != 0; card.tok110 = num("cardtok110", 0) != 0; card.flip_line = (int)num("cardflipline", -1);
     card.rd_first = (int)num("cardfirst", 0); card.rd_each = (int)num("cardeach", 0); card.wr_busy = (int)num("cardbusy", 0);
     if (kv.count("cardirr")) { card.irr = atoi(kv["cardirr"].c_str()); size_t c = kv["cardirr"].find(','); card.irr_n = c == std::string::npos ? 0 : atoi(kv["cardirr"].c_str() + c + 1); }
     // the card's sectors as they are read and written: runs of sectors that follow each other, with the clock
@@ -410,7 +414,7 @@ int main(int argc, char **argv) {
         if (!runs.empty() && runs.back().w == w && runs.back().b + 1 == lba) runs.back().b = lba; else runs.push_back({k, lba, lba, w});
         return 0;
     };
-    top->flash_miso = 1; top->sd_d = 7;
+    top->flash_miso = 1; top->sd_d_i = 15; top->sd_cmd_i = 1;
 #ifdef B64_FAULTS
     top->eval(); top->rootp->b64_top__DOT__tb_fault2 = (uint32_t)num("fault2", 0); top->eval();   // after the first evaluation, which runs the initial values
 #else
@@ -602,7 +606,7 @@ int main(int argc, char **argv) {
         top->cfgin_n = m.cfgin_n();
         top->sdram_dq = sd_dq(te);
 #ifdef TB_IDE
-        top->sd_d = 6 | card.miso(te);                            // (D2) the card's data at this edge, and at the falling one below
+        top->sd_cmd_i = card.cmd_in(te); top->sd_d_i = card.dat_in(te);                            // (D2) the card's data at this edge, and at the falling one below
 #endif
 #if MUL == 12
         top->clk_12x = 1; top->eval();
@@ -643,7 +647,7 @@ int main(int argc, char **argv) {
 #ifdef TB_IDE
         // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
         flash.pins(top->flash_cs_n, R(u_mclk__DOT__mclk), top->flash_mosi, te + TCO);
-        card.pins(top->sd_cs_n, top->sd_clk, top->sd_cmd, te);             // (the card's delay is the model's: dly_min, dly_max)
+        card.pins4(top->sd_clk, top->sd_cmd_o, top->sd_cmd_t, top->sd_d_o, top->sd_d_t, te);             // (the card's delay is the model's: dly_min, dly_max)
         fl_q.push_back(flash.miso());
         top->flash_miso = fl_q.front(); fl_q.pop_front();
         led_chk.step(R(sdc_req), R(halted) || R(slipped), top->led_r, R(tick_r) && R(locked));
@@ -858,7 +862,7 @@ int main(int argc, char **argv) {
         to12(te + P / 2);
         top->sdram_dq = sd_dq(te + P / 2);
 #ifdef TB_IDE
-        top->sd_d = 6 | card.miso(te + P / 2);
+        top->sd_cmd_i = card.cmd_in(te + P / 2); top->sd_d_i = card.dat_in(te + P / 2);
 #endif
 #if MUL == 12
         top->clk_7m = m.pin_7m(te + P / 2 + INS);

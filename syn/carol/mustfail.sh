@@ -42,7 +42,7 @@ refused "6d. the same: hand-over" "b is 71, not 73" -- env CAROL_OUT=$M syn/caro
 # 7. the 68030 synthesised with another bus timing pair (DTACK_LAT 2), under the right name
 rm -rf $M/$A; copy $A $A
 ( . syn/synth.sh; synth $M/$A/net b64_top "chparam -set SD_RD_EDGE 1 b64_top; chparam -set DTACK_LAT 4'd2 b64_top;" -DB64_IDE -DCR68030 -DCR68020_FPU \
-    rtl/cr68020.v rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v rtl/cr_fpu.v ) > $M/synth7.log 2>&1 \
+    rtl/cr68020.v rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdc.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v rtl/cr_fpu.v ) > $M/synth7.log 2>&1 \
   && mv $M/$A/net.log $M/$A/yosys.log || { echo "mustfail: the synthesis of case 7 failed"; exit 1; }
 refused "7a. the pair 1 and 2 under the right name: place" "id is 12E4, not 13E4" -- env STEP=place CAROL_OUT=$M syn/carol/build.sh $A
 refused "7b. the same: hand-over" "DTACK_LAT is 2, not 3" -- env CAROL_OUT=$M syn/carol/deliver.sh prove $A

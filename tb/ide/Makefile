@@ -111,6 +111,42 @@ $(B)/rtl_time_wf: tb_ide_time.cpp sdcard_model.h sdcard4_model.h sdpins.h ide_un
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 -CFLAGS "-DIDE_WFAST=1" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide$(E)/obj_time_wf -o ../rtl_time_wf >/dev/null
 
+# (S4) the card's own mode: tb_sd4.cpp, with the card model with all its lines.  Only with SD4=1 (build/ide4):
+#   make SD4=1 sd4           the bench at 12x and with the clocks of 22x (a bit of 8 clocks, 6.41 ns)
+#   make SD4=1 sd4-mutants   each fault bit of the card's side and of reading ahead must be found by it
+#   make SD4=1 sd4-speed     the table of transfer times: SPI mode without reading ahead (as revision 11), the
+#                            card's own mode with one line and with four, without and with reading ahead
+S4DEP   := tb_sd4.cpp sdcard_model.h sdcard4_model.h ide_unit4.v $(addprefix $(ROOT)/,$(RTLV))
+S4FAST  := +define+B64_FAST -GHOLD=1876 -GNS=8 -CFLAGS "-DIDE_NS=8 -DIDE_TCK=6.4091"
+# for the table: the same engine held to SPI mode, without reading ahead (what revision 11 does); and each step
+SD4P_12     :=
+SD4P_22     := $(S4FAST)
+SD4P_spi    := -GOWN=0 -GRA=0
+SD4P_spira  := -GOWN=0 -GRA=1
+SD4P_nora   := -GRA=0
+SD4P_22spi  := $(S4FAST) -GOWN=0 -GRA=0
+SD4P_22nora := $(S4FAST) -GRA=0
+$(B)/rtl_sd4_%: $(S4DEP)
+	mkdir -p $(B)/obj_sd4_$*
+	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 $(SD4P_$*) --top-module ide_unit $(RTLV) tb/ide/tb_sd4.cpp --Mdir build/ide$(E)/obj_sd4_$* -o ../rtl_sd4_$* >/dev/null
+sd4: $(B)/rtl_sd4_12 $(B)/rtl_sd4_22
+	$(B)/rtl_sd4_12
+	$(B)/rtl_sd4_22
+sd4-speed: $(B)/rtl_sd4_12 $(B)/rtl_sd4_22 $(B)/rtl_sd4_spi $(B)/rtl_sd4_spira $(B)/rtl_sd4_nora $(B)/rtl_sd4_22spi $(B)/rtl_sd4_22nora
+	@for x in "spi:SPI mode, no reading ahead (as revision 11), 12x" "spira:SPI mode, reading ahead, 12x" "nora:own mode, four lines, no reading ahead, 12x" "12:own mode, four lines, reading ahead, 12x" \
+	          "22spi:SPI mode, no reading ahead (as revision 11), 22x" "22nora:own mode, four lines, no reading ahead, 22x" "22:own mode, four lines, reading ahead, 22x"; do \
+	  n=$${x%%:*}; SD4_SPEED=1 SD4_LABEL="$${x#*:}" $(B)/rtl_sd4_$$n 2>/dev/null || exit 1; done
+	@SD4_SPEED=1 SD4_W4=1 SD4_LABEL="own mode, one line, reading ahead, 12x" $(B)/rtl_sd4_12 2>/dev/null
+# 14 to 17, 20 to 22 and 36 to 46 are b64_sdc.v's (its fault[0] to [17]: README.md), 47 to 49 b64_ide.v's reading
+# ahead; 15 is SPI mode's (a block's check sum is not looked at) and 36 needs a bit of 8 clocks
+S4MUT   := 14 15 16 17 20 21 22 37 38 39 40 41 42 43 44 45 46 47 48 49
+sd4-mutants: $(B)/rtl_sd4_12 $(B)/rtl_sd4_22
+	@k=0; for n in $(S4MUT); do \
+	  a=missed; IDE_FAULT=$$n $(B)/rtl_sd4_12 > /dev/null 2>&1 || a=found; \
+	  echo "fault bit $$n: the own mode's bench $$a it"; [ $$a = found ] && k=$$((k+1)); \
+	done; echo "$$k of $(words $(S4MUT)) fault bits found by the own mode's bench"; [ $$k = $(words $(S4MUT)) ]
+	@a=missed; IDE_FAULT=36 $(B)/rtl_sd4_22 > /dev/null 2>&1 || a=found; echo "fault bit 36 with a bit of 8 clocks: the own mode's bench $$a it"; [ $$a = found ]
+
 rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(B)/rtl_time_wf $(TFAST) $(TFASTW)
 	python3 $(ROOT)/tools/ide/sdrom.py --check
 	python3 $(ROOT)/tools/ide/sdprog.py --check
@@ -170,4 +206,4 @@ rtl-mutants: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(TFAST)
 	  [ $$a = found ] && k=$$((k+1)); \
 	done; echo "$$k of $(words $(RMUT)) fault bits found by the model's tests on the RTL"; [ $$k = $(words $(RMUT)) ]
 
-.PHONY: all model lide mutants rtl rtl-mutants
+.PHONY: all model lide mutants rtl rtl-mutants sd4 sd4-speed sd4-mutants

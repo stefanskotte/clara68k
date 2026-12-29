@@ -23,13 +23,13 @@ N=$1; shift; SEEDS=${*:-1 2 3 4 5 6 7 8}; JOBS=${JOBS:-3}
 . syn/cpu.sh
 O=build/a20/$N; mkdir -p "$O"
 echo "$CPU" > "$O/cpu.txt"
-SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v"
+SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdc.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v"
 case $N in
   a20_*_fpu)    DEF="-DB64_IDE $CPUDEF -DCR68020_FPU"; SRC="$SRC rtl/cr_fpu.v" ;;
   a20_*_nofpu)  DEF="-DB64_IDE $CPUDEF" ;;
   *) echo "unknown build $N"; exit 1 ;;
 esac
-sed -e 's/"sd_d\[3\]"/"sd_cs_n"/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
+sed -e '/IOBUF PORT "sd_d\[[012]\]"/s/IO_TYPE=LVCMOS33/IO_TYPE=LVCMOS33 SLEWRATE=FAST/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
 cat >> "$O/pins.lpf" <<'PINS'
 LOCATE COMP "flash_cs_n" SITE "N8" ;
 IOBUF PORT "flash_cs_n" IO_TYPE=LVCMOS33 PULLMODE=UP ;

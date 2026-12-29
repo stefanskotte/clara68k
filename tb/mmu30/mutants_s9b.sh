@@ -78,7 +78,7 @@ EOF
           -GPWRUP_BIT=10 -GDBG_BAUD=8 -GDBG_SEC=400000 -GSDC_MS=1000 --top-module b64_top rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v rtl/cr68020.v \
           rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v \
           rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v \
-          rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v \
+          rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v rtl/adapter/b64_ide.v rtl/adapter/b64_sdc.v \
           rtl/adapter/b64_flash.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v tb/adapter/tb_adapter.cpp --Mdir obj -o ../tb_adapter_ide > build.log 2>&1 ) \
         || { echo "ERROR $m: does not build"; return 1; }
       if $D/tb_adapter_ide $A/ide_1.bin lide=$LIDE > $D/run.out 2> $D/run.err; then echo "SURVIVES $m"; return 1; fi
