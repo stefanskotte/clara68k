@@ -4,7 +4,8 @@
 #   make mutants    each of the model's deliberate faults must be found by the tests
 ROOT    := ../..
 # EQV=1: revision 10's disk board beside the new one (tb/eqv/README.md), in build/ideeqv
-E       := $(if $(EQV),eqv)
+# SD4=1: the card with all its lines (b64_sdc.v, sdcard4_model.h, ide_unit4.v; revision 12), in build/ide4
+E       := $(if $(EQV),eqv)$(if $(SD4),4)
 B       := $(ROOT)/build/ide$(E)
 MUSASHI ?= $(HOME)/Devel/m68k-ref/Musashi
 OB      := $(ROOT)/build/oracle
@@ -58,14 +59,14 @@ mutants: $(B)/test_model $(B)/lide_run
 #   make rtl          the RTL of the disk (b64_ide.v, b64_sdspi.v) beside the model, on a simulated SD card: the
 #                     model's tests on three kinds of card, and lide.rom's code (tb_ide.cpp)
 #   make rtl-mutants  each of the RTL's fault bits (README.md) must be found by the runs of `make rtl`
-VF      := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17 -I$(abspath .)" $(if $(EQV),+define+TB_EQV -Ibuild/eqv)
-RTLV    := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v tb/ide/ide_unit.v tb/adapter/ecp5_sim.v
+VF      := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17 -I$(abspath .) $(if $(SD4),-DSD4)" $(if $(EQV),+define+TB_EQV -Ibuild/eqv) $(SD4G)
+RTLV    := rtl/adapter/b64_ide.v $(if $(SD4),rtl/adapter/b64_sdc.v tb/ide/ide_unit4.v,rtl/adapter/b64_sdspi.v tb/ide/ide_unit.v) tb/adapter/ecp5_sim.v
 REN     := -DIDE_RTL -Dide_init=rt_init -Dide_reset=rt_reset -Dide_read=rt_read -Dide_write=rt_write
 BA      := $(abspath $(B))
 OBA     := $(abspath $(OB))
 # (D2) rtl_test and rtl_lide are built as a board is: writes at the fast clock too (WFAST = 1); the timing bench
 # has both settings (rtl_time and rtl_time_wf)
-$(B)/rtl_test: tb_ide.cpp sdcard_model.h ide_unit.v test_model.c ide_model.c ide_model.h $(addprefix $(ROOT)/,$(RTLV))
+$(B)/rtl_test: tb_ide.cpp sdcard_model.h sdcard4_model.h sdpins.h ide_unit.v ide_unit4.v test_model.c ide_model.c ide_model.h $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_t
 	$(CC) -O2 -w -c $(REN) -o $(B)/test_rtl.o test_model.c
 	$(CC) -O2 -w -c -o $(B)/ide_model.o ide_model.c
@@ -80,7 +81,7 @@ $(B)/rtl_lide: $(B)/rtl_test lide_run.c $(OB)/m68kops.c
 	  --Mdir build/ide$(E)/obj_l -o ../rtl_lide >/dev/null
 
 # the time of an access, in clocks (tb_ide_time.cpp): the board's inputs are behind registers (O-100)
-$(B)/rtl_time: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
+$(B)/rtl_time: tb_ide_time.cpp sdcard_model.h sdcard4_model.h sdpins.h ide_unit.v ide_unit4.v $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_time
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide$(E)/obj_time -o ../rtl_time >/dev/null
@@ -93,7 +94,7 @@ TCK_1364 := 8.8125
 TCK_1705 := 7.05
 TCK_1876 := 6.4091
 TFAST   := $(foreach h,$(THOLD),$(B)/rtl_time_h$(h))
-$(TFAST): $(B)/rtl_time_h%: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
+$(TFAST): $(B)/rtl_time_h%: tb_ide_time.cpp sdcard_model.h sdcard4_model.h sdpins.h ide_unit.v ide_unit4.v $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_time_h$*
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) +define+B64_FAST -GHOLD=$* -GNS=8 -CFLAGS "-DIDE_HOLD=$* -DIDE_NS=8 -DIDE_TCK=$(TCK_$*)" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide$(E)/obj_time_h$* -o ../rtl_time_h$* >/dev/null
@@ -101,17 +102,18 @@ $(TFAST): $(B)/rtl_time_h%: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefi
 # (D2) ... with writes at the fast clock too (the parameter WFAST: 1 in a build for a board since 28 December
 # 2026, b64_top's SDC_WFAST), at 12x and at the three test speeds
 TFASTW  := $(foreach h,$(THOLD),$(B)/rtl_time_wf_h$(h))
-$(TFASTW): $(B)/rtl_time_wf_h%: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
+$(TFASTW): $(B)/rtl_time_wf_h%: tb_ide_time.cpp sdcard_model.h sdcard4_model.h sdpins.h ide_unit.v ide_unit4.v $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_time_wf_h$*
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) +define+B64_FAST -GHOLD=$* -GNS=8 -GWFAST=1 -CFLAGS "-DIDE_HOLD=$* -DIDE_NS=8 -DIDE_TCK=$(TCK_$*) -DIDE_WFAST=1" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide$(E)/obj_time_wf_h$* -o ../rtl_time_wf_h$* >/dev/null
-$(B)/rtl_time_wf: tb_ide_time.cpp sdcard_model.h ide_unit.v $(addprefix $(ROOT)/,$(RTLV))
+$(B)/rtl_time_wf: tb_ide_time.cpp sdcard_model.h sdcard4_model.h sdpins.h ide_unit.v ide_unit4.v $(addprefix $(ROOT)/,$(RTLV))
 	mkdir -p $(B)/obj_time_wf
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(VF) -GWFAST=1 -CFLAGS "-DIDE_WFAST=1" --top-module ide_unit $(RTLV) tb/ide/tb_ide_time.cpp \
 	  --Mdir build/ide$(E)/obj_time_wf -o ../rtl_time_wf >/dev/null
 
 rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(B)/rtl_time_wf $(TFAST) $(TFASTW)
 	python3 $(ROOT)/tools/ide/sdrom.py --check
+	python3 $(ROOT)/tools/ide/sdprog.py --check
 	$(B)/rtl_time
 	$(B)/rtl_time_wf
 	for h in $(THOLD); do $(B)/rtl_time_h$$h || exit 1; done
