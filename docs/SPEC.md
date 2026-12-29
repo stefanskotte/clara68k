@@ -1,4 +1,4 @@
-# Carol68k: specification: the 68020 this core must be
+# Clara68k: specification: the 68020 this core must be
 
 This is the specification for the clean-room core (session S1 of
 `docs/PLAN.md`). It says **what** a 68020 does, as the Motorola manuals

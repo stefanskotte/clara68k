@@ -1,4 +1,4 @@
-# Carol68k: the adapter: architecture
+# Clara68k: the adapter: architecture
 
 Session A1, 15 December 2026. `docs/ADAPTER_SPEC.md` says what the
 adapter must do; this document says how it is organised, and gives the

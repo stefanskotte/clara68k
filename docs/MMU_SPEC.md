@@ -1,4 +1,4 @@
-# Carol68k 030: the MC68030 and its MMU: specification (MS)
+# Clara68k 030: the MC68030 and its MMU: specification (MS)
 
 Session of 22 December 2026 (row A20 of `docs/PLAN.md`, step 4 of `docs/STUDY_68030.md` 8.2), on the branch
 `a20-spec`. Asked for by the owner on 22 December 2026: "can you start work on making the full 030+mmu to

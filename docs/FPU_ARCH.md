@@ -1,4 +1,4 @@
-# Carol68k: the FPU: a first sketch, with its size, clocks and timing risks
+# Clara68k: the FPU: a first sketch, with its size, clocks and timing risks
 
 Session A10, part 1 (16 December 2026). This is an **estimate**, not a
 design: no RTL was written and nothing was synthesised, placed or timed.

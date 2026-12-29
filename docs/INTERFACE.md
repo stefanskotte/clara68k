@@ -1,4 +1,4 @@
-# Carol68k: the core's memory and system interface (module `cr68020`)
+# Clara68k: the core's memory and system interface (module `cr68020`)
 
 This is the interface of the finished core (session S-final, with the
 cache control port and the 68020's address error added in S-polish). It was
