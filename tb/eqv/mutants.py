@@ -27,8 +27,12 @@ M = [  # name, file, old text, new text, bench, what the fault is
   "the recent lines' compares of the two address registers are exchanged"),
  ('ic_next_core_only', 'rtl/adapter/b64_icache.v', "(xs ? in_la == la_x : in_la == la_c)", "(in_la == la_c)", 'top',
   "the next line is always compared with the core's register"),
- ('ic_longword', 'rtl/adapter/b64_icache.v', "xs ? lo_x[1:0] == i_aq[3:2] : lo_c[1:0] == i_aq[3:2];", "lo_c[1:0] == i_aq[3:2];", 'top',
-  "the long word inside the line is always the core's register's"),
+ ('ic_line_core_only', 'rtl/adapter/b64_icache.v', "(xs ? la_x == i_aq[31:4] : la_c == i_aq[31:4])", "(la_c == i_aq[31:4])", 'top',
+  "the line of the fetch in work is always compared with the core's register"),
+ # (not in the list: "the long word inside the line is always the core's", lo_c for lo_x in aq_lw.  Six runs of the
+ # translation ROM with waits, bus requests and interrupts show no difference: the two registers' bits 5 to 2 are
+ # the page offset of the same request whenever one stands.  The split of those four bits is kept all the same,
+ # because that is not proven for every clock; docs/LOG.md, O-503)
  ('ide_count_plain', 'rtl/adapter/b64_ide.v', "n_q   <= l_step ? n_aft : n_now_c;", "n_q   <= n_now_c;", 'ide',
   "the registered count of the next block does not look ahead over the block that ends"),
  ('ide_count_blk', 'rtl/adapter/b64_ide.v', "wire [16:0] l_aft = left - {14'd0, nblk};", "wire [16:0] l_aft = left - {14'd0, blk};", 'ide',
@@ -66,7 +70,7 @@ for name, path, old, new, bench, what in M:
         cmds = ['%s/a/tb_adapter %s/a/xlat.bin phase=0' % (d, d), '%s/a/tb_adapter %s/a/xlat.bin phase=5 waits=3 seed=95' % (d, d)]
     else:
         rtlv = '%s rtl/adapter/b64_sdspi.v tb/ide/ide_unit.v tb/adapter/ecp5_sim.v' % f
-        r = sh('nice make -C tb/ide EQV=1 VJ=%s E=eqv/mut/%s/i RTLV="%s" "$PWD/build/ideeqv/mut/%s/i/rtl_test"' % (VJ, name, rtlv, name), log)
+        r = sh('nice make -C tb/ide EQV=1 VJ=%s E=eqv/mut/%s/i RTLV="%s" ../../build/ideeqv/mut/%s/i/rtl_test' % (VJ, name, rtlv, name), log)
         cmds = ['IDE_CARD=0 build/ideeqv/mut/%s/i/rtl_test' % name, 'IDE_CARD=1 IDE_SEED=5 build/ideeqv/mut/%s/i/rtl_test 77' % name]
     if r: print('FAIL  %s: its bench was not built (%s)' % (name, log)); bad = 1; continue
     open(log, 'a').write('==== runs\n'); hit = None

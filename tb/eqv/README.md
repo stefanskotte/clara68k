@@ -53,9 +53,13 @@ Each is one changed line of the new RTL, built into its own directory, and must 
 | `core_s_restore` | the supervisor copy is not restored with SR after an abandoned exception | `core` (`sx`) |
 | `ic_hit_swapped` | the hit of the wrong address is taken | `top` |
 | `ic_next_core_only` | the next line is always compared with the core's address | `top` |
-| `ic_longword` | the long word inside the line is always the core's | `top` |
+| `ic_line_core_only` | the line of the fetch in work is always compared with the core's address | `top` |
 | `ide_count_plain` | the count register is not stepped with the block | `ide` |
 | `ide_count_blk` | the count register takes the wrong block size | `ide` |
 
 A fault that was tried and is no fault: not loading the address register in the idle state's direct path
 (`mmu_idle_addr`); the line below it loads the same value.
+A second one: taking the long word inside the line (bits 3 and 2) always from the core's address. Six runs of the
+translation ROM with waits, bus requests and interrupts show no difference, because the two registers hold the
+page offset of the same request whenever one stands. The split of the low bits is kept all the same: that is an
+observation of these lists, not a proof for every clock (O-503 in `docs/LOG.md`).
