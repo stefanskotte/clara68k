@@ -13,13 +13,18 @@ Written from scratch in Verilog for the Lattice ECP5 (LFE5U-25F). It runs a real
 
 ## Download
 
-Ready-made files for the Base64 Rev C are on the [releases page](https://github.com/stefanskotte/clara68k/releases).
-Each zip holds the file to load, a README with the steps, the MapROM tools, and an FPU and a disk test.
+Ready-made files for the Base64 Rev C, one for each speed. **Start with 12x, then go up until your board stops
+being stable, and stay one step below that.** Each zip holds the file to load, a README with the steps, the
+MapROM tools, and an FPU and a disk test. All files: [releases](https://github.com/stefanskotte/clara68k/releases).
 
-| | Speed | For |
+| Speed | [Revision 10](https://github.com/stefanskotte/clara68k/releases/tag/r10) | [Revision 12](https://github.com/stefanskotte/clara68k/releases/tag/r12): four-line SD card |
 |---|---|---|
-| [**clara68k-030-12x-r10**](https://github.com/stefanskotte/clara68k/releases/tag/r10-12x) | 85 MHz | the safe start: meets the FPGA tool's timing |
-| [**clara68k-030-22x-r12**](https://github.com/stefanskotte/clara68k/releases/tag/r12-22x) | 156 MHz | the fastest, with the four-line SD card: the numbers below. Outside the tool's timing |
+| 12x (85 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-12x-r10.zip): runs on our A500, meets the FPGA tool's timing | to come |
+| 16x (113 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-16x-r10.zip): simulated, not run on a board yet | to come |
+| 20x (142 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-20x-r10.zip): simulated, not run on a board yet | to come |
+| 22x (156 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-22x-r10.zip): ran five hours on our A500 without an error | [download](https://github.com/stefanskotte/clara68k/releases/download/r12/clara68k-030-22x-r12.zip): runs on our A500, the numbers below |
+
+16x, 20x and 22x are overclocks: they are outside the FPGA tool's timing, and no two modules are the same.
 
 ## Benchmarks
 
