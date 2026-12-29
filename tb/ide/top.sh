@@ -35,7 +35,11 @@ elif [ "$(shasum -a 256 < "$LIDE" | cut -d' ' -f1)" != "$SHA" ]; then echo "FAIL
 
 # run NAME BINARY ROM ARGS...: the bench's output to $O/NAME.err, the console to $O/NAME.out
 # With TBJ=N in the environment at most N runs go at once (go waits for a free place); without it all of a group do.
-go() { while [ -n "$TBJ" ] && [ "$(jobs -pr | wc -l)" -ge "$TBJ" ]; do sleep 2; done; }
+# TBJ=auto: one run at a time while the machine's load is 7 or more, three below that (the rule of a shared machine)
+go() { while [ -n "$TBJ" ]; do
+         m=$TBJ; [ "$TBJ" != auto ] || { if [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -ge 7 ]; then m=1; else m=3; fi; }
+         [ "$(jobs -pr | wc -l)" -ge "$m" ] || break; sleep 3
+       done; }
 run() { n=$1; b=$2; r=$3; shift 3; $A/$b $A/$r "$@" > $O/$n.out 2> $O/$n.err; echo $? > $O/$n.rc; }
 # the clocks of a run: the whole run's, and the timed pass's
 clk() { grep -E '^bench c from|^phase [0-9]+, waits' $O/$1.err | sed -e 's/; cycles.*//' ; }

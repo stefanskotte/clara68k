@@ -149,6 +149,23 @@ sd4-mutants: $(B)/rtl_sd4_12 $(B)/rtl_sd4_22
 	done; echo "$$k of $(words $(S4MUT)) fault bits found by the own mode's bench"; [ $$k = $(words $(S4MUT)) ]
 	@a=missed; IDE_FAULT=36 $(B)/rtl_sd4_22 > /dev/null 2>&1 || a=found; echo "fault bit 36 with a bit of 8 clocks: the own mode's bench $$a it"; [ $$a = found ]
 
+# (S4) the model's tests on b64_ide.v with b64_sdc.v, with the kinds of card the own mode knows (SD4=1 only)
+rtl4: $(B)/rtl_test
+	python3 $(ROOT)/tools/ide/sdprog.py --check
+	IDE_CARD=0 $(B)/rtl_test
+	IDE_CARD=1 IDE_SEED=5 $(B)/rtl_test 77
+	IDE_CARD=2 IDE_SEED=9 $(B)/rtl_test 3
+	SD4_W4=1 $(B)/rtl_test
+	SD4_W4=2 $(B)/rtl_test
+	SD4_SPI=1 $(B)/rtl_test
+	for p in 1 2 3 4; do SD4_PRE=$$p $(B)/rtl_test || exit 1; done
+	SD4_EARLY=1 $(B)/rtl_test
+	IDE_FLIPRD=40 $(B)/rtl_test
+	IDE_FLIPWR=40 $(B)/rtl_test
+	IDE_HS=0 $(B)/rtl_test
+	IDE_HS=-1 IDE_CARD=1 $(B)/rtl_test
+	IDE_MAXMHZ=25 $(B)/rtl_test
+
 rtl: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(B)/rtl_time_wf $(TFAST) $(TFASTW)
 	python3 $(ROOT)/tools/ide/sdrom.py --check
 	python3 $(ROOT)/tools/ide/sdprog.py --check
@@ -208,4 +225,4 @@ rtl-mutants: $(B)/rtl_test $(B)/rtl_lide $(B)/rtl_time $(TFAST)
 	  [ $$a = found ] && k=$$((k+1)); \
 	done; echo "$$k of $(words $(RMUT)) fault bits found by the model's tests on the RTL"; [ $$k = $(words $(RMUT)) ]
 
-.PHONY: all model lide mutants rtl rtl-mutants sd4 sd4-speed sd4-mutants
+.PHONY: all model lide mutants rtl rtl4 rtl-mutants sd4 sd4-speed sd4-mutants

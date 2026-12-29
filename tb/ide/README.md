@@ -228,6 +228,50 @@ of an access's clocks (`tb_ide_time.cpp`; the tests beside the model have no clo
 them is printed and not judged); `sh tb/ide/top.sh mutants` tries 18, 19, 1, 16, 20, 21, 22, 23, 25, 26, 27 and 28 to 31 on the whole
 design. Bit 28 is also the must-fail case of the speed test under Kickstart (below).
 
+## The card's own mode (session S4, revision 12)
+
+The Amiga design's card side is `rtl/adapter/b64_sdc.v` since revision 12: the card in its own mode with four
+data lines, SPI mode as the last way back (`docs/IDE_SPEC.md` section 7A). The card model with all its lines is
+`sdcard4_model.h` (it holds `sdcard_model.h` for a card that is in SPI mode), the unit wrapper `ide_unit4.v`.
+Everything here is built with `SD4=1` into `build/ide4`:
+
+| Command | What it runs |
+|---|---|
+| `make -C tb/ide SD4=1 rtl4` | the model's tests of `test_model.c` on `b64_ide.v` with `b64_sdc.v` (as `make rtl`'s `rtl_test`), with the kinds of card by the environment: `SD4_W4=1` a card that refuses four lines, `2` one with a data line stuck; `SD4_SPI=1` a card left in SPI mode; `SD4_PRE=1` to `4` a card found at rest in its own mode, in a read stream, in the middle of a block, programming; `SD4_EARLY=1` a first block two clocks early |
+| `make -C tb/ide SD4=1 sd4` | `tb_sd4.cpp`, the own mode's bench, at 12x clocks and at 22x clocks (a bit of 8 clocks): K 24 kinds of card; F wrong bits in blocks read and written, at the fast clock only or always, on any line or on one; A reading ahead (what is fetched, what is given, that a write or any other command drops it, the card's end); W a write counts only when the card is no longer busy, a late error, a refused block, a card that stays busy; R 44 cuts by a RESET or a reload in the middle of a transfer and 12 reloads during the start-up; N no card and a card pulled out. `SD4_ONLY=KF` runs only those parts |
+| `make -C tb/ide SD4=1 sd4-mutants` | each fault bit of `b64_sdc.v` and of reading ahead on that bench: every one must be found |
+| `make -C tb/ide SD4=1 sd4-speed` | the table of transfer times (part S): SPI mode without reading ahead (what revision 11 does), with it, the own mode with four lines without and with it, with one line; at 12x and 22x clocks. A card's pauses are the same time in every row (in SPI mode the model counts them in bytes the board clocks, so the time of such a byte is measured first). A row counts only when all its commands ended without an error and the fast clock was not given up. `SD4_PZ=first,each,busy` (units of 376 ns): one row with these pauses |
+
+`tb_ide_time.cpp` (the count of an access's clocks) stays the SPI pair's bench: 14 of its expectations are
+revision 11's own (the card's commands and their order), and the times of an access to the board are the same
+with either card side, which `tb_adapter.cpp` checks in every run of the whole design.
+
+The fault bits of `b64_sdc.v` (`fault[17:0]`), by the numbers of `IDE_FAULT=` in the unit benches and where the
+whole design has them:
+
+| `IDE_FAULT` | `b64_sdc.v` | Whole design | The rule that is broken |
+|---|---|---|---|
+| 14 to 17 | 0 to 3 | `fault2` bits 14 to 17 | as bits 14 to 17 above (15 is SPI mode's alone) |
+| 20 to 22 | 4 to 6 | `fault2` bits 20 to 22 | as bits 20 to 22 above |
+| 36 | 7 | `fault4` bit 5 | (a bit of 8 clocks) every bit is half as long |
+| 37 | 8 | `fault4` bit 6 | the start-up runs at full speed |
+| 38 | 9 | `fault4` bit 20 | a block's check sums are not looked at |
+| 39 | 10 | `fault4` bit 21 | the first right point of the search is taken, not the middle of the row |
+| 40 | 11 | `fault4` bit 22 | no second try and no way back after a failure |
+| 41 | 12 | `fault4` bit 23 | a block is sent with `$FFFF` for its check sums |
+| 42 | 13 | `fault4` bit 24 | a row of right points one too short is enough |
+| 43 | 14 | `fault4` bit 9 | the card's own mode is not tried |
+| 44 | 15 | `fault4` bit 10 | four lines are kept although their check failed |
+| 45 | 16 | `fault4` bit 11 | the card's word on a written block is not looked at |
+| 46 | 17 | `fault4` bit 12 | the check sums of data lines 1 to 3 are not looked at |
+| 47 to 49 | (`b64_ide.v` `fault_a` 0 to 2) | `fault4` bits 13, 14, `fault2` bit 0 | reading ahead: a read counts as the next one when only the low 16 bits of its address fit; the card's end does not stop it; an error while reading ahead is shown to the host |
+
+`sh tb/ide/top.sh` has the own mode's cards in the whole design (a card that refuses four lines, a stuck line,
+a card left in SPI mode, the three states a card can be found in, wrong bits on one line, an early block;
+`wantmode=own4`, `own1` or `spi` says what the debug line must show at the end), and `top.sh mutants` the
+bits 9 to 12 of `fault4`. `TBJ=auto` in `top.sh` and in `tb/adapter/run.sh`: one run at a time while the
+machine's load is 7 or more, three below that.
+
 ## Kickstart on the whole design
 
 `sh tb/ide/kick.sh` (or `make -C tb MMU=1 ide-kick`) makes a card image of 8,192 sectors with amitools

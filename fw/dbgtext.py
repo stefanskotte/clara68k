@@ -29,8 +29,9 @@ PIECES = {0: '\r\ncr68020 adapter id={id} b={b}  commands: s status, d last 64 c
           768: '{age} g={gap} n={len} {RW} {DS} {addr} {data} f={fc} i={lvl} {HOW}\r\n', 896: 'T end\r\n'}
 
 # the IDE board: ide = flags (8 the ROM is there, 4 configured, 2 a card, 1 the card is starting) : base,
-# cmd = the last command, sdc = where the card's start-up stopped (b64_sdspi.v's state, 00 if it did not)
-# plus $80 a read failed, $40 a write, $20 a wait; ab = commands refused
+# cmd = the last command, sdc = (revision 12, b64_sdc.v) with a card: $10 four data lines in use, plus the fast
+# clock's sampling point; without one: where the card's start-up stopped; plus $80 a read failed, $40 a write,
+# $20 a wait; sp = 8 the fast clock in use, 4 high speed, 2 the fast clock given up, 1 the card's own mode
 S_IDE = S[:-2] + ' ide={idf}:{idb} cmd={idc} sdc={ids} sp={ida}\r\n'
 
 if __name__ == '__main__':

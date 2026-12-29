@@ -119,11 +119,17 @@ for S in ${FAST:-16 20 22}; do
     # (D2) the card's clock at this speed (a bit of the fast clock is four system clocks): the sampling point the
     # search must find for a card in high speed mode (2) and for one that refuses the switch (5), and the way
     # back to the slow clock when blocks read wrong at the fast one
-    echo "x${S}_ide_card_point phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 wantpt=2 wantfb=0 wantfastrd=1 wantfastwr=1 max=600e6 text=PASS bin=${S}i" >> $L
+    echo "x${S}_ide_card_point phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 wantmode=own4 wantpt=2 wantfb=0 wantfastrd=1 wantfastwr=1 max=600e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_card_refuses_the_switch phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 cardhs=0 wantpt=5 wantfb=0 wantfastrd=1 wantfastwr=1 max=600e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_card_wrong_bits_at_the_fast_clock phase=0 rom=ide_0 lide=$LIDE card=8192 cardfliprd=20 wantfb=1 seed=8 max=900e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_card_wrong_bits_in_written_blocks phase=0 rom=ide_0 lide=$LIDE card=8192 cardflipwr=20 wantfb=1 wantfastwr=1 seed=9 max=900e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_no_card phase=0 rom=ide_1 lide=$LIDE text=PASS bin=${S}i" >> $L
+    # (S4, revision 12) the card's own mode at this speed: a card that refuses four lines, one left in SPI mode by an
+    # earlier file, one found in a read stream, wrong bits on one data line at any clock (the board ends on one line)
+    echo "x${S}_ide_card_refuses_four_lines phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 cardw4=1 wantmode=own1 wantfb=0 seed=3 max=900e6 text=PASS bin=${S}i" >> $L
+    echo "x${S}_ide_card_left_in_spi_mode phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 cardspi=1 wantmode=spi wantfb=0 seed=4 max=900e6 text=PASS bin=${S}i" >> $L
+    echo "x${S}_ide_card_found_in_a_read_stream phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 cardpre=2 wantmode=own4 seed=5 max=900e6 text=PASS bin=${S}i" >> $L
+    echo "x${S}_ide_card_wrong_bits_on_one_line phase=0 rom=ide_0 lide=$LIDE card=8192 cardfliprd=20 cardflipall=1 cardflipline=2 wantmode=own1 seed=7 max=1200e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_fault_build_no_fault phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 max=600e6 text=PASS bin=${S}f" >> $L
     echo "%x${S}_card_clock_at_twice_the_speed phase=0 rom=ide_0 lide=$LIDE card=8192 fault4=32 max=600e6 expect=fail bin=${S}f" >> $L
     echo "%x${S}_card_start_up_at_full_speed phase=0 rom=ide_0 lide=$LIDE card=8192 fault4=64 max=600e6 expect=fail bin=${S}f" >> $L

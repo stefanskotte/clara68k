@@ -902,7 +902,9 @@ own mode with four lines and at high speed, in the middle of a stream it is send
 programming a written block, or in SPI mode from an earlier file. Once after the FPGA is loaded (not at the
 Amiga's RESET, as before):
 
-1. 2 ms, then 80 clocks at the start-up rate with every line let go.
+1. 2 ms, then **256 clocks** at the start-up rate with every line let go. (80 would do for a fresh card. A card
+   that was in the middle of a long answer when the FPGA was loaded must have sent it to its end before the
+   board drives the command line: found by the bench at 22x, where a reload fell into an answer of 136 bits.)
 2. **CMD12**, its answer taken if one comes and not looked at; then data line 0 is watched until it has
    been high for 15 bytes in a row, for a second at most. A card that was sending stops; a card that was
    receiving or programming finishes the blocks whose check sums were right and comes to rest. **CMD0 is not
@@ -1004,10 +1006,34 @@ repository for bench test 0g, which is a file that ran on the board.
 
 **The debug line.** `sdc`'s low five bits: with a card, 16 if four lines are in use, plus the fast clock's
 sampling point (0 when there is none); without a card, where the start-up stopped. The digit `sp`: 8 the
-fast clock is in use, 4 the card has switched to high speed, 2 something was given up since the start-up
-(the fast clock, or four lines), **1 the card's own mode (0: SPI mode)**. A healthy card: `sdc=1x`,
-`sp=D` or `9`. A card in SPI mode: `sp=8` or `C` and `sdc=0x`, as revision 11 showed it but for the lowest
-bit. The item `b` begins with `C` (revision 12).
+fast clock is in use, 4 the card has switched to high speed, 2 the fast clock was given up since the
+start-up, **1 the card's own mode (0: SPI mode)**. A healthy card: `sdc=1x`, `sp=D` or `9`. A card in its own
+mode on one line (it refused four, a line is stuck, or a block failed at the slow clock with four): `sdc=0x`
+with `sp=D`, `9`, `7` or `3`. A card in SPI mode: `sp=8` or `C` and `sdc=0x`, as revision 11 showed it but
+for the lowest bit. The three bits above the five of `sdc` are, as before, a read that failed, a write that
+failed, a time limit that ran out; **a block that failed while reading ahead sets them too**, though the
+host is told nothing of it (it did not ask for that sector yet). The item `b` begins with `C` (revision 12).
+
+**As built, where it says more than 7A.3 to 7A.5:**
+
+- *One more try at the fast clock is counted per run of failures*: a block that goes right clears the count,
+  so the fast clock is given up only by two failures in a row, not by two in a day.
+- *A time limit that runs out is a failure like a wrong check sum* and walks the same ladder.
+- *An error bit in the answer to CMD12* (the card's own word on the stream it has just ended) is the card's
+  error at once, without the ladder.
+- *After a write stream* CMD13 is repeated while the card says it is still programming (its state in the
+  answer), for a second at most; the write counts as done only with the card back in its transfer state.
+- *A refusal of ACMD6* (no answer, or an answer with an error bit) is "one line", not SPI mode.
+- *Reading ahead* (`b64_ide.v`, parameter `RA`): after the last sector of a read command the stream is left
+  open and up to eight sectors more are fetched into the ring, never beyond the card's last sector. A read
+  command whose first sector is the one behind the last one given continues from the ring; **every other
+  command closes the stream and drops what was read ahead before it does anything else** (a write, a read
+  elsewhere, IDENTIFY, SET MULTIPLE, a reset), so nothing read ahead can be given out after a write. An error
+  while reading ahead is dropped with the data: the sector is fetched again when it is asked for, and fails
+  then if it still does.
+- *The check sums of the four lines* are made in one shared step (the four registers shift together, with the
+  bits taken from the pins, the bits sent, or their own top bits when a sum is sent): written as separate
+  cases the synthesis made about 850 cells more of the same logic.
 
 **Not built, and why:** the announcement of a write's length (ACMD23: sectors announced and then not
 written, because a RESET ended the command, may read as erased; it can only be judged on real cards); a
