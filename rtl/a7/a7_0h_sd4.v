@@ -397,7 +397,7 @@ module a7_sd4 #(
     localparam [8*112-1:0] TP = "0h w=A f=BB pt=CCCCCCCC/D kb=EEEEE er=FFFFF ce=GGGGG us=HHHHHHHH fw=IIIIIIII nw=JJJJJJJJ dt=KKKKKKKK mx=LLLLLL\r\n";
     reg  [7:0]  txt [0:1023];
     reg  [6:0]  fi = 7'd0;                          // the place in the line
-    reg  [1:0]  fs = 2'd0;                          // 0 idle, 1 a character, 2 a number's digit
+    reg  [2:0]  fs = 3'd0;                          // 0 idle, 1 the template's character, 2 what it is, 3 a number's value, 4 its digits
     reg  [31:0] fv = 32'd0;
     reg  [3:0]  fd = 4'd0;                          // the digit being made
     reg  [7:0]  fprev = 8'd0;
@@ -414,7 +414,18 @@ module a7_sd4 #(
             else begin k = LP - 7'd1 - (i >= LP ? LP - 7'd1 : i); tchar = TP[8 * k +: 8]; end
         end
     endfunction
-    wire [7:0]  tch = tchar(fi);
+    wire [7:0]  tch0 = tchar(fi);
+    // the letters that follow the present one in the same field (the field's width less one, at its first letter)
+    reg  [2:0] frem;
+    integer    fj;
+    always @* begin
+        frem = 3'd0;
+        for (fj = 1; fj < 8; fj = fj + 1)
+            if ({1'b0, fi} + fj < {25'd0, flen} && tchar(fi + fj[6:0]) == tch0 && {29'd0, frem} == fj - 1)
+                frem = fj[2:0];
+    end
+    reg  [7:0]  tch = 8'd0;                         // the template's character, a clock after its place
+    reg  [2:0]  trem = 3'd0;
     wire        isfld = tch >= "A" && tch <= "L";
     wire        isbin = !f_hdr && tch == "C";
     function [31:0] p10(input [2:0] k);
@@ -423,7 +434,7 @@ module a7_sd4 #(
         3'd4: p10 = 32'd10000; 3'd5: p10 = 32'd100000; 3'd6: p10 = 32'd1000000; default: p10 = 32'd10000000;
         endcase
     endfunction
-    // a field's value, and how many characters of it follow the present one
+    // a field's value
     reg  [31:0] fsel;
     always @* begin
         fsel = 32'd0;
@@ -443,52 +454,44 @@ module a7_sd4 #(
             "E": fsel = {15'd0, kb};
             "F": fsel = {16'd0, er};
             "G": fsel = {16'd0, ce};
-            "H": fsel = tot > 32'd99999999 ? 32'd99999999 : tot;
-            "I": fsel = fw > 32'd99999999 ? 32'd99999999 : fw;
-            "J": fsel = nw > 32'd99999999 ? 32'd99999999 : nw;
-            "K": fsel = dt > 32'd99999999 ? 32'd99999999 : dt;
-            default: fsel = mx > 20'd999999 ? 32'd999999 : {12'd0, mx};
+            "H": fsel = tot;
+            "I": fsel = fw;
+            "J": fsel = nw;
+            "K": fsel = dt;
+            default: fsel = {12'd0, mx};
         endcase
-    end
-    // the letters that follow the present one in the same field (the field's width less one, at its first letter)
-    reg  [2:0] frem;
-    integer    fj;
-    always @* begin
-        frem = 3'd0;
-        for (fj = 1; fj < 8; fj = fj + 1)
-            if ({1'b0, fi} + fj < {25'd0, flen} && tchar(fi + fj[6:0]) == tch && {29'd0, frem} == fj - 1)
-                frem = fj[2:0];
     end
     reg  [2:0] fk = 3'd0;                           // the digit's place: 10^fk, or bit fk
     wire [9:0] fbase = f_hdr ? 10'd0 : {{1'b0, pi} + 3'd1, 7'd0};
+    // (a number that does not fit its places shows 9s: the digit's count stops at 9 and the rest is dropped)
     always @(posedge clk) begin
         f_we <= 1'b0; f_fin <= 1'b0;
         case (fs)
-        2'd0: if (f_go) begin fi <= 7'd0; fprev <= 8'd0; fs <= 2'd1; end
-        2'd1: if (fi == flen) begin f_fin <= 1'b1; fs <= 2'd0; end
-              else if (isfld) begin
-                  if (tch != fprev) begin fv <= fsel; fk <= frem; fd <= 4'd0; fprev <= tch; end
-                  fs <= 2'd2;
-              end
-              else begin f_we <= 1'b1; f_wa <= fbase + {3'd0, fi}; f_wd <= tch; fi <= fi + 7'd1; fprev <= tch; end
-        2'd2: if (isbin) begin f_we <= 1'b1; f_wa <= fbase + {3'd0, fi}; f_wd <= fv[fk] ? "1" : "0"; fi <= fi + 7'd1; fk <= fk - 3'd1; fs <= 2'd3; end
-              else if (fv >= p10(fk) && fd != 4'd9) begin fv <= fv - p10(fk); fd <= fd + 4'd1; end
-              else begin f_we <= 1'b1; f_wa <= fbase + {3'd0, fi}; f_wd <= 8'h30 + {4'd0, fd}; fi <= fi + 7'd1; fd <= 4'd0; fk <= fk - 3'd1; fs <= 2'd3; end
-        default: fs <= 2'd1;                        // (a clock for the template's next character)
+        3'd0: if (f_go) begin fi <= 7'd0; fprev <= 8'd0; fs <= 3'd1; end
+        3'd1: begin tch <= tch0; trem <= frem; fs <= 3'd2; end
+        3'd2: if (fi == flen) begin f_fin <= 1'b1; fs <= 3'd0; end
+              else if (isfld) fs <= tch != fprev ? 3'd3 : 3'd4;
+              else begin f_we <= 1'b1; f_wa <= fbase + {3'd0, fi}; f_wd <= tch; fi <= fi + 7'd1; fprev <= tch; fs <= 3'd1; end
+        3'd3: begin fv <= fsel; fk <= trem; fd <= 4'd0; fprev <= tch; fs <= 3'd4; end
+        3'd4: if (isbin) begin f_we <= 1'b1; f_wa <= fbase + {3'd0, fi}; f_wd <= fv[fk] ? "1" : "0"; fi <= fi + 7'd1; fk <= fk - 3'd1; fs <= 3'd1; end
+              else if (fv >= p10(fk)) begin fv <= fv - p10(fk); if (fd != 4'd9) fd <= fd + 4'd1; end
+              else begin f_we <= 1'b1; f_wa <= fbase + {3'd0, fi}; f_wd <= 8'h30 + {4'd0, fd}; fi <= fi + 7'd1; fd <= 4'd0; fk <= fk - 3'd1; fs <= 3'd1; end
+        default: fs <= 3'd0;
         endcase
     end
     reg  [9:0] ra = 10'd0;
-    reg  [7:0] rq = 8'd0;
+    reg  [7:0] rq0 = 8'd0, rq = 8'd0;               // (a register after the block RAM's own: its output is slow)
     always @(posedge clk) begin
         if (f_we) txt[f_wa] <= f_wd;
-        rq <= txt[ra];
+        rq0 <= txt[ra];
+        rq <= rq0;
     end
 
     // ---- the serial line and the lights ----
     reg  [GAP:0] gap = 0;
     reg  [2:0]   sl = 3'd0;                         // the line being sent
     reg  [6:0]   si = 7'd0;
-    reg  [2:0]   ss = 3'd0;                         // 0 between two rounds, 1 address, 2 the RAM, 3 send, 4 wait
+    reg  [2:0]   ss = 3'd0;                         // 0 between two rounds, 1 address, 2 and 5 the RAM, 3 send, 4 wait
     reg          go = 1'b0;
     wire         ubusy;
     always @(posedge clk) begin
@@ -497,7 +500,8 @@ module a7_sd4 #(
         case (ss)
         3'd0: if (gap == 0 && st == S_DONE) begin sl <= 3'd0; si <= 7'd0; ss <= 3'd1; end
         3'd1: begin ra <= {sl, si}; ss <= 3'd2; end
-        3'd2: ss <= 3'd3;
+        3'd2: ss <= 3'd5;
+        3'd5: ss <= 3'd3;
         3'd3: if (!ubusy && !go) begin go <= 1'b1; ss <= 3'd4; end
         3'd4: if (!ubusy && !go) begin
                   if (rq == 8'h0A) begin
