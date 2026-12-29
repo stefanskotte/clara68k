@@ -98,6 +98,7 @@ public:
     int    sel = 0;                                           // what the small ROM is to do (register $3A)
     // the ROM link's check (link_check.h): told of every cycle's end, and of the program's phases (register $3C)
     std::function<void(const Cyc&)> on_cycle; std::function<void(int)> on_phase;
+    FILE  *cyc_file = nullptr;                                // (R1) cycfile=NAME: a line for every ended bus cycle
     double fc_min = 1e9;                                      // (R1) the shortest time from a new function code to AS
     // (session Q1) Interrupts around the access that takes the request away (irq_check.h, rom/irqoff.s):
     //  - iack_late_ok: asked when an acknowledge's level is not the one the lines ask for, and the level is the one
@@ -689,6 +690,7 @@ private:
         q.g = t_as_rise > 0 ? (int)std::lround((t_as_fall - t_as_rise) / period7 - 1.5) : -1;
         if (log.size() >= 2048) { log.erase(log.begin(), log.begin() + 1024); log_base += 1024; }
         log.push_back(q); log_n++;
+        if (cyc_file) fprintf(cyc_file, "%.1f %c $%06X %04X %c%c fc %d %c n %d g %d\n", t, q.we ? 'w' : 'r', q.a, q.d, q.uds ? 'U' : '-', q.lds ? 'L' : '-', q.fc, q.how, q.n, q.g);
         if (on_cycle) on_cycle(q);
         if (on_end) on_end(q, t);
         kn[q.how == 'X' ? 5 : q.fc == 7 ? 3 : q.how == 'B' ? 4 : q.how == 'V' ? 2 : q.we ? 1 : 0]++;
