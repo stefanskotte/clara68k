@@ -317,6 +317,182 @@ reference: take the 12x clock directly into the PLL with its divider at 6, and m
 that divider step by step, by blanking one 12x clock with a gate cell, until
 `m7` is seen at the wanted step.
 
+### 3.2 The test speeds: 16x, 20x and 22x of 7M (session F1, 27 December 2026)
+
+Written before any board has run them. **These are test files outside the design rule** (the owner, 27 December
+2026: overclocking "was possible up to 22x in some cases, so here we will not abide by design rules, but rather
+test if it works outside spec"): the core's own logic does not meet these periods in the tools' worst case, the
+ratio of worst path to period is reported with each file, and the board decides. What is not the core's logic
+is designed to its real limits here: the PLL, the crossing between the two clocks, the Amiga bus in
+nanoseconds, the SDRAM, the SD card, the flash and the serial line. **12x does not change.** Everything
+of this section is built only with the define `B64_FAST`; without it the text that Yosys reads is the one of
+before, `b64_top.v` refuses a speed above 14x, and two proofs say that the 12x design is what it was:
+`tb/fast/same12.sh` (every changed module is formally the same machine as at commit b63066e) and
+`syn/fast/same12net.sh` (the four 12x netlists are the same circuits, compared without names).
+
+| | 12x | 16x | 20x | 22x |
+|---|---|---|---|---|
+| System clock (PAL) | 85.13 MHz, 11.75 ns | 113.50 MHz, 8.81 ns | 141.88 MHz, 7.05 ns | 156.07 MHz, 6.41 ns |
+| Clock source | ball L1 | PLL from ball L1 | PLL from ball L1 | PLL from ball L1 |
+| PLL: reference, feedback divider, output divider, oscillator | none | 14.19 MHz, 8, 6, 681.0 MHz | 14.19 MHz, 10, 4, 567.5 MHz | 14.19 MHz, 11, 4, 624.3 MHz |
+| Grid steps per 7M clock, per half | 12, 6 | 16, 8 | 20, 10 | 22, 11 |
+| `OFS12` (the 12x grid in front of the PLL) | (the grid itself: `PHASE_OFS` 1) | 1 | 1 | 1 |
+| `REF_STEP`, `M7_DLY`, `PHASE_OFS` (default) | | 5, 7, 3 | 5, 8, 5 | 3, 10, 5 |
+| `DTACK_LAT`: the look before the end of S4 | 3: 35.25 ns | 4: 35.25 ns | 5: 35.25 ns | 6: 38.45 ns |
+| SDRAM CAS latency | 2 | 3 | 3 | 3 |
+| SDRAM read data taken (12.5), first choice | falling or rising (both passed on the board) | rising | rising | rising |
+| Last digit of the debug `id` (15.1) | 4 | 6 | 7 | 8 |
+
+(14x, section 3.1, is as it was and is not built in this session.)
+
+**The PLL** (`rtl/adapter/b64_clk.v`; the data sheet's limits: phase detector 10 MHz or more, oscillator 400 to
+800 MHz, output 3.125 to 400 MHz). The board's ICS570B stays at 12x (the owner, 26 December 2026) and no PLL is
+fed from 7M, which is below the phase detector's 10 MHz. The reference is section 3.1's: a register of the 12x
+domain that rises at steps `REF_STEP` and `REF_STEP` + 6 of the 12x grid (14.19 MHz), so that the new clock
+stands in one known place against 7M after every lock. The feedback is the output itself through the PLL's own
+divider (8, 10, 11), so one edge in 8, 10 or 11 stands on an edge of the reference. The oscillator's periods
+are 1.47, 1.76 and 1.60 ns. The data sheet's period jitter at 100 MHz and above is 0.1 ns from peak to peak,
+its duty cycle 45 to 55 %. The gate, the lock wait and the power-up hold are section 3.1's.
+
+**The 12x grid in front of the PLL has `OFS12` 1**, the proven 12x value, so its step 0 is the step 0 of the
+12x files that run on the boards. Everything below is measured against that step.
+
+**Where the new grid's step 0 lands**, in nanoseconds behind the 12x grid's step 0 (`tools/fast/clkplan.py`
+computes it for every setting):
+
+> offset = `REF_STEP` x 11.75 ns + D + (n0 + 3 - `PHASE_OFS`) x period, modulo 141 ns
+
+D is the way from the 12x domain's flip-flops to the new domain's: the reference register's delay and way to
+the PLL, less the feedback's way, plus the gate cell and **the new clock's tree**, which the tools give as
+zero. n0 is the new clock's falling edge that first sees `m7` (below). The estimate of D: 1.4 to 1.7 ns from
+the routed 14x design (`docs/ADAPTER_ARCH.md` 9.13), and for the tree what the data sheet's two clock-to-pin
+figures differ by (6.8 ns with the plain clock pin, 4.1 ns with a PLL that takes the tree out: 2.7 ns for the
+pin and the tree, so about 2 ns for the tree): **D is about 3.75 ns, give or take 1 ns**, and the board gives
+the rest. The settings, with D taken as 3.75 ns:
+
+| Speed | Step in time | `REF_STEP` / `M7_DLY` / `PHASE_OFS` | Step 0 against 12x | The look at DTACK against 12x |
+|---|---|---|---|---|
+| 16x | 2.94 ns | 4 / 7 / 2 | -2.1 ns | -2.1 ns |
+| | | **5 / 7 / 3 (default)** | **+0.8 ns** | **+0.8 ns** |
+| | | 3 / 7 / 0 | +3.75 ns | +3.75 ns |
+| 20x | 2.35 ns | 3 / 8 / 2 | -3.3 ns | -3.3 ns |
+| | | **5 / 8 / 5 (default)** | **-0.95 ns** | **-0.95 ns** |
+| | | 4 / 8 / 3 | +1.4 ns | +1.4 ns |
+| 22x | 1.07 ns | 5 / 10 / 9 | -1.6 ns | -4.8 ns |
+| | | 4 / 10 / 7 | -0.5 ns | -3.7 ns |
+| | | **3 / 10 / 5 (default)** | **+0.55 ns** | **-2.65 ns** |
+| | | 2 / 10 / 3 | +1.6 ns | -1.6 ns |
+| | | 1 / 10 / 1 | +2.7 ns | -0.5 ns |
+
+A positive number is later. **The neighbours to try** if a speed's default shows bus errors, in this order:
+the row below the default (later), then the row above (earlier). A file's `id` begins with its `PHASE_OFS`
+and `DTACK_LAT`, which names the row.
+
+**The look at DTACK** must stand where 12x's pair puts it (section 4.4: the pin is taken 35.25 ns before the
+edge that ends S4, which on the bench's delays is 0.7 ns laxer than a 68000 and runs on both boards). At 16x
+and 20x four and five clocks are 35.25 ns exactly. **At 22x no whole number of clocks is**: five are 32.05 ns
+(3.2 ns laxer than the proven look, which already stands at a 68000's limit) and six are 38.45 ns (3.2 ns
+stricter, 2.5 ns stricter than a 68000; the pairs that were 12 ns stricter than 12x's still started both
+boards, the pair 24 ns stricter did not start one of them). **Six is the default**, and the default grid of
+22x is the setting half a nanosecond late, so the look is 2.65 ns early and the bus edges 0.55 ns late.
+`DTACK_LAT` 5 is the variant to try if cycles come out a 7M clock long.
+
+**The crossing between the clocks, by construction.** Three signals cross from the 12x clock to the new one:
+`m7` (7M again, from the 12x counter), `slip12` and the gate's enable. The last two are levels that pass two
+flip-flops. `m7` decides which edge of the new clock is step 0, so its sample must never stand on its edge.
+The two clocks are locked: `m7`'s edge always arrives at the same place x against the new clock's edges,
+with x = r - D (r: `m7`'s way to the sampling flip-flop, about 2 ns). In section 3.1's form `m7` rose with the
+reference and was taken at the falling edge half a period later, a window for x of plus and minus half a
+period around zero: at 22x that is 3.2 ns either way, and the estimate of x (-1.75 ns, between -3 and -0.5)
+uses nearly all of the early side. **So `m7` now rises `M7_DLY` steps of 12x behind the reference**, chosen
+for each speed so that its edge falls where the estimate of x is in the middle of the window:
+
+| Speed | `m7` behind the reference (`M7_DLY` modulo 6) | The sample is the same for x from | To | To spare around -3 to -0.5 ns |
+|---|---|---|---|---|
+| 16x | 1 step (11.75 ns: one clock and 2.94 ns) | -7.34 ns | +1.47 ns | 4.3 and 2.0 ns |
+| 20x | 2 steps (23.5 ns: three clocks and 2.35 ns) | -5.88 ns | +1.18 ns | 2.9 and 1.7 ns |
+| 22x | 4 steps (47 ns: seven clocks and 2.14 ns) | -5.34 ns | +1.07 ns | 2.3 and 1.6 ns |
+
+(`M7_DLY` is 6 more than the table's number where that keeps `PHASE_OFS` in one hexadecimal digit: `m7` then
+falls where it rose, which is the same edge for the PLL's clock.) What stays an estimate is the tree's 2 ns.
+
+**What a sample on the other side would do, and what the bench shows.** If a board's x were beyond an end of
+the window, the sample would be taken one edge earlier or later and step 0 would stand one system clock away
+from where the formula above puts it. Because the window is one period wide, that is the same as the new
+clock standing a little later or earlier inside the next period: the bench moves the new clock through more
+than a whole period (`pll=`, twelve places and both ends of the window) and the Amiga side's checker, which
+measures every bus time in nanoseconds, passes at every place at all three speeds. **So no place of the
+clock gives wrong bus timing; the window's purpose is only to keep `m7`'s edge away from the sampling edge
+itself**, where jitter could take the sample differently from one 7M clock to the next. The grid would then
+see 7M move by a clock and say so (`slip=1` on the serial line, the red LED). The routed design's r is read
+from each build and checked against the window with the whole estimate of D (`syn/fast/paths.py`). Question
+O-381.
+
+**Every constant that is a time**, for each speed. A search of `rtl/adapter` for numbers that assumed 12x
+found the rows marked "new".
+
+| What | Rule | 12x | 16x | 20x | 22x | |
+|---|---|---|---|---|---|---|
+| Bus states, E, VMA, the IPL look, `IPL_SETTLE`, arbitration, the RESET pulse (132), the release after reset (16, 32) | counted in clocks of 7M | | | | | unchanged |
+| Power-up hold | 394 ms | 2^25 | 2^26 - 22,369,616 | 2^26 - 11,184,808 | 2^26 - 5,592,404 | formula |
+| PLL lock wait; the 12x grid's settling | 2^16 and 256 clocks of 12x | | | | | unchanged |
+| 7M counted as lost | `MUL` + 3 clocks without an edge | 15 | 19 | 23 | 25 | the grid's counter has 5 bits above 16x: new |
+| SDRAM: clocks before the first command | 200 us | 17,100 | 22,800 | 28,500 | 31,350 | formula |
+| SDRAM: refresh every | 7.52 us (7.81 allowed) | 640 | 853 | 1,066 | 1,173 | formula; the two counters that hold it are wider above 16x: new |
+| SDRAM: tRCD, tRP (18 ns) | clocks | 2 | 3 (26.4 ns) | 3 (21.2 ns) | 3 (19.2 ns) | new |
+| SDRAM: tRC (60 ns) | clocks | 6 | 7 (61.7 ns) | 9 (63.5 ns) | 10 (64.1 ns) | new |
+| SDRAM: tRAS (42 ns), from the shortest way through a write | clocks | 5 | 6 (52.9 ns) | 7 (49.4 ns) | 7 (44.9 ns) | new: one clock more behind a write at 20x and 22x |
+| SDRAM: tDPL (12 ns) | clocks | 2 | 2 (17.6 ns) | 3 (21.2 ns) | 3 (19.2 ns) | follows from the row above |
+| SDRAM: mode register to command (12 ns, 2 clocks) | clocks | 2 | 2 | 2 | 2 | |
+| SD card: clock while it starts | 400 kHz at most | 332 kHz (a quarter of a bit is 64 clocks) | 222 kHz (128) | 277 kHz (128) | 305 kHz (128) | new |
+| SD card: clock afterwards | 25 MHz at most | 21.28 MHz (1) | 14.19 MHz (2) | 17.74 MHz (2) | 19.51 MHz (2) | new |
+| SD card: the waits (2 ms, 1.5 s, 200 ms, 1 s) | `SDC_MS` clocks in a millisecond | 85,130 | 113,506 | 141,883 | 156,071 | formula; the counter of 28 bits holds 1.5 s at 22x (234 million) |
+| Flash: its clock | (its data are looked at 3 system clocks after the clock falls: 35 ns at 12x) | 21.28 MHz | 14.19 MHz | 17.74 MHz | 19.51 MHz | new: a quarter of a bit is 2 clocks above 12x, the look 7 clocks (45 ns at 22x) after the fall |
+| Serial line | 115,200 baud | 739 | 985 | 1,232 | 1,355 | formula: new for 20x and 22x; the receiver's counter is wider |
+| Debug channel: a second | clocks | 85,130,000 | 113,506,666 | 141,883,333 | 156,071,666 | formula; the counter has 28 bits above 16x: new |
+| Debug channel: watchdog (no bus cycle) | about 0.8 s | 2^26: 0.79 s | 2^26: 0.59 s | 2^27: 0.95 s | 2^27: 0.86 s | new |
+| The IDE board, the caches, the ports | no times | | | | | unchanged |
+
+**What can't be stretched, and where it stands.** The SDRAM is inside its data sheet at all three speeds
+(section 12.5; at 22x the clock's high and low times have 0.4 ns to spare against the PLL's duty cycle; every
+register at an SDRAM pin is in the pin's own cell; which read edge fits is the board's to find, with the
+memory test). The Amiga bus keeps its nanoseconds (the table of settings). The SD
+card and the flash stay inside their own limits. The crossing is as above. Everything else, the core, the
+caches, the MMU block, the FPU, is a path from register to register that is too long on paper by the ratio
+each file states, and a fault there shows as a wrong result, a crash or a halt, not as damage.
+
+### 3.3 What a switch at run time would need (row B-3; not built)
+
+Written at the end of session F1, from what building three fixed speeds showed.
+
+- **The clock.** One PLL can give all the speeds only if its feedback divider changes, which is a new lock
+  (up to 15 ms without a clock) and a new place against 7M. The safe form is therefore the one section 3.1
+  names: a register is written, the Amiga is reset, and while the core is in reset the gate closes, the PLL
+  is given the new divider (two PLLs, one for each of two speeds, or the dividers through the PLL's
+  programming port, which the open tools have not been tried with here), the lock wait runs, the grid locks
+  again, and the gate opens. 12x itself needs no PLL: a switch between the pin's clock and the PLL's (DCSC)
+  is the second cell.
+- **The SDRAM must not see the change.** Its controller has no reset and its refresh must go on. So before
+  the gate closes: the write buffer empty, all rows closed, one refresh just done. The chip wants 8,192
+  refreshes in every 64 ms: a lock wait of 1 ms is the time of about 130 of them, which the first refreshes
+  afterwards make good if they come in a burst (a rule to add to the controller: "n refreshes owed").
+  The mode register does not change if every speed uses latency 3 (12x would lose one clock a burst).
+- **Every row of the table above becomes a register or a multiplexer**: the grid's length and its three
+  compare values, `PHASE_OFS`, `DTACK_LAT`, the SDRAM's four waits, its refresh interval, the read edge, the
+  card's and the flash's quarters, the millisecond, the baud divider, the second. Session F1 made each of them
+  a parameter with one place of use, so the list is complete; none is in a path that decides the timing
+  except the grid's compares and the SDRAM's wait counter, which would be loaded from registers.
+- **The read edge is in the pins.** At the test speeds the register that takes the read data is in each data
+  pin's own cell (12.5), and a pin's cell has one such register: a file has one read edge. A file that
+  switches speeds needs the edge that fits its fastest speed to fit the slower ones too (the rising edge
+  does, by the windows of 12.5, if the loop delay is under 4.2 ns), or the pin cell's two-edge input.
+- **Timing closes for the fastest speed in the file**, so a file that can switch to 22x is a 22x file by its
+  ratio whatever speed it runs at; the gain of a switch is only that one file serves.
+- **The caches and the core keep their state** across the switch if the core is only held (not reset) while
+  the clock is away; the simple form with a reset of the Amiga needs nothing of that.
+- **Order of work, if it is wanted:** the fixed files on the board first (which speeds work at all, and with
+  which settings: O-380 to O-383), then the switch with a reset, then, if the owner wants it, without one.
+
 ## 4. The 68000 bus as the Amiga needs it
 
 The adapter drives the bus the way a 68000 at 7.09 MHz does, because the
@@ -554,6 +730,80 @@ load it: off). During the core's SDRAM and cache accesses they are off,
 so the FPGA's data pins and the Amiga's data bus do not see each other.
 The address and strobe switches are on whenever the adapter owns the
 bus.
+
+### 4.11 No pause between two accesses (session R1, 28 December 2026)
+
+**What was measured** (`docs/LOG.md` of 28 December 2026; `tools/chipprobe`, `tb/boot` with `agnus=1`). Until
+this session the bus master ended an access at the rising edge of 7M that ends S7, said so to the ports, and
+could begin the next access only at a rising edge at which the new request already stood: the next rising edge
+but one at the earliest. Between two accesses the bus therefore stood still for one whole clock of 7M, where
+the cycles of one access follow each other without a pause (4.6). One clock in five is not the whole cost. The
+chip bus works in slots of two clocks of 7M (a colour clock), and a cycle to Chip RAM or a chip register is
+answered only in step with them (4.3). Cycles of 4 clocks that follow each other without a pause stay in step;
+a cycle that begins one clock late waits one more. So every word written to Chip RAM cost 6 clocks of 7M, not
+4, and with a display of four bitplanes 7 on average, because every second such cycle falls into a slot that
+the display's DMA has taken.
+
+**The rule.** An access may begin at the very edge at which the one before it ends, as the second cycle of a
+long word always could. Nothing else changes on the bus: every cycle is the 68000's of 4.1 and 4.2, AS is high
+between two cycles for the same 211 ns as between the two cycles of a long word, the order of the cycles is
+the program's, and no cycle is added, left out or joined with another.
+
+**How.** Two things, both in `b64_bus.v`:
+
+1. *The answer of an access is given when its last cycle's strobes go high* (the falling edge of 7M that begins
+   S7; in the clock after it, when a read's data has been taken from the pins), not half a clock of 7M later at
+   the end of S7. At that edge the cycle is over for the Amiga: the strobes are high, a write's data has been
+   taken, a read's data is in the adapter's registers, and whether the cycle ended with DTACK or BERR was
+   decided at the end of S4. The bus master finishes S7 by itself (R/W high, the data pins let go at its end).
+   The ports thus learn half a clock of 7M earlier that the access is done, and their next request (the next
+   queued write after 2 system clocks) stands before S7 ends. If it does, that edge is the next access's S0.
+   Not answered early, but at the end of S7 or later as before: an access that ends with BERR; one answered
+   with VPA (the CIAs); the interrupt acknowledge; and an access after which the interrupt lines must settle
+   (section 6). For these nothing changes.
+2. *An access may begin up to `LATE` system clocks after the rising edge of 7M* when the bus is idle. S0 does
+   one thing, it puts the function code out, and the 68000's limit for that is 90 ns before AS, which falls a
+   whole clock of 7M after S0's edge. `LATE` is the number of system clocks that leaves the function code 100 ns
+   or more: 3 at 12x (105.7 ns), 4 at 14x and 16x, 5 at 20x, 6 at 22x (102.5 ns). The address comes at S1 as
+   always, and everything from S1 on is where it was. This is for the core: after a read it needs some clocks
+   to ask for the write that follows (6 in `OR.W D0,(A0)`), which is more than half a clock of 7M at 12x.
+   The bus is given to another master (section 5) only at a rising edge, as before; an access does not begin
+   late in a clock in which BR asks.
+
+Hand-over times and what fits (system clocks from the answer to the next request at the bus master; S7 lasts
+MUL/2 clocks and the request must stand 2 clocks before its end, or up to `LATE` after it):
+
+| What follows | Clocks needed | 12x: up to 7 | 22x: up to 15 |
+|---|---|---|---|
+| The next queued write, or a read that waited for the queue | 2 | no pause | no pause |
+| A fetch from the Amiga bus that follows a fetch | 2 to 4 | no pause | no pause |
+| The write of a read-and-write instruction (`OR.W D0,(A0)+`, `BSET`, `MOVE.W (A0)+,(A1)+`) | 6 | no pause | no pause |
+| The read of the next turn of a loop of reads (`ADD.L (A0)+,D0`, `DBRA`) | 13 | one clock of 7M, and one for the grid | no pause |
+
+**What nobody can tell.** For the Amiga's hardware and for another bus master, two accesses without a pause
+are what the two cycles of a long word are, and a 68000 runs its own cycles like that too. Each cycle's own
+timing against 7M is unchanged except the function code of a late start, which keeps the 68000's limit. The
+core gets a read's data, and the acknowledge of a write that is not queued, half a clock of 7M earlier than
+before against the bus; in both cases the cycle's effect on the Amiga has happened (the strobes are high).
+The accesses whose effect the core must wait for (section 6) keep their old end. The RESET instruction waits
+for the bus master to be idle, not for its answer (section 7), so it still begins after S7.
+
+**What it gives** (the drawing loops of `tools/chipprobe` on the 68030 build, clocks of 7M; the table of
+`docs/LOG.md`): a fill by words takes 4 clocks a word (6 before), a fill by long words 8 (10), a span through
+masks in five bitplanes with five bitplanes of display DMA 34 % fewer clocks at 12x.
+
+**Tests** (`tb/adapter/README.md`). `tb/adapter/rom/nogap.s` with `gap_check.h` (`nogap=1`; the runs `no_pause`
+of `tb/adapter/run.sh`): the order, the strobes and the written data of every data cycle of eight phases
+(words, long words, registers and a register read between writes, read-and-write instructions on words, bytes
+and long words, another master in the middle, code in Chip RAM, a read from an idle bus after 48 lengths of
+code), no clock of 7M between the queued writes and between a read and its instruction's write, 100 ns
+from a new function code to AS, and that accesses do begin late from an idle bus (at 22x the write behind a
+read is asked for before S7 ends, so there only this count shows a late start that is missing: 26 of 214
+accesses from the idle bus begin late in the run, none with the fault). Five faults can be planted (`tb_fault4` bits 15 to 19): no early answer, no
+late start, the answer a clock too soon, a start up to 15 clocks after step 0, a start at S7's end although
+another master asks; each makes a run fail. The measurement of the slots before the change was repeated on
+the owner's A500 at 12x (`tools/chipprobe`'s floppy, 28 December 2026): the board's numbers are the bench's
+within 0.25 %.
 
 ## 5. Bus arbitration
 
@@ -1020,7 +1270,7 @@ project's own, `tools/maprom` (section 11.2), written from this section:
 | `$F002` | read word | A version: `$0100` |
 | `$F004`, `$F006` | read word | Zero (the reference gateware has counters here; this adapter has none) |
 | `$F008` | read and write word | MapROM control. Bit 0: load (writes to the ROM addresses go to the image). Bit 1: active (reads of the ROM addresses come from the image). Reads give the two bits in the low byte |
-| `$F00A` | read and write word | Mode, new in this adapter. Bit 0: the instruction cache follows CACR strictly (section 13.5). Other bits reserved, read as zero |
+| `$F00A` | read and write word | Mode, new in this adapter. Bit 0, strict mode: CACR rules the caches from every reset on, as on the chip, and not only from its first write (section 13.5; its meaning since session C1, 27 December 2026). Other bits reserved, read as zero |
 | the rest of `$F000` - `$FFFF` | read | Zero |
 
 Writes are decoded only inside the board's configured 64 KB.
@@ -1385,6 +1635,84 @@ memory test on the owner's board (session A7, both edges) has decided;
 it is one parameter. If neither edge has margin, one of the free PLLs
 can make a shifted SDRAM clock from the 85.13 MHz.
 
+### 12.5 The SDRAM at the test speeds 16x, 20x and 22x (session F1, 27 December 2026)
+
+The device's limits are kept at every speed (section 3.2 says why: this is not the core's logic). All three
+clocks are shorter than 10 ns, so the CAS latency is 3 (6 ns at least: 22x has 6.41 ns for PAL and 6.35 ns
+for NTSC). The mode register is `$233`.
+
+**The waits**, as parameters of `b64_sdram.v` (`T_RP`, `T_RCD`, `T_RC`, `T_WRX`; the top level's `SD_TRP`,
+`SD_TRCD`, `SD_TRC`, `SD_TWRX`), in clocks, with the time they give at the shorter (NTSC) period:
+
+| | Limit | 12x | 16x | 20x | 22x |
+|---|---|---|---|---|---|
+| Precharge to activate or refresh, `T_RP` | 18 ns | 2 | 3: 26.2 ns | 3: 21.0 ns | 3: 19.1 ns |
+| Activate to read or write, `T_RCD` | 18 ns | 2 | 3: 26.2 ns | 3: 21.0 ns | 3: 19.1 ns |
+| Refresh to the next command, `T_RC` | 60 ns | 6 | 7: 61.1 ns | 9: 62.9 ns | 10: 63.5 ns |
+| One clock more behind a write, `T_WRX` | | 0 | 0 | 1 | 1 |
+| Activate to the earliest precharge (`T_RCD` + 3 + `T_WRX`: the shortest way is a single write) | 42 ns | 5 | 6: 52.4 ns | 7: 48.9 ns | 7: 44.5 ns |
+| Last data in to precharge (2 + `T_WRX`) | 12 ns | 2 | 2: 17.5 ns | 3: 21.0 ns | 3: 19.1 ns |
+| Activate to activate in another bank | 12 ns | 2 | 3 | 3 | 3 |
+| Refresh every (`SD_REF`) | 7.81 us on average | 640 | 853 | 1,066 | 1,173 |
+
+At 20x the extra clock behind a write is needed by NTSC's period only (six clocks are 42.3 ns for PAL and
+41.9 ns for NTSC); one file serves both, so it is there. The values are checked three times: by
+`tools/fast/clkplan.py` when they are chosen, by the SDRAM model of the benches in nanoseconds on every
+command (also the clock's period against the latency that was set), and by `syn/fast/idcheck.py` from the
+parameters the synthesis reports for each file that is built.
+
+**The read data.** With L as in section 12.4 and T the period, the word that the SDRAM starts to drive at its
+edge in clock k can be taken at three places. The third is new: the falling edge one clock later, with one
+clock more before the state machine has the word (`RD_EDGE` 2, "late").
+
+| Capture | Works for L | 16x (8.81 ns) | 20x (7.05 ns) | 22x (6.41 ns) |
+|---|---|---|---|---|
+| Falling edge of clock k+1 (`RD_EDGE` 0) | up to T - 5.4 | up to 3.4 ns | up to 1.6 ns | up to 1.0 ns |
+| Rising edge of clock k+2 (`RD_EDGE` 1) | T/2 - 2.5 to 1.5 T - 5.4 | 1.9 to 7.8 ns | 1.0 to 5.2 ns | 0.7 to 4.2 ns |
+| Falling edge of clock k+2 (`RD_EDGE` 2) | T - 2.5 to 2 T - 5.4 | 6.3 to 12.2 ns | 4.6 to 8.7 ns | 3.9 to 7.4 ns |
+
+**The pins, by construction.** In the 12x files the registers of the SDRAM's address, command and data
+outputs are in the pins' own cells, but the register that takes the read data and the one that switches the
+data pins' outputs on are ordinary flip-flops with a routed wire to the pin: 0.9 to 2.4 ns to the capture
+register and 2.0 to 4.7 ns from the enable to the sixteen pins in the placements that were looked at, different
+for every pin and every placement. At 11.75 ns that has room (and is not changed: O-384). At 6.4 ns it has
+none: the SDRAM takes write data 3.2 ns after the FPGA's edge and wants them 1.5 ns earlier, which leaves
+1.7 ns for the enable. **So in a build with `B64_FAST` every register at an SDRAM pin is in that pin's own
+cell**: the 36 outputs as before, a data enable of its own for each of the sixteen data pins (`dq_t` of
+`b64_sdram.v`, through the pin's buffer cell itself, so that no inverter stands between), and the register
+that takes each data pin, at whichever edge. The clock pin is such a cell too. Then data, enable and clock
+leave their pins after the same delay, the SDRAM sees its inputs change half a period before its clock edge
+whatever the placement is, and L is only the delay of an output cell and its pin plus that of an input pin
+and its cell. `syn/fast/paths.py` checks it in every file that is built: 36, 16 and 16 pin cells and no routed
+net at an SDRAM pad; the script fails otherwise.
+
+**The estimate of L for this structure.** The FPGA's data sheet gives 4.1 ns at most from a clock to an
+output pin when the clock's tree is taken out, and 0.85 ns of set-up at an input pin's register: about 5 ns
+in the worst case, about 3 to 3.5 ns for a chip at room temperature. The owner's board agrees: at 12x both
+edges passed its memory test, which puts L plus that file's 0.9 to 2.4 ns of wire between 3.4 and 6.35 ns
+(section 12.4's table), so L itself between about 2.5 and 4 ns. **L is taken as 2.5 to 5 ns.** With that:
+
+- **16x: rising** (1.9 to 7.8 ns) covers all of it. Late is offered as the alternative.
+- **20x: rising** (1.0 to 5.2 ns) covers all of it. Late (from 4.6 ns) is the alternative if L is at the top.
+- **22x: rising** (0.7 to 4.2 ns) covers the estimate from the board; **late** (3.9 to 7.4 ns) covers the
+  upper part of the data sheet's range. Rising is the first choice, and the memory test is offered with both.
+- The plain falling edge (up to 3.4, 1.6 and 1.0 ns) is not built.
+
+These windows are the SDRAM's worst cases (5.4 ns to drive, 2.5 ns of hold); a real chip at room temperature
+drives sooner and holds longer, so a board usually passes somewhat outside them. **The memory test of a speed
+is run before a processor file of that speed**, and the processor file with the edge that passed is the one
+to load.
+
+**The memory test** (`rtl/fast/fast_sdram.v`, built by `syn/fast/memtest.sh` as `fast_sdram_NNx_edge`) is
+`a7_2_sdram`'s test (the small 68020 system on the module, without the Amiga's bus) with the new clock: the
+12x pin feeds the PLL as in a processor file, 7M is used only to make the reference, and the test starts when
+the PLL has locked. It prints `fast_sdram_NNx_edge` and its result on the serial line at 115,200 baud and
+shows it on the LEDs as `a7_2_sdram` does. If 7M is missing (the module outside the Amiga) the PLL does not
+lock and the test does not start: nothing is sent and the blue LED does not change.
+
+**The clock pin.** The SDRAM's clock is still the system clock through an output DDR cell. At 22x its high
+and low times are 2.9 ns at the PLL's worst duty cycle (45 %), against the 2.5 ns the device needs.
+
 ## 13. Caches and cache control
 
 ### 13.1 What is cached
@@ -1438,8 +1766,16 @@ O-2 is answered with "no".
   the update is done (the pending-write comparator), so it never sees
   the old bytes; a read over two long words waits for every write that
   is on its way. A write miss does not load the line.
-- The 68020 has no data cache. This one is invisible to software: see
-  13.4.
+- The 68020 has no data cache. This one's contents are invisible to
+  software (13.4); it is switched on and off with the instruction cache
+  (13.5).
+- **A read with the data cache off or frozen** (13.5, session C1): one
+  long word is read from the SDRAM and given to the core; nothing is
+  written into the cache's memory, its tags or its recent lines. A read
+  over two long words is two such reads. No look at the tag memory comes
+  first when the cache is off; when it is frozen, a read that the cache
+  holds is a hit as always, and one that it does not hold (or not all
+  of) is read from the SDRAM in full.
 
 ### 13.4 Coherence
 
@@ -1475,25 +1811,180 @@ O-2 is answered with "no".
 - When a later stage lets another bus master write the fast RAM, its
   writes must go the same way.
 
-### 13.5 Cache control from the core
+### 13.5 Cache control from the core: the cache switch
 
-The core's cache port shows the 68020's CACR and CAAR
-(`docs/INTERFACE.md`). The 68020 defines an instruction cache only.
+Rewritten in session C1 (27 December 2026) for the owner's wish of that
+day: CACR's enable bits switch the caches, so that a user or a program
+can slow the machine down for software that is too fast with them, and
+speed it up again. Until then enable was ignored except in strict mode.
 
-| Core output | Adapter's action |
-|---|---|
-| `cache_clr` (clear the cache) | All instruction cache lines invalid, always |
-| `cache_clre` with `cache_caar` (clear one entry) | The instruction cache line for that address invalid, always |
-| `cache_en` (enable) | In strict mode: with enable off, instruction fetches go to the SDRAM each time and no line is filled. In default mode: ignored, the cache is always on |
-| `cache_frz` (freeze) | In strict mode: hits are served, misses do not replace lines. In default mode: ignored |
+**The core's cache port** (`docs/INTERFACE.md`): CACR's bits as levels
+(`cache_en` EI, `cache_frz` FI; in the 68030 build also `cache_den` ED
+and `cache_dfrz` FD), one pulse for every MOVEC that writes CACR
+(`cache_wr`), the clear pulses and CAAR.
 
-**Default mode** is what the adapter starts in: both caches on from
-power-up, whatever CACR says. The reasons: Kickstart 1.3 does not know
-CACR and would run with no cache at all; and section 13.4 makes the
-caches safe without the program's cooperation. **Strict mode** (a bit
-in the control board, section 9.1) makes the instruction cache behave as
-the 68020's CACR says, for a program that measures or depends on it.
-The data cache is not affected by either. Decision D-4, open point O-1.
+**The rule.** After power-up, after a reset from outside and after a
+RESET instruction both caches are **on**, whatever CACR holds. **CACR
+rules from the first MOVEC that writes it after that**, whatever value
+it writes, until the next reset or RESET instruction. Nothing has to be
+set in the control board first.
+
+| While CACR rules | Instruction cache | Data cache |
+|---|---|---|
+| The 68020 build | on with EI, frozen with FI | **the same two bits**: on with EI, frozen with FI (the 68020 has no data cache of its own; this one is what makes data reads fast, so one switch must take both) |
+| The 68030 build, as long as no write has set ED since the reset | on with EI, frozen with FI | as the 68020 build: EI and FI |
+| The 68030 build, from the first write with ED set | on with EI, frozen with FI | on with ED, frozen with FD: each cache has its own bits |
+
+**Why "from the first write".** Kickstart 1.3 does not know CACR: it
+never writes it, so its caches stay on from power-up for ever, as
+before this session. A program that does know CACR says so with its
+first write, and from there every write is obeyed, also one that writes
+zero: a cache tool started under Kickstart 1.3 switches the caches off
+with its first write. (Waiting for the first write that *sets* an
+enable bit would have lost exactly that case.)
+
+**Why the 68030's data cache waits for ED.** Kickstart 3.1 and 3.2 on a
+68030 set EI and never ED (measured, below): the data cache of a real
+68030 is switched on later, by SetPatch. If ED ruled from the first
+write, every start without SetPatch (a game's disk) would run without
+the data cache, slower than before this session. So until software has
+shown that it knows ED by setting it once, the 68030 build behaves as
+the 68020 build: EI stands for both. From then on a write of zero to ED
+switches the data cache alone. What this costs: under a system that has
+never set ED, "data cache off" alone cannot be asked for (it is off
+with EI, and with ED after ED was once on). Question O-401.
+
+**What a reset does.**
+
+| Event | CACR | The caches |
+|---|---|---|
+| Power-up, a new bitstream | 0 | on; contents empty |
+| Reset from outside (the RESET line: keyboard, a switch) | 0 (the core is reset) | on, until the first write of CACR; contents emptied |
+| The RESET instruction | unchanged (as on the chip) | **on again, until the next write of CACR**, also if CACR's enable bits are clear; the 68030's "ED was set" is forgotten too; contents kept |
+| A second start with another Kickstart (MapROM, section 11) | as the reset before it left it | The program `maprom` clears CACR and runs the RESET instruction (11.2); a keyboard reset resets the core. In both cases the new Kickstart starts with both caches on, and a Kickstart 1.3 keeps them |
+
+A write of CACR in the clocks in which the core executes the RESET
+instruction cannot happen; a write after it counts.
+
+**What each Kickstart gets** (measured on the core with the two images
+the owner has supplied, `make -C tb kick`, both processors):
+
+| Kickstart | Its writes of CACR | The caches during its start | At the end of its start |
+|---|---|---|---|
+| 1.3 | none (general knowledge; no image to run, O-406) | on throughout | both on |
+| 3.1 (40.63), 3.2.2 (47.111) on the 68020 | 28 in the first 16 million clocks; the first after 429,452 instructions (2.2 million clocks, 26 ms); **every one with EI set**, FI clear | on throughout: no write ever clears EI | both on (EI) |
+| 3.1, 3.2.2 on the 68030 | the same 28; the first also sets FD for 9 instructions (it has ED clear); **EI set in every one, ED in none** | on throughout (FD without ED means nothing here) | both on (EI stands for both); SetPatch's write of ED hands the data cache to ED |
+
+So no Kickstart is slower than before at any point of its start, and
+after it the caches are off only when a program has written CACR to say
+so.
+
+**What "off" is.** A cache that is off gives no hit and starts no fill:
+
+- *Instruction cache off:* every fetch from the SDRAM is one long word
+  read from the SDRAM. Not answered from: the cache's memory, the four
+  recent lines, the line looked up ahead (no look-up ahead is started),
+  and in the 68030 build the marks of those five lines.
+- *Data cache off:* every read from the SDRAM is one long word read
+  from the SDRAM (two for a read over two long words), 13.3. Not
+  answered from: the cache's memory, the table of 16 recent lines, and
+  in the 68030 build their marks.
+- *Frozen:* hits as always; a miss is read from the SDRAM as with the
+  cache off and replaces nothing.
+- Fetches and reads from the Amiga bus were never cached and do not
+  change.
+
+**What off costs** (simulation, the six loads of `tb/adapter/speed.py`
+from fast RAM; the table is `docs/CACHE_SWITCH.md` section 2): with
+both caches off a program needs 2.0 to 2.5 times the clocks. In the
+68030 build the data cache off alone costs 41 to 65 % more clocks, the
+instruction cache off alone 31 to 91 %. With the caches on, written or
+never written, the clocks are those of the design before this session
+in every row.
+
+**What stays on, and why** (question O-402 and O-403):
+
+- **The write buffer.** A write to the SDRAM is acknowledged in 2 clocks
+  as before. It is no cache: nothing is ever read from it.
+- **The 68030's translation**, the last pages of `docs/MMU_SPEC.md`
+  12.5.3 with it: they shorten the look-up of an address, not the
+  access. With a cache off the access they let through is a full read
+  from the SDRAM. (`pd_go`, the block's "this read may go on", then
+  starts that SDRAM read; it never makes the data cache answer.)
+- **The core's branch predictor.** It holds addresses, not instruction
+  words: it only chooses which long word is fetched next, and every
+  fetch it asks for is read from the SDRAM when the cache is off.
+
+**Never old contents.** Everything that keeps the caches coherent
+(13.4) runs whether a cache is on or off: a write updates the data
+cache's line if the cache holds it, and marks the instruction cache's
+line invalid; a change of the map and of the 68030's translation clears
+what it clears. Every write to the SDRAM goes that way: the core's, a
+table search's own (the used and modified bits), MapROM's load of an
+image. So a cache that is switched on again holds, for every line it
+still has, what the SDRAM holds. It is not emptied at the switch and
+needs no clear.
+
+**When a switch takes effect.** The levels pass one register in the
+adapter. A fetch or a data read whose request first appears two clocks
+after the write or later is served in the new state. An access in
+progress ends as it began: a line fill that has started is completed
+and kept. Words that the core fetched before the write are executed,
+as on the chip (`docs/INTERFACE.md`).
+
+**The clear bits** are obeyed always, as before: CI empties the
+instruction cache, CEI the line that CAAR names. The 68030's CD and CED
+do nothing (the data cache is never stale).
+
+**CACR's read-back** is the chip's and is not touched by any of this:
+the register is the core's, the adapter only reads its levels. After a
+RESET instruction, and under Kickstart 1.3, CACR can therefore read "off"
+while the caches are on. A tool that reads CACR first and does nothing
+when the bit already has the wanted value does not switch them off
+there; switching on and then off does (`docs/CACHE_SWITCH.md`).
+
+**Strict mode** (bit 0 of `$F00A`, section 9.1) means from now on:
+**CACR rules from every reset on**, without waiting for its first
+write, and in the 68030 build each cache has its own bits from the
+start. That is the chip: after a reset both caches are off until a
+program enables them. It is for a program that measures or depends on
+the chip's behaviour; nothing needs it. Until session C1 the bit made
+the instruction cache alone obey EI and FI. The bit is cleared by
+power-up only.
+
+**The cache inhibit bits of the 68030's MMU** (CI in a page descriptor
+and in TT0 and TT1) are still stored and reported and change nothing
+(O-40 stands for them). What obeying them would cost, not built: the
+bit is in the translation cache's entry already; it would have to go to
+the adapter with every access of the block (one signal for each port,
+registered beside the request), each of the block's four last pages
+would need it (4 flip-flops), no line of a CI page may get a mark, and
+the caches would treat the access as one with the cache off, for which
+the path now exists. About 40 to 60 cells, no block RAM; the signal
+joins the two paths that S9 and S9g had to restructure (the fetch's
+acknowledge, the data port's request), so it is a timing round of its
+own. Question O-405.
+
+**How it is built.** `b64_ports.v` holds the switch: one flip-flop for
+"CACR has been written", one in the 68030 build for "ED has been set",
+and four that go to the caches as they are (each cache's "on" and
+"frozen"), so that nothing of the rule stands in front of a hit. The
+instruction cache had the path of a fetch past the cache already
+(strict mode). The data cache got one: from its first state behind the
+request a read goes to the SDRAM for one long word, which is
+acknowledged as a line fill's first long word is. A read over two long
+words takes each of the two through the register behind the cache's
+memory, and from there the way of a hit; a first form with a choice of
+its own in front of the aligner cost 310 cells in the 68030 build for
+120 gates of logic, because the mapper answered the longer read path by
+building the adapter wider (`docs/LOG.md`, 27 December 2026). As built:
+84 gates, 45 lookup tables, 8 flip-flops in the adapter and 1 in the
+core; the 68030 build with FPU and IDE has 23,482 cells (62 more, 806
+left), the 68020 build 19,003.
+
+Decision D-4. Tests: `tb/adapter/README.md` ("The cache switch"). The
+owner's guide and the open questions (O-400 to O-409):
+`docs/CACHE_SWITCH.md`.
 
 ### 13.6 The 68030 build: answers before the translation (session S9 of row A20)
 
@@ -1547,6 +2038,10 @@ two parameters of `b64_top.v` that both builds share. `docs/ARCH.md` section 29,
   bits in distributed RAM (15 cells); an entry is one access of the core
   (1 to 4 bytes at any address) and becomes 1 to 3 cycles.
 
+- Since session R1 the queued writes follow each other on the bus without a
+  pause (section 4.11): the queue's next entry is asked for while the one
+  before it is in its S7.
+
 SDRAM and cache accesses do not wait for the queue: the core can work in
 fast RAM while Chip RAM writes drain. This is what "Chip RAM writes
 should not hold the CPU up" means here: a burst of up to 8 long word
@@ -1555,7 +2050,9 @@ writes costs the core 2 clocks each instead of about 100.
 ## 15. LEDs, serial port, SD socket
 
 - Green: blinks with E divided down (the adapter is alive and 7M is
-  there). Red: the core is halted, or the grid slipped. Blue: the core
+  there). **In a build with `B64_IDE` it blinks four times after the
+  FPGA is loaded and is dark from then on** (section 15.3; the owner,
+  28 December 2026). Red: the core is halted, or the grid slipped. Blue: the core
   is out of reset.
 - **In a build with `B64_IDE` red is also the disk light** (section
   15.2; the owner, 27 December 2026): it flashes while the SD card is
@@ -1728,6 +2225,14 @@ meaning; a new letter) raises the number by one, in `b64_top.v` where `ID`
 is put together, and this section then describes both versions. A
 bitstream with another number must not be read by these tables.
 
+**The test speeds (session F1, a build with `B64_FAST`).** The last digit of `id` is 6, 7 and 8 at 16x, 20x and
+22x, and 9, A and B at the same speeds when the SDRAM's read data is taken a clock later (`SD_RD_EDGE` 2, 12.5).
+The first digit is `PHASE_OFS` and the second `DTACK_LAT`, as before; the third is `E` with the rising read edge
+and `C` otherwise. The files for the board are `id=34E6` (16x), `id=55E7` (20x) and `id=56E8` (22x); with the late
+read they are `34C9`, `55CA` and `56CB`. The lines are those of version 2: a reader uses the last digit only for
+the speed, and so for every number that is counted in system clocks. `syn/fast/idcheck.py` proves, from the
+synthesis log, that a file's name, its settings and these digits agree.
+
 **The item `b` (version 2).** `id` says how a build is set; `b` says which design it is, so that two
 bitstreams with the same settings can be told apart on the serial line.
 
@@ -1745,7 +2250,10 @@ bitstreams with the same settings can be told apart on the serial line.
 | 4 | the IDE board reads the card's status after every write (command 13) and reports a write that the card says failed as a failed write (`b64_sdspi.v`, `b64_ide.v`; the owner's answer to O-79; `docs/IDE_SPEC.md` sections 4 and 7), 21 December 2026 (`a19_*`): `b=40` without the FPU, `b=41` with it |
 | 5 | the IDE board takes the data port's inputs through registers: one clock more for every access to the board, nothing else changed (`b64_ide.v`; the owner's answer to O-100; `docs/IDE_SPEC.md` section 2), 22 December 2026: `b=50` without the FPU, `b=51` with it. Placed and measured; **no file of this revision has been handed over** (the tester's files are revision 4) |
 | 6 | the IDE board shows its ROM at every address from RESET until the first write to a register (`b64_ide.v`; `docs/IDE_SPEC.md` section 2, revision 6), 26 December 2026: `b=60` and `b=61` for the 68020 without and with the FPU, `b=62` and `b=63` for the 68030. The files `carol68k_*` of the folder `carol68k_1` are revision 5 (`b=53`, `b=51`): with them the disk does not start by itself |
-| 7 | the IDE board holds a one-step read of its status register while the disk is busy, at most 1,023 clocks (12 microseconds), so that the driver's polling covers a block and it does not sleep once a block (`b64_ide.v`; `docs/IDE_SPEC.md` section 2, revision 7), 27 December 2026: `b=70` and `b=71` for the 68020 without and with the FPU, `b=72` and `b=73` for the 68030. Nothing else of the board's answers changed |
+| 7 (the 12x files of session D1) | the IDE board holds a one-step read of its status register while the disk is busy, at most 1,023 clocks (12 microseconds), so that the driver's polling covers a block and it does not sleep once a block (`b64_ide.v`; `docs/IDE_SPEC.md` section 2, revision 7), 27 December 2026: `b=70` and `b=71` for the 68020 without and with the FPU, `b=72` and `b=73` for the 68030. Nothing else of the board's answers changed |
+| 7 (the files of session F1: 16x, 20x, 22x) | the test speeds of 27 December 2026 (session F1; a build with `B64_FAST` and `MUL` above 14: 16x, 20x, 22x): the SDRAM's waits and pins of section 12.5, the clock of 3.2, the card's and the flash's clocks at half the rate. `b=73` for the 68030 with the FPU, `b=71` for the 68020 with it. Without the held read of the status and without the cache switch. **The number 7 was given twice**, by two sessions that ran side by side: a file that says `b=73` or `b=71` is told apart by its speed (`id=`: `13C4` is 12x and has the held read; `34E6`, `55E7` and `56E8` are 16x, 20x and 22x and do not have it) |
+| 8 | the one design with everything (session B1, 28 December 2026), at every speed: the held read of the status register of the first revision 7, held for the same time at every speed (12.02 microseconds at most: 1,023 clocks at 12x, 1,364 at 16x, 1,705 at 20x, 1,876 at 22x; `b64_ide.v`'s `HOLD`); the disk light (15.2); the cache switch (13.5; `docs/CACHE_SWITCH.md`); and, in a build with `B64_FAST`, the test speeds of the second revision 7. `b=80` and `b=81` for the 68020 without and with the FPU, `b=82` and `b=83` for the 68030, at 12x, 16x, 20x and 22x alike; the speed is in `id=` |
+| 9 | the disk's second form (session D2, 28 December 2026): the card's clock doubled where a search on the card finds a sampling point, check sums on every command and block, the fall-back, two buffers as a ring (`docs/IDE_SPEC.md` sections 6 and 7); the item `ab` is replaced by `sp`, and `sdc`'s lower five bits show the sampling point when there is a card; the green light of 15.3. `b=90` and `b=91` for the 68020 without and with the FPU, `b=92` and `b=93` for the 68030 |
 
 **The `S` line of revision 2** (a build with `B64_IDE`; the text table is `fw/dbgtext_ide.hex`, made by
 `fw/dbgtext.py ide`) has four more items at its end. Everything before them is as in revision 1.
@@ -1754,8 +2262,9 @@ bitstreams with the same settings can be told apart on the serial line.
 |---|---|
 | `ide=f:bb` | `f`, one digit: 8 the ROM was found in the configuration flash and is in the SDRAM, 4 board 3 is configured, 2 an SD card was found, 1 the card's start-up is still running. `bb`: the board's address bits 23 to 16. A healthy board with a card, configured: `ide=E:EA` |
 | `cmd` | the last command byte written to the disk |
-| `sdc` | two digits. Bit 7: a read from the card has failed at some time; bit 6: a write; bit 5: a wait for the card has run out. Bits 4 to 0: the state in which the card's start-up stopped (`b64_sdspi.v`'s state numbers: 02 no answer to CMD0, 03 or 04 CMD8, 05 or 06 the card never became ready, 07 to 09 CMD58 or CMD16, 0A to 0F the size), 00 if it did not stop |
-| `ab` | how many commands the disk has refused (ABRT), one digit, stays at F |
+| `sdc` | two digits. Bit 7: a read from the card has failed at some time; bit 6: a write; bit 5: a wait for the card has run out. Bits 4 to 0: the state in which the card's start-up stopped (`b64_sdspi.v`'s state numbers: 02 no answer to CMD0, 03 or 04 CMD8, 05 or 06 the card never became ready, 07 to 09 CMD58 or CMD16, 0A to 0F the size), 00 if it did not stop **Since revision 9**, when a card was found, these five bits are the fast clock's sampling point (`docs/IDE_SPEC.md` section 7; 00: the fast clock is not used) |
+| `ab` | until revision 8: how many commands the disk has refused (ABRT), one digit, stays at F |
+| `sp` | since revision 9, in `ab`'s place, one digit: 8 the fast clock is in use, 4 the card has switched to high speed, 2 a transfer went wrong at the fast clock and the board has fallen back to the slow one for good, 1 the card checks check sums. A healthy card at the fast clock: `sp=9` or `sp=D`; `sp=1` or `sp=5`: the slow clock only (no row of right points was found); a digit with 2 in it (`sp=3`, `sp=7`): the fall-back was taken |
 
 The bench of the build with the board checks `b=2x` and these items at the end of every run.
 
@@ -1844,6 +2353,41 @@ grid is locked. If 7M stops, the green LED stands still and the disk
 light's frame with it: red then stays as it was. A grid that had been
 locked and lost 7M reports a slip, which is steady red anyway.
 
+### 15.3 The green light (only in a build with `B64_IDE`)
+
+Added in session D2 (28 December 2026). The owner's decision, passed on
+by the coordinator that day: green blinks for a few seconds after
+power-on and then stays off; blue stays "the core runs", red stays the
+disk light and the fault light. Two things were left to the session and
+are decided here:
+
+- **How long: four flashes, 4.73 s.** Green shows bit 22 of the divider
+  that counts 7M's periods, as it always did (a period of 2^23 counts,
+  1.18 s on a PAL machine: 0.59 s dark, 0.59 s lit), for the divider's
+  first four periods. After the fourth flash it is dark in every clock.
+  Four periods are the whole number nearest the "about five seconds"
+  that was suggested, and need a counter of three bits.
+- **The Amiga's RESET does not begin it again.** Only loading the FPGA
+  does (power-on, or a new bitstream): the module has no reset input.
+  A machine that is reset by its keyboard therefore shows no green.
+
+What it still says: the four flashes come only if 7M is there and the
+grid has locked, because the divider counts 7M. **No green at all after
+power-on means no 7M** (as a green that stood still did before); a
+module outside an Amiga stays dark. If 7M stops during the flashes the
+light stays as it is, and goes on when 7M does.
+
+In exact terms, which is what the tests check (`tb/led`, and the
+adapter's bench in every clock of every run of a build with the board):
+with T the number of counts the divider has made, green is lit exactly
+while bit 22 of T is set and T is below 4 x 2^23.
+
+`b64_green`, at the end of `rtl/adapter/b64_top.v`: 4 flip-flops and
+about 6 lookup tables; nothing reads it but the pin. The bit is the
+parameter `GRN_BIT` (22); the simulation's builds set 12. Every build
+without `B64_IDE` is the same text after the preprocessor, and its green
+blinks without end as before (question O-491 of the log).
+
 ## 16. Decisions
 
 | # | Point | Decision | Why |
@@ -1851,7 +2395,7 @@ locked and lost 7M reports a slip, which is steady red anyway.
 | D-1 | Clocking | One clock, 85.13 MHz from the board's multiplier; the 7M grid by counting; no PLL. (A build above 12x has one PLL on a reference made by the 12x grid: 3.1) | Simple timing analysis; the multiplier already gives a locked clock |
 | D-2 | Who splits misaligned and wide accesses | The adapter (the bus master for the Amiga bus, the data cache for the SDRAM) | The core's interface says so |
 | D-3 | Addresses outside the 24-bit space and the 16 MB at `$08000000` | No cycle; reads give zero; no bus error | The socket has no A24 to A31. A bus error would crash programs that probe; aliasing into the 24-bit space would be worse |
-| D-4 | Cache policy | Caches cover the SDRAM only (for the ROM this is also requirement W-1, section 8.1), are always coherent, on by default; CACR is obeyed for clearing always, and for enable and freeze in strict mode | Section 13.5 |
+| D-4 | Cache policy | Caches cover the SDRAM only (for the ROM this is also requirement W-1, section 8.1), are always coherent, and on after every reset and RESET instruction; CACR is obeyed for clearing always, and for enable and freeze from its first write on (session C1; in strict mode from the reset on). The 68020's one enable bit switches both caches | Section 13.5 |
 | D-5 | Reset vectors with MapROM active | The first two long word reads after reset come from the image | The overlay at address 0 shows the real ROM |
 | D-6 | The `$E00000` image | Space reserved; not built in the first plan | The four Kickstarts named fit in 512 KB |
 | D-7 | TAS and CAS on the Amiga bus | Two ordinary cycles | The Amiga does not support the indivisible cycle |
@@ -1895,7 +2439,7 @@ experience is.
 
 | # | Question |
 |---|---|
-| O-1 | *(15 December 2026: the planned default stays for now; the owner can change it.)* Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
+| O-1 | **Answered (owner, 27 December 2026: "run the cache on/off"): CACR's enable bits switch the caches, by default, and Kickstart 1.3 keeps its caches. Built in session C1 as section 13.5: CACR rules from its first write.** *(15 December 2026: the planned default stays for now; the owner can change it.)* Cache policy: is "on by default, strict mode by a control bit" what is wanted, or should CACR rule from the start (then Kickstart 1.3 runs uncached until a utility sets CACR)? |
 | O-2 | **Answered (owner, 16 December 2026): no.** The real ROM is not cached: a ROM emulator in the socket counts the reads (section 8.1, W-1). If it is ever looked at again, it must be possible to switch it off, and off must be the state after power-up. Caching fetches from Chip RAM was not decided by this answer; it is not planned. The question was: should instruction fetches from the real ROM (and perhaps Chip RAM) be cached later? |
 | O-3 | *(Waits for the owner until session A12.)* SD card stage: the reference's SD files (`sdcard.v`, `fifo.v`, `shifter.v`, `rx_cpu_buf.v`, `tx_cpu_buf.v`) are GPL-2.0-only and its driver ROM `sfsd.mem` has no licence. Reuse them (the bitstream is then GPL), or write the SD interface and driver new? None is needed before that stage |
 | O-4 | **Answered: P12.** The A8 to A17 switch enable: ball P12 by the Rev C board file, M11 in the reference constraints. Which does the real board use? |

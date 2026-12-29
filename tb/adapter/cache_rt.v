@@ -15,7 +15,9 @@
 `default_nettype none
 
 module cache_rt #(
-    parameter integer SD_CL = 2, SD_REF = 640
+    parameter integer SD_CL = 2, SD_REF = 640,
+    // (F1) the controller's read edge and waits, as b64_top.v passes them at the test speeds
+    parameter integer SD_RD_EDGE = 0, SD_TRP = 2, SD_TRCD = 2, SD_TRC = 6, SD_TWRX = 0
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -34,9 +36,13 @@ module cache_rt #(
     output wire        d_berr,
     input  wire        cache_en, cache_frz, cache_clr, cache_clre,
     input  wire [31:0] cache_caar,
+    input  wire        cache_wr,         // (C1) CACR is written
+    input  wire        sw_rst,           // (C1) the RESET instruction is executed
     input  wire        amiga_rst,
     input  wire [31:0] fault,
-    output wire [9:0]  ev,
+    input  wire [11:0] fault_c,
+    input  wire [3:0]  fault4,           // (F1) b64_sdram.v's fault[6:3]: the waits of the test speeds
+    output wire [10:0] ev,
     output wire        ready, wb_idle,
     output wire [12:0] sdram_a,
     output wire [1:0]  sdram_ba,
@@ -75,7 +81,7 @@ module cache_rt #(
     wire [1:0]  sd_rd_n, sd_rd_idx;
     wire [31:0] sd_rd_data;
     wire [58:0] wb_din;
-    b64_sdram #(.CL(SD_CL), .REF_CLKS(SD_REF)) u_sdram (
+    b64_sdram #(.CL(SD_CL), .REF_CLKS(SD_REF), .RD_EDGE(SD_RD_EDGE), .T_RP(SD_TRP), .T_RCD(SD_TRCD), .T_RC(SD_TRC), .T_WRX(SD_TWRX)) u_sdram (
         .clk(clk), .ready(ready),
         .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
         .rd_data(sd_rd_data), .rd_done(sd_rd_done),
@@ -83,7 +89,7 @@ module cache_rt #(
         .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
         .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
         .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
-        .dq_o(dq_o), .dq_oe(dq_oe), .dq_i(dq_i), .fault(fault[10:8]));
+        .dq_o(dq_o), .dq_oe(dq_oe), .dq_i(dq_i), .fault({fault4, fault[10:8]}));
 
     // the stand-in for the bus master
     wire        ab_req, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr;
@@ -114,7 +120,9 @@ module cache_rt #(
         .hold_new(1'b0), .quiet(quiet),
         .strict(strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         .cache_caar(cache_caar), .map_chg(map_chg), .fault({fault[31:28], 1'b0, fault[23:0]}), .ev(ev), .own(1'b1),
+        .cache_wr(cache_wr), .sw_rst(sw_rst), .fault_c(fault_c),
 `ifdef CR68030
+        .cache_den(1'b0), .cache_dfrz(1'b0),
         // (the 68030's faster form of translation needs the MMU block: its inputs are quiet here)
         .d_pk(1'b0), .d_pkf(1'b0), .d_pkg(1'b0), .i_pk(1'b0), .i_pkf(1'b0), .i_pke(1'b0), .pk_clr(1'b0),
 `endif

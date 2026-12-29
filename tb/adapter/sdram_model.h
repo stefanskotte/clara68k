@@ -23,6 +23,7 @@
 //   - refresh: all banks idle, tRP after the precharge, tRC after the last
 //     refresh; 8,192 refreshes in every 64 ms;
 //   - mode register set: all banks idle; the next command 2 clocks later;
+//   - the clock's period is 6 ns at least with CAS latency 3 and 10 ns with 2 (session F1);
 //   - the FPGA never drives a data pin while the SDRAM does.
 // Times are in nanoseconds.  The bench calls edge() for every rising edge of
 // the SDRAM's clock with the pins as the SDRAM sees them, and dq() to learn
@@ -47,6 +48,7 @@ class SdramModel {
 public:
     // the -6 part
     double tAC = 5.4, tOH = 2.5;
+    double tCK3 = 6.0, tCK2 = 10.0;      // the shortest clock period with CAS latency 3 and 2
     double tRC = 60, tRAS = 42, tRASmax = 100000, tRP = 18, tRCD = 18, tRRD = 12, tDPL = 12;
     double tPWR = 100000, tREF = 64e6;
     int    errors = 0, max_errors = 20;
@@ -76,6 +78,9 @@ public:
         n_edge++;
         // the data pins: nobody else may drive while the SDRAM does (it lets go within the clock after its last word)
         if (p.dq_en && (out_cur.en || pipe.en)) err(t, "the FPGA drives the data pins while the SDRAM does");
+        if (mode_set && !ck_said && t - t_edge < (cl == 3 ? tCK3 : tCK2) - EPS) {
+            ck_said = true; err(t, "a clock period of %.2f ns with CAS latency %d (the shortest is %.0f)", t - t_edge, cl, cl == 3 ? tCK3 : tCK2);
+        }
         out_prev = out_cur; out_cur = pipe; t_edge = t; pipe = Out();
         int cmd = p.cs_n ? 7 : ((p.ras_n ? 4 : 0) | (p.cas_n ? 2 : 0) | (p.we_n ? 1 : 0));
         if (!p.cke) err(t, "CKE is low (not modelled)");
@@ -207,7 +212,7 @@ private:
     double t0 = -1, t_edge = -1e18, t_ref = -1e18;
     long n_edge = 0, e_mrs = -100;
     int stage = 0, n_init_ref = 0, mode = 0, cl = 2, bl = 1;
-    bool mode_set = false, rd_on = false, ref_said = false, open_said = false, ready_said = false;
+    bool mode_set = false, rd_on = false, ref_said = false, open_said = false, ready_said = false, ck_said = false;
     int rd_bank = 0; uint32_t rd_col = 0; int rd_i = 0;
     std::deque<double> refs;
     uint32_t rng = 1;

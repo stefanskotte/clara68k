@@ -227,3 +227,38 @@ gary=56"`, 400 million clocks (4.70 s of the machine's time):
 
 The two builds make the same bus cycles to the last one: Kickstart runs with translation off, where the
 68030's clocks are the 68020's.
+
+## The chip bus's slots (`agnus=1`; session R1, 28 December 2026, row A25)
+
+Without it the model answers every cycle to Chip RAM and the chip registers as soon as `gary=` allows. With
+`agnus=1` it keeps the chip bus's time: slots of two clocks of 7M (a colour clock), 227 to a line; a cycle of
+the processor to Chip RAM or a chip register is answered only in step with them, and not in a slot that the
+chips use themselves. Modelled from the Amiga Hardware Reference Manual's description of the DMA time slots:
+the four refresh slots of a line, and the bitplane DMA of the display the program sets up (BPLCON0's number of
+planes and its hires bit, DDFSTRT and DDFSTOP, DIWSTRT and DIWSTOP for the lines, DMACON's two enable bits;
+low resolution takes the slots of 8 in the order -, 4, 6, 2, -, 3, 5, 1, high resolution 4, 2, 3, 1). VPOSR
+and VHPOSR give the slot of the cycle that reads them. Not modelled: the copper, the blitter, sprites, audio
+and disk DMA.
+
+| Setting | Meaning |
+|---|---|
+| `agnus=1` | The slots as above |
+| `cckph=N` | Where the slots lie against the first cycle (0 or 1 clock of 7M) |
+| `ivcyc=1` | A line for every cycle inside a measured interval |
+
+**Intervals.** A program times itself as on a real machine, by reading the beam with one long word at $DFF004.
+The bench notes the two cycles of every such read, and for the stretch between two of them prints a line
+`iv N:` with: its length in clocks of 7M; the clocks a perfect 68000-style master would have needed for the
+same cycles (each at once behind the one before, waiting only for the slots); the cycles by kind; the clocks in
+the cycles (4 each), lost to DMA slots, lost to the grid of the slots, and other waits; the clocks without a
+cycle, divided into the time a request stood, the hand-over between two accesses, settling time and time the
+core did not ask; what the core waited for meanwhile (the queue full, the queue emptying before a read, its
+own cycle); system clocks and instructions. At the end the bench prints how many system clocks passed from
+the end of an access on the Amiga bus to the next request (a histogram).
+
+`tools/chipprobe` is the program for it: 18 drawing loops into Chip RAM with 0, 4, 5 and 6 bitplanes of
+display DMA (`make -C tools/chipprobe`, then `build/boot030/tb_boot build/chipprobe/rom.bin diag=1 agnus=1
+chipzero=1`; `tools/chipprobe/report.py` makes the table, of one run or of two side by side). The same loops
+as a floppy for a real machine: `make -C tools/chipprobe adf`. On the owner's A500 (Kickstart 3.1, the 12x
+file of commit cfb64c8, 28 December 2026) the floppy's numbers are the bench's within 0.25 %, the loop
+`empty` left out (`docs/LOG.md` of that day).

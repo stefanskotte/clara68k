@@ -24,7 +24,7 @@ for l in open(LPF):
 table['clk_25m'] = 'P6'
 if name.startswith('a7_0c'):                     # the configuration flash's pins (Lattice's pin list; syn/a7/a7_0c_flash.lpf)
     table.update({'flash_cs_n': 'N8', 'flash_mosi': 'T8', 'flash_miso': 'T7'})
-if name.startswith(('a7_0d', 'a7_0e', 'a7_0f')): # the card's data lines have names of their own in this design
+if name.startswith(('a7_0d', 'a7_0e', 'a7_0f', 'a7_0g', 'a7_0h')): # the card's data lines have names of their own in this design
     for i in range(4): table['sd_d%d' % i] = table.pop('sd_d[%d]' % i)
 port_of = {b: p for p, b in table.items()}
 
@@ -87,26 +87,32 @@ for p, d in sorted(want.items()):
 for b, d in sorted(used.items()):
     if port_of.get(b) not in want: bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), d))
 
-own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e', 'a7_0f') + A19) else ())
+own = ('sdram_', 'led_') + (('sd_', 'flash_') if name.startswith(('a7_0c', 'a7_0d', 'a7_0e', 'a7_0f', 'a7_0g', 'a7_0h') + A19) else ())
 module = lambda p: p.startswith(own) or p in ('uart_tx', 'clk_25m')
 driven = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d != {'INPUT'} and not module(p))
 inputs = sorted(p for b, d in used.items() for p in [port_of.get(b, b)] if d == {'INPUT'} and not module(p))
 if name.startswith('a7_0') and (driven or inputs): bad.append('carrier pins in use')
-if name.startswith(('a7_0d', 'a7_0e')):          # the card: clock, data in and chip select are outputs, the other three lines inputs
+if name.startswith(('a7_0d', 'a7_0e', 'a7_0g')):  # the card: clock, data in and chip select are outputs, the other three lines inputs
     for p, d in (('sd_clk', 'OUTPUT'), ('sd_cmd', 'OUTPUT'), ('sd_d3', 'OUTPUT'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT')):
         if want.get(p) != d: bad.append('%s is not an %s' % (p, d.lower()))
+if name.startswith('a7_0h'):                     # (D2) the card's own mode, read only: the clock is an output, the command line two-way, ALL FOUR DATA LINES INPUTS
+    for p, d in (('sd_clk', 'OUTPUT'), ('sd_cmd', 'BIDIR'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT'), ('sd_d3', 'INPUT')):
+        if want.get(p) != d: bad.append('%s is not %s' % (p, d.lower()))
 if name.startswith('a7_0f'):                     # as 0d, but the clock's pin is also read (a two-way pad that is always driven)
     for p, d in (('sd_clk', 'BIDIR'), ('sd_cmd', 'OUTPUT'), ('sd_d3', 'OUTPUT'), ('sd_d0', 'INPUT'), ('sd_d1', 'INPUT'), ('sd_d2', 'INPUT')):
         if want.get(p) != d: bad.append('%s is not %s' % (p, d.lower()))
 if name.startswith('a7_0c') and (want.get('flash_miso') != 'INPUT' or want.get('flash_cs_n') != 'BIDIR' or want.get('flash_mosi') != 'BIDIR'):
     bad.append('the flash pins: chip select and data in must be two-way (let go between readings), data out an input')
-if name.startswith(('a7_1', 'a7_2')):
+if name.startswith(('a7_1', 'a7_2', 'fast_sdram')):
     sw = [p for p in want if p.startswith('cbt_oe')]
     if len(sw) != 5 or any(level[p] != '1' for p in sw): bad.append('bus switches not constantly off: %s' % {p: level[p] for p in sw})
     if any(p.startswith(('cpu_a[', 'cpu_d[', 'cpu_as', 'cpu_uds', 'cpu_lds', 'cpu_rw', 'cfgout')) for p in driven):
         bad.append('an address, data or strobe pin is driven')
 if name.startswith('a7_2') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x']):
     bad.append('step 2 uses other carrier pins than the switches, BG and the clock')
+# (F1) the memory test of a test speed (rtl/fast/fast_sdram.v): as step 2, and 7M is read too (the PLL's reference follows it)
+if name.startswith('fast_sdram') and (set(driven) != set(sw) | {'cpu_bg_n'} or level['cpu_bg_n'] != '1' or inputs != ['clk_12x', 'clk_7m']):
+    bad.append('the memory test of a test speed uses other carrier pins than the switches, BG and the two clocks')
 ide = name.startswith(A19)                          # the IDE build: the SD socket in SPI mode and the configuration flash
 if name.startswith(('a7_3', 'a10_1', 'a16_1') + A19):  # everything the board's table has, but for the 25 MHz oscillator and the SD socket
     left = sorted(p for p in table if p not in want and (ide or not p.startswith('sd_')) and p != 'clk_25m')

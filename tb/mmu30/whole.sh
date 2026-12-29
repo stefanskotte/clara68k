@@ -15,8 +15,15 @@
 # as a board's is, and with the board's own lines (tests/mmu/board/).
 #   build  the bench (build/whole/tb_adapter), the 68030 with its MMU block, rtl/ as it is
 #   lf     tb/mmu30/lf.s at three phases of the Amiga's clock: must pass; its text is kept in build/whole/lf.N.txt
-#   p1 p2  the probes (2,383 and 3,277 million clocks: about two and two and a half hours), then each text
+#   p1 p2  the probes (5,587 and 7,415 million clocks since C1, see below: about five and six and a half hours on a
+#          core of its own; 2,383 and 3,277 million before), then each text
 #          against the chip's file and against the board's own
+# Since session C1 (28 December 2026) CACR switches the caches, and both probes write $0808 to it at their start:
+# here, and on a board with a build from then on, the probes run with both caches off (5,587 and 7,415 million
+# clocks: about twice the time).  Which frames have the rerun bits depends on how fast the words behind an
+# instruction come, so they are other cases than the owner's board had on 26 December 2026 with its caches on:
+# tb/mmu30/rerun1.off.txt and rerun2.off.txt name them, and the text is compared with the board's file with those
+# bits taken out of both (cmp_chip.py -b).  The board's files and its lists (tests/mmu/board/) are as they were.
 # PKEEP=1: the probes are not run again; the texts of the last run (build/whole/probe*/out.txt) are judged.
 # P1BASE, P2BASE: another place for an image (default: the owner's board's, $08016F30 and $08015F98).
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
@@ -89,21 +96,23 @@ p1|p2)
   n=${a#p}; d=probe; b=$P1BASE; [ $n = 2 ] && { d=probe2; b=$P2BASE; }
   if [ "$(cat $W/$d/st)" = 0 ] && grep -q '^END' $W/$d/out.txt; then echo "pass  probe $n ran to END on the whole design ($(grep -o ': [0-9]* clocks' $W/$d/err.txt | head -1))"
   else echo "FAIL  probe $n on the whole design: $(tail -2 $W/$d/err.txt | cut -c1-200)"; bad=1; fi
-  # against the chip, as a board's file is compared, with the rerun bits in exactly the cases the board had them
+  # against the chip, as a board's file is compared, with the rerun bits in exactly the cases of the list (the
+  # caches off, see the head of this file)
   f=mmuprobe.txt; g=XSATF; [ $n = 2 ] && { f=mmuprobe2.txt; g=QRF; }
-  if [ "$b" = "$([ $n = 1 ] && echo 08016F30 || echo 08015F98)" ]; then l="--rerun-list $BRD/rerun$n.txt"; else l=""; fi
+  if [ "$b" = "$([ $n = 1 ] && echo 08016F30 || echo 08015F98)" ]; then l="--rerun-list tb/mmu30/rerun$n.off.txt"; else l=""; fi
   r=$(python3 tools/mmu/board_compare.py $W/$d/out.txt --image-base $b $l | tail -2)
   case "$r" in *PASS:*) echo "pass  probe $n on the whole design against the chip: $(echo "$r" | tail -1 | sed 's/PASS: //'); rerun bits in $(echo "$r" | head -1 | sed 's/.*explained: //')" ;;
                *) echo "FAIL  probe $n on the whole design against the chip:"; python3 tools/mmu/board_compare.py $W/$d/out.txt --image-base $b $l | tail -12 | cut -c1-300; bad=1 ;; esac
-  # and against the board's own file, case by case and character by character (only at the board's place)
+  # and against the board's own file, case by case and character by character apart from the rerun bits (-b; only
+  # at the board's place)
   if [ -n "$l" ]; then
     # (R00, "the MMU registers as found", is the machine's state before the probe starts: the board's registers
     # held what earlier software left, the bench's are 0.  It is the one line that may differ, and only it.)
-    r=$(python3 tb/mmu30/cmp_chip.py $W/$d/out.txt $BRD/$f -g $g -d | tail -1)
-    dl=$(python3 tb/mmu30/cmp_chip.py $W/$d/out.txt $BRD/$f -g $g -d | grep '^DIFFERS' | tr '\n' ' ')
+    r=$(python3 tb/mmu30/cmp_chip.py $W/$d/out.txt $BRD/$f -g $g -d -b | tail -1)
+    dl=$(python3 tb/mmu30/cmp_chip.py $W/$d/out.txt $BRD/$f -g $g -d -b | grep '^DIFFERS' | tr '\n' ' ')
     case "$r" in *", 0 explained, "*) ;; *) dl="$dl (explained cases)" ;; esac
     case "$dl" in ""|"DIFFERS R00 ") echo "pass  probe $n on the whole design against the board's file: $(echo "$r" | sed 's/^[A-Z]*: //; s/the chip/the board/')${dl:+ (R00, the registers as found)}" ;;
-                 *) echo "FAIL  probe $n on the whole design against the board's file: $r"; python3 tb/mmu30/cmp_chip.py $W/$d/out.txt $BRD/$f -g $g -d | head -12 | cut -c1-300; bad=1 ;; esac
+                 *) echo "FAIL  probe $n on the whole design against the board's file: $r"; python3 tb/mmu30/cmp_chip.py $W/$d/out.txt $BRD/$f -g $g -d -b | head -12 | cut -c1-300; bad=1 ;; esac
   fi ;;
 esac; done
 exit $bad

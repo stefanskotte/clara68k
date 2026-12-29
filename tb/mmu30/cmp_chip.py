@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tb/mmu30/cmp_chip.py: a probe's text from the core with its MMU block against the chip's file (session S5).
 
-  cmp_chip.py OURS CHIP [-g LETTERS] [-x EXPLAINED] [-v] [-m HEX] [-r HEX] [-d] [-p] [-P LIST]
+  cmp_chip.py OURS CHIP [-g LETTERS] [-x EXPLAINED] [-v] [-m HEX] [-r HEX] [-d] [-p] [-P LIST] [-b]
 
   -m HEX  (S6) bits of a frame's special status word that are not compared (D-6 of docs/MMU_SPEC.md section 14:
           $0E08, the bits the manual does not define); of a fetch fault's word (DF clear) the low byte neither
@@ -17,6 +17,11 @@
           same (or explained) only this way are counted and named.  The bench of core and block answers a fetch in
           the next clock and is compared without -p.
   -P LIST (with -p) the names of those cases must be exactly the lines of the file LIST (a name a line; # comments)
+  -b      (C1) for two texts of the whole design whose caches were not in the same state (a board's file from before
+          the cache switch, in which the probes' write of CACR left the caches on, against a run in which it
+          switches them off): those rerun bits (the rule of -p) are taken out of BOTH texts before anything is
+          compared, because which frames have them depends on how fast the words behind an instruction come.
+          Where they are is judged apart (-p -P against the chip's file, tools/mmu/board_compare.py --rerun-list).
 
 Both files are the probe's result text (tools/mmu/probe, tools/mmu/probe2).  A case is a line that starts with a
 name (a letter and digits, then perhaps a step's letter and words) and ` | `; lines that follow it and start with
@@ -84,6 +89,8 @@ def main():
     a = sys.argv[1:]
     groups, expl, verbose = 'SAT', [], '-v' in a
     pend, plist = '-p' in a, None
+    both = '-b' in a
+    if both: a.remove('-b')
     if pend: a.remove('-p')
     if '-P' in a:
         i = a.index('-P'); plist = [l.strip() for l in open(a[i + 1]) if l.strip() and not l.startswith('#')]; del a[i:i + 2]
@@ -102,6 +109,9 @@ def main():
                 expl.append((re.compile(f[0] + '$'), f[1], re.compile(f[2]) if len(f) > 2 else None))
         del a[i:i + 2]
     ours, _ = cases(a[0]); chip, order = cases(a[1], True)
+    if both:
+        for d in (ours, chip):
+            for k in d: d[k] = no_rerun(d[k])[0]
     n = same = explained = 0; bad = []; per = {}; rerun = []
     def explain(name, mine):
         for p, w, mask in expl:

@@ -12,7 +12,7 @@
 #   3  the core halts (the debug ROM's double bus fault): steady red
 #   4  the grid's "slipped" set by the bench in the middle of the program's work with the card: steady red from
 #      that clock on, and the card's work goes on behind it
-#   5  must-fail, the build with B64_FAULTS, b64_led's fault input (fault2 bits 31 to 29): 1 always on, 2 never on,
+#   5  must-fail, the build with B64_FAULTS, b64_led's fault input (fault4 bits 31 to 29): 1 always on, 2 never on,
 #      3 a flash hides the steady light (with the slip of 4), 4 no fixed length, 5 no dark half, 7 activity never
 #      forgotten.  (6, activity in the first clock of a frame lost, cannot show here: the disk's requests last
 #      thousands of clocks.  The light's own bench finds it.)
@@ -58,8 +58,8 @@ if [ $have = 1 ]; then
   go; run slip tb_adapter_ide ide_0.bin lide=$LIDE card=8192 ledslip=$mid max=400e6 &
   M=$((last + 2000000))
   go; run f0 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 max=400e6 &
-  for f in 1 2 4 5 7; do go; run f$f tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=$((f << 29)) max=$M & done
-  go; run f3 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault2=$((3 << 29)) ledslip=$mid max=$M &
+  for f in 1 2 4 5 7; do go; run f$f tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=$((f << 29)) max=$M & done
+  go; run f3 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=$((3 << 29)) ledslip=$mid max=$M &
 fi
 wait
 

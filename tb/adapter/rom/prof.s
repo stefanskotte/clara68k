@@ -16,6 +16,14 @@ start:  move.w  #0x2700,%sr
         .ifdef  IDENT
         .include "adapter/rom/ident.s"  | (S5) the 68030's translation on, every address onto itself
         .endif
+        .ifdef  CACR1                   | (C1) the cache switch: CACR written before the load, once or twice
+        move.l  #CACR1,%d0              | (tb/adapter/speed.py --cacr); without it CACR is never written and both
+        movec   %d0,%cacr               | caches are on
+        .endif
+        .ifdef  CACR2
+        move.l  #CACR2,%d0
+        movec   %d0,%cacr
+        .endif
         lea     bcbin(%pc),%a0
         lea     BCLOAD,%a1
         move.l  #bcend-bcbin,%d0

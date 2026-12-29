@@ -1,0 +1,28 @@
+# a7_0h_sd4: bench test 0h (the card READ in its own mode with one data line and with four, session D2), the
+# module alone on USB with an SD card in its socket.  The same pins as a7_0d_sd; here the command line is two-way
+# and ALL FOUR DATA LINES ARE INPUTS (the test never writes).  Every line of the card has the FPGA's pull-up.
+BLOCK RESETPATHS ;
+BLOCK ASYNCPATHS ;
+LOCATE COMP "clk_25m" SITE "P6" ;
+IOBUF PORT "clk_25m" IO_TYPE=LVCMOS33 PULLMODE=NONE ;
+FREQUENCY PORT "clk_25m" 25 MHz ;
+LOCATE COMP "sd_clk" SITE "J12" ;
+IOBUF PORT "sd_clk" IO_TYPE=LVCMOS33 SLEWRATE=FAST ;
+LOCATE COMP "sd_cmd" SITE "H12" ;
+IOBUF PORT "sd_cmd" IO_TYPE=LVCMOS33 SLEWRATE=FAST PULLMODE=UP ;
+LOCATE COMP "sd_d0" SITE "K12" ;
+IOBUF PORT "sd_d0" IO_TYPE=LVCMOS33 PULLMODE=UP ;
+LOCATE COMP "sd_d1" SITE "L12" ;
+IOBUF PORT "sd_d1" IO_TYPE=LVCMOS33 PULLMODE=UP ;
+LOCATE COMP "sd_d2" SITE "F12" ;
+IOBUF PORT "sd_d2" IO_TYPE=LVCMOS33 PULLMODE=UP ;
+LOCATE COMP "sd_d3" SITE "G12" ;
+IOBUF PORT "sd_d3" IO_TYPE=LVCMOS33 PULLMODE=UP ;
+LOCATE COMP "led_r" SITE "B11" ;
+IOBUF PORT "led_r" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "led_g" SITE "A11" ;
+IOBUF PORT "led_g" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "led_b" SITE "A12" ;
+IOBUF PORT "led_b" IO_TYPE=LVCMOS33 ;
+LOCATE COMP "uart_tx" SITE "B9" ;
+IOBUF PORT "uart_tx" IO_TYPE=LVCMOS33 ;

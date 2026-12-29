@@ -7,12 +7,16 @@
 #    and the profiler's loads; the console must be tb/adapter/rom/rom.exp and the clocks (of the whole run and
 #    of the timed pass) must be those of the build without the board, to the clock.  The loads run once more
 #    with the ROM in the flash and a card in the socket: the board is then in the chain and nobody uses it.
-#    The power-up hold is then longer (the ROM is fetched), and the program starts 1,056,288 clocks later.  The
-#    SDRAM's refresh timer runs free from power-up with a period of 640 clocks, so the refreshes fall 288 clocks
-#    (1,056,288 mod 640) differently against the program, and an access that meets one waits differently: the
-#    FP load's timed pass takes 60,411 clocks and not 60,413.  The reference is therefore the build without
-#    the board with its refresh timer started at 288 (the bench's refph=288): against that run the timed pass
-#    must be the same to the clock, and the whole run exactly 1,056,288 clocks longer.
+#    The power-up hold is then longer (the ROM is fetched: 1,056,288 clocks).  The build without the board waits
+#    at its 87th bus cycle until the SDRAM is ready, so from there its time is fixed against power-up, and the
+#    build with the board never waits there: the program of the run with the board is 1,055,700 clocks later
+#    (1,056,288 until session R1, 28 December 2026: the first 87 cycles then had a clock of 7M between two
+#    accesses, 49 in all).  The SDRAM's refresh timer runs free from power-up with a period of 640 clocks, so the
+#    refreshes fall 340 clocks (1,055,700 mod 640) differently against the program, and an access that meets
+#    one waits differently: the FP load's timed pass takes 60,413 clocks and not 60,411.  The reference is
+#    therefore the build without the board with its refresh timer started at 340 (the bench's refph=340):
+#    against that run the timed pass must be the same to the clock, and the whole run exactly 1,055,700 clocks
+#    longer.
 # 2. The acceptance program (tb/ide/fw/idetest.c) with lide.rom in the flash model and a card of 8,192 sectors:
 #    three kinds of card, the card's and the flash's data 0, 1 and 2 clocks late, with and without the FPU,
 #    with waits on the Amiga bus; once from a whole flash image as tools/ide/mkflash.py makes it.  Then no
@@ -64,12 +68,35 @@ if [ "$1" = mutants ]; then
     go; run m29 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 heldchk=1 fault2=536870912 max=400e6 &
     go; run m30 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 heldchk=1 fault2=1073741824 max=400e6 &
     go; run m31 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 heldchk=1 fault2=2147483648 max=400e6 &
+    # (D2) fault4: the card's clock and check sums (b64_sdspi.v's fault 8 to 13 are bits 6 and 20 to 24), the ring
+    # (b64_ide.v's fault_r 2 is bit 27) and the green light (bits 8 and 7: 1 for ever, 2 two flashes, 3 lit at the
+    # end).  38 the start-up at full speed (the card's rules); 39 a block's check sum is not looked at, with wrong
+    # bits on the lines in every 20th block read; 40 no second try at the slow clock, with the same lines; 41 a
+    # sector is sent with $FFFF for its check sum; 42 a row one too short is enough, with a card that has such a
+    # row; 43 the first point of the row is taken; 34 DRQ a sector early
+    go; run m38 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 fault4=64 max=400e6 &
+    go; run m39 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 fault4=1048576 max=400e6 &
+    go; run m40 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 fault4=4194304 max=400e6 &
+    go; run m41 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=8388608 max=400e6 &
+    go; run m42 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 carddly=0.5,14.7 wantfastrd=0 fault4=16777216 max=400e6 &
+    go; run m43 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 wantpt=1 fault4=2097152 max=400e6 &
+    go; run m34 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=134217728 max=400e6 &
+    # (writes at the fast clock) 44: no second try at the slow clock (bit 40's fault) with wrong bits on the lines
+    # in every 20th block written
+    go; run m44 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardflipwr=20 fault4=4194304 max=400e6 &
+    go; run mg1 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=128 max=400e6 &
+    go; run mg2 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=256 max=400e6 &
+    go; run mg3 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 fault4=384 max=400e6 &
+    # ... and the runs that the faults are judged against must pass without them
+    go; run m0f tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardfliprd=20 wantfb=1 max=400e6 &
+    go; run m0w tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardflipwr=20 wantfb=1 wantfastwr=1 max=400e6 &
+    go; run m0r tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 carddly=0.5,14.7 wantfastrd=0 max=400e6 &
     go; run m0  tb_adapter_ideflt ide_1.bin lide=$LIDE &
     go; run m00 tb_adapter_ideflt ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 max=400e6 &
   fi
   wait
   k=0; t=0
-  for n in m18 m19 m1 m16 m20 m21 m22 m23 m25 m26 m27 m28 m29 m30 m31; do
+  for n in m18 m19 m1 m16 m20 m21 m22 m23 m25 m26 m27 m28 m29 m30 m31 m34 m38 m39 m40 m41 m42 m43 m44 mg1 mg2 mg3; do
     [ -f $O/$n.rc ] || continue
     t=$((t + 1))
     if [ "$(cat $O/$n.rc)" != 0 ]; then k=$((k + 1)); echo "fault bit ${n#m}: found ($(grep -m1 -E '^FAIL|CHECK' $O/$n.err $O/$n.out | cut -d: -f2- | cut -c1-90))"; else echo "fault bit ${n#m}: MISSED"; fi
@@ -77,6 +104,9 @@ if [ "$1" = mutants ]; then
   # (and the same build with no fault set must pass)
   if [ -f $O/m0.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit: passes"; else echo "no fault bit: FAILS"; fi; fi
   if [ -f $O/m00.rc ]; then t=$((t + 1)); if [ "$(cat $O/m00.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, with a card: passes"; else echo "no fault bit, with a card: FAILS"; fi; fi
+  if [ -f $O/m0f.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0f.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, wrong bits on the lines in every 20th block read: passes"; else echo "no fault bit, wrong bits on the lines: FAILS"; fi; fi
+  if [ -f $O/m0w.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0w.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, wrong bits on the lines in every 20th block written: passes"; else echo "no fault bit, wrong bits on the lines in written blocks: FAILS"; fi; fi
+  if [ -f $O/m0r.rc ]; then t=$((t + 1)); if [ "$(cat $O/m0r.rc)" = 0 ]; then k=$((k + 1)); echo "no fault bit, a card whose row of right points is one too short: passes"; else echo "no fault bit, a short row: FAILS"; fi; fi
   echo "$k of $t runs of the whole design with fault bits as they must be"
   [ $k = $t ]; exit
 fi
@@ -90,12 +120,12 @@ for l in bench_c cc copy os; do
   go; run p_${l}_ref tb_adapter     prof_$l.bin &
   go; run p_${l}_ide tb_adapter_ide prof_$l.bin &
   [ $have = 1 ] && { go; run p_${l}_brd tb_adapter_ide prof_$l.bin lide=$LIDE card=8192 & }
-  [ $have = 1 ] && { go; run p_${l}_r288 tb_adapter    prof_$l.bin refph=288 & }
+  [ $have = 1 ] && { go; run p_${l}_rph tb_adapter    prof_$l.bin refph=340 & }
 done
 go; run p_fp_ref tb_adapter_fpu    prof_fp.bin &
 go; run p_fp_ide tb_adapter_idefpu prof_fp.bin &
 [ $have = 1 ] && { go; run p_fp_brd tb_adapter_idefpu prof_fp.bin lide=$LIDE card=8192 cardkind=1 & }
-[ $have = 1 ] && { go; run p_fp_r288 tb_adapter_fpu prof_fp.bin refph=288 & }
+[ $have = 1 ] && { go; run p_fp_rph tb_adapter_fpu prof_fp.bin refph=340 & }
 wait
 # ---- 2. the acceptance program
 if [ $have = 1 ]; then
@@ -109,6 +139,20 @@ if [ $have = 1 ]; then
   go; run a_card_slow        tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 cardfirst=2500 cardeach=40 cardbusy=600 max=900e6 &
   go; run a_card_irregular   tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 cardfirst=600 cardbusy=200 cardirr=4,2500 seed=6 max=900e6 &
   go; run a_card_busmaster   tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 heldbg=1 brrand=40 seed=8 max=600e6 &
+  # (D2) the card's clock: a card that has switched to high speed (the runs above: the point must be 1), one that
+  # refuses the switch, one without the command, one without check sums, one that gives nonsense above 25 MHz,
+  # wrong bits on the lines at the fast clock, and a slow card at the fast clock
+  go; run a_card_point       tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 wantpt=1 wantfb=0 wantfastrd=1 wantfastwr=1 wantgreen=4 max=400e6 &
+  go; run a_card_refuses     tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardhs=0 wantpt=3 wantfb=0 wantfastrd=1 wantfastwr=1 max=400e6 &
+  go; run a_card_no_cmd6     tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardkind=1 cardhs=-1 wantpt=3 wantfb=0 seed=5 max=400e6 &
+  go; run a_card_no_crc      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardnocrc=1 wantpt=1 wantfb=0 wantfastrd=1 wantfastwr=0 seed=6 max=400e6 &
+  go; run a_card_25mhz       tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 cardmax=25 wantpt=-1 wantfastrd=0 seed=7 max=600e6 &
+  go; run a_card_bad_reads   tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardfliprd=20 wantfb=1 seed=8 max=600e6 &
+  # (D2, writes at the fast clock, SDC_WFAST = 1) wrong bits on the lines in every 20th block WRITTEN at the fast
+  # clock: the card refuses the sector by its check sum, the board gives the fast clock up and sends it again at
+  # the slow clock; the card must hold what the program wrote
+  go; run a_card_bad_writes  tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardflipwr=20 wantfb=1 wantfastwr=1 seed=9 max=600e6 &
+  go; run a_card_slow_fast   tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 cardhs=0 cardfirst=2500 cardeach=40 cardbusy=600 wantpt=3 max=900e6 &
   go; run a_no_card          tb_adapter_ide    ide_1.bin lide=$LIDE &
 fi
 go; run a_no_rom             tb_adapter_ide    ide_2.bin &
@@ -133,17 +177,17 @@ for l in bench_c cc copy os fp; do
     # from power-up: the same accesses in the same order, a few of them 2 clocks apart.  So the instructions are
     # compared, not the clocks.
     ins() { clk $1 | grep ^bench | sed 's/ clocks=.*//'; }
-    if [ "$(cat $O/p_${l}_r288.rc)" = 0 ] && [ "$(cat $O/p_${l}_brd.rc)" = 0 ] && [ -n "$(ins p_${l}_brd)" ] && [ "$(ins p_${l}_r288)" = "$(ins p_${l}_brd)" ]; then
-      res pass "load $l, board there and idle, under the identity mapping: both end, the same instructions ($(ins p_${l}_brd | sed 's/.*instructions=//')); clocks $(clk p_${l}_r288 | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/') and $(clk p_${l}_brd | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/'), not compared"
-    else res FAIL "load $l, board there and idle, under the identity mapping: $(ins p_${l}_r288) / $(ins p_${l}_brd)"; fi
+    if [ "$(cat $O/p_${l}_rph.rc)" = 0 ] && [ "$(cat $O/p_${l}_brd.rc)" = 0 ] && [ -n "$(ins p_${l}_brd)" ] && [ "$(ins p_${l}_rph)" = "$(ins p_${l}_brd)" ]; then
+      res pass "load $l, board there and idle, under the identity mapping: both end, the same instructions ($(ins p_${l}_brd | sed 's/.*instructions=//')); clocks $(clk p_${l}_rph | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/') and $(clk p_${l}_brd | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/'), not compared"
+    else res FAIL "load $l, board there and idle, under the identity mapping: $(ins p_${l}_rph) / $(ins p_${l}_brd)"; fi
     res pass "load $l, board there and idle, under the identity mapping: the whole run's clocks are not compared"
   elif [ $have = 1 ]; then
-    cmpclk "load $l, board there and idle" p_${l}_r288 p_${l}_brd "grep ^bench"
-    d=$(( $(whole p_${l}_brd) - $(whole p_${l}_r288) ))
-    if [ $d = 1056288 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1056288 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1056288"; fi
+    cmpclk "load $l, board there and idle" p_${l}_rph p_${l}_brd "grep ^bench"
+    d=$(( $(whole p_${l}_brd) - $(whole p_${l}_rph) ))
+    if [ $d = 1055700 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1055700 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1055700"; fi
   fi
 done
-for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_card_slow a_card_irregular a_card_busmaster a_no_card a_no_rom a_no_rom_card; do
+for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_card_slow a_card_irregular a_card_busmaster a_card_point a_card_refuses a_card_no_cmd6 a_card_no_crc a_card_25mhz a_card_bad_reads a_card_bad_writes a_card_slow_fast a_no_card a_no_rom a_no_rom_card; do
   [ -f $O/$n.rc ] || continue
   if [ "$(cat $O/$n.rc)" = 0 ] && grep -q '^PASS$' $O/$n.out; then res pass "$n: $(grep -E '^IDE: ' $O/$n.err | sed -e 's/^IDE: //' -e 's/ by the driver//' | tr '\n' ';' | cut -c1-160) $(grep -m1 '^IDE board: reads of the status held' $O/$n.err | sed -e 's/^IDE board: //' | cut -c1-200)"
   else res FAIL "$n: $(grep -m1 -E '^FAIL' $O/$n.out $O/$n.err | cut -c1-120)"; fi

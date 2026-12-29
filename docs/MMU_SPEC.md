@@ -39,7 +39,7 @@ the second probe answered; 16 the build in sessions; 17 questions for the owner.
 | The build option | `CR68030`, chosen when the bitstream is built (O-42). Without it the design is the 68020 of today, unchanged in behaviour and in timing. With it the personality is a 68030. **The 68020 stays the default until the 68030 has passed the simulation acceptance of section 13.5** (the owner, 22 December 2026). **It passed on 26 December 2026 (13.5): since then the build scripts build the 68030 with its MMU, and the 68020 is the build option, built with `CPU=020` (`syn/cpu.sh`, `README.md`).** The define in the source is still `CR68030`: without it the source is the 68020 |
 | With it | The 68882 (`CR68020_FPU`) and the IDE disk (`B64_IDE`) stay in the full build. The caches do not grow |
 | The translation cache | 512 entries in two block RAMs (O-39) |
-| The caches | physical and always coherent; CACR's data cache bits and every cache inhibit bit are stored and reported and change nothing (O-40) |
+| The caches | physical and always coherent; every cache inhibit bit is stored and reported and changes nothing (O-40). CACR's enable and freeze bits switch the caches since session C1 (27 December 2026; 2.2, `docs/ADAPTER_SPEC.md` 13.5); its other data cache bits change nothing |
 | The form of translation | first the simple form, a clock of its own in front of the caches when translation is on (O-41, step 5); measured; then translations beside the caches' recent lines (step 6) |
 | Not in the first target | `memory.library` (O-44): the repair-and-return holes of `docs/ARCH.md` section 15 that need a faulting supervisor stack stay (section 10.8) |
 | Out of scope | the chip's pins (MMUDIS, CIOUT, CBREQ, STATUS, REFILL), burst fills, cycle-exact timing, a 68EC030 |
@@ -69,13 +69,13 @@ Reached only in supervisor state, only with PMOVE (section 4.2).
 
 | Bit | Name | Kept | What this design does with it |
 |---|---|---|---|
-| 0 | EI | yes | as the 68020's bit today: `cache_en`. In the adapter's default mode it is ignored, in strict mode the instruction cache obeys it (`docs/ADAPTER_SPEC.md` 13.5). Unchanged |
-| 1 | FI | yes | as today: `cache_frz` |
+| 0 | EI | yes | `cache_en`. From CACR's first write after a reset the instruction cache is on only with it; and the data cache too, until a write has set ED (`docs/ADAPTER_SPEC.md` 13.5; session C1) |
+| 1 | FI | yes | `cache_frz`: the instruction cache is frozen (hits, no fills); the data cache too, until a write has set ED |
 | 2 | CEI | reads 0 | as today: the pulse `cache_clre` |
 | 3 | CI | reads 0 | as today: the pulse `cache_clr` |
 | 4 | IBE | yes | nothing |
-| 8 | ED | yes | nothing (O-40) |
-| 9 | FD | yes | nothing |
+| 8 | ED | yes | `cache_den`. From the first write that sets it, the data cache is on only with it (session C1, the owner's wish of 27 December 2026, which replaces O-40's answer for this bit and the next) |
+| 9 | FD | yes | `cache_dfrz`: from the first write that sets ED, the data cache is frozen with it |
 | 10 | CED | reads 0 | a pulse `cache_dclre`, which the adapter may ignore (its data cache is never stale) |
 | 11 | CD | reads 0 | a pulse `cache_dclr`, the same |
 | 12 | DBE | yes | nothing |
@@ -1143,7 +1143,7 @@ boards are in exec's lists and get identity mappings from the target programs.
 
 Physical, always coherent, never larger (O-40, and the owner on 22 December 2026). So:
 
-- CACR's 68030 bits and the CI bits are kept and reported and change nothing (2.2).
+- The CI bits of the descriptors and of TT0 and TT1 are kept and reported and change nothing; so are CACR's IBE, DBE and WA, and its CD and CED. **CACR's EI, FI, ED and FD switch and freeze the two caches** (2.2; `docs/ADAPTER_SPEC.md` 13.5, session C1): a cache that is off answers nothing, the marks of 12.5.2 included, and coherence does not depend on the switch.
 - **Every access is checked by the MMU**, also one that the chip would have served from its data cache
   without a check (chip: F50). Stricter than the chip, on purpose.
 - **A remapped page never returns the old page's data** (chip: F51 shows that the chip does until its cache
@@ -2150,7 +2150,7 @@ the stub inside, so they run only without translation.
 `WHOLE=1` starts from the ROM's place, copies the program to the fast RAM and sends the result file's text to
 the serial port. `whole.sh lf` runs `lf.s` at three bus phases (in `make -C tb mmu30`). `whole.sh p1 p2` runs
 both probes with their slot where the owner's board had it (`make -C tb mmu30-whole`: 2,383 and 3,277
-million clocks, about two and two and a half hours, so not in `mmu30`), and compares each text with the chip's file and with the board's own file
+million clocks, about two and two and a half hours, so not in `mmu30`; since session C1 of 28 December 2026 the probes' write of CACR `$0808` switches both caches off there, and the runs are 5,587 and 7,415 million clocks: see D-24), and compares each text with the chip's file and with the board's own file
 (`tests/mmu/board/`). Both give the board's answers: the same eight and three cases with rerun bits, 539 of 539
 and 232 of 233 cases the same as the board's file (the one is R00, the registers as the probe found them).
 
@@ -2239,7 +2239,7 @@ matter to the target set; each is checked against it on the board.
 | D-8 | The frame's version nibble and internal words | `$F`, the chip's own | 2, this core's record | internal; a frame cannot be carried between the two anyway |
 | D-9 | A reset | leaves the translation cache | empties it | a stale entry after a reset can only do harm |
 | D-10 | After configuration | registers arbitrary, E clear | registers 0 | an FPGA starts from its bitstream |
-| D-11 | The data cache and CI | a cache hit is not checked by the MMU; a remapped page can return old data; CI inhibits | every access is checked; never old data; CI does nothing | O-40 |
+| D-11 | The data cache and CI | a cache hit is not checked by the MMU; a remapped page can return old data; CI inhibits; after a reset both caches are off until CACR enables them | every access is checked; never old data; CI does nothing (what obeying it would cost: `docs/ADAPTER_SPEC.md` 13.5); both caches are on after a reset until CACR is first written, and the data cache follows EI until ED has been set once (session C1) | O-40; the owner, 27 December 2026 |
 | D-12 | (closed, 22 December 2026) PTEST level 0 on an entry of a failed search | B, I, and M by the rule of 6.4 | the same | followed (O-49). The rule's "bit 4 of the last descriptor" rests on one case of the chip (S043): O-170 |
 | D-13 | (closed, 22 December 2026) PTEST with an address register when no descriptor was fetched at a refusing root limit | the function code (Q05.1 to Q05.3) | the same | followed (O-49) |
 | D-14 | Timing of a search, of a flush, of a PMOVE | the chip's | this design's | out of scope |
@@ -2252,7 +2252,7 @@ matter to the target set; each is checked against it on the board.
 | D-21 | A bus error on a write of MOVEM or FSAVE to −(A7) in supervisor state (S7) | not asked of the chip | the frame lies over the writes already made, and they are not made again (10.11) | 10.8: the supervisor stack must be valid. O-201 |
 | D-16 | The stacked SR's condition codes in a `$B` frame | the chip's internal state | the codes at the fault | not defined; after TAS, CAS and CAS2 taken as done both leave the codes as the handler leaves them (Q03.1 to Q03.7), and a last write's `$A` frame has the instruction's result on both (Q18.1, Q18.2) |
 | D-23 | A used bit that software clears in the tables without a flush (S9) | set again when the chip next searches for the page, which is when the page has left its 22 entries: not at a time software can know | not set again by reads and fetches that a marked line of the caches answers (12.5.2), for as long as no register is written and nothing is flushed or loaded, even after another page has taken the translation cache's place of this one | a mark is made only behind a search that ended well; every flush, load and register write drops all marks. Software that samples used bits flushes, on the chip as here. O-243: accepted (the owner's answer, as the task of session S9b gives it on 25 December 2026). **Since session P1 (12.5.3) the same holds for every access to one of the block's last pages, and so also for the modified bit and for write protection: a page that a write has passed stays writable, and its M is not set again, until the next flush, load or register write** |
-| D-24 | The rerun bits in a data fault's frame (T1, 26 December 2026; 9.2) | RC and RB clear in every data fault of the probes: the chip has the two words behind the instruction before it stacks the frame | RB, or RC and RB, set when those words have not arrived (a line of the instruction cache still being filled). With them a last write's frame is the long one of D-17. Never RC without RB, never with FC or FB | allowed by the manual (8.2.1, 8.4): RTE fetches a word whose rerun bit is set, and a handler is to take any combination. Waiting for the words before the exception would cost clocks in every fault and a state in the exception's entry for nothing a program can use. The comparison does not excuse these cases as a whole: it takes RB, or RC and RB, off this core's status word only when DF is set and FC and FB are clear, compares all else as before, and the cases must be the ones listed for the run (`tb/mmu30/cmp_chip.py -p -P`; `tests/mmu/board/`) |
+| D-24 | The rerun bits in a data fault's frame (T1, 26 December 2026; 9.2) | RC and RB clear in every data fault of the probes: the chip has the two words behind the instruction before it stacks the frame | RB, or RC and RB, set when those words have not arrived (a line of the instruction cache still being filled). With them a last write's frame is the long one of D-17. Never RC without RB, never with FC or FB | allowed by the manual (8.2.1, 8.4): RTE fetches a word whose rerun bit is set, and a handler is to take any combination. Waiting for the words before the exception would cost clocks in every fault and a state in the exception's entry for nothing a program can use. The comparison does not excuse these cases as a whole: it takes RB, or RC and RB, off this core's status word only when DF is set and FC and FB are clear, compares all else as before, and the cases must be the ones listed for the run (`tb/mmu30/cmp_chip.py -p -P`; `tests/mmu/board/`). **Which cases have the bits depends on the caches' state** (C1, 28 December 2026): the owner's board of 26 December ran the probes with its caches on (CACR did not switch them then) and had the bits in S046d, S048d, S056d, S057d, A60, A62, F13, F49 (first probe) and F13, F49, Q06.3 (second); with both caches off, as the probes ask and as it is since C1, the whole design has the chip's frames in all of those and the bits in F35 (first probe) and F35, Q18.1, Q18.2 (second; `tb/mmu30/rerun1.off.txt`, `rerun2.off.txt`), and F39's second frame, a late write's frame that is explained as D-17 anyway. Apart from these bits the two texts are the board's, case by case (`cmp_chip.py -b`). A board with a build from C1 on is expected to give the second set |
 
 ## 15. What the second probe answered
 

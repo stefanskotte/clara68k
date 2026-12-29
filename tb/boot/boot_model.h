@@ -54,12 +54,60 @@ public:
     bool iack_rom = true;
     long n_iack_rom = 0;
     int iack_force = -1; long n_iack_forced = 0;   // >= 0: the next acknowledge reads this word, once
+    // ---- the chip bus (agnus=1; session R1, 28 December 2026).  From the Amiga Hardware Reference Manual (the
+    // DMA time slot allocation of a line, the bitplane fetch order, "the 68000 uses the even slots"): the chip bus
+    // works in slots of one colour clock, two clocks of 7M.  A cycle of the processor to Chip RAM or a custom chip
+    // register is answered in a slot that the chips do not use themselves, and a slot begins at every second
+    // rising edge of 7M, so a 68000 whose S4 does not begin with a slot waits one clock of 7M, and two more for
+    // every slot that DMA takes.  Cycles of 4 clocks that follow each other without a gap keep in step by
+    // themselves.  Modelled: the slot grid (cckph=0/1: which rising edges begin a slot), the four refresh slots of
+    // a line, and the bitplane fetches of the display that the program sets up with BPLCON0, DDFSTRT, DDFSTOP,
+    // DIWSTRT, DIWSTOP and DMACON (low resolution: of every 8 slots planes 4, 6, 2, none, 3, 5, 1 take the 2nd to
+    // 8th; high resolution: 4, 2, 3, 1 of every 4).  Not modelled: the copper, sprites, audio and disk slots (odd
+    // slots, or few), and a blitter that takes slots.  The beam registers read the slot of the cycle itself.
+    // With agnus=1 the answer is the one of gary= (56 ns if none is given).
+    bool agnus = false; int cckph = 0;
+    uint16_t ddfstrt = 0x38, ddfstop = 0xD0, diwstrt = 0x2C81, diwstop = 0x2CC1;
+    bool cb_chip = false; int cb_phase = 0, cb_dma = 0; long cb_slot = 0, cb_e4 = 0;   // this cycle: on the chip bus; clocks lost to the grid; slots DMA took; its slot; its S4 edge as a 68000 would have it
+    long edge_of(double r) const { double t0 = phase * P + skew7; return std::lround((r - t0) / period7); }
+    double t_of_edge(long e) const { return phase * P + skew7 + e * period7; }
+    bool slot_taken(long s) const {
+        int h = (int)(s % 227), v = (int)((s / 227) % 313);
+        if (h == 1 || h == 3 || h == 5 || h == 7) return true;           // memory refresh
+        if ((dmacon & 0x0300) != 0x0300) return false;
+        int n = (bplcon0 >> 12) & 7; if (!n) return false;
+        int v0 = diwstrt >> 8, v1 = (diwstop >> 8) | ((diwstop & 0x8000) ? 0 : 0x100);
+        if (v < v0 || v >= v1) return false;
+        int h0 = ddfstrt & 0xFC, h1 = (ddfstop & 0xFC) + 8;
+        if (h < h0 || h >= h1) return false;
+        if (bplcon0 & 0x8000) { static const int pl[4] = {4, 2, 3, 1}; return pl[(h - h0) & 3] <= n; }
+        static const int pl[8] = {9, 4, 6, 2, 9, 3, 5, 1}; return pl[(h - h0) & 7] <= n;
+    }
+    // what a master that asks without a pause would have needed for the cycles since `ideal_mark()`: each cycle 4
+    // clocks, on the chip bus in step with the slots and behind the DMA of the place it would have had
+    long ideal_e = 0;
+    void ideal_mark(long e) { ideal_e = e; }
+    void ideal_step(bool chip, int n) {
+        if (!chip) { ideal_e += n; return; }
+        long e = ideal_e + 2; if ((e + cckph) & 1) e++;
+        while (slot_taken((e + cckph) >> 1)) e += 2;
+        ideal_e = e + 2;
+    }
     void as_fall(double t, const AdapterPins &p, bool a_vis, bool rw) override {
         if (iack_rom) iack_mode = 1;
         AmigaModel::as_fall(t, p, a_vis, rw);
-        slot_cyc = false; t_gone = 1e300;
+        slot_cyc = false; t_gone = 1e300; cb_chip = false; cb_phase = cb_dma = 0;
+        if (agnus && gary < 0) gary = 56;
         if (gary < 0 || cyc_vpa || cyc_kind == K_NOANS) return;
         double r = rise_before(t + 75.0) ; if (r < t + 75.0 - 1e-6) r += period7;      // the rising edge that begins S4
+        cb_e4 = edge_of(r);
+        if (agnus && (cyc_kind == K_RAM || cyc_kind == K_CUSTOM)) {
+            long e = cb_e4;
+            cb_chip = true;
+            if ((e + cckph) & 1) { e++; cb_phase = 1; }
+            while (slot_taken((e + cckph) >> 1)) { e += 2; cb_dma++; }
+            cb_slot = (e + cckph) >> 1; r = t_of_edge(e);
+        } else
         r += 2 * cyc_waits * period7;
         double j = gjit > 0 ? (rnd() % 1000) * gjit / 1000.0 : 0;
         if (gmiss && rnd() % (uint32_t)gmiss == 0) j += 12.0;
@@ -251,8 +299,10 @@ public:
     uint16_t custom_rd(uint32_t r) {
         switch (r) {
         case 0x002: return dmacon;                                   // (the blitter is never busy)
-        case 0x004: return (lof ? 0x8000 : 0) | (beam_v >> 8);       // (PAL Agnus of the first chip set)
-        case 0x006: return (beam_v & 0xFF) << 8 | (beam_h & 0xFF);
+        case 0x004: if (agnus) return (uint16_t)(((cb_slot / 227) % 313) >> 8);
+                    return (lof ? 0x8000 : 0) | (beam_v >> 8);       // (PAL Agnus of the first chip set)
+        case 0x006: if (agnus) return (uint16_t)((((cb_slot / 227) % 313) & 0xFF) << 8 | (cb_slot % 227));
+                    return (beam_v & 0xFF) << 8 | (beam_h & 0xFF);
         case 0x00A: case 0x00C: return 0;
         case 0x010: return adkcon;
         case 0x016: return 0xFF00;                                   // no button pressed
@@ -304,6 +354,8 @@ public:
             case 0x09C: setclr(intreq, w); break;
             case 0x09E: setclr(adkcon, w); break;
             case 0x100: bplcon0 = w; break;
+            case 0x08E: diwstrt = w; break; case 0x090: diwstop = w; break;
+            case 0x092: ddfstrt = w; break; case 0x094: ddfstop = w; break;
             case 0x180: color0 = w; break;
             case 0x1FE: if ((w & 0xFFF0) == 0xB640) { done = true; done_code = w & 15; } break;   // (tb/boot/rom/slot.s: the end)
             }

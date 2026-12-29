@@ -7,6 +7,9 @@
 //     n=N          system clocks to run after the power-up        (default 20,000,000)
 //     seed=N       random numbers                                 (default 1)
 //     fault=N      break a rule of the adapter (tb/adapter/README.md lists the bits)
+//     faultc=N     break a rule of the cache switch (the same list)
+//     sw=0         the levels and the strict bit change, but CACR is never "written" and no RESET instruction
+//                  comes: the case of a Kickstart that does not know CACR.  Both caches must stay on throughout
 //     expect=fail  the run must end with errors
 //     mix=1        like a program: long straight runs of fetches, few places, few control events
 //     quiet=1      no control events (clears, modes, map changes, resets)
@@ -40,8 +43,15 @@
 //  - cache_clr: after it the instruction cache gives no hit before it has read
 //    from the SDRAM; cache_clre: the same for hits in the line with that index
 //    (the cache's events, b64_ports.v `ev`, tell hits and reads);
-//  - strict mode with the cache off: no hit; strict mode with the cache off or
-//    frozen: no line fill starts;
+//  - the cache switch (session C1; docs/ADAPTER_SPEC.md 13.5).  The bench keeps a model of it: both caches on
+//    after a reset of the core and after a RESET instruction (`sw_rst`), CACR ruling from its first write
+//    (`cache_wr`) or, in strict mode, always; the 68020's two bits for both caches.  The levels change only
+//    with a write, as the core's do, and a reset clears them.  Checked, once a change is two clocks old:
+//    a cache that is off gives no hit, and an access that began after the change starts no fill; a frozen one
+//    starts no fill; a cache that is on and not frozen reads no single long word past itself, for a fetch or
+//    a read that began after the change.  The switch comes at any clock: in a line fill, behind a write that
+//    is still in its stages, in a run of fetches.  Every answer is still compared with the model of the
+//    memory, so a cache that comes back on with old contents is found;
 //  - every request is answered within 6,000 clocks;
 //  - at the end the SDRAM model's contents equal `ref`, and the SDRAM model
 //    has seen no rule broken.
@@ -139,6 +149,7 @@ int main(int argc, char **argv) {
 #define MUL 12
 #endif
     const double P = MUL == 12 ? 11.75 : 140.97 / MUL;
+    const double sdd = num("sdd", 0);    // the SDRAM's clock and data delayed against the system clock (as tb_adapter's sdd)
     std::deque<std::pair<double, SdPins>> sd_edges;
     auto sd_dq = [&](double t) {
         while (!sd_edges.empty() && sd_edges.front().first <= t) { sd.edge(sd_edges.front().first, sd_edges.front().second); sd_edges.pop_front(); }
@@ -153,6 +164,9 @@ int main(int argc, char **argv) {
     }
     Vcache_rt *top = new Vcache_rt;
     top->clk = 0; top->rst = 1; top->i_req = 0; top->d_req = 0; top->amiga_rst = 0; top->fault = (uint32_t)num("fault", 0);
+    top->fault4 = (uint32_t)num("fault4", 0);                  // (F1) the waits of the test speeds
+    top->fault_c = (uint32_t)num("faultc", 0); top->cache_wr = 0; top->sw_rst = 0;
+    const bool sw_on = num("sw", 1) != 0;
     top->eval();
 
     int errors = 0;
@@ -164,7 +178,7 @@ int main(int argc, char **argv) {
 
     // the next clock's inputs
     struct In { bool rst = true, i_req = false, d_req = false, d_we = false, clr = false, clre = false, arst = false;
-                bool en = false, frz = false;
+                bool en = false, frz = false, wr = false, swr = false;
                 uint32_t i_addr = 0x08000000, d_addr = 0, d_size = 0, d_wdata = 0, caar = 0; } x;
     const long PWR = 17400;
     // instruction port
@@ -183,11 +197,13 @@ int main(int argc, char **argv) {
     uint32_t last_w = 0x08000000;
     // control
     long clr_at = -1, clre_at = -1, mode_at = 0, rst_left = 0;
+    bool m_cw = false; long swr_left = 0;                   // the switch's model: CACR has been written; a RESET instruction runs
+    long n_wr = 0, n_swr = 0, n_ioff = 0, n_doff = 0, n_ifrz = 0, n_dfrz = 0, c_off = 0, c_frz = 0, c_never = 0;
     uint32_t clre_idx = 0;
     bool want_rst = false, want_arst = false, draining = false;
     // statistics
     long n_if = 0, n_ibus = 0, n_i2 = 0, n_i5 = 0, n_islow = 0, n_iold = 0, n_dr = 0, n_dw = 0, n_dr3 = 0, n_dr5 = 0, n_dw2 = 0,
-         n_dbus = 0, n_clr = 0, n_clre = 0, n_mode = 0, n_map = 0, n_rst = 0, n_ign = 0, n_arst = 0, n_ctlr = 0, n_ctlw = 0, n_vec = 0, n_either = 0, n_nokey = 0, evc[10] = {0}, d_lat_sum = 0, i_lat_sum = 0;
+         n_dbus = 0, n_clr = 0, n_clre = 0, n_mode = 0, n_map = 0, n_rst = 0, n_ign = 0, n_arst = 0, n_ctlr = 0, n_ctlw = 0, n_vec = 0, n_either = 0, n_nokey = 0, evc[11] = {0}, d_lat_sum = 0, i_lat_sum = 0;
 
     const long end_k = PWR + n_run;
     int calm = 0;                        // (at the end) clocks with nothing left to do
@@ -199,13 +215,13 @@ int main(int argc, char **argv) {
         top->rst = x.rst; top->i_req = x.i_req; top->i_addr = x.i_addr >> 2;
         top->d_req = x.d_req; top->d_we = x.d_we; top->d_addr = x.d_addr; top->d_size = x.d_size; top->d_wdata = x.d_wdata;
         top->cache_clr = x.clr; top->cache_clre = x.clre; top->cache_caar = x.caar; top->amiga_rst = x.arst;
-        top->cache_en = x.en; top->cache_frz = x.frz;
+        top->cache_en = x.en; top->cache_frz = x.frz; top->cache_wr = x.wr; top->sw_rst = x.swr;
         top->eval();
         {
             SdPins q;
             q.a = top->sdram_a; q.ba = top->sdram_ba; q.cs_n = top->sdram_cs_n; q.ras_n = top->sdram_ras_n; q.cas_n = top->sdram_cas_n;
             q.we_n = top->sdram_we_n; q.cke = top->sdram_cke; q.dqm = top->sdram_dqm; q.dq = top->dq_o; q.dq_en = top->dq_oe ? 0xFFFF : 0;
-            sd_edges.push_back({te + P / 2, q});
+            sd_edges.push_back({te + P / 2 + sdd, q});
         }
         const In c = x;                  // the inputs of this clock
         if (k >= tr_from && k < tr_to) {
@@ -217,9 +233,16 @@ int main(int argc, char **argv) {
                     r->cache_rt__DOT__u_ports__DOT__s3_v, r->cache_rt__DOT__sd_rd_req, r->cache_rt__DOT__sd_rd_beat, r->cache_rt__DOT__sd_rd_idx,
                     c.rst ? " rst" : "", c.clr ? " clr" : "", c.clre ? " clre" : "", c.arst ? " arst" : "");
         }
-        x.clr = x.clre = false;
+        x.clr = x.clre = false; x.wr = false;
         const bool strict_now = k >= s_at ? s_new : s_old;
-        for (int e = 0; e < 10; e++) if (top->ev & (1u << e)) evc[e]++;
+        // the switch's model, for this clock's inputs
+        if (c.rst || c.swr) { if (m_cw) mode_at = k; m_cw = false; }
+        else if (c.wr) m_cw = true;
+        const bool sw_rule = m_cw || strict_now, sw_off = sw_rule && !c.en, sw_frz = sw_rule && c.en && c.frz;
+        const bool sw_set = k > mode_at + 2;             // the switch has stood for two clocks
+        if (sw_off) c_off++; else if (sw_frz) c_frz++;
+        if (!m_cw) c_never++;
+        for (int e = 0; e < 11; e++) if (top->ev & (1u << e)) evc[e]++;
 
         if (k == PWR - 1 && !top->ready) err("the SDRAM controller is not ready after its power-up time");
         if (k < PWR) { x.rst = k + 1 < PWR - 1; goto half; }
@@ -260,9 +283,23 @@ int main(int argc, char **argv) {
             }
         }
         if (c.d_req && k - d_first > 6000) { err("data access at $%08X not answered in 6,000 clocks", c.d_addr); break; }
-        if ((top->ev & 4) && strict_now && (!c.en || c.frz) && k > mode_at + 100)
-            err("a line fill starts with the cache off or frozen in strict mode");
-        if ((top->ev & 3) && strict_now && !c.en) err("a hit with the cache switched off in strict mode (fetch at $%08X)", c.i_addr);
+        // the cache switch.  (A fill of the instruction cache can start for a fetch that the core has left: 100 clocks.)
+        if (!c.rst) {
+            const bool i_mine = i_first > mode_at + 2, d_mine = d_first > mode_at + 2 && c.d_req;
+            if ((top->ev & 4) && (sw_off || sw_frz) && k > mode_at + 100)
+                err("a line fill of the instruction cache starts with the cache %s", sw_off ? "off" : "frozen");
+            if ((top->ev & 3) && sw_off && sw_set) err("a hit of the instruction cache with the cache switched off (fetch at $%08X)", c.i_addr);
+            if ((top->ev & 0xC0) && sw_off && sw_set && d_mine) err("a hit of the data cache with the cache switched off (read at $%08X)", c.d_addr);
+            if ((top->ev & 0x100) && (sw_off || sw_frz) && sw_set && d_mine)
+                err("a line fill of the data cache starts with the cache %s (read at $%08X)", sw_off ? "off" : "frozen", c.d_addr);
+            if ((top->ev & 0x400) && !sw_off && !sw_frz && sw_set && d_mine)
+                err("a read at $%08X goes past the data cache, which is on and not frozen", c.d_addr);
+            if ((top->ev & 8) && !sw_off && !sw_frz && k > mode_at + 100)
+                err("a fetch goes past the instruction cache, which is on and not frozen");
+            (void)i_mine;
+            if (sw_off) { if (top->ev & 8) n_ioff++; if (top->ev & 0x400) n_doff++; }
+            if (sw_frz) { if (top->ev & 8) n_ifrz++; if (top->ev & 0x400) n_dfrz++; }
+        }
         // after a clear, the first thing the cache does for the cleared line(s) cannot be a hit
         if (clr_at >= 0 && k > clr_at) {
             if (top->ev & 3) { err("fetch at $%08X is a hit after cache_clr", c.i_addr); clr_at = -1; }
@@ -289,10 +326,16 @@ int main(int argc, char **argv) {
                     clre_at = k + 1; clre_idx = (x.caar >> 4) & 1023;
                     n_clre++;
                 }
-                if (pr(30000 * rare)) {
-                    x.en = pr(2); x.frz = pr(3); mode_at = k + 1; n_mode++;
-                    if (pr(2)) forced.push_back({0xE9F00A, 1, 0x5A00u | rn(2)});
+                // a write of CACR: the levels change with it and only with it (sw=0: they change without one,
+                // which a core cannot do; the caches must not move).  One in four writes the value it has.
+                if (pr(12000 * rare)) {
+                    if (!pr(4)) { x.en = pr(2); x.frz = pr(3); }
+                    if (sw_on) { x.wr = true; n_wr++; }
+                    mode_at = k + 1; n_mode++;
+                    if (pr(4)) forced.push_back({0xE9F00A, 1, 0x5A00u | (sw_on ? rn(2) : 0u)});
                 }
+                // a RESET instruction: the core executes it for some clocks; the levels stay
+                if (sw_on && pr(90000 * rare) && swr_left == 0) { swr_left = 1 + rn(200); n_swr++; }
                 if (pr(5000 * rare)) {                                     // the MapROM bits; one in eight does nothing
                     uint32_t r = rn(48), v = rn(4);
                     if (r >= 6) forced.push_back({0xE9F008, 1, 0x5A00u | v | (rn(64) << 2)});
@@ -303,6 +346,7 @@ int main(int argc, char **argv) {
                 if (pr(150000 * rare)) want_rst = true;
                 if (pr(40000 * rare)) want_arst = true;
             }
+            x.swr = swr_left > 0; if (swr_left > 0) { swr_left--; mode_at = k + 1; }
             bool hold = want_rst || draining || c.rst;
             if (draining) forced.clear();
             // the RESET line: the data port is idle while it is low
@@ -313,7 +357,7 @@ int main(int argc, char **argv) {
 
             // a reset: the data port is idle; the instruction port just stops
             if (c.rst) {
-                x.i_req = false; x.d_req = false;
+                x.i_req = false; x.d_req = false; x.en = false; x.frz = false; mode_at = k + 1;      // (a reset clears CACR)
                 if (--rst_left <= 0) { x.rst = false; i_off = 1 + rn(4); d_gap = 3 + rn(4); vec_seq = pr(3) ? 0 : 2; }
                 goto half;
             }
@@ -454,6 +498,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "  instruction cache: %ld fast hits, %ld ordinary, %ld fills, %ld single reads, %ld lines dropped by writes, %ld fills thrown away\n",
             evc[0], evc[1], evc[2], evc[3], evc[4], evc[5]);
     fprintf(stderr, "  data cache: %ld fast hits, %ld ordinary, %ld fills, %ld updates by writes\n", evc[6], evc[7], evc[8], evc[9]);
+    fprintf(stderr, "  the switch: %ld writes of CACR, %ld RESET instructions; off for %ld clocks, frozen for %ld, CACR not yet written for %ld; "
+            "single long words read past the caches while off: %ld fetches, %ld data; while frozen: %ld and %ld\n",
+            n_wr, n_swr, c_off, c_frz, c_never, n_ioff, n_doff, n_ifrz, n_dfrz);
     fprintf(stderr, "  control board: %ld reads, %ld register writes that count (%ld change the active bit, %ld with a fetch in flight that the "
             "change moves), %ld writes that must do nothing, %ld vector reads after a reset\n", n_ctlr, n_ctlw, n_map, n_either, n_nokey, n_vec);
     fprintf(stderr, "  events: %ld cache_clr, %ld cache_clre, %ld mode changes, %ld map changes, %ld resets, %ld RESET pulses; errors %d\n",

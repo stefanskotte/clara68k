@@ -154,7 +154,12 @@ module cr68020 #(
     output reg         cache_clr,
     output reg         cache_clre,
     output reg  [31:0] cache_caar,
+    // (C1, the cache switch; docs/ADAPTER_SPEC.md 13.5) one clock: MOVEC has written CACR, whatever the value
+    output reg         cache_wr,
 `ifdef CR68030
+    // (C1) 68030: CACR bits 8 and 9 as levels, the data cache's enable and freeze
+    output wire        cache_den,
+    output wire        cache_dfrz,
     // 68030: one-clock pulses when MOVEC writes CACR with bit 11 (clear the data cache) or bit 10 (clear an entry)
     output reg         cache_dclr,
     output reg         cache_dclre,
@@ -700,6 +705,10 @@ module cr68020 #(
 `endif
     assign cache_en = cacr[0];
     assign cache_frz = cacr[1];
+`ifdef CR68030
+    assign cache_den = cacr_x[1];
+    assign cache_dfrz = cacr_x[2];
+`endif
     reg  [15:0] mm_mask;
     // special sources that are stable when a flow word is decoded
 `ifdef CR68020_FPU
@@ -2772,10 +2781,10 @@ module cr68020 #(
             cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
             zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_sz <= 2'd2;
             vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0; srsh_v <= 1'b0;
-            cache_clr <= 1'b0; cache_clre <= 1'b0;
+            cache_clr <= 1'b0; cache_clre <= 1'b0; cache_wr <= 1'b0;
             `SM(cacr_x <= 5'd0; cache_dclr <= 1'b0; cache_dclre <= 1'b0;)
         end else begin
-            cache_clr <= 1'b0; cache_clre <= 1'b0;
+            cache_clr <= 1'b0; cache_clre <= 1'b0; cache_wr <= 1'b0;
             `SM(cache_dclr <= 1'b0; cache_dclre <= 1'b0;)
             // exception processing that is abandoned for a bus error leaves the SR as it found it
             if (ld_disp | flt_r) srsh_v <= 1'b0;
@@ -2839,7 +2848,7 @@ module cr68020 #(
                 if (ctlw_q) begin
                     if (~ew[11] & (ew[1:0] == 2'd0)) sfc <= r0[2:0];
                     if (~ew[11] & (ew[1:0] == 2'd1)) dfc <= r0[2:0];
-                    if (~ew[11] & (ew[1:0] == 2'd2)) begin cacr <= r0[1:0]; cache_clr <= r0[3]; cache_clre <= r0[2]; end
+                    if (~ew[11] & (ew[1:0] == 2'd2)) begin cacr <= r0[1:0]; cache_clr <= r0[3]; cache_clre <= r0[2]; cache_wr <= 1'b1; end
                     if (ew[11] & (ew[1:0] == 2'd2)) cache_caar <= r0;
 `ifdef CR68030
                     // (68030: IBE, ED, FD, DBE and WA are kept and reported and change nothing; CED and CD are pulses)

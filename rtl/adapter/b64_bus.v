@@ -68,6 +68,15 @@
 // access, no cycle starts, until it is high again.  (A 68000 also takes its
 // address and data lines away while halted; this module keeps driving them.)
 //
+// No pause between two accesses (session R1, specification section 4.11):
+//  - The answer of an access (`done`) is given in the clock after its last cycle's strobes went high, when
+//    a read's data is in `rdata`: half a clock of 7M before S7 ends.  The machine finishes S7 by itself
+//    (`fin`), and if the next request stands at S7's end, that edge is the next access's S0.  Not for an
+//    access that ends with BERR or VPA, the interrupt acknowledge, or one that lets the IPL lines settle:
+//    those are answered at the end of S7 or later, as before.
+//  - From the idle state an access may begin up to LATE system clocks after step 0: S0 only puts the
+//    function code out, which then still stands 100 ns before AS.  The bus is given away at step 0 only.
+//
 // All pin outputs are registers written from registers, for the pins' own
 // flip-flops.  `abort` (reset) ends a cycle in progress with the strobes
 // going high at step 6 and reports nothing.
@@ -75,7 +84,8 @@
 
 module b64_bus #(
     parameter [1:0] IPL_SETTLE = 2'd3,   // clocks of 7M (0 to 3; see above)
-    parameter       CAP_NOW = 0          // 1 for DTACK_LAT 2: the capture is at step 6 itself (see `c_dtack`)
+    parameter       CAP_NOW = 0,         // 1 for DTACK_LAT 2: the capture is at step 6 itself (see `c_dtack`)
+    parameter [3:0] LATE = 4'd3          // (R1) an access may begin this many system clocks after step 0 (0: only at step 0)
 ) (
     input  wire        clk,
     input  wire        tick_r, tick_f, tick_s,
@@ -125,7 +135,9 @@ module b64_bus #(
     output wire [23:1] dbg_a,
     output wire        dbg_uds_n, dbg_lds_n,
     output wire [15:0] dbg_d,
-    input  wire [8:0]  fault             // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
+    input  wire [8:0]  fault,            // test bench only (b64_top.v): each bit breaks one rule; zero in a real build
+    input  wire [4:0]  fault_r           // (R1) the same, for section 4.11: [0] no early answer, [1] no late start, [2] the answer
+                                         // a clock too soon, [3] a late start up to 15 clocks after step 0, [4] a start at S7's end although BR asks
 );
     localparam [3:0] B_IDLE = 4'd0, B_S0 = 4'd1, B_S1 = 4'd2, B_S2 = 4'd3, B_S3 = 4'd4, B_S4 = 4'd5,
                      B_S5 = 4'd6, B_S6 = 4'd7, B_S7 = 4'd8, B_VW = 4'd9, B_VE = 4'd10, B_ST = 4'd11;
@@ -137,6 +149,9 @@ module b64_bus #(
     reg       viae = 1'b0;               // this cycle was answered with VPA
     reg [1:0] stc = 2'd0;                // clocks of 7M left to let the IPL lines settle
     reg       rep = 1'b0;                // (test bench, fault[8]: the one repeated cycle has been run)
+    reg       pre = 1'b0;                // (R1) the access's answer is given in this clock's end
+    reg       fin = 1'b0;                // (R1) ... has been given: S7 is finished without the access
+    reg [3:0] lc = 4'd0;                 // (R1) system clocks left in which an access may still begin
     initial begin
         as_n_o = 1'b1; uds_n_o = 1'b1; lds_n_o = 1'b1; rw_o = 1'b1; vma_n_o = 1'b1; d_oe = 1'b0; dsw_on = 1'b0;
         fc_o = 3'b000; done = 1'b0; berr = 1'b0; avec = 1'b0; ipl = 3'd0; ipl7 = 1'b0; bg_n_o = 1'b1; own = 1'b0;
@@ -184,6 +199,10 @@ module b64_bus #(
     always @(posedge clk) bg_n_o <= bg_n;
     wire        halt_e = halt && !fault[5];
     wire        go     = req && !done && !abort && !halt_e && (pos != 2'd0 || !hold);   // (a started access is not held)
+    wire        e_now;
+    // (R1) the last cycle of an access that may be answered early: it ended with DTACK, and nothing waits for its end
+    wire        early  = last && !bfault && !viae && !iack && !kill && !abort && !fault_r[0] &&
+                         !(fault[8] && !rep && !we && fc[1:0] == 2'b01 && cur[23:16] == 8'hFA);
 
     // arbitration
     localparam [1:0] A_OWN = 2'd0, A_GRANT = 2'd1, A_AWAY = 2'd2, A_BACK = 2'd3;
@@ -223,9 +242,12 @@ module b64_bus #(
 
     // (A10) The end of an access without a bus error, one clock before `done`: the data port makes its
     // acknowledge from it, in a register of its own.
-    assign ok_nx = tick_r && !abort && ((st == B_S7 && !kill && last && !bfault && !settle &&
+    assign ok_nx = (tick_r && !abort && ((st == B_S7 && !fin && !kill && last && !bfault && !settle &&
                        !(fault[8] && !rep && !we && fc[1:0] == 2'b01 && cur[23:16] == 8'hFA)) ||
-                                        (st == B_ST && stc == 2'd0));
+                                        (st == B_ST && stc == 2'd0))) || (pre && !abort) || (fault_r[2] && e_now);
+    assign      e_now  = st == B_S6 && tick_f && early && !settle;       // its strobes go high at this clock's end
+    // (R1) an access may begin: the bus is this module's, no other master asks, and a request stands
+    wire        start  = arb == A_OWN && own && go;
 
     always @(posedge clk) begin
         done <= 1'b0;
@@ -234,7 +256,11 @@ module b64_bus #(
         // rdata is zero when an access starts: cleared between accesses, from this state machine's
         // own registers only (the decision to start comes from far away and must not reach 32
         // flip-flops).  With `done` the data stays one clock, for the ports.
-        if (st == B_IDLE && pos == 2'd0 && !done) rdata <= 32'd0;
+        if (((st == B_IDLE && pos == 2'd0) || fin) && !done) rdata <= 32'd0;
+        // (R1) the early answer: one clock after the strobes went high (`cap` is high in the clock between)
+        pre <= 1'b0;
+        if (pre && !abort) begin done <= 1'b1; berr <= 1'b0; avec <= 1'b0; pos <= 2'd0; fin <= 1'b1; end
+        if (tick_r) lc <= fault_r[1] ? 4'd0 : fault_r[3] ? 4'd15 : LATE; else if (lc != 4'd0) lc <= lc - 4'd1;
         if (abort && st != B_IDLE) kill <= 1'b1;
         if (!en) own <= 1'b0;
         else if (arb == A_OWN) own <= 1'b1;
@@ -258,6 +284,10 @@ module b64_bus #(
                 fc_o <= fc; dsw_on <= 1'b1; bfault <= 1'b0; viae <= 1'b0;
                 st <= B_S0;
             end
+        end else if (lc != 4'd0 && start && !give) begin
+            // (R1) a late start: S0 is shorter by up to LATE clocks; everything from S1 on is where it always is
+            fc_o <= fc; dsw_on <= 1'b1; bfault <= 1'b0; viae <= 1'b0;
+            st <= B_S0;
         end
         B_S0: if (tick_f) begin a_o <= cur_q; st <= B_S1; end
         B_S1: if (tick_r) begin
@@ -283,6 +313,10 @@ module b64_bus #(
         B_S6: if (tick_f) begin
             as_n_o <= 1'b1; uds_n_o <= 1'b1; lds_n_o <= 1'b1; cap <= 1'b1;
             st <= B_S7;
+            if (e_now) begin
+                if (fault_r[2]) begin done <= 1'b1; berr <= 1'b0; avec <= 1'b0; pos <= 2'd0; fin <= 1'b1; end
+                else pre <= 1'b1;
+            end
         end
         B_VW: if (tick_f && e_vma) begin vma_n_o <= 1'b0; st <= B_VE; end
         B_VE: if (tick_f && e_end) begin
@@ -291,7 +325,13 @@ module b64_bus #(
         end
         B_S7: if (tick_r) begin
             rw_o <= 1'b1; d_oe <= 1'b0; vma_n_o <= 1'b1;
-            if (kill || abort) begin kill <= 1'b0; pos <= 2'd0; dsw_on <= 1'b0; st <= B_IDLE; end
+            if (kill || abort) begin kill <= 1'b0; pos <= 2'd0; dsw_on <= 1'b0; fin <= 1'b0; st <= B_IDLE; end
+            else if (fin) begin
+                // (R1) the access was answered half a clock ago.  If the next one's request stands, this edge is its S0
+                fin <= 1'b0;
+                if (start && (!give || fault_r[4])) begin fc_o <= fc; bfault <= 1'b0; viae <= 1'b0; st <= B_S0; end
+                else begin dsw_on <= 1'b0; st <= B_IDLE; end
+            end
             else if (fault[8] && !rep && !we && last && fc[1:0] == 2'b01 && cur[23:16] == 8'hFA) begin
                 rep <= 1'b1; st <= B_S0;                   // (test bench: one data read of the ROM is run twice)
             end else if (bfault || last) begin

@@ -204,7 +204,7 @@ $(ROOT)/fw/bootrom.hex: $(ROOT)/fw/bootrom.s $(ROOT)/fw/mkhex.py
 $(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/gap_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj -o ../tb_adapter >/dev/null
@@ -300,7 +300,7 @@ prof: $(A)/tb_adapter $(A)/tb_adapter_fpu $(foreach l,$(PLOADS),$(A)/prof_$(l).b
 	@cd $(ROOT) && $(A)/tb_adapter_fpu $(A)/prof_fp.bin prof=1 2>&1 | grep -E '^PROF|bench c from'
 .PRECIOUS: $(ROOT)/build/loads/%.bin
 .PHONY: prof
-$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin $(A)/irqoff.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld adapter/rom/ident.s
+$(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/fputime.bin $(A)/irqoff.bin $(A)/nogap.bin: $(A)/%.bin: adapter/rom/%.s adapter/rom/rom.ld adapter/rom/ident.s
 	mkdir -p $(A)
 	$(ROMAS) adapter/rom/$*.s -o $(A)/$*.o
 	m68k-elf-ld -T adapter/rom/rom.ld $(A)/$*.o -o $(A)/$*.elf
@@ -315,7 +315,7 @@ $(A)/xlat.bin: adapter/rom/xlat.s adapter/rom/rom.ld
 	m68k-elf-objcopy -O binary $(A)/xlat.elf $@
 
 .PHONY: adapter
-adapter: $(if $(MMU),$(A)/xlat.bin) $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adapter_fpu $(A)/tb_adapter_14fpu $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin $(A)/irqoff.bin
+adapter: $(if $(MMU),$(A)/xlat.bin) $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adapter_fpu $(A)/tb_adapter_14fpu $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(A)/tb_adapter_ofs $(A)/tb_adapter_flt $(A)/tb_adapter_re $(A)/tb_decode $(A)/tb_cache_rt $(A)/tb_cache_rt14 $(A)/rom.bin $(A)/irqoff.bin $(A)/nogap.bin
 	$(A)/tb_decode
 	cd $(ROOT) && sh tb/adapter/run.sh
 
@@ -351,7 +351,8 @@ fpu-int: $(B)/tb_ref_fpu
 IRTL  := rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_flash.v
 # (the card's side with a short millisecond: its waits and time-outs are 85 times shorter; its clocks are not)
 # (and the disk light's frame 1,024 counts of the divider and not 1,048,576: tb/led)
-IGEN  := -GSDC_MS=1000 -GLED_BIT=9 -CFLAGS -DTB_LED_BIT=9
+# (and the green LED's bit 12 and not 22: its four flashes are over after 393,216 clocks: ADAPTER_SPEC 15.3)
+IGEN  := -GSDC_MS=1000 -GLED_BIT=9 -GGRN_BIT=12 -CFLAGS -DTB_LED_BIT=9 -CFLAGS -DTB_GRN_BIT=12
 IDEP  := $(A)/tb_adapter $(addprefix $(ROOT)/,$(IRTL)) ide/flash_model.h ide/sdcard_model.h $(ROOT)/fw/dbgtext_ide.hex
 $(ROOT)/fw/dbgtext_ide.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@ ide
@@ -400,6 +401,8 @@ led-unit:
 led: $(A)/tb_adapter_ide $(A)/tb_adapter_ideflt $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin $(A)/dbg.bin
 	cd $(ROOT) && sh tb/led/run.sh
 	cd $(ROOT) && sh tb/led/top.sh
+# the test speeds 16x, 20x and 22x (session F1): make MMU=1 fast
+include fast/fast.mk
 # Kickstart 3.1 on the whole design with the IDE board, lide.rom in the flash and a card with a bootable partition
 # (ide/kick.sh; session I1): always the 68030 with its MMU and the FPU.  About 45 minutes on one core.
 .PHONY: ide-kick
@@ -487,7 +490,7 @@ KTOP := $(if $(KMMU),cr68030 --prefix Vcr68020,cr68020)
 kick:
 	test "$$(shasum -a 256 < $(KICK) | cut -d' ' -f1)" = "$(KSHA)"
 	mkdir -p $(ROOT)/$(KDIR)
-	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17" \
+	cd $(ROOT) && verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -CFLAGS "-O2 -std=c++17$(if $(filter 030,$(CPU)), -DK030)" \
 	  -Irtl --top-module $(KTOP) $(KXD) $(if $(KFPU),+define+CR68020_FPU) $(KSRC) $(if $(KFPU),rtl/cr_fpu.v) tb/kick/tb_kick.cpp --Mdir $(KDIR)/obj -o ../tb_kick >/dev/null
 	cd $(ROOT) && $(KDIR)/tb_kick $(KICK) $(KARGS)
 
@@ -528,7 +531,8 @@ mmu30:
 	cd $(ROOT) && sh tb/mmu30/us_whole.sh fast3 nolast fast1
 	cd $(ROOT) && sh tb/mmu30/whole.sh build lf
 # (T1) both probes on the whole design, their slot where the owner's board had it, compared with the chip's files
-# and with the board's own (tb/mmu30/whole.sh; after mmu30; about two and two and a half hours, at once)
+# and with the board's own (tb/mmu30/whole.sh; after mmu30; since C1 the probes run with the caches off, as their write
+# of CACR asks: about five and six and a half hours, at once; the rerun bits are in the cases of tb/mmu30/rerun*.off.txt)
 mmu30-whole:
 	cd $(ROOT) && sh tb/mmu30/whole.sh build p1 p2
 mmu-top-mutants:

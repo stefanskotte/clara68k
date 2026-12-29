@@ -95,7 +95,21 @@ echo "~random_accesses_no_control_events n=10000000 seed=7 quiet=1" >> $L
 echo "~%writes_do_not_reach_the_instruction_cache n=3000000 seed=5 fault=64 expect=fail" >> $L
 echo "~%reads_do_not_wait_for_pending_writes n=3000000 seed=5 fault=128 expect=fail" >> $L
 echo "~%cache_clr_ignored n=3000000 seed=5 fault=8192 expect=fail" >> $L
-echo "~%strict_mode_ignored n=3000000 seed=5 fault=16384 expect=fail" >> $L
+echo "~%instruction_cache_ignores_its_switch n=3000000 seed=5 fault=16384 expect=fail" >> $L
+# (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5): CACR never written (the levels at the port change at random and
+# must not matter), and one run for each rule of the switch that is broken by a bit of faultc
+echo "~random_accesses_CACR_never_written n=10000000 seed=4 sw=0" >> $L
+echo "~%data_cache_ignores_its_switch n=3000000 seed=5 faultc=1 expect=fail" >> $L
+echo "~%data_cache_does_not_follow_writes_while_off n=3000000 seed=5 faultc=2 expect=fail" >> $L
+echo "~%read_past_the_data_cache_writes_its_memory n=3000000 seed=5 faultc=4 expect=fail" >> $L
+echo "~%read_past_the_data_cache_writes_its_tags n=3000000 seed=5 faultc=8 expect=fail" >> $L
+echo "~%data_cache_ignores_freeze n=3000000 seed=5 faultc=16 expect=fail" >> $L
+echo "~%read_over_two_past_the_data_cache_takes_its_words_from_the_cache n=3000000 seed=5 faultc=32 expect=fail" >> $L
+echo "~%CACR_rules_without_being_written n=3000000 seed=5 faultc=64 expect=fail" >> $L
+echo "~%RESET_instruction_does_not_give_the_caches_back n=3000000 seed=5 faultc=128 expect=fail" >> $L
+echo "~%instruction_cache_does_not_follow_writes_while_off n=3000000 seed=5 faultc=512 expect=fail" >> $L
+echo "~%strict_mode_ignored n=3000000 seed=5 faultc=1024 expect=fail" >> $L
+echo "~%reset_does_not_give_the_caches_back n=3000000 seed=5 faultc=2048 expect=fail" >> $L
 echo "~%line_fill_kept_after_a_write_to_its_line n=3000000 seed=5 fault=65536 expect=fail" >> $L
 echo "~%hits_not_held_during_a_write n=3000000 seed=5 fault=131072 expect=fail" >> $L
 echo "~%cache_clre_ignored n=3000000 seed=5 fault=262144 expect=fail" >> $L
@@ -107,7 +121,20 @@ echo "~%a_write_does_not_stop_the_next_lines_look_up n=3000000 seed=5 fault=2147
 # the caches' rules, where the test ROM itself notices (its cache cases, checks $19xx)
 echo "%rom_writes_do_not_reach_the_instruction_cache phase=0 fault=64 expect=romfail" >> $L
 echo "%rom_cache_clr_ignored phase=0 fault=8192 expect=romfail" >> $L
-echo "%rom_strict_mode_ignored phase=0 fault=16384 expect=romfail" >> $L
+echo "%rom_instruction_cache_ignores_its_switch phase=0 fault=16384 expect=romfail" >> $L
+# (C1) the cache switch on the whole design (the test ROM's checks $1Axx and $1Bxx)
+echo "%rom_data_cache_ignores_its_switch phase=0 fault3=1 expect=romfail" >> $L
+echo "%rom_data_cache_does_not_follow_writes_while_off phase=0 fault3=2 expect=romfail" >> $L
+echo "%rom_read_past_the_data_cache_writes_its_memory phase=0 fault3=4 expect=romfail" >> $L
+echo "%rom_read_past_the_data_cache_writes_its_tags phase=0 fault3=8 expect=any max=16000000" >> $L
+echo "%rom_data_cache_ignores_freeze phase=0 fault3=16 expect=romfail" >> $L
+echo "%rom_read_over_two_past_the_data_cache_takes_its_words_from_the_cache phase=0 fault3=32 expect=romfail" >> $L
+echo "%rom_CACR_rules_without_being_written phase=0 fault3=64 expect=romfail" >> $L
+echo "%rom_RESET_instruction_does_not_give_the_caches_back phase=0 fault3=128 expect=romfail" >> $L
+case $A in *030*) echo "%rom_68030_data_cache_never_gets_its_own_bits phase=0 fault3=256 expect=romfail" >> $L ;; esac
+echo "%rom_instruction_cache_does_not_follow_writes_while_off phase=0 fault3=512 expect=romfail" >> $L
+echo "%rom_strict_mode_ignored phase=0 fault3=1024 expect=romfail" >> $L
+echo "%rom_reset_does_not_give_the_caches_back phase=0 fault3=2048 expect=romfail" >> $L
 # (S5b) Under translation too (make MMU=1 IDENT=1). In S5 this fault was not seen there and a run that had to pass
 # stood in its place: a page's code and data shared one entry of the translation cache, so a fetch behind a write
 # to its page came after a search of the tables, long after the write. Since the function code is in the index
@@ -172,6 +199,26 @@ echo "rom_link_dtack_lat_2 phase=2 waits=2 seed=43 rom=link link=1 bin=lat2 id=1
 echo "rom_link_dtack_lat_4 phase=10 waits=2 seed=44 rom=link link=1 bin=lat4 id=14C4" >> $L
 echo "%rom_link_one_read_of_the_rom_run_twice phase=0 fault=67108864 rom=link link=1 expect=fail" >> $L
 echo "%rom_link_a_data_cache_over_the_rom phase=0 fault=134217728 rom=link link=1 expect=fail" >> $L
+# (session R1) no pause between two accesses on the Amiga bus (rom/nogap.s, gap_check.h, specification 4.11): the
+# order, strobes and data of every cycle in the test's part of Chip RAM and in the register space, and S0 behind
+# S7 where the rule gives it, at each of 7M's twelve clocks, with waits, another master, an early DTACK, the other
+# capture stages and 14x.  The must-fail runs: no early answer, no late start, the answer a clock too soon (the
+# program does not get through), a start up to 15 clocks after step 0 (the function code's time before AS), and a
+# start at S7's end although another master asks (it waits more than 100 clocks for the bus)
+for p in 0 1 2 3 4 5 6 7 8 9 10 11; do echo "no_pause_phase_$p phase=$p rom=nogap nogap=1" >> $L; done
+echo "no_pause_random_waits phase=5 waits=3 seed=101 rom=nogap nogap=1" >> $L
+echo "no_pause_second_master_random_waits phase=9 waits=1 brrand=20 seed=102 rom=nogap nogap=1" >> $L
+echo "no_pause_second_master_every_6_clocks phase=4 waits=1 brrand=6 seed=103 rom=nogap nogap=1" >> $L
+echo "no_pause_dtack_60ns phase=7 dtack=60 data=160 rom=nogap nogap=1" >> $L
+echo "no_pause_dtack_lat_2 phase=2 waits=2 seed=104 rom=nogap nogap=1 bin=lat2 id=12C4" >> $L
+echo "no_pause_dtack_lat_4 phase=10 waits=2 seed=105 rom=nogap nogap=1 bin=lat4 id=14C4" >> $L
+echo "x14_no_pause phase=0 rom=nogap nogap=1 bin=14" >> $L
+echo "x14_no_pause_second_master_random_waits phase=7 waits=2 brrand=20 seed=106 rom=nogap nogap=1 bin=14" >> $L
+echo "%no_pause_without_the_early_answer phase=0 fault4=32768 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_without_the_late_start phase=0 fault4=65536 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_answer_a_clock_too_soon phase=0 fault4=131072 rom=nogap nogap=1 expect=fail max=3000000" >> $L
+echo "%no_pause_start_up_to_15_clocks_late phase=0 fault4=262144 rom=nogap nogap=1 expect=fail" >> $L
+echo "%no_pause_start_although_another_master_asks phase=0 fault4=524288 rom=nogap nogap=1 expect=fail" >> $L
 # (session Q1) the interrupt just behind the write that disables it (rom/irqoff.s, irq_check.h, specification 6.1):
 # a request at every clock around the write, the write at each of 7M's twelve clocks, levels 1 to 6.  The first run
 # is the whole sweep (107,640 trials); sel=1 is a third of it.  The must-fail runs: the level not hidden during the
@@ -240,10 +287,13 @@ esac
 (head -13 tb/adapter/rom/rom.exp; echo "FAIL 1101") > $A/plain.exp
 # ONLY=text: just the runs with that text in their line
 [ -z "$ONLY" ] || { grep -e "$ONLY" $L > $L.only; mv $L.only $L; }
+# (F1) RUNLIST=file: that list in place of the one above, with its results in RUNRES (tb/fast/run.sh)
+[ -z "$RUNLIST" ] || L=$RUNLIST
+R=${RUNRES:-$A/results.txt}
 # eight runs at a time
 xargs < $L -P ${TBJ:-8} -L 1 sh -c '
   A=${ADIR:-build/adapter}
-  name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp
+  name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp; want=
   case $name in
     ~%*) must=fail; bin=$A/tb_cache_rt ;;
     ~*) bin=$A/tb_cache_rt ;;
@@ -254,10 +304,11 @@ xargs < $L -P ${TBJ:-8} -L 1 sh -c '
     +*) bin=$A/tb_adapter_re ;;
   esac
   for a in "$@"; do case $a in
-    bin=cache_rt14) bin=$A/tb_cache_rt14 ;;
+    bin=cache_rt*) bin=$A/tb_${a#bin=} ;;
     bin=*) bin=$A/tb_adapter_${a#bin=} ;;
     rom=*) rom=${a#rom=}; exp=/dev/null ;;
     text=plain) exp=$A/plain.exp ;;
+    text=PASS) exp=; want=PASS ;;
   esac; done
   f=$A/run_$(echo $name | tr -d "!@%+~")
   case $name in
@@ -267,13 +318,13 @@ xargs < $L -P ${TBJ:-8} -L 1 sh -c '
     *)  if $bin $A/$rom.bin "$@" > $f.out 2> $f.err; then st=0; else st=1; fi ;;
   esac
   if [ $must = pass ]; then
-    if [ $st = 0 ] && cmp -s $exp $f.out; then echo "pass  $name: $(grep "checker errors" $f.err | sed "s/.*clocks; //")"
+    if [ $st = 0 ] && { [ -z "$exp" ] || cmp -s $exp $f.out; } && { [ -z "$want" ] || grep -q "^$want\$" $f.out; }; then echo "pass  $name: $(grep "checker errors" $f.err | sed "s/.*clocks; //")"
     else echo "FAIL  $name"; tail -4 $f.err; fi
   else
     if [ $st = 0 ]; then echo "pass  $name (the run fails, as it must; first message: $( (grep -m1 CHECK $f.err || grep -m1 FAIL $f.out || grep -m1 "DEBUG CHANNEL" $f.err) | sed "s/.*]: //"))"
     else echo "FAIL  $name: the run did not fail"; fi
-  fi' > $A/results.txt
-grep -v '^pass' $A/results.txt
-n=$(grep -c '^pass' $A/results.txt); t=$(wc -l < $L | tr -d ' ')
-echo "adapter: $n of $t runs pass"
+  fi' > $R
+grep -v '^pass' $R
+n=$(grep -c '^pass' $R); t=$(wc -l < $L | tr -d ' ')
+echo "${RUNNAME:-adapter}: $n of $t runs pass"
 [ "$n" = "$t" ]
