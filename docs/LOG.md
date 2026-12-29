@@ -111,6 +111,49 @@ RAMs, 8 multipliers. The 12x clock's own logic meets 11.75 ns in all eight (4.29
 That is 106 cells *more* than revision 10 at 12x (23,592), where the 22x netlist is 568 smaller: the same
 source, the synthesis' own spread between two sets of settings (O-505).
 
+**Tests** (all in simulation; nothing here has run on a board). The machine was shared and its load stood
+between 7 and 28 for nearly the whole session, so under the task's rule one heavy job ran at a time, with
+`nice -n 19`; a small script of this session (`build/t/gov.sh`, not in the repository) paused and continued
+the job chains by their process ids according to the load. No test was left out for time, but the lists ran
+one run at a time (`TBJ=1`), and four scripts that start two or three simulations at once were run from
+copies with those lines made serial (`tb/mmu30/run.sh`, `whole.sh`, `us_whole.sh`, `tb/restart/run.sh`: the
+same commands in the same order).
+
+| What | Result |
+|---|---|
+| `make -C tb mmu` (the block alone: every vector of `tests/mmu/vec`, the traffic test) | PASS, twice (before and after the checks in the RTL) |
+| `tb/eqv` (new): revision 10's logic beside revision 11's in one simulation, compared in every clock | `mmu` 49 runs, `core` 14 programs and `sx.s`, `top` 17 runs of the whole design and of the caches alone, `ide` the disk board's 82 checks: **no difference**. Planted faults: **10 of 10 found** (`tb/eqv/mutants.py`) |
+| `make -C tb mmu-rx` | PASS: 129 cases, 0 differ; its 457 changed logs are noticed; the 68020 must-fail is noticed |
+| `make -C tb mmu-ref` | PASS: 9 runs of 33,936 records (after the bench's own repair, O-506) |
+| `make -C tb mmu30` (the core with its block; both probes against **the chip's recorded answers**, `tests/mmu/chip/`) | PASS: the directed programs; `us.s` against its model; probe 1 539 cases, 505 the same as the chip, 34 explained, **0 differ**; probe 2 233 cases, 182 the same, 51 explained, **0 differ**; against the model 1,227 the same, 0 differ; the board's files of both probes as before; `us_whole.sh` as it is, `nolast` and `fast1`, three runs each, PASS; `whole.sh build lf` PASS |
+| The restart sweep, `sh tb/restart/run.sh` and `RT_CPU=030` | both equal their expectation (1,488 lines each); the two broken handlers are noticed; the 68030 with an interrupt pending at every RTE: the same verdicts |
+| `make -C tb smoke directed` (the 68020 build) | as Musashi's and the recorded logs |
+| `make -C tb MMU=1 adapter` at 12x (the 68030 build; **the cache switch runs are part of it**) | **308 of 308 runs pass** |
+| `make -C tb MMU=1 ide` (the disk board alone, its RTL lists, the whole design) | PASS: the lists' checks (82 for the RTL), **38 of 38 runs of the whole design** |
+| `make -C tb MMU=1 fast FAST=22` (the 22x list, with the disk runs at 22x) | **139 of 139 runs pass** |
+| Speeds, `tb/adapter/speed.py` (68020; 68030 with translation off, identity mapping, library-shaped mapping; the FPU load) | **not lower: the recorded clocks.** `bench_c` 32,657 clocks (4.425 clocks per instruction), `cc` 86,708 (5.157), `dhry` 182,032 (5.530), `os` 129,940 (5.640), `copy` 33,851 (6.814), `mem` 247,331 (8.859); with translation on 33,624, 88,820, 189,299, 130,616, 34,708 and 261,084; `fp` 60,413 (11.991), 60,598 with translation. Against the table of 27 December (`docs/LOG.md`, session P1): the same on every load but `bench_c` (2 clocks fewer of 32,659) and `mem` (20 more of 247,311, 5 fewer of 261,089), which move with the SDRAM's refresh; the side-by-side runs of `tb/eqv top` show that revision 11 itself moves no clock |
+T2-TABLE
+
+**The bench for a design fault in the owner's steps** (step 5; `tools/ide/cstress`, `tb/ide/stress.sh`,
+`tb/ide/README.md`). Kickstart 3.1 (by its path, a black box) on the whole design with the 68030, its MMU,
+the FPU and the IDE board starts from the card and runs `cstress` twice: both caches switched on, 40 pieces
+of code of 4 KB read from the card into one buffer, the caches cleared, each piece called at once and its
+result compared with the generator's, twice over; a CIA timer interrupts about 3,300 times a second and
+every eighth interrupt wakes one of two tasks of a higher priority. The bench counts the interrupt requests
+that reach the core inside an instruction line fill.
+
+- **The first run under Kickstart (12x) showed two faults of the bench, none of the design:** the program
+  said GOOD (80 loads, 160 calls, none wrong), but Kickstart 3.1 leaves the 68030's data cache off, and the
+  two extra tasks, then of priority -1, never ran (0 rounds): the driver does not wait while it reads.
+  The program now switches both caches on itself and the timer's interrupt wakes the tasks (commit
+  `4260299`).
+- **12x, the repaired program: PASS.** Both runs GOOD with both caches on: each 80 loads and 160 calls, none
+  wrong, the generator's check sum; 2,248 and 2,249 timer interrupts; the tasks did 137 and 136, then 134
+  and 135 rounds, none wrong. Interrupt requests reached the core inside an instruction line fill 962 times,
+  in 22 different clocks of a fill; 439,655 line fills; the processor never halted and took no exception
+  other than interrupts.
+T2-STRESS
+
 T2-RESULTS
 
 **Questions, each with a recommendation; the session went on with the recommendation.**
