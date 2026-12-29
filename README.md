@@ -1,6 +1,6 @@
 # Clara68k
 
-**A clean-room 68020/68030 processor core for the Amiga, in a small FPGA.**
+**A clean-room 68030 processor core for the Amiga, in a small FPGA.**
 
 Written from scratch in Verilog for the Lattice ECP5 (LFE5U-25F). It runs a real Amiga 500 as a **68030 with MMU,
 68882-compatible FPU and both caches**, on [jbilander's Base64](https://github.com/jbilander/Base64) board, with
@@ -113,8 +113,7 @@ Amiga, Kickstart, Motorola and the processor names belong to their owners. This 
 
 ## The name
 
-The core was called Carol68k until 29 December 2026. A build with the MC68030 and its MMU is **Clara68k 030**, a
-build with the MC68020 **Clara68k 020**. Some scripts, folders and output files still carry the old name
-(`syn/carol/`, `carol68k_030_...`). Module, file and signal names in the source stay as they are (`cr68020`,
-`cr_mmu`, `b64_top`, `CR68030` and so on).
-
+The core was called Carol68k until 29 December 2026. Some scripts, folders and output files still carry the old
+name (`syn/carol/`, `carol68k_030_...`). Module, file and signal names in the source stay as they are
+(`cr68020`, `cr_mmu`, `b64_top` and so on): the core began as a 68020, and the source can still be built as one
+([building](docs/BUILDING.md)). All files offered here are the 68030.
