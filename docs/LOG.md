@@ -272,8 +272,11 @@ timing, not the design.** The lowest ratio was the wrong way to choose: seed 1 h
 eight and the latest instruction side but one. **The rule since then** (in `iside.py`'s header, with the
 three points, which are points and not a limit): at a test speed take a placement whose `i_ack` and `x_ireq`
 are at or below those of a file that ran at that speed, and only then the lowest ratio. At 16x and 20x the
-same registers take about 10 ns too, against periods of 8.81 and 7.05 ns, so both files have more room
-there than the 22x file that ran. `READY_ONE_22x.txt` and the README say at their top that the seed 1 file
+same registers take about 10 ns too, against periods of 8.81 and 7.05 ns, so as a ratio to
+the clock both files are below the 22x file that ran (16x: 1.05 to 1.16; 20x: 1.44 to 1.48; the 22x file that
+ran: 1.46 to 1.64; the one that failed: 1.65 to 1.67). In plain ns over the period the 20x file's `x_ireq` is
+0.22 ns worse than in the file that ran; the ratio is the measure that fits a chip that is faster than the
+tool says by one factor. `READY_ONE_22x.txt` and the README say at their top that the seed 1 file
 is not to be used.
 
 **Proposal for the repair by structure (revision 11; not built here, a fresh session T2 has it).** The
