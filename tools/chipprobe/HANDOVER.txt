@@ -1,4 +1,4 @@
-chipprobe: a floppy that measures how fast Carol68k draws into Chip RAM
+chipprobe: a floppy that measures how fast Clara68k draws into Chip RAM
 =======================================================================
 Session R1, 28 December 2026.  For the coordinator, to run on the owner's A500.
 
@@ -29,7 +29,7 @@ gives for the design as it is now, in the same form as the program's.
 
 What is needed
 --------------
-The A500 with the Base64 board and a Carol68k file (12x or 22x; both, one after
+The A500 with the Base64 board and a Clara68k file (12x or 22x; both, one after
 the other, are best), and a way to give the Amiga the floppy image: a Gotek or
 another floppy emulator, or a real disk written from the image.
 Copying the image onto a USB stick for a Gotek:
@@ -52,7 +52,7 @@ How to run it
 What to report
 --------------
 The table: the file chipprobe.txt from the floppy image, or a photo of the
-screen.  Please say which Carol68k file was on the board (its name, or the id
+screen.  Please say which Clara68k file was on the board (its name, or the id
 of its debug line), and the Kickstart.  One run at 12x and one at 22x is the
 whole test.
 

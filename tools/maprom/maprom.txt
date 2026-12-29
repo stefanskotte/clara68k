@@ -1,4 +1,4 @@
-maprom: the MapROM program of the Carol68k core on the Base64
+maprom: the MapROM program of the Clara68k core on the Base64
 =============================================================
 
 What MapROM is

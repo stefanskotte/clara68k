@@ -1,4 +1,4 @@
-/* tools/maprom/main.c: maprom, the MapROM program for Carol68k on the Base64 (session M1, 27 December 2026).
+/* tools/maprom/main.c: maprom, the MapROM program for Clara68k on the Base64 (session M1, 27 December 2026).
  *
  * Written from scratch for this project (clean-room rule in CLAUDE.md), from docs/ADAPTER_SPEC.md sections 9.1 and 11
  * and Commodore's public documentation of exec, dos and expansion.library.  No other program of this kind was looked
@@ -132,7 +132,7 @@ static u32 find_board(void)             /* the control board's address, or 0; sa
     cd = libcall(x, -72, 5194, 14, 0, 0, 0, 0);                    /* FindConfigDev(none, manufacturer, product) */
     if (cd) base = *(u32 *)(cd + 32);                              /* cd_BoardAddr */
     libcall(EXEC, -414, 0, 0, 0, 0, 0, (u32)x);                    /* CloseLibrary() */
-    if (!base) { str("No Carol68k control board in this Amiga\n(manufacturer 5194, product 14).\nMapROM needs the Base64 with the Carol68k core.\n"); return 0; }
+    if (!base) { str("No Clara68k control board in this Amiga\n(manufacturer 5194, product 14).\nMapROM needs the Base64 with the Clara68k core.\n"); return 0; }
     if (*(volatile u16 *)(base + 0xF000) != 0x544D) {
         str("The board at "); hexn(base, 8); str(" does not answer as a control board.\n"); return 0;
     }
@@ -145,7 +145,7 @@ static void state(u32 base)
     u16 c = ctl(base), v = *(volatile u16 *)(base + 0xF002);
     u8 *eb = (u8 *)EXEC; const volatile u8 *rom = (const volatile u8 *)0xF80000;
     u32 mmu = 0, tc;
-    str("Carol68k control board at "); hexn(base, 8); str(", version "); ver(v >> 8, v & 255); str(".\n");
+    str("Clara68k control board at "); hexn(base, 8); str(", version "); ver(v >> 8, v & 255); str(".\n");
     str("MapROM is ");
     if (c & 2) str("ACTIVE:\nthe Kickstart is read from the image in the board's memory.\n");
     else str("off:\nthe Kickstart is read from the ROM in the socket.\n");

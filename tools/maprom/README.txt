@@ -1,4 +1,4 @@
-MapROM for the Carol68k core on the Base64: the first test on a board
+MapROM for the Clara68k core on the Base64: the first test on a board
 =====================================================================
 27 December 2026.  This folder is complete: nothing else is needed from us.
 
@@ -7,7 +7,7 @@ What this is
 MapROM lets the Amiga run a Kickstart from a file instead of the ROM in its
 socket.  The board keeps the file's contents in its own memory; they stay
 there through every reset and are gone when the Amiga is switched off.
-MapROM is part of every Carol68k bitstream.  It is off until the program
+MapROM is part of every Clara68k bitstream.  It is off until the program
 `maprom` switches it on.  It has been tested in simulation only: this is
 its first run on a real board.
 
@@ -27,7 +27,7 @@ file in this folder and none on the disk: you use your own (below).
 
 What you need
 -------------
-- An Amiga 500 or 500+ with the Base64 and a Carol68k bitstream (68030 or
+- An Amiga 500 or 500+ with the Base64 and a Clara68k bitstream (68030 or
   68020; the test was prepared for the 68030 build with FPU and IDE).
 - A plain Kickstart ROM in the Amiga's socket.  NOT a WiFi ROM or any other
   ROM that does more than a ROM: MapROM must not be used with one.
@@ -67,13 +67,13 @@ Write down what you see at each step, also where it is what is expected.
 1. COLD START.  Amiga off for ten seconds.  Put the floppy (image) in DF0.
    Switch on.  The Amiga boots from the floppy and a Shell window shows:
 
-     Carol68k control board at $00E90000, version 1.0.
+     Clara68k control board at $00E90000, version 1.0.
      MapROM is off:
      the Kickstart is read from the ROM in the socket.
      The Kickstart that runs: version 40.63, exec 40.10.
 
    (The versions are those of your ROM.  The address can be another one.)
-   If it says "No Carol68k control board": stop, and report that.
+   If it says "No Clara68k control board": stop, and report that.
 
 2. CHECK.  Type:      maprom CHECK DF0:kick.rom
    Expected: the file's size, version and start address, and the line

@@ -1,6 +1,6 @@
 #!/bin/sh
 # The floppy for the owner in the owner's WinUAE port, as a black box (session M1): does it boot, and does `maprom`
-# start and read a file under a real Kickstart, on a plain 68000?  The emulator has no Carol68k board, so the
+# start and read a file under a real Kickstart, on a plain 68000?  The emulator has no Clara68k board, so the
 # program must say so; CHECK needs no board.  From tools/maprom:
 #   sh uae.sh name kickstart-file [frames] [cpu]      (after make adf; cpu: 68000 (default), 68020, 68030)
 # A copy of the floppy gets a file kick.rom made by mkrom.py (nothing of Commodore's) and a start-up script that
