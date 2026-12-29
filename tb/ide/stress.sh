@@ -7,10 +7,12 @@
 # is the bench that would have shown a DESIGN fault in those steps.  The machine is tb/ide/kick.sh's: b64_top with
 # the 68030, its MMU, the FPU and the IDE board (tb/boot, MMU=1 FPU=1 IDE=1), the real Kickstart by its path (a
 # black box, never copied), lide.rom in the flash model, an SD card of 4 MB with one bootable partition.  AmigaDOS
-# starts from the card with both caches on, and the start-up script runs this project's `cstress` twice
-# (tools/ide/cstress; main.c says what it does): 40 pieces of code are read from the card into one buffer, the
-# caches are cleared, each piece is called at once and its result compared with the generator's, twice over,
-# while two more tasks run long routines and a CIA timer interrupts about 3,300 times a second.
+# starts from the card, and the start-up script runs this project's `cstress` twice (tools/ide/cstress; main.c
+# says what it does): it switches both caches on (Kickstart 3.1 leaves the data cache off), 40 pieces of code
+# are read from the card into one buffer, the caches are cleared, each piece is called at once and its result
+# compared with the generator's, twice over, while a CIA timer interrupts about 3,300 times a second and every
+# eighth interrupt wakes one of two tasks of a higher priority, which then runs a long routine: the task
+# switches fall wherever the interrupt fell.
 # What is judged:
 #   1. both runs of the program end with GOOD: 80 loads, 160 calls, none wrong, the check sum the generator's,
 #      the two tasks' rounds all right, and both caches on;

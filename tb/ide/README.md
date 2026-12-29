@@ -256,9 +256,12 @@ both caches on, and the start-up script runs `tools/ide/cstress` twice. The prog
 - reads 40 pieces of code of 4 KB each from the card, **every one into the same buffer** (every fourth into a
   second one), clears the caches (`CacheClearU`, for the odd pieces `CacheClearE`), calls the piece at once
   with two seeds and compares each result with the generator's; and all of that a second time;
-- meanwhile lets two more tasks of priority -1 run long routines and compare their results (they get the
-  processor whenever the program waits for the disk, and take turns), and
-- has a CIA timer interrupt it about 3,300 times a second, whose code takes other cache lines each time.
+- switches both caches on first (Kickstart 3.1 leaves the 68030's data cache off) and puts them back at its end;
+- has a CIA timer interrupt it about 3,300 times a second, whose code takes other cache lines each time, and
+- has every eighth interrupt wake one of two more tasks of priority 5, in turn: exec switches to that task
+  when the interrupt ends, wherever the program was, the task runs a long routine once, compares its result
+  and waits again. (The first form had the two tasks at priority -1; they never ran, because the driver does
+  not wait while it reads: the run of 29 December 2026 showed 0 rounds.)
 
 The pieces come from `tools/ide/cstress/gen.py`: chains of operations with instruction lengths of 2, 4, 6 and
 10 bytes, short branches over an ILLEGAL word, DBF loops and calls, all pieces of one shape with other
