@@ -982,6 +982,40 @@ the end of any instruction.
 **Not shown:** anything of revision 7 on hardware, and so a real card's times; Kickstart 1.3, 2.04 and 3.2;
 revision 6 on the slow card.
 
+**Revision 9 (session D2, 28 and 29 December 2026).** Two netlists were tested: the one that was handed over
+first (commit 3d0a82f, writes at the slow clock, set 5), and the same with `SDC_WFAST` = 1 (commit 3e0ebd0,
+writes at the fast clock with a card that took CMD59), which is the tree as it stands. `tb/ide/README.md` has
+the runs and the fault bits.
+
+| Check | Writes slow (3d0a82f) | Writes fast (3e0ebd0) |
+|---|---|---|
+| `make -C tb/ide all rtl`: the model's tests and lide.rom's code on the RTL beside the model, the card's kinds (version 2, version 1, one that refuses the switch, one without CMD6, one without CMD59, one that is too slow for the fast clock, wrong bits in blocks read and in blocks written, a row of right points one too short), the ring, the clocks counted | pass; lide.rom's code 82 of 82; the timing bench 15,190 checks at 12x and 15,932, 15,433 and 15,252 with the bounds and the bit of 16x, 20x and 22x, none wrong | pass; 82 of 82; the timing bench with fast writes 14,882 checks at 12x and 15,432, 15,033 and 14,889 at 16x, 20x and 22x, none wrong |
+| Must-fail at that level (`make -C tb/ide rtl-mutants`) | 10 of 10 fault bits of the ring and of the card's clock; 4 of 4 of the card's clock at a test speed; 12 of 12 of the held read with the bounds of the test speeds; 6 of 6 by the count of clocks; 23 of 23 by the model's tests | the same counts: 10 of 10, 4 of 4, 12 of 12, 6 of 6, 23 of 23 |
+| The whole design, the 68020 (`make -C tb ide`, `tb/ide/top.sh`) | 37 of 37 runs | 38 of 38 (the new run: wrong bits in every 20th block written, which the card refuses: one sector refused, the fast clock given up, the card holds the right data) |
+| The whole design, the 68030 (`make -C tb MMU=1 ide`) | 37 of 37 | 38 of 38 |
+| The driver's own routines in those runs (300 sectors read, 258 written; revision 8: 2,280 and 1,545 KB/s) | 5,068 KB/s read, 2,527 written | 5,068 read, **3,801 written**; a card that refuses the switch 4,774 and 3,798; the slow card 4,494 and 1,813; a card without CMD59 5,068 and 2,527 (it is never written fast); wrong bits in blocks read 2,560 and 2,527 (it fell back) |
+| Must-fail on the whole design (`sh tb/ide/top.sh mutants`), each processor | 29 of 29 runs as they must be | 31 of 31 (26 faults found, among them the new run 44: the card that refuses written blocks, with no second try at the slow clock; 5 runs without a fault pass) |
+| The idle board | the five loads run in the same clocks as without the board, the whole run 1,056,288 clocks later (the start-up) | the same |
+| The lights (`make -C tb led`, `tb/led/top.sh`; the green light: four flashes, then dark, no restart at a reset) | the disk light 7 of 7 faults found, the green light 7 tests and 3 of 3 faults; in the whole design 13 of 13 runs as they must be, each processor | the same: 13 of 13, each processor |
+| **Kickstart 3.1 from the card, 512 KB through the file system** (`tb/ide/speed.sh`, the 68030 at 12x; revision 8: 1,613 KB/s written and 1,846 read), a card that answers at once | **1,908 written, 3,695 read**, 3,234 read again after a reset and a second start; no long word wrong, no timer wait, the card model's rules kept | **2,961 written** (172.9 ms), **3,713 read**, 3,234 read again after a reset; no long word wrong, no timer wait, the rules kept |
+| The same on the slow card (1.0 ms before a read's first sector, 0.122 ms before each later one, 0.22 ms busy after each written one, as times; revision 8 there: 950 and 1,245, the board's own 918 to 935 and 1,201 to 1,222) | **947 written, 1,745 read** | **1,013 written, 1,722 read**: the card's busy time after each sector is most of a write there |
+| The Kickstart test (`tb/ide/kick.sh`) | passes all seven points (`FULL=1`) | passes all seven points (`FULL=1`): the script's file is on the card, 4 sectors written, the rules kept |
+| Bench test 0g in simulation (`tb/a7/run_g.sh`) | | 17 of 17 runs |
+
+**On the board.** Bench test 0g (the module alone, the design's own card side with fast writes): 8 runs of
+8 with `res=1` on the owner's four cards (two of 32 and 64 GB that refuse the switch, at point `D08`; two that
+take it, at `918`), 65,536 sectors written at 42.5 MHz and read back, none wrong, no fall-back
+(28 December 2026, 22:36 to 22:43). The 12x file of 3d0a82f (set 5) on the owner's A500, Kickstart 3.1, the
+card not named: it starts from the card; 8 MB through the file system at 1,039 to 1,110 KB/s written and
+1,773 to 2,560 read (set 4: 918 to 935 and 1,201 to 1,256), no long word wrong; the reads differ by up to
+1.5 times from run to run, which the serial line (not read that evening) would explain or rule out as a
+fall-back: a fall-back is for good until the power is cycled, and the figures rose again, so it was not one.
+
+**Not shown:** the netlist with fast writes on an Amiga (the combined 22x file of session B1 has it and is on
+the module since 29 December, not run yet); Kickstart 1.3, 2.04 and 3.2 from the card with revision 9; a
+card pulled out on hardware (in simulation a card that stops answering ends the command with the card's
+error after the attempts of section 7, and it stays gone until the FPGA is loaded, as before).
+
 ## 12. Size and timing
 
 (The newest measurements are at the end of this section: revision 5 with the board's inputs behind
@@ -1233,3 +1267,64 @@ the speed**, as the first calculation said, and what would shorten it is section
 is Kickstart's code run from the ROM (1.2 ms a request; 0.03 ms from the fast RAM). On a card that is slow
 and irregular (one sector in 16 takes 4.9 ms more): 699 and 789 KB/s, still without a timer wait. **None of
 this is measured on a board.**
+
+**Revision 9, measured on 28 and 29 December 2026** (session D2; `syn/carol/build.sh`, 12x, 11.75 ns, eight
+placements each; `b=93`):
+
+| The 68030 with its MMU, the FPU and the board (`carol68k_030_fpu_rise`) | Cells | Flip-flops | Block RAMs | Multipliers | Worst path, seeds 1 to 8 | The file |
+|---|---|---|---|---|---|---|
+| Writes at the slow clock (commit 3d0a82f; set 5, handed over and run on the board) | 23,808 of 24,288 (480 left) | 9,432 | 52 of 56 | 8 of 28 | 10.87, 11.07, 11.25, 10.48, 11.09, 11.37, 10.80, 10.51 ns | seed 4, 10.48 ns |
+| Writes at the fast clock (commit 3e0ebd0; placed to know it, no file handed over: session B1 builds the files with it) | 23,539 (749 left) | 9,432 | 52 | 8 | 11.53, 11.63, 10.77, 11.00, 11.12, 10.97, 11.25, 11.49 ns | (seed 3, 10.77 ns) |
+
+**All 16 placements meet 11.75 ns**, and each netlist has a seed with more than 0.5 ns to spare (1.27 and
+0.98 ns). The tree before (14935cb) had 23,743 cells and 50 block RAMs: revision 9 is two block RAMs more
+(the ring's second, and the card side's program) and, as the mapper happened to give it, 65 cells more in
+one netlist and 204 fewer in the other. The two netlists differ by one parameter and by nothing in their
+flip-flops; the 269 cells between them are the mapper's (O-411): 161 of them in the MMU's block, which
+nothing here touches.
+
+By block (`syn/blocks.py`: Yosys' lookup tables and carries, which the placer packs into about as many
+cells):
+
+| Block | 14935cb | 3d0a82f | 3e0ebd0 |
+|---|---|---|---|
+| The MMU | | 3,186 | 3,025 |
+| The ports | | 2,666 | 2,761 |
+| The disk (`u_ide`) | | 1,431 | 1,428 |
+| The card's side (`u_sdc`) | 893 | 667 | 568 |
+| The top | | 734 | 672 |
+| The green light | | 6 | 6 |
+| The board's own blocks together | 9,653 | 9,760 | 9,491 |
+
+The first form of revision 9 (the card's side as states in logic) came to 1,545 to 1,687 cells for the
+card's side and the design asked for 24,425 cells: it did not fit. The second form, a program of 379 words
+in a block RAM, made the card's side smaller than it was in revision 8.
+
+**One path to know about.** In two placements of the netlist with fast writes (seeds 1 and 2: 11.53 and
+11.63 ns) the worst path is the disk's own: from the count of sectors left (`left`, 17 bits) through the
+comparison with the block size to the size of the host's next block (`n_now`, into `nblk` and `ident`). It
+meets the clock on every seed and was not the worst path in any placement of the other netlist (there the
+core and the MMU were). It was left as it is, because the tree is being merged into the combined build as
+this is written; a register for `n_now`, loaded where `left` changes, would take it off the list for about
+ten cells and the IDE lists would run again (O-494).
+
+**The card's clock at the four speeds** (the slow clock is a bit of four system clocks at 12x and of eight
+above 14x; the fast clock half of that): 21.28 and 42.56 MHz at 12x; 14.19 and 28.38 at 16x; 17.73 and 35.47
+at 20x; 19.51 and 39.02 at 22x. All are inside 25 MHz for the slow clock and 50 MHz for the fast clock; the
+timing bench is run with the bit and the bounds of each speed (section 11), and the whole design at 16x,
+20x and 22x is session B1's to run and build.
+
+**Speed with revision 9, simulated** (Kickstart 3.1 on the whole design, the 68030 at 12x, 512 KB through
+the file system by `tools/ide/dspeed`; `tb/ide/speed.sh`; KB/s written and read):
+
+| | Revision 8 | Revision 9, writes slow | Revision 9, writes fast |
+|---|---|---|---|
+| A card that answers at once | 1,613 and 1,846 | 1,908 and 3,695 | **2,961 and 3,713** |
+| The slow card (set from the board's figures of the owner's slowest card) | 950 and 1,245 | 947 and 1,745 | **1,013 and 1,722** |
+| The driver's own routines (the acceptance program), read and written | 2,280 and 1,545 | 5,068 and 2,527 | **5,068 and 3,801** |
+| The board, set 4 and set 5 (8 MB; the card of set 5 not named) | 918 to 935 and 1,201 to 1,256 | 1,039 to 1,110 and 1,773 to 2,560 | not run |
+
+A read of 512 KB now spends 63 ms of its 138 ms waiting for the card's side with a card that answers at
+once, and 207 of 297 ms on the slow card: **on a slow card the card's own pauses are two thirds of a read
+and more of a write**, and a faster clock or more data lines can only shorten the rest. That is the
+question bench test 0h puts to the cards (`docs/STUDY_IDE.md` 9.8 and 9.9).

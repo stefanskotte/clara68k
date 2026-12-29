@@ -77,7 +77,14 @@ is 1,000 clocks here (`MS`), so its time-outs are short.
   blocks and in written blocks at the fast clock).
 - The same bench is built for the test speeds (`rtl_time_h1364`, `_h1705`, `_h1876`: a bit of 8 clocks at
   the slow clock, the system clock's period of that speed) and with writes at the fast clock
-  (`rtl_time_wf`, the parameter `WFAST`).
+  (`rtl_time_wf` and `rtl_time_wf_h1364`, `_h1705`, `_h1876`; the parameter `WFAST`). Since 28 December
+  2026 the design's default is `WFAST` = 1 (`SDC_WFAST` in `b64_top.v`), and `rtl_test` and `rtl_lide` are
+  built with it; the builds without it stay in the list, because a card without CMD59 is written that way.
+- **In the whole design** (`tb/ide/top.sh`) three runs say which clock a card was written at: `a_card_point`
+  and `a_card_refuses` must write fast (`wantfastwr=1`), `a_card_no_crc` must read fast and write slow, and
+  `a_card_bad_writes` (`cardflipwr=20`: wrong bits on the line in every 20th written block, which the card
+  refuses by its check sum) must fall back and leave the right data on the card. Fault run `m44` is that
+  card with fault 40 of the table below (no second try at the slow clock): the acceptance program must fail.
 - **The program in the block RAM** (`tools/ide/sdrom.py`) is checked against the table in `b64_sdspi.v` by
   `make -C tb/ide rtl` (`sdrom.py --check`).
 

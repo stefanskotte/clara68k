@@ -777,3 +777,170 @@ In this order, each step measured on the board before the next:
 Steps 2 and 3 together would bring a large read to about 3.5 MB/s through the file system at an estimated
 160 to 250 cells and one block RAM. None of it changes what the driver sees, and `lide.rom` stays the
 released file.
+
+### 9.8 Four data lines after the second form: what they cost and bring, with numbers (session D2, 28 December 2026)
+
+Steps 2 and 3 of 9.7 are built (the card's clock doubled for reads where the search finds a point, check sums,
+the ring of eight sectors; `docs/IDE_SPEC.md` sections 6 and 7, revision 9). This section says what step 5,
+the card's own bus with four data lines, would add on top, and whether it fits. **It was not built**: the
+numbers below say why, and what would have to be true to build it.
+
+**Where the time goes now** [M: Kickstart 3.1 on the whole design, the 68030 at 12x, 512 KB through the file
+system by `dspeed`, `tb/ide/speed.sh`]:
+
+| | Revision 8 (9.1) | Revision 9, a card that answers at once | Revision 9, a card as slow as the owner's slowest |
+|---|---|---|---|
+| Written | 1,613 KB/s | 1,908 KB/s | 947 KB/s |
+| Read | 1,846 KB/s | 3,695 KB/s | 1,745 KB/s |
+| Read again after a reset and a second start from the card | 1,730 KB/s | 3,234 KB/s | not run |
+
+The driver's own routines, without the file system (the acceptance program on the whole design, 300 sectors
+read and 258 written): 5,068 KB/s read (2,280 in revision 8) and 2,527 KB/s written (1,545). A read is now
+at the card's clock's own limit: a sector with its token and check sum is 515 bytes, 96.8 us at 42.56 MHz,
+which is 5,290 KB/s, and the driver takes 96 % of that because the card fetches the next block while the
+driver copies. A write is at the slow clock's limit in the same way (2,645 KB/s; 96 %).
+
+**How fast can the processor take data through the port?** [M, C] The driver moves a sector as 128 long
+words with `MOVEM`, 13 at a time; a long word costs 15 system clocks (8 of them the port's own access), so a
+sector is 1,920 clocks and a block of four sectors with its hand-over about 0.13 ms at 12x:
+
+| | 12x (85.13 MHz) | 22x (156.1 MHz) |
+|---|---|---|
+| A long word through the port | 15 clocks, 176 ns | 15 clocks, 96 ns |
+| The driver's copy alone | 15.7 MB/s | 28.8 MB/s |
+| The card's fast clock in SPI mode, a bit a clock | 42.56 MHz: 5.3 MB/s | 39.0 MHz (a bit is 4 clocks): 4.9 MB/s |
+| Four lines at the same clock | 21 MB/s | 19.5 MB/s |
+
+So with one data line **the card's clock is the limit at every speed**, at 12x by a factor of 3 and at 22x by
+a factor of 6, and the processor's speed changes nothing for the disk (which is what the board's figures at
+16x to 22x showed with revision 8). With four lines at the fast clock the card's side would be faster than
+the driver's copy at 12x (21 against 15.7 MB/s) and the two would be about even at 22x: **then the
+processor's side is the limit at 12x**, and what limits it is the driver's own loop and the port's 8 clocks
+an access. Within what lide.device 40.12 does unchanged, three things could still be moved: the port's
+answer to a long word of the data register (8 clocks now; the board's inputs and its answer pass registers
+that keep the board off the design's long paths, and a clock or two of the 15 could be won back at the price
+of those paths); a block of 8 or 16
+sectors (word 47; the ring is 8 sectors, so 8 without a new block RAM), which saves one status hand-over in
+two or four, a few per cent; and Kickstart in the fast RAM (MapROM), which the owner can switch on today and
+which took 12 % off a large read in 9.5. Nothing else is the board's: the driver copies with the processor.
+
+**Through the file system the gain is smaller than on the wire.** Of a large read's time with revision 8,
+68 % was the card's clock (9.1). Revision 9 halves that part and lets the driver's copy overlap it. With four
+lines at 42.56 MHz the card's part of a block of four sectors would fall from 0.39 ms to 0.10 ms, under the
+driver's 0.13 ms, and a large read would be bounded by the driver's copy, the commands' set-up and the file
+system: by the parts measured in 9.1 (54 ms and 34.5 ms for 512 KB, the copy's 33 ms inside the first) about
+90 to 100 ms for 512 KB, **about 5 to 5.5 MB/s against 3,695 KB/s now, 1.4 to 1.5 times**, and with Kickstart in the
+fast RAM about 8 MB/s. For a write the picture is the same, and better by the factor of the slow clock (a
+write gains the fast clock as well: SD mode has no reason to keep writes slow, because the card checks every
+block's check sums in that mode whatever the host asks for).
+
+**On a real card it depends on the card, and that is not known.** The owner's slowest card gave 1,211 KB/s
+read and 925 KB/s written on the board with revision 8, where the simulation's card that answers at once
+gives 1,846 and 1,613. The difference is the card's own time: set from those figures, a card that lets
+1.0 ms pass before the first sector of a read and 0.12 ms before each later one and is busy for 0.22 ms after
+each written sector gives the board's figures in simulation (950 and 1,245 KB/s with revision 8). Such a card
+needs 0.12 ms a sector whatever the clock, 0.10 ms more for the bits at 42.56 MHz in SPI mode, and 0.03 ms
+for them on four lines: **at most 1.5 times** more from four lines for reads, and less through the file
+system. Whether a card is as slow between sectors in SD mode as it is in SPI mode is the open point: the
+standard holds a card to its speed class only in SD mode [SD], and cards are built for that mode, so the
+0.12 ms may well be a property of the card's SPI mode and fall away. **Only a board test can say**, and no
+test bitstream for it exists (bench tests 0d to 0g are all SPI).
+
+**What it would cost** [the datapath synthesised alone, the rest by parts]:
+
+| Part | Cells |
+|---|---|
+| Four check sums of 16 bits (one a line, a bit a step) in place of one, the byte to and from two nibbles, the lines' drivers, the card's address register | 63 lookup tables and 5 multiplexers in a trial synthesis; the one line's 25 or so fall away: **about 45 more** |
+| The command line as a second receiver: its own start bit, its answers of 48 and 136 bits, its turn-round; three more pin inputs with both edges and their choice of sample | 40 to 60 |
+| The program: SD mode's start-up (the card's address is asked for and the card selected, the width set by a command SPI mode does not have), answers on the command line, the card's answer to a written block on line 0, busy on line 0 | no cells; an estimated 300 words where SPI mode has 379, so both programs do not fit one block RAM of 512 words |
+| SPI mode kept as the way back (a card or a socket that fails on four lines): a second block RAM for the program and its tenth address bit | about 30, and 1 block RAM (53 of 56) |
+| **In SPI's place** | **85 to 105 cells** |
+| **Beside SPI** | **115 to 135 cells and a block RAM** |
+
+The card's side is 667 cells today, so it would become about 770 (in SPI's place) or 800 (beside it). The
+search for the sampling point would have to be made for the command line and for the data lines (five pins,
+one clock; one point for all, checked on each), on a register that comes on the command line and a block
+that comes on the data lines; the model of the card would need SD mode as a second protocol (answers on the
+command line, check sums a line, the answer to a block), and every test of section 11 of the specification
+its twin.
+
+**Does it fit?** The 68030 file of this session has 23,808 cells of 24,288: 480 are left, 300 must stay
+free by this session's task (on 28 December the coordinator passed on the owner's word that more than the 300
+may be used; the count here keeps the task's figure), so **180 can be spent**, and session R1 (the Chip RAM write queue) draws on the same 180. Four lines
+in SPI's place would take half of them and beside SPI two thirds, before the mapper's noise (the same source
+has given the board's own block between 1,119 and 1,431 cells and the MMU's block 200 more or less, O-411).
+**It fits on paper and not with room**, and not at all if R1 needs more than 50 to 90 cells. Where cells
+could come from, in the board's own logic first (O-78): the disk (`u_ide`, 1,119 to 1,431 cells by the
+mapper's mood; its task file and the two rings' counters could go the way the card's side went, a program
+in the block RAM that has 133 words free, for an estimated 150 to 250 cells), the held read's counter and
+the input registers (about 60), the debug line's `ide` items (about 40); outside the board, the ports
+(`u_ports`, 2,666) and the MMU's block are the large ones and are not this session's.
+
+**What the board said on 28 December 2026, after this section's numbers were written.** The 12x file of
+revision 9 (set 5, writes still at the slow clock) on the owner's A500, the card not named: 8 MB through the
+file system at 1,039 to 1,110 KB/s written and 1,773 to 2,560 KB/s read, no long word wrong; set 4 on the
+same machine gave 918 to 935 and 1,201 to 1,256. The simulation's slow card gives 947 and 1,745 with revision
+9, its card that answers at once 1,908 and 3,695. So the board lies between the two cards of the simulation
+and nearer the slow one, and its reads vary by up to 1.5 times from run to run: **on that card the card's own
+pauses are most of the time already with one line**, which is the case in which four lines buy least. The
+same evening bench test 0g passed on the owner's four cards (8 runs of 8), so writes went to the fast clock
+(`SDC_WFAST` = 1), which gives the driver's routines 3,801 KB/s written against 2,527.
+
+**Recommendation (O-493), as it stood and as it was followed.** Not now, and not blind: first the board's
+figures of this session's file (they came, above), then a bench test of the card's own mode on the module
+alone, read only, that tells the card's pauses from the clock. The coordinator asked for that test on
+29 December 2026 and it is built: section 9.9. **No four-line change is made to the Amiga design before its
+result is there.** If the cards pause much less in their own mode than in SPI mode, the design goes in SPI's
+place, with the disk's own logic moved into the program to pay for it; if they pause as long, four lines
+buy at most 1.5 times on reads and the design keeps its one line.
+
+### 9.9 Bench test 0h: the card read in its own mode, one line and four, read only (session D2, 29 December 2026)
+
+**What it is for.** 9.8 ends on one unknown: does a card pause as long between the blocks of a stream in its
+own mode as it does in SPI mode? The test measures the first half of that on the module alone, with nothing
+of the Amiga design in it (`rtl/a7/a7_0h_sd4.v`, an engine of its own for the card's bus: the command line
+with its frames of 48 bits and their CRC-7, a start bit, the data and a CRC-16 on every data line).
+
+**What it does.** It starts the card in its own mode (commands 0, 8, 55 and 41, 2, 3, 7, 16) and reads the
+card's first 8 MB four times, as 64 streams of 256 sectors (CMD18, ended by CMD12):
+
+| Part | Data lines | Clock |
+|---|---|---|
+| 1 | one | 21.25 MHz |
+| 2 | four (ACMD6) | 21.25 MHz |
+| 3 | four | 42.5 MHz, after the switch to high speed (CMD6) |
+| 4 | one | 42.5 MHz |
+
+If the card refuses the switch the fast clock is tried all the same, as the Amiga design does in SPI mode by
+the owner's decision, and the first line of the text says so. For each part it counts in microseconds the
+whole time, the time waiting for a stream's first block (from the end of the command), the time waiting for
+each later block (from the end of the block before), the time in which data moved and the longest single
+wait; and the blocks whose check sum was wrong (each line's CRC-16 is checked), and the commands whose
+answer was missing or wrong. The serial line gives these in decimal, with the KB/s of each part.
+
+**It cannot write.** The four data lines are inputs of the design and nothing else, which `syn/a7/pincheck.py`
+checks in the packed bitstream; the engine can send the twelve commands above and no other; the bench's card
+counts any other command as an error and a writing one by name.
+
+**The sampling moment.** The command line and the four data lines are taken at the pads on both edges of
+the system clock, so a bit of four clocks has eight moments and a bit of two clocks has four. Before each
+part every moment is tried with two single blocks, and the middle of the first longest row of right moments
+is used (a row is two or more). The frames are found by their start bits, so a moment is a phase inside a
+bit and nothing has to be known about the delay of the pads. The row is printed: it is itself a result,
+because a four-line design would need it for five pins at once.
+
+**What was not known when it was built, and is the board's to show.** Whether the FPGA's own pull-ups are
+enough on the command line in the start-up, where a card only pulls the line down: the start-up runs at
+166 kHz and takes the answers late in the bit for that reason. And the test cannot measure the same card's
+pauses in SPI mode on the module: that side of the comparison is the Amiga's own figures (about 0.12 ms
+between sectors and 1.0 ms before a stream on the slowest card, worked out in 9.8).
+
+**In simulation** (`tb/a7/run_h.sh`, 22 runs, a model of a card in that mode, `tb/a7/sdmode_model.h`): with
+the board's numbers and a card that pauses as the slowest card does in SPI mode, the four parts give 1,567,
+2,865, 3,334 and 2,249 KB/s: four lines at the fast clock are 1.48 times one line there, the "at most 1.5"
+of 9.8. Size: 2,231 cells and one block RAM alone on the chip; 10.30 ns.
+
+**How to read its result.** `nw` divided by 16,320 is the card's pause between two sectors and `fw` divided
+by 64 its pause before a stream. Near 120 and 1,000 microseconds: four lines buy at most 1.5 times, and the
+Amiga design keeps one line. Much less: four lines are worth their cells, and part 3 against part 4 says by
+how much.
