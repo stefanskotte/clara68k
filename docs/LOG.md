@@ -1,5 +1,163 @@
 # Carol68k: log (newest first)
 
+## 29 December 2026: revision 11, more time on the instruction side without a clock more (row A27, session T2; branch a27-iside)
+
+**Goal (the coordinator's task).** On 29 December the 22x file of revision 10 (seed 1, ratio 1.667) failed on
+the owner's A500 with the instruction cache on; its 12x file is good. Session B1's table of the latest
+arrivals at four registers of the instruction side (`i_ack`, `x_ireq`, `x_iaddr`, `i_st`) showed that file
+later on all four than the file of revision 8 that ran. The task: revision 11, the four registers clearly
+earlier in every placement than in the file that ran, **without a clock more on a cache hit and with no
+change in behaviour**; B1's four proposals (A to D) to be judged; the specification first; a test that runs
+old and new side by side; early figures (eight 22x placements) before the long lists; the regressions; a
+bench that would have shown a design fault in the owner's steps; and the hand-over as set `carol68k_8`,
+22x first. Questions O-500 to O-509.
+
+**A message from the coordinator's session came during the work** (it is not the task; recorded here as it
+changed the order): the 22x TEST file of revision 10 with seed 2, the same netlist as the file that failed,
+RUNS on the owner's A500 with both caches on (11 of 11 starts). So the failure was that placement's timing,
+not the design. The goal stays; the bench for a design fault is no longer urgent and comes after the early
+placements; "if the restructure turns out to cost more than it gives, say so early: a good choice of seed
+is a working fallback". This session answered once, with the early figures.
+
+**What was read.** No Motorola manual and no other outside document was opened in this session: the work
+is a rearrangement of this project's own logic. Read: `CLAUDE.md`, `docs/PLAN.md` rows A22 to A26,
+`docs/ARCH.md`, `docs/MMU_SPEC.md`, `docs/CACHE_SWITCH.md`, `docs/ADAPTER_SPEC.md` 13, the last entries of
+this log, `syn/fast/iside.py`, and the RTL. For the bench of step 5 the public layout of exec's Task and
+Interrupt structures, the library offsets of exec, dos, expansion and the CIA resources, and the CIA's timer
+registers were used from general knowledge of Commodore's published documentation (the Amiga Hardware
+Reference Manual and the ROM Kernel Manuals' include files are allowed sources; no file of them was opened).
+Run as black boxes: the Kickstart 3.1 image and `lide.rom`, by path, SHA-256 checked, never copied.
+Read-only, from `~/Devel/cleanroom-68020-bitstreams/carol68k_7`: `READY_ONE_22x.txt` (the board's points) and
+the `dspeed` floppy image (taken unchanged into the new folder). Nothing under `~/Devel/base64_gateware020`
+was opened, and no text about that project was met.
+
+**Tools.** yowasp-yosys and yowasp-nextpnr-ecp5 (`syn/synth.sh`, `syn/fast/build.sh`, `syn/carol/build.sh`),
+nextpnr's `--sdf` with a small arrival-time script of my own in `build/` (not kept), Verilator, the m68k
+toolchain, amitools (`rdbtool`, `xdftool`) for the card's image. Oracles: Musashi was run as a black box by
+`make -C tb smoke directed` (its traces are what those lists compare with); its source was not read. WinUAE
+was not run. The reference records of `tests/ref` and the chip's recorded answers of `tests/mmu/chip` were
+used as they are and not edited.
+
+**The design, and what was judged** (the specification came first: `docs/MMU_SPEC.md` 12.8,
+`docs/ADAPTER_SPEC.md` 13.7, `docs/IDE_SPEC.md` 11; one switch, the define `CR_ISIDE`, 0 = revision 10's
+logic).
+
+Two findings decided what could be done at all.
+
+1. **The synthesis gives every cone of a unit the depth of the unit's deepest cone.** `abc9`'s area
+   recovery relaxes each path to the budget of the whole module (about seven lookup tables for the top
+   module), so taking one level out of a cone by rewriting it does not stay in the netlist. A register only
+   gets earlier if its cone gets *narrower* (fewer sources to gather from across the chip) or if what it
+   needs is already in a register beside it.
+2. **At 22x about forty groups of registers arrive between 9.6 and 10.4 ns in every placement** (core, bus,
+   Zorro, caches). `i_ack` is one of them; it is late because its cone is wide (about 230 source registers:
+   the address, four recent lines, the next line, the fill's state, the write snoop), not because it is deep.
+   `docs/MMU_SPEC.md` 12.7 had already said that the cache hit has no repair that moves no clock.
+
+| B1's proposal | Verdict | What was built |
+|---|---|---|
+| A: a registered "same address" flag in `cr_mmu.v` | **Not built.** The core's redirect target is a wire behind an adder, so a flag that is exact in the clock the address changes needs a compare behind that adder: about 200 cells and a new long path | In its place the MMU's address register is loaded by a rule that needs no compare (the table of 12.8): in the idle state from the core's address in every clock, at the end of a search from the physical address. The page mask is a set of flip-flops written with TC, and the fetch bits of TT0 and TT1 are flip-flops written with the registers. This is what moved `x_iaddr` and `i_st` |
+| B: a copy of the supervisor bit that exists in the netlist | **Built**, as a second output of the core's fetch port (`i_usr`, the inverse of S, its own flip-flop written wherever S is). The inverse, so that the wire leaves the core without a lookup table at the unit's edge |  |
+| C: `i_ack` from an address out of a register | **Built as far as it costs no clock.** The cache gets the core's address and the MMU's register side by side with a select, and compares both (the recent lines, the next line, the line in work). Measured: no gain on `i_ack` that can be told from the placements' spread; kept because the top module is about 370 lookup tables smaller with it. Two stronger forms were measured and thrown away: the cache as a synthesis unit of its own (`i_ack` at seven levels: later), and the hit's logic as a unit of its own (4 to 5 levels but 930 cells more, 99 % of the chip, `i_ack` 10.78 and 11.33) |  |
+| D: the disk board's late compare (`blk` to `left`, `nblk`) | **Built**: "more than one block is left" is a register, made a clock ahead from the count after the block that ends |  |
+
+**The early figures: eight 22x placements** (`syn/fast/iside.py`: the latest arrival of data in ns after
+the clock's edge, period 6.41 ns; `carol68k_030_fpu_22x_rise`, `id=56E8 b=B3`). Revision 10 is its own
+netlist with the same eight seeds, placed in this session; its ratios are the ones B1 recorded, so the
+synthesis is the same.
+
+| Seed | Revision 10: `i_ack` `x_ireq` `x_iaddr` `i_st`, ratio | Revision 11: `i_ack` `x_ireq` `x_iaddr` `i_st`, ratio, where the latest path ends |
+|---|---|---|
+| 1 | 10.66 10.55 10.68 10.59, 1.667 (**failed on the board**) | 10.09 10.15 9.91 9.86, 1.747, `core.dgo` |
+| 2 | 9.72 10.01 10.26 10.05, 1.690 (**ran on the board**) | 9.72 9.85 9.25 9.73, 1.623, `core.u_div.dv` |
+| 3 | 10.19 10.46 10.10 9.62, 1.677 | 9.24 8.82 9.28 9.78, 1.599, `u_mmu.u_blk.x_adr` |
+| 4 | 10.12 11.08 11.25 10.48, 1.755 | **9.64 9.11 9.48 9.94, 1.592**, `u_mmu.u_blk.sh` (**the file**) |
+| 5 | 10.59 9.37 10.59 10.58, 1.707 | 9.33 9.49 9.46 9.55, 1.699, `u_zorro.io_gone` |
+| 6 | 10.13 9.07 9.91 9.48, 1.723 | 9.39 8.81 9.91 9.84, 1.682, `u_mmu.u_blk.sh` |
+| 7 | 10.72 11.32 11.42 11.22, 1.782 | 9.36 10.09 9.62 9.86, 1.613, `core.u_mulsh.pr` |
+| 8 | 10.33 10.44 11.04 10.77, 1.728 | 10.22 9.99 9.44 10.08, 1.694, `u_mmu.u_blk.sh` |
+| mean | 10.31 10.29 10.66 10.35, 1.716 | 9.62 9.54 9.54 9.83, 1.656 |
+| the latest of the eight | 10.72 11.32 11.42 11.22 | 10.22 10.15 9.91 10.08 |
+
+The file of revision 8 that ran (seed 2 of its netlist): 9.69 9.37 10.49 10.51, ratio 1.641.
+
+**What that says, plainly.**
+
+- `x_iaddr` and `i_st` are earlier than in the file that ran **in every placement** (by 0.58 to 1.24 ns and
+  0.43 to 0.96 ns). That part of the goal is met by structure.
+- `x_ireq` is earlier than in the file that ran in three placements of eight, and `i_ack` in five. Against
+  revision 10 both are earlier by about 0.7 ns in the mean and the latest of eight came down by 0.5 and
+  1.2 ns, but **they still vary by more than a nanosecond from placement to placement**. `i_ack`'s own cone
+  did not get shorter (finding 2 above); it gains because the design is 568 cells smaller at 22x, the
+  disk's late path is gone and the MMU's registers no longer pull at the same cells.
+- So **the goal "clearly earlier on all four in every placement" is met for two of the four registers, and
+  for the other two only by the choice of the placement.** Placements inside B1's rule (`i_ack` and `x_ireq`
+  at or below those of one file that ran): 1 of 8 for revision 10 (the one that ran), 5 of 8 for revision 11.
+- The whole design is faster at 22x by the tool's figures: five of eight ratios are below revision 10's best
+  (1.667), the best is 1.592.
+- **The choice of the seed stays part of the answer**, and is now made by the script: `syn/fast/iside.py`
+  holds the board's three points (`RAN`, `FAILED`), and `syn/fast/pick.py` takes, among the placements whose
+  12x logic meets its clock, those inside the rule and of them the lowest ratio; `seeds.txt` shows `i_ack`
+  and `x_ireq` of every placement and `result.txt` says how the file was chosen. The 22x file is **seed 4**:
+  9.64, 9.11, 9.48, 9.94, ratio 1.592; at or below both files that ran on `i_ack` and `x_ireq`.
+
+The 22x netlist: 23,150 cells of 24,288 (**1,138 left**; revision 10: 23,718), 9,514 flip-flops, 52 block
+RAMs, 8 multipliers. The 12x clock's own logic meets 11.75 ns in all eight (4.29 to 4.99 ns).
+
+**The eight 12x placements** (`carol68k_030_fpu_rise`, `id=13E4 b=B3`, netlist from commit `6ae3a6a`):
+**all eight meet 11.75 ns**: 10.38, 11.44, 11.37, 10.88, 11.50, 11.16, 10.73, 10.71 ns. The file is seed 1,
+**10.38 ns, 1.37 ns to spare**. Five have 0.5 ns or more to spare; seeds 2, 3 and 5 have 0.31, 0.38 and
+0.25 ns (O-504). 23,698 cells of 24,288, **590 left** (9,456 flip-flops, 52 block RAMs, 8 multipliers).
+That is 106 cells *more* than revision 10 at 12x (23,592), where the 22x netlist is 568 smaller: the same
+source, the synthesis' own spread between two sets of settings (O-505).
+
+T2-RESULTS
+
+**Questions, each with a recommendation; the session went on with the recommendation.**
+
+- **O-500. `i_ack` has no repair by structure that moves no clock.** Its cone is wide, not deep, and the
+  two forms that would shorten it were measured and came out later or cost 930 cells. What would move it for
+  certain is the hit out of a register: one clock more on every instruction cache hit, which the task forbids
+  and which would cost speed at every multiplier. **Recommendation: leave it; choose the placement by the
+  rule (now in `pick.py`), and let the board say whether 22x needs more.** If the board shows that even
+  placements inside the rule fail, the next step is a measurement of what a registered hit costs in
+  Dhrystones, not another rearrangement.
+- **O-501. The rule's limits are three points of one board.** "At or below one file that ran" is a rule
+  of thumb from two files that ran and one that failed; the tool's figures are slow-corner numbers that order
+  placements and do not say what a chip does. **Recommendation: keep adding points** (`RAN`, `FAILED` in
+  `syn/fast/iside.py`) every time a test-speed file is tried on a board, with the board's name; and state in
+  every hand-over which rule chose the file. No file has run at 16x or 20x with these figures recorded, so at
+  those speeds the lowest ratio is still what chooses.
+- **O-502. Random traffic seed 43 with `-p -u` fails in the MMU block's bench on revision 10 as well** (the
+  same clock, the same text: a PTEST of level 0 under function code 2 that the bench's model expects to find
+  an entry for). It is not in the block's regular list (`tb/mmu/run.sh`), was found because the side-by-side
+  list tries more seeds, and is left out of `tb/eqv/run.sh` with a note. It may be the bench's model of which
+  entry answers, or the block. **Recommendation: a short session of its own on revision 10's block**, before
+  the MMU libraries are tried at a test speed; not part of this row.
+- **O-503. The low bits of the two address registers.** The cache selects bits 5 to 2 (the long word in the
+  line, the write's place) between the core's address and the MMU's register like the rest. A planted fault
+  that takes them always from the core is not noticed by any list: both hold the page offset of the same
+  request whenever one stands. If that were proven for every clock, one select could go from `i_ack`'s cone.
+  **Recommendation: not now**; it is an observation of the lists, the gain is one input of a wide cone, and a
+  wrong guess there is a wrong instruction.
+- **O-504. Three of the eight 12x placements have less than 0.5 ns to spare** (0.31, 0.38, 0.25 ns); all
+  eight meet 11.75 ns and the file has 1.37 ns. Revision 8 had one such placement (O-464). **Recommendation:
+  accept**, as then: the rule's "about 0.5 ns" is met by the file and by five placements, and none misses.
+- **O-505. The 12x netlist is 106 cells larger than revision 10's, the 22x netlist 568 smaller.** The source
+  differs only by the speed's settings. It is the synthesis' own spread (the area recovery ends elsewhere).
+  **Recommendation: nothing to do**; 590 cells are left at 12x and 1,138 at 22x.
+- **O-506. A check in the RTL found a bench that puts TC into the block directly** (`tb/tb_ref.cpp` with the
+  MMU): the page mask's flip-flops are written with TC by PMOVE, so the bench now puts them too. The same
+  holds for anything that sets the block's registers from outside: the supervisor copy (`sr_u`), the page
+  mask (`pgm_r`), the fetch bits of TT0 and TT1 (`ti0`, `ti1`). **Recommendation: keep the checks in the
+  RTL** (they are simulation only); they are what makes such a bench fail loudly and not wrongly.
+- **O-507. The lists start eight simulations at once.** `tb/adapter/run.sh` runs its list with
+  `xargs -P ${TBJ:-8}`; under this session's load rule that is seven too many, and the first start of the
+  22x list ran so for about five minutes before it was stopped (by its process ids) and started again with
+  `TBJ=1`. **Recommendation: the coordinator's task texts name `TBJ`**, or the default becomes 1.
+
+T2-QUESTIONS
+
 ## 28 and 29 December 2026: one design with everything that is finished, and board files of it at four fixed speeds (row A26, session B1; branches b1-all and b1-one)
 
 **Goal (the coordinator's task).** One design with everything that is finished, and board files from it at
