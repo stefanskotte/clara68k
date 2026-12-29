@@ -944,3 +944,51 @@ of 9.8. Size: 2,231 cells and one block RAM alone on the chip; 10.30 ns.
 by 64 its pause before a stream. Near 120 and 1,000 microseconds: four lines buy at most 1.5 times, and the
 Amiga design keeps one line. Much less: four lines are worth their cells, and part 3 against part 4 says by
 how much.
+
+### 9.10 Four lines and the stream that stays open: what each brings, worked out before the RTL (session S4, 29 December 2026)
+
+The owner decided on 29 December 2026 to build four lines without waiting for bench test 0h. **That test has
+not run: how long the owner's cards pause in their own mode is not known.** So the table has two cards: one
+that pauses as the owner's slowest did in SPI mode (1.0 ms before a stream's first sector, 0.122 ms before
+each later one; 9.8), and one that does not pause at all. A real card in its own mode lies somewhere
+between or outside; the board will say.
+
+**What the driver does** [M, 9.1 and 9.5]: a large read through the file system comes as commands of 64 KB
+(128 sectors) in blocks of four sectors; between two commands the file system and exec take 4.3 ms with
+Kickstart in the ROM and 0.4 ms with it in the fast RAM; the driver's own copy is 22.6 us a sector at 12x
+(15 clocks a long word) and overlaps the card's work since the ring; the file system's own blocks, and a
+program that reads in small pieces, come as commands of one sector, 1.2 to 1.9 ms apart from the ROM. Until
+revision 11 every read command opened a stream (CMD18) and closed it (CMD12).
+
+**The wire** [C], 12x: a sector on one line at 42.56 MHz is 515 bytes, 96.8 us; on four lines it is a start
+bit, 1,024 half bytes, 16 clocks of check sum and an end bit, with the board's own clocks between its steps
+about 2,110 system clocks, 24.8 us.
+
+**One command of 64 KB, the card's part** [C]: F is the wait before the stream's first sector, E before
+each later one, W the wire.
+
+| | The slow card (F 1.0 ms, E 0.122 ms) | A card that never pauses |
+|---|---|---|
+| Revision 11: one line, a stream a command | 1.0 + 128 x 0.219 = 29.0 ms | 12.4 ms |
+| Four lines, a stream a command | 1.0 + 128 x 0.147 = 19.8 ms (1.47 times) | 3.2 ms (3.9 times; the driver's copy, 2.9 ms, is then as long) |
+| One line, the stream stays open (F not paid, and 8 sectors are read ahead while the file system works) | 28.0 - 8 x 0.219 = 26.3 ms (1.10 times) | 11.6 ms (1.07 times) |
+| Both | 18.8 - 8 x 0.147 = 17.6 ms (1.65 times) | 3.0 ms |
+
+**Through the file system** the command's other parts are added (about 6.9 ms for 64 KB from the ROM: the
+file system between commands 4.3, the set-up and the interrupts 2.6; 3.0 ms from the fast RAM), so a large
+read is expected at about 1,780 KB/s now, 2,400 with four lines and 2,600 with both on the slow card, and at
+3,300, 6,000 and 6,300 on a card that never pauses. The simulation's own figures are in `docs/IDE_SPEC.md`
+section 12.
+
+**Commands of one sector that follow each other** [C]: now each pays F, CMD18, the sector and CMD12: 1.1 ms
+of the card on the slow card beside the 1.2 ms the ROM takes. With the stream open and the next sectors
+read ahead the card's part is nothing: **about twice the speed from the ROM, and many times with Kickstart
+in the fast RAM**. Four lines alone bring almost nothing there (0.07 of 1.1 ms).
+
+**For their cells** (estimates before synthesis): four lines are a new card's side, an estimated 250 to 400
+cells and a block RAM more than revision 11 with SPI mode kept as the way back; the open stream is about 60
+to 90 cells in the disk. **The open stream pays most for its cells wherever a card waits before a stream,
+and for small reads on every card; four lines pay most where the card pauses little.** Both are built: the
+first because it is cheap and helps the card the board's figures point to, the second because the owner
+asked for it and because only it helps a card that is fast. For writes only four lines are built: a write
+stream cannot stay open behind its command without changing what "done" means (`docs/IDE_SPEC.md` 7A.4).
