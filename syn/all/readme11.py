@@ -69,7 +69,7 @@ p('''    - THE FASTER CHIP RAM and THE MUFORCE REPAIR (revision 10, set 7, which
       and not a result.  Simulation ran the old and the new logic side by
       side and compared them in every clock.
       What it gives, by the place and route tool: two of the four registers
-      are earlier in every placement, the other two in most; the best 22x
+      are earlier in every placement, the other two in some; the best 22x
       placement has a ratio of about 1.59 where set 7's best had 1.667.  It
       does NOT make 22x safe: the files of the test speeds are still
       outside the tool's timing, and the board decides.''')
@@ -95,8 +95,9 @@ if fast: p('''
   run on the owner's board; one with 1.667 did not: the ratio alone does not
   say it.  Since then a 22x placement is chosen by the two registers that
   were late in the file that failed (seeds.txt shows them for each
-  placement: i_ack and x_ireq), and only then by the ratio.  A file that does not work shows wrong results, a crash,
-  a halt (red LED steady) or no start.  It cannot damage anything.  What is
+  placement: i_ack and x_ireq), and only then by the ratio.
+  A file that does not work shows wrong results, a crash, a halt (red LED
+  steady) or no start.  It cannot damage anything.  What is
   NOT stretched: the SDRAM is driven inside its data sheet, the 68000 bus
   keeps its times in nanoseconds, the SD card stays below 25 MHz at its slow
   clock and below 42.6 MHz at its fast one, the flash keeps its clock.''' % (' AND '.join('%dx' % s for s in fast) + (' IS' if len(fast) == 1 else ' ARE')))
