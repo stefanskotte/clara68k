@@ -435,9 +435,9 @@ Sessions run one at a time. Each session reads `docs/PLAN.md` (the
 session list and its status) and `docs/LOG.md`, does its session, updates
 both, and commits.
 
-- **Commits:** author "Glen Milford <casualretrogamer@outlook.com>", with no
-  Co-Authored-By or other attribution lines:
-  `git -c user.name="Glen Milford" -c user.email="casualretrogamer@outlook.com" commit`.
+- **Commits:** author Stefan Skotte with the GitHub no-reply address (the owner, 29 December 2026), with no
+  Co-Authored-By or other attribution lines. Commits of sessions that started earlier are changed to it when
+  they are published, so the commit numbers in `docs/LOG.md` from before that day are those of the private copy.
 - The repository is meant to be public. Only the owner or the coordinator pushes. Never commit a ROM, a
   manual, a bitstream, an access key or private details of a person.
 - Write documents in plain English, with Motorola `$` hex notation.
