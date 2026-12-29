@@ -1,4 +1,4 @@
-# Carol68k: the IDE board: specification (row A12)
+# Clara68k: the IDE board: specification (row A12)
 
 21 December 2026. Written before any RTL, as what the RTL of row A12 is written from and checked against.
 **The RTL was built on the same day** (the owner: "just build the ide support please.", which set aside
@@ -882,8 +882,8 @@ What this project does about it:
   Release-40.12, unopened** (`lide.device-Release-40.12.tar.gz`, SHA-256
   `5c66a7195d5061afa4657a9ebc234aebe258c38a5d84f2225b66b731451f8baf`; this project does not extract or read
   it). The owner's own board needs none of this.
-- **This project's own parts carry no licence statement for now** (the owner, 21 December 2026, O-71: "leave
-  license for now, we test in a private"). The notices for `lide.rom` above are not affected by that.
+- **This project's own parts are licensed under CC BY-SA 4.0** since 29 December 2026 (`LICENSE`). The notices
+  for `lide.rom` above are not affected by that.
 
 ## 11. What was checked, and how
 

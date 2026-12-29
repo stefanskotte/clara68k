@@ -1,4 +1,4 @@
-# Carol68k: third-party material
+# Clara68k: third-party material
 
 What in this repository comes from other people's work, and what was
 looked at without being used. Started in session A1 (15 December 2026).

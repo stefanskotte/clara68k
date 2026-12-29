@@ -1,17 +1,53 @@
-# Carol68k
+# Clara68k
 
-**A clean-room 68020/68030 core for the Amiga.**
+**A clean-room 68020/68030 processor core for the Amiga.**
 
-Carol68k is a from-scratch 68020-compatible CPU core for the Lattice ECP5, written under a clean-room rule,
-with a 68030 personality and MMU, a 68882 FPU, and the adapter that puts it into an Amiga 500 on a Base64
-board: see `CLAUDE.md`. Licence: to be decided by the owner.
+Clara68k is a 68020-compatible processor written from scratch in Verilog for a small FPGA (Lattice ECP5,
+LFE5U-25F). It can be built as a 68030 with its MMU, has an optional 68882-compatible FPU, and comes with the
+adapter that puts it into an Amiga 500 on [jbilander's Base64](https://github.com/jbilander/Base64) board:
+fast RAM, MapROM, and the board's SD card as an IDE hard disk.
 
-The name (the owner's decision, 24 December 2026): the core is **Carol68k**. A build with the MC68030 and
-its MMU is called **Carol68k 030**, a build with the MC68020 **Carol68k 020**. The name is in this file, in
-the titles of the documents and in the names of the files that are handed over (`carol68k_030_fpu_rise.bit`
-and so on, `syn/carol/`). **Module, file and signal names in the source stay as they are** (`cr68020`,
-`cr_mmu`, `b64_top`, `CR68030` and so on), and so do the names of older build steps (`a7_*`, `a19_1_*`) and
-the directory names on the owner's machine (`cleanroom-68020`).
+**Status: experimental.** It starts Kickstart 3.1 and Workbench on a real A500. Expect rough edges, and use an
+SD card you can lose. Work in progress is on the branches: `a28-sd4` has the four-line SD card and the fastest
+build so far, `a27-iside` more timing room at high clocks. `main` holds what has passed its full checks.
+
+## How it was written
+
+Under a clean-room rule: from Motorola's manuals and from tests on real chips, without reading any existing HDL
+68k core. The rule and its allowed sources are in `CLAUDE.md`, the record of every session is in `docs/LOG.md`,
+and what comes from other people's work is listed in `docs/THIRD_PARTY.md`. The code and the documents were
+written with Claude, Anthropic's AI model, directed and tested by people.
+
+## What you need to supply
+
+These are not in this repository, and the build scripts take them by path:
+
+- `lide.rom` of [lide.device](https://github.com/LIV2/lide.device) Release-40.12, for the SD card disk (GPL-2.0-only);
+- a Kickstart ROM, only for the simulations that start one;
+- the manuals the documents refer to.
+
+The tools are yosys and nextpnr-ecp5 (as YoWASP packages), ecppack, Verilator and an m68k-elf GCC and binutils.
+Some scripts still expect the directory layout of the machine they were written on (`~/Devel/...`).
+
+## Licence
+
+Clara68k is licensed under
+[Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
+(CC BY-SA 4.0), the licence of the Base64 board itself: see `LICENSE`. You may use, change and pass it on, also
+commercially, if you credit Clara68k and keep the same licence. Other people's work keeps its own terms: see
+`docs/THIRD_PARTY.md`. A flash image that contains `lide.rom` must go out with that program's licence and
+source (`docs/IDE_SPEC.md`, section 10).
+
+Amiga, Kickstart, Motorola and the processor names belong to their owners. This project is not connected to them.
+
+## The name
+
+The core was called Carol68k until 29 December 2026. A build with the MC68030 and its MMU is **Clara68k 030**, a
+build with the MC68020 **Clara68k 020**. Some scripts, folders and output files still carry the old name
+(`syn/carol/`, `carol68k_030_...`). Module, file and signal names in the source stay as they are (`cr68020`,
+`cr_mmu`, `b64_top`, `CR68030` and so on).
+
+## Where things are
 
 Where things are written down: `docs/PLAN.md` (the sessions and their state), `docs/LOG.md` (the clean-room
 record, newest first), `docs/REPORT.md` and `docs/ARCH.md` (the core), `docs/ADAPTER_SPEC.md` (the adapter),
@@ -25,7 +61,7 @@ simulation (`docs/MMU_SPEC.md` 13.5). **The MC68020 is a build option**, and it 
 | | The 68030 with its MMU (the default) | The 68020 (the option) |
 |---|---|---|
 | A build script of the whole design (`syn/a19/build.sh`, `syn/a20/build.sh`, `syn/a16/build.sh`, `syn/a10/build.sh`) | nothing, or `CPU=030` | **`CPU=020`** |
-| The files for a board (`syn/carol/build.sh NAME`): the name decides, and a `CPU=` that says otherwise is refused | `carol68k_030_...` (Carol68k 030) | `carol68k_020_...` (Carol68k 020) |
+| The files for a board (`syn/carol/build.sh NAME`): the name decides, and a `CPU=` that says otherwise is refused | `carol68k_030_...` (Clara68k 030) | `carol68k_020_...` (Clara68k 020) |
 | In the source | the define `CR68030`, with `rtl/mmu/cr_mmu.v` and `rtl/mmu/cr030_mmu.v` | no define |
 | What the build script prints first | `the processor is the 68030 with its MMU ...` | `the processor is the 68020 ...` |
 | The debug channel on the serial port, item `b`, second digit (`docs/ADAPTER_SPEC.md` 15.1) | 2, or 3 with the FPU | 0, or 1 with the FPU |

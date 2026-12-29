@@ -3,15 +3,12 @@
 Every session in this repository loads this file. Read it fully before
 doing anything.
 
-## The name: Carol68k
+## The name: Clara68k
 
-**The core's name is Carol68k** (the owner's decision of 24 December 2026,
-passed on by the coordinator on 26 December 2026; it answers O-332). A
-build with the MC68030 and its MMU is Carol68k 030, a build with the
-MC68020 is Carol68k 020. The name is used in `README.md`, in the titles
-of the documents and in the names of the files that are handed over
-(`carol68k_...`, `syn/carol/`). **`cr68020` and the other internal names
-stay as they are:** module, file and signal names in the source, the
+**The core's name is Clara68k** (the owner's decision of 29 December 2026; until then it was Carol68k, O-332).
+A build with the MC68030 and its MMU is Clara68k 030, a build with the MC68020 is Clara68k 020. File and
+folder names with the old name (`carol68k_...`, `syn/carol/`) are renamed once the open branches are merged.
+**`cr68020` and the other internal names stay as they are:** module, file and signal names in the source, the
 directory names and the test commands are not renamed.
 
 ## Why this repository exists, and the clean-room rule
@@ -296,9 +293,9 @@ written from documentation and from jbilander's own Base64 gateware
     deleted at the end of the session. Its SPI chapter has no timing diagrams (they are left out of the
     simplified edition), so the numbers of bytes between a command, its answer and a block stay general
     knowledge and are for the board to show.
-  - **No licence is stated for this project's own parts for now** (the owner, 21 December 2026, O-71: "leave
-    license for now, we test in a private"): the testing is private. The third-party notices in the
-    hand-over folders stay as they are.
+  - **This project's own parts are licensed under CC BY-SA 4.0** (the owner, 29 December 2026: "license with
+    creative commons"; it replaces O-71): see `LICENSE`. The third-party notices in the hand-over folders
+    stay as they are.
   - **The owner sends the tester one combined package**, assembled by the coordinator from the bitstream
     folders (O-72: "yep, I will send him a combined build"). No session sends anything.
   - The **RIPPLE board of the owner's WinUAE port** (`~/Devel/winuae-alice/build-cosim/winuae`), run as a
@@ -441,5 +438,6 @@ both, and commits.
 - **Commits:** author "Glen Milford <casualretrogamer@outlook.com>", with no
   Co-Authored-By or other attribution lines:
   `git -c user.name="Glen Milford" -c user.email="casualretrogamer@outlook.com" commit`.
-- Don't push: there is no remote yet.
+- The repository is meant to be public. Only the owner or the coordinator pushes. Never commit a ROM, a
+  manual, a bitstream, an access key or private details of a person.
 - Write documents in plain English, with Motorola `$` hex notation.
