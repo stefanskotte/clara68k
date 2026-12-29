@@ -7,12 +7,16 @@
 #    and the profiler's loads; the console must be tb/adapter/rom/rom.exp and the clocks (of the whole run and
 #    of the timed pass) must be those of the build without the board, to the clock.  The loads run once more
 #    with the ROM in the flash and a card in the socket: the board is then in the chain and nobody uses it.
-#    The power-up hold is then longer (the ROM is fetched), and the program starts 1,056,288 clocks later.  The
-#    SDRAM's refresh timer runs free from power-up with a period of 640 clocks, so the refreshes fall 288 clocks
-#    (1,056,288 mod 640) differently against the program, and an access that meets one waits differently: the
-#    FP load's timed pass takes 60,411 clocks and not 60,413.  The reference is therefore the build without
-#    the board with its refresh timer started at 288 (the bench's refph=288): against that run the timed pass
-#    must be the same to the clock, and the whole run exactly 1,056,288 clocks longer.
+#    The power-up hold is then longer (the ROM is fetched: 1,056,288 clocks).  The build without the board waits
+#    at its 87th bus cycle until the SDRAM is ready, so from there its time is fixed against power-up, and the
+#    build with the board never waits there: the program of the run with the board is 1,055,700 clocks later
+#    (1,056,288 until session R1, 28 December 2026: the first 87 cycles then had a clock of 7M between two
+#    accesses, 49 in all).  The SDRAM's refresh timer runs free from power-up with a period of 640 clocks, so the
+#    refreshes fall 340 clocks (1,055,700 mod 640) differently against the program, and an access that meets
+#    one waits differently: the FP load's timed pass takes 60,413 clocks and not 60,411.  The reference is
+#    therefore the build without the board with its refresh timer started at 340 (the bench's refph=340):
+#    against that run the timed pass must be the same to the clock, and the whole run exactly 1,055,700 clocks
+#    longer.
 # 2. The acceptance program (tb/ide/fw/idetest.c) with lide.rom in the flash model and a card of 8,192 sectors:
 #    three kinds of card, the card's and the flash's data 0, 1 and 2 clocks late, with and without the FPU,
 #    with waits on the Amiga bus; once from a whole flash image as tools/ide/mkflash.py makes it.  Then no
@@ -90,12 +94,12 @@ for l in bench_c cc copy os; do
   go; run p_${l}_ref tb_adapter     prof_$l.bin &
   go; run p_${l}_ide tb_adapter_ide prof_$l.bin &
   [ $have = 1 ] && { go; run p_${l}_brd tb_adapter_ide prof_$l.bin lide=$LIDE card=8192 & }
-  [ $have = 1 ] && { go; run p_${l}_r288 tb_adapter    prof_$l.bin refph=288 & }
+  [ $have = 1 ] && { go; run p_${l}_rph tb_adapter    prof_$l.bin refph=340 & }
 done
 go; run p_fp_ref tb_adapter_fpu    prof_fp.bin &
 go; run p_fp_ide tb_adapter_idefpu prof_fp.bin &
 [ $have = 1 ] && { go; run p_fp_brd tb_adapter_idefpu prof_fp.bin lide=$LIDE card=8192 cardkind=1 & }
-[ $have = 1 ] && { go; run p_fp_r288 tb_adapter_fpu prof_fp.bin refph=288 & }
+[ $have = 1 ] && { go; run p_fp_rph tb_adapter_fpu prof_fp.bin refph=340 & }
 wait
 # ---- 2. the acceptance program
 if [ $have = 1 ]; then
@@ -133,14 +137,14 @@ for l in bench_c cc copy os fp; do
     # from power-up: the same accesses in the same order, a few of them 2 clocks apart.  So the instructions are
     # compared, not the clocks.
     ins() { clk $1 | grep ^bench | sed 's/ clocks=.*//'; }
-    if [ "$(cat $O/p_${l}_r288.rc)" = 0 ] && [ "$(cat $O/p_${l}_brd.rc)" = 0 ] && [ -n "$(ins p_${l}_brd)" ] && [ "$(ins p_${l}_r288)" = "$(ins p_${l}_brd)" ]; then
-      res pass "load $l, board there and idle, under the identity mapping: both end, the same instructions ($(ins p_${l}_brd | sed 's/.*instructions=//')); clocks $(clk p_${l}_r288 | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/') and $(clk p_${l}_brd | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/'), not compared"
-    else res FAIL "load $l, board there and idle, under the identity mapping: $(ins p_${l}_r288) / $(ins p_${l}_brd)"; fi
+    if [ "$(cat $O/p_${l}_rph.rc)" = 0 ] && [ "$(cat $O/p_${l}_brd.rc)" = 0 ] && [ -n "$(ins p_${l}_brd)" ] && [ "$(ins p_${l}_rph)" = "$(ins p_${l}_brd)" ]; then
+      res pass "load $l, board there and idle, under the identity mapping: both end, the same instructions ($(ins p_${l}_brd | sed 's/.*instructions=//')); clocks $(clk p_${l}_rph | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/') and $(clk p_${l}_brd | grep ^bench | sed 's/.*clocks=\([0-9]*\).*/\1/'), not compared"
+    else res FAIL "load $l, board there and idle, under the identity mapping: $(ins p_${l}_rph) / $(ins p_${l}_brd)"; fi
     res pass "load $l, board there and idle, under the identity mapping: the whole run's clocks are not compared"
   elif [ $have = 1 ]; then
-    cmpclk "load $l, board there and idle" p_${l}_r288 p_${l}_brd "grep ^bench"
-    d=$(( $(whole p_${l}_brd) - $(whole p_${l}_r288) ))
-    if [ $d = 1056288 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1056288 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1056288"; fi
+    cmpclk "load $l, board there and idle" p_${l}_rph p_${l}_brd "grep ^bench"
+    d=$(( $(whole p_${l}_brd) - $(whole p_${l}_rph) ))
+    if [ $d = 1055700 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1055700 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1055700"; fi
   fi
 done
 for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_card_slow a_card_irregular a_card_busmaster a_no_card a_no_rom a_no_rom_card; do

@@ -41,6 +41,7 @@
 //     b=hh          ... and its item `b`                                 (default 10; 11 with the FPU; 12 and 13 as a 68030)
 //     sel=N trig=x  the small ROM (rom/dbg.s): make situation N; the trace must stop for reason x
 //     link=1        the small ROM rom/link.s: every bus cycle in the ROM space is compared with a list (link_check.h)
+//     cycfile=NAME  (R1) a line for every ended bus cycle of the Amiga side: time, address, data, strobes, length, gap
 //     nogap=1       the small ROM rom/nogap.s (session R1): every data cycle in its part of Chip RAM and in the register
 //                   space is compared with a list, and the cycles the rule covers begin without a pause (gap_check.h)
 //     plain=1       the build without boards: the ROM's text must be right up to autoconfig
@@ -208,6 +209,7 @@ int main(int argc, char **argv) {
     m.plain = num("plain", 0) != 0; m.sel = (int)num("sel", 0);
     DbgCheck dbg(m);
     std::unique_ptr<LinkCheck> lnk; if (num("link", 0) != 0) lnk.reset(new LinkCheck(m));
+    if (kv.count("cycfile")) m.cyc_file = fopen(kv["cycfile"].c_str(), "w");
     std::unique_ptr<GapCheck> gap; if (num("nogap", 0) != 0) gap.reset(new GapCheck(m));
     const bool dbg_on = num("dbg", 1) != 0, cmds = num("cmds", 0) != 0;
     long reload = (long)num("reload", 0), k_cfg = 0, k_clr = -1; bool trig_seen = false;     // k_cfg: the clock the (last) configuration ended at

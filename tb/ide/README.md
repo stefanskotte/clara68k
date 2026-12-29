@@ -105,10 +105,10 @@ and `cardirr=K,N`.
 1. **Compatibility.** The adapter's test ROM and the profiler's five loads on the build with the board, the
    flash empty: the console text and every clock count must be those of the build without the board. Then
    the loads with the ROM in the flash and a card in the socket, the board in the chain and nobody using it.
-   The power-up hold is longer then (the ROM is fetched), the program starts 1,056,288 clocks later, and the
-   SDRAM's free-running refresh timer (640 clocks) stands 288 clocks differently against the program. The
-   reference for these runs is therefore the build without the board with its refresh timer started at 288
-   (the bench's `refph=288`): the timed pass must be the same to the clock and the whole run 1,056,288 clocks
+   The power-up hold is longer then (the ROM is fetched), the program starts 1,055,700 clocks later (1,056,288 until session R1 took the pause between two accesses away), and the
+   SDRAM's free-running refresh timer (640 clocks) stands 340 clocks differently against the program. The
+   reference for these runs is therefore the build without the board with its refresh timer started at 340
+   (the bench's `refph=340`): the timed pass must be the same to the clock and the whole run 1,055,700 clocks
    longer.
 2. **The acceptance program** (`fw/idetest.c`, started by `tb/adapter/rom/ide.s`), on the core: autoconfig
    finds the board, its ROM is read by nibbles as expansion.library does, lide.rom's loader runs and loads
