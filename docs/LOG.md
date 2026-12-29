@@ -1,5 +1,324 @@
 # Carol68k: log (newest first)
 
+## 28 and 29 December 2026: one design with everything that is finished, and board files of it at four fixed speeds (row A26, session B1; branches b1-all and b1-one)
+
+**Goal (the coordinator's task).** One design with everything that is finished, and board files from it at
+four fixed speeds. Five parts: (1) merge `a23-cachesw` (C1) and `a9-fast` (F1) into a branch from main
+(`e3ee069`, with P1, L1 and D1); one new revision of the debug line, since main and `a9-fast` both used 7;
+D1's longest hold is 1,023 clocks: what that is in time at 16x, 20x and 22x, what the driver then does, and
+keep the driver from sleeping at every speed if possible. (2) Count cells: 300 to stay free in the 68030
+build with the MMU, the FPU and the IDE board. (3) The regressions the merge touches. (4) Eight placements
+of each speed: 12x must meet 11.75 ns with 0.5 ns wanted; 16x, 20x and 22x are not rejected for missing the
+tool's timing (the owner: "here we will not abide by design rules, but rather test if it works outside
+spec"), the placement with the lowest ratio is taken. (5) Hand-over files in
+`build/handover/carol68k_4/`, a folder for each speed, one `README.txt`, `READY_12x.txt` early and
+`READY_ALL.txt` at the end. Questions O-460 to O-469.
+
+**The result in short.**
+
+- **Merged**, both with `git merge --no-ff`: `a23-cachesw` at `4a351a0` (commit `6028e46`; one conflict, the
+  log, both entries kept) and `a9-fast` at `e04a18d` (commit `cfb64c8`; conflicts in `b64_top.v`,
+  `tb/Makefile`, `tb/adapter/cache_rt.v`, `tb_cache_rt.cpp`, `tb_adapter.cpp`, the log and the plan). C1's last commit `99d11b2` came later and was merged too (`e4707fa`).
+- **Revision 8** of the debug line for the combined design, at every speed: `b=83` for the 68030 with the
+  FPU (`b=80` to `b=83` by processor and FPU, as before). 7 had been given twice: to D1's 12x files with the
+  held read (never handed over) and to F1's files of the test speeds, which had neither the held read nor the
+  cache switch. `docs/ADAPTER_SPEC.md` 15.1 has both rows of 7 and the new row 8; the two identity checks
+  (`syn/carol/idcheck.py`, `syn/fast/idcheck.py`) and their must-fail script expect 8.
+- **The held read at the test speeds: the bound is a time.** See "The hold" below. At 16x, 20x and 22x the
+  bound is 1,364, 1,705 and 1,876 clocks: the same 12.02 us as the 1,023 clocks of 12x. The 12x text of
+  `b64_ide.v` is the text of revision 7, character for character (the parameter exists only with
+  `B64_FAST`).
+- **Cells.** 12x: **23,743 of 24,288, 545 left** (9,512 flip-flops, 50 block RAMs, 8 multipliers). The test
+  speeds: 24,103, 24,160 and 24,061 cells, so **185, 128 and 227 left: fewer than 300** (O-463). The IDE
+  board's own logic is not where they went (below).
+- **Placements.** 12x: all eight meet 11.75 ns (10.75 to 11.43 ns); the file is seed 8, **10.75 ns, 1.00 ns
+  to spare**. Seven of the eight have 0.5 ns or more to spare, seed 2 has 0.32 ns (O-464). The test speeds,
+  eight placements each, none meets the tool's timing, as expected; the file is the lowest ratio:
+
+  | Speed | Period | The file | Ratio | The eight ratios | F1's file of 27 December |
+  |---|---|---|---|---|---|
+  | 16x | 8.81 ns | seed 7, 10.48 ns | **1.189** | 1.189 to 1.305 | 10.43 ns, 1.184 |
+  | 20x | 7.05 ns | seed 8, 10.46 ns | **1.484** | 1.484 to 1.613 | 10.26 ns, 1.455 |
+  | 22x | 6.41 ns | seed 2, 10.51 ns | **1.641** | 1.641 to 1.881 | 10.32 ns, 1.611 |
+
+- **Tests: see the table.** Nothing that was run failed for a reason in the design. Not everything in the task was run on revision 8: see "What was left out".
+- **Handed over** (in `build/handover/carol68k_4/`, nothing in the repository, nothing copied to a drive):
+  the four speed folders of revision 8, each with the bitstream, the flash image, `id.txt`, `result.txt`, `seeds.txt`
+  (and `paths.txt` at the test speeds), one `README.txt`, `SHA256SUMS.txt` (verified), lide.rom's notice, the
+  licence and the unopened source archive, the two floppy images. `READY_12x.txt` was written on 28 December at
+  16:12. **`READY_ALL.txt` was not written**: the plan changed before the lists of 20x and 22x were done (below).
+- **Then the task grew, by messages from the coordinator's session** (see "Instructions that did not come from
+  the task" below). Two more designs were built and handed over in folders of their own:
+  **revision 9** (`b=93`: this design with D2's disk, the fast card clock for reads and writes; 22x only,
+  `build/handover/carol68k_6/`, `READY_22x.txt`), and **revision 10** (`b=A3`, branch `b1-one`: revision 9 with
+  R1's faster Chip RAM and X1's MuForce repair; 12x and 22x, `build/handover/carol68k_7/`, `READY_ONE_22x.txt`
+  and `READY_ONE_12x.txt`). Their results are in "Revision 9" and "Revision 10" below.
+
+**The hold: what 1,023 clocks are at the test speeds, and what the driver does.** D1's board holds a read
+of the status register while BSY is set, for at most 1,023 system clocks, and lide.device looks at the
+status 1,000 times before it sleeps a millisecond in timer.device (D1's finding, from the binary run as a
+black box). Two things change with the speed:
+
+| | 12x | 16x | 20x | 22x |
+|---|---|---|---|---|
+| System clock | 85.13 MHz | 113.5 MHz | 141.9 MHz | 156.1 MHz |
+| 1,023 clocks | 12.02 us | 9.01 us | 7.21 us | 6.55 us |
+| The driver's 1,000 looks with that bound (each held to the bound) | 12.3 ms | 9.1 ms | 7.3 ms | 6.6 ms |
+| The card's clock (F1: a bit is 8 system clocks at the test speeds, 4 at 12x) | 21.3 MHz | 14.2 MHz | 17.7 MHz | 19.5 MHz |
+| A sector on the card's clock (about 520 bytes) | 0.20 ms | 0.29 ms | 0.24 ms | 0.21 ms |
+
+So with a fixed 1,023 clocks the window before the driver sleeps would shrink to nearly half at 22x, while
+the card's own transfer is no faster and at 16x slower than at 12x. A block of four sectors still fits
+(about 1.2 ms at 16x), so the driver would not sleep for the card model that answers at once; what shrinks
+is the room for a real card's busy time, most of all when it writes: 12.3 ms at 12x, 6.6 ms at 22x. The
+rule of D1 that an access ends within a fixed bound is a rule about time (interrupt latency, the refresh,
+the Chip RAM queue, another bus master: all were judged in microseconds), so the bound was made a time:
+`HOLD = (1023 * MUL + 11) / 12` clocks, rounded up: 1,364, 1,705 and 1,876 clocks, each 12.02 us (12.01 to
+12.02), and the driver's window is 12.3 ms at every speed. Everything D1 showed for 12.02 us (the worst
+added interrupt latency, the SDRAM's refresh, the queue) holds unchanged in time. The counter is 11 bits
+wide at the test speeds (10 at 12x); the end test compares with the constant where the 12x text uses the
+all-ones test, which is why the 12x text was kept as it is under `ifndef B64_FAST` instead of one text for
+both: the 12x netlist is then the netlist of before (the sameness checks below).
+`syn/fast/idcheck.py` checks in each test-speed netlist that the board's `HOLD` is the smallest count of
+clocks that is at least 12.02 us, and its self-test names the parameter. `docs/IDE_SPEC.md` section 2 has
+the table.
+
+**What the merge needed besides the conflicts.**
+
+| Where | What | Why |
+|---|---|---|
+| `rtl/adapter/b64_top.v` | F1's fault register is `tb_fault4` (the benches' `fault4=`); C1's keeps `tb_fault3` | both branches had named theirs `tb_fault3` |
+| `rtl/adapter/b64_top.v`, `tb/led/` | the disk light's three fault inputs come from `tb_fault4[31:29]` | **a clash that was already in main**: L1's light and D1's held read both took `tb_fault2[31:29]` (L1 for the light's faults, D1's bits 28 to 31 for the hold's). Each branch's tests passed alone; in main a light fault would also have broken the hold (O-462) |
+| `rtl/adapter/b64_top.v`, `b64_ide.v` | `IDE_HOLD`, the parameter `HOLD` (only with `B64_FAST`) | the hold as a time |
+| `rtl/adapter/b64_top.v` | `DBG_REV` 8 | one revision for the combined design |
+| `tb/adapter/tb_adapter.cpp`, `cache_rt.v`, `tb_cache_rt.cpp`, `tb/fast/run.sh`, `tb/led/top.sh` | `fault3=` is the cache switch's, `fault4=` the test speeds' and the light's; the bench expects revision 8 and the hold of its speed | the same |
+| `tb/boot/tb_boot.cpp`, `tb/boot/Makefile` | the boot bench runs at a test speed (`make -C tb/boot MMU=1 FPU=1 IDE=1 FAST=22`): it plays the PLL as `tb_adapter.cpp` does, and every time in it is counted at the speed's rate | Kickstart from the card at a higher speed (part 3) |
+| `tb/ide/speed.sh` | `MUL=` | the same |
+| `tb/ide/tb_ide_time.cpp`, `ide_unit.v`, `tb/ide/Makefile` | the unit bench of the board's timing with the three longer bounds, and their four fault bits each | the hold at the test speeds has its own must-fail runs |
+| `syn/fast/same12net.sh` | `BASEREV=` (the base's revision number is set before it is compared); `selftest` may stand in front of a base | to compare the 12x netlists with the tree before F1's merge, which differs in the revision number |
+| `syn/fast/deliver.sh` | `prove NAME...` | the hand-over script proves each file with the script of its kind |
+| `syn/all/deliver.sh`, `readme.py`, `simdisk.txt` (new) | the folder of the one design at four speeds and its README | part 5 |
+| `syn/blocks.py` (new) | a mapped, flattened netlist's cells by block | part 2 |
+| `docs/ADAPTER_SPEC.md` 15.1, `docs/IDE_SPEC.md` 2, `tb/adapter/README.md`, `tb/fast/README.md`, `tb/led/README.md` | the revision table; the bound at the test speeds; the four fault registers | |
+
+**Cells by block** (`syn/blocks.py` on the four mapped netlists: Yosys' lookup tables and carry cells by
+the block of the net they drive, so the sums are not the placer's cells; for comparing, not for the limit):
+
+| Block | 12x | 16x | 20x | 22x |
+|---|---|---|---|---|
+| the MMU (`u_mmu`) | 2,979 | 3,111 | 3,228 | 3,097 |
+| the ports and caches' control (`u_ports`) | 2,631 | 2,892 | 2,906 | 2,957 |
+| **the IDE board (`u_ide`)** | **1,305** | **1,308** | **1,320** | **1,322** |
+| the card (`u_sdc`) | 893 | 916 | 890 | 896 |
+| the top module's own | 787 | 700 | 628 | 598 |
+| the SDRAM controller | 502 | 520 | 513 | 519 |
+| the PLL's logic (`g_pll`) | 0 | 75 | 76 | 75 |
+| the rest of the adapter | 556 | 508 | 515 | 501 |
+| sum of the adapter and MMU | 9,653 | 10,030 | 10,076 | 9,965 |
+| **the placer's cells, whole design** | **23,743** | **24,103** | **24,160** | **24,061** |
+
+The task says to look first at the IDE board's own logic if fewer than 300 are left (O-411, O-431). At
+12x 545 are left and nothing had to be done. At the test speeds fewer are left, and the board is not the
+reason: it has the same size at all four speeds (the longer counter is one flip-flop and a few cells). The
+300 to 400 cells more are the PLL's logic and its flip-flops (about 75 and 55), and the mapper's other
+result for the MMU and the ports (O-411: about 285 cells between its two results for the MMU alone, for
+changes that have nothing to do with it). F1's own files had 23,787, 23,578 and 23,605 cells: the same
+effect on a design that was about 330 cells smaller. All three fit and place about as F1's did (the ratios
+above). Nothing was changed to steer the mapper: that would be picking a seed. O-463.
+
+**Tests** (this tree; the 68030 with its MMU unless said; all on this Mac, one heavy job at a time for most
+of the day because the machine's load was between 10 and 100).
+
+| Test | Result |
+|---|---|
+| `make -C tb MMU=1 adapter` (12x; with the cache switch's own tests and its 12 must-fail runs) | **283 of 283 runs pass** (3 hours 28 minutes) |
+| `make -C tb/ide all rtl rtl-mutants` | pass: the board's timing 15,742, 15,106, 14,715 and 14,582 checks with 0 wrong at the bounds 1,023, 1,364, 1,705 and 1,876; 12 of 12 fault bits found at the three new bounds; the other unit lists 6 of 6, 23 of 23, 17 of 17 model faults |
+| `make -C tb MMU=1 ide` (the whole design with the IDE board, 12x) | **30 of 30 runs pass** |
+| `make -C tb MMU=1 ide-mutants` | 17 of 17 as they must be |
+| `make -C tb MMU=1 led` | units 9 of 9, 7 of 7 faults found; whole design 13 of 13 |
+| `tb/fast/same12.sh 6028e46` (the 12x benches behave as before F1's merge) | 14 of 14 comparisons as they must be |
+| `BASEREV=8 syn/fast/same12net.sh selftest 6028e46` on `carol68k_030_fpu_rise`, `_fall`, `carol68k_020_fpu_rise`, `_fall` | the same circuits; the self-test's changed netlist differs, as it must |
+| the fast list at 16x (`tb/fast/run.sh`, revision 8) | **105 of 105 runs pass** |
+| the fast list at 20x (revision 8) | **stopped at 30 of 104, all 30 pass**: stopped by its process number when the coordinator's session changed the plan |
+| the fast list at 22x (revision 8) | not run on revision 8; run on revisions 9 (the disk part) and 10 (below) |
+| the boot bench with `MMU=1 FPU=1 IDE=1`; Kickstart from the card at 12x and at a higher speed (revision 8) | not run on revision 8; run on revision 10 at 12x and 22x (below) |
+
+**Instructions that did not come from the task.** The task was one message. Everything after it came as
+messages from other sessions on this machine: the coordinator's session, D2 (`a12-d2`) and R1
+(`a25-chipram`). They are written here as what they are: **owner's decisions passed on by the coordinator's
+session, which this session could not check.**
+
+- Take C1's last commit (done, as the task said).
+- The files of the test speeds are to carry D2's new disk (revision 9, `SDC_WFAST = 1`); stop the 20x list;
+  merge `a12-d2`; 22x first; one folder and one `READY_<speed>.txt` per speed. **"The 300 cells to be kept
+  free are no longer a limit (owner's decision)."** A ratio up to 1.65 is accepted at 22x.
+- **The job limit.** The task says: one heavy job while the load is 7 or more, three under 7. The
+  coordinator's session said: up to three at once, two when the load stays over about 40. From then on this
+  session ran up to three niced jobs at loads between 10 and 380 (other sessions' work). **This departs
+  from the task's rule** and is said here so that the owner can judge it.
+- "The owner's order for tonight: one design by tomorrow morning" (29 December, 07:00): the fast card, the
+  faster Chip RAM (R1) and the MuForce repair (X1) in one design: a branch `b1-one` from `b1-all`,
+  revision 10, 12x and 22x first, a list of checks before each hand-over, `carol68k_7`.
+- The coordinator's session asked for a new worktree beside this one. The task allows work only in this
+  session's own directory, so the worktree of `b1-one` is inside it: `build/one` (gitignored; the
+  coordinator's session agreed). A file in R1's worktree that R1 pointed to was not read, for the same
+  reason; R1 sent its figures in a message instead.
+
+**Revision 9: this design with D2's disk** (branch `b1-all`: merge of `a12-d2` at `3e0ebd0`, commit
+`c07363c`; later D2's bench commits `f31ab79` and `28f81ad`, merge `647c9b4`). `syn/fast/idcheck.py` reads
+the card side's new parameters (`NS`, `WFAST`, `MS` of `b64_sdspi`: at least 2.5 us for a bit while the card
+starts, at least 40 ns at the slow clock, at least 23.49 ns at the fast one; commit `35eaa10`).
+`syn/all/readme_x.py` (new) writes the README of a folder with files of revision 9 or 10.
+
+| | 22x, revision 9 |
+|---|---|
+| Synthesis | `id=56E8 b=93`; 23,613 cells (675 left), 9,490 flip-flops, 52 block RAMs; the identity check's self-test refuses 22 of 22 changed parameters |
+| Placements | two (seeds 1 and 2): 1.646 and 1.760. The file is seed 1: 10.55 ns of 6.41, **1.646**; 12x logic 4.62 ns; SDRAM pins 36, 16, 16; the crossing 1.76 ns below 3.82; pins and paths ok |
+| The card's clocks | 19.5 MHz slow, 39.0 MHz fast, 305 kHz while the card starts (16x: 14.2, 28.4 MHz, 222 kHz; 20x: 17.7, 35.5 MHz, 277 kHz) |
+| The whole-design disk runs of the 22x list (`_ide_`, `_card_`, `_flash_`) | **20 of 20**, the three must-fail runs fail |
+| Handed over | `build/handover/carol68k_6/`, `READY_22x.txt` (29 December, 00:12); flash image SHA-256 `d6468c55a15b78ba39cf5592a3b5fae19ac8bf644706df8e588882895981169e` |
+| Not done on revision 9 | Kickstart from the card at 22x; the rest of the 22x list; 16x and 20x: overtaken by revision 10 |
+
+D2 reported from its own worktree (not run here): the unit lists with writes at the fast clock, 0 wrong at
+all four speeds; the 12x whole-design list 38 of 38 and its fault runs 31 of 31 on both processors.
+
+**Revision 10: the one design** (branch `b1-one`, worktree `build/one`; from `b1-all` at `35eaa10`).
+Merged with `git merge --no-ff`: `a24-muforce` at `bea04f2` (X1), `a25-chipram` at `865f635`, then its
+later commits `ffaf3e6`, `8171c4e`, `365d840`, `237062e` (R1), `a12-d2`'s bench commits, and `b1-all`.
+
+- **A clash of fault bits, again:** R1's five planted bus faults were `tb_fault4[20:16]`, D2's card side
+  has bit 20. R1's are `tb_fault4[19:15]` now (R1 made the same move in `ffaf3e6`); `tb/adapter/run.sh`,
+  the README and the specification say bits 15 to 19.
+- `DBG_REV` 10 (`b=A3`): `b64_top.v`, the bench, both identity checks, `syn/all/deliver.sh` (commit `22bc59b`).
+- `tb/fast/run.sh` and `fast.mk`: R1's no_pause runs at each test speed (12 phases, random waits, two with
+  another master, DTACK at 60 ns, the fault build without a fault, the five planted faults); commit `2022ffa`.
+
+| | 12x | 22x |
+|---|---|---|
+| Synthesis | `id=13E4 b=A3`; **23,592 cells, 696 left**; 9,439 flip-flops, 52 block RAMs, 8 multipliers | `id=56E8 b=A3`; 23,718 cells, 570 left; 9,497 flip-flops, 52 block RAMs |
+| Placements | three (seeds 1 to 3): 10.98, 11.25, 10.96 ns, **all meet 11.75 ns**; the file is seed 3, **0.79 ns to spare**. Seeds 4 to 8 not placed | all eight: 1.667, 1.690, 1.677, 1.755, 1.707, 1.723, 1.782, 1.728; the file is seed 1, 10.68 ns, **1.667: above the 1.65** the coordinator's session had named; worst path `core.sr_s` to `u_mmu.u_blk.x_iaddr[19]`. 12x logic 4.75 ns, the crossing 1.76 ns, pins and paths ok |
+| Flash image, SHA-256 | `a3bdf1d76923a491a566ed0e27c4d4613dca3e1327469be5b15259249e100c23` | `737a45b4badc8c226ed64b2e48e378d865b491888b1ac51947d5c30464b7af6c` |
+| The adapter's list | `make -C tb MMU=1 adapter`: **308 of 308** (62 must-fail runs fail; R1's no_pause runs: "175 of 176 queued writes and 24 of 24 writes behind their read") | the 22x list: first the 52 runs of the disk, bus and DMA part (51 of 52: the finding below), then the whole list: **139 of 139**, the 23 must-fail runs fail |
+| The disk in the whole design | `make -C tb MMU=1 ide`: **38 of 38**; must-fail part: `make -C tb MMU=1 ide-mutants`: every unit fault found, the whole design 31 of 31 as they must be | 20 of 20 in the list |
+| R1's Chip RAM probe on the whole design (`tools/chipprobe`, no DMA, 4, 5, 6 planes) | every figure equal to R1's table (wfill 8042 8046 9766 12418; readl 10100 11362 13736 13740; chipcode 40230 40228 48874 62246) | within 8 clocks of 7M of R1's table (readl 8048 8050 9774 12418; poll 4030 4032 4896 6238) |
+| X1's repair | `ir.s` with waits 0, 1, 3 passes; the restart sweep with `-q`: 8,802 runs, equal to `tb/restart/expect030.txt`, both must-fail handlers found | (the processor's logic is the same at every speed) |
+| The lights (`make -C tb MMU=1 led`) | units 9 of 9 and 7 of 7, 7 of 7 and 3 of 3 planted faults found; whole design 13 of 13 | (the list is a 12x list) |
+| Kickstart 3.1 from the card (`tb/ide/speed.sh`, 512 KB through the file system) | with a reset: **PASS**; written 3,079 KB/s, read 3,801 KB/s, checked after the reset 3,358 KB/s; 0 timer waits; longest hold 1,023 clocks | without a reset: **PASS**; written 2,921 KB/s, read 3,540 KB/s; 0 timer waits; longest hold 1,876 clocks (12.02 us) |
+| MuForce under Kickstart (`tb/mu`) | **PASS**: with MuForce running, each of the seven test programs (h2 h5 h7 h1 h3 h4 h6) gives exactly one report with its name, and the script reaches its end (649,727,248 clocks) | not run |
+| `tb/ide/kick.sh` | **PASS**, all seven points | not run |
+| Handed over (`build/handover/carol68k_7/`) | `READY_ONE_12x.txt`, 29 December about 04:50 | `READY_ONE_22x.txt`, about 02:45 |
+
+**One finding at 22x: a check with a blind spot, not a fault of the design.** The run that plants the
+fault "without the late start" (`fault4=65536`) did not fail at 22x with the check as R1 had written it.
+Measured: without the fault 214 accesses begin from an idle bus, 188 at step 0 and 26 late, the function
+code valid 102.5 ns before AS, 457,732 clocks; with the fault all 214 begin at step 0, 141.0 ns, 458,238
+clocks. The fault makes the bus slower and breaks no rule of the bus, so nothing complained. R1 changed the
+check (`gap_check.h`, `8171c4e`: at least 8 accesses must begin late from an idle bus); with it all five
+planted faults are found at 22x (22 of 22 no_pause runs as they must be).
+
+**16x and 20x of the one design.** 16x (`id=34E6 b=A3`): 23,719 cells (569 left), 9,491 flip-flops,
+52 block RAMs; eight placements, ratios 1.217, 1.278, 1.273, 1.198, 1.239, 1.306, 1.189, 1.216; the file is
+seed 7, 10.48 ns of 8.81, **1.189**; its worst path is the disk's own (`u_ide.blk` to `u_ide.nblk`, the
+compare D2 named); flash image SHA-256 `27da068c0142fe0dba95887ffaced4bc7cf9f63f36c8210c6f8a6afd1f7e4991`;
+netlist from commit `3bc9b27`. **When this entry was written the 16x list was running and 20x was being
+placed; neither is handed over. Their results are added below this entry's end when they are in.**
+
+**What was left out, and why.** 
+- **On revision 8 (the task's design, `carol68k_4`):** the fast list at 20x beyond its first 30 runs and the
+  whole fast list at 22x; the boot bench and Kickstart from the card at 12x and at a higher speed;
+  `READY_ALL.txt`. The plan was changed by the coordinator's session before they ran, and the same tests
+  were then made on revision 10, which holds all of revision 8. The four files of `carol68k_4` are
+  therefore placed, proved and checked by the 12x lists and the 16x list, and not by more.
+- **On revision 9:** everything but the disk runs at 22x (above).
+- **Never run in this session:** the 68020 builds of any of the three designs, apart from the two 68020
+  netlists in the sameness check (the task's files are the 68030's); the processor's own lists (`make -C tb
+  all`, the MMU's and the FPU's lists): no merge touched the core except X1's repair, which X1 tested and
+  whose `ir.s` and restart sweep were repeated here; `syn/carol/mustfail.sh` (it still names `b=81` and
+  `b=83` and was not brought to revision 10); 12x seeds 4 to 8 of revision 10; MuForce and `kick.sh` at a
+  test speed; AIBB or any other program on a board. **No file of this session has been run on a board by
+  this session**; what the coordinator's session reported from the owner's board is not this session's
+  to state.
+- `syn/fast/same12net.sh` was run for revision 8 only. Its `BASEREV=` cannot name revision 10 (it expects
+  one digit), and R1's and X1's changes are meant to change the 12x netlist.
+
+**Mistakes and corrections of this session.**
+
+- `syn/all/deliver.sh` ended at its list of the speeds in the folder (a test whose last command was false,
+  under `set -e`); written as an `if`.
+- A time limit of 90 minutes on the adapter's list was too short for this day's machine; the limit's process
+  was ended by its number so that the list could finish (283 runs, 3 hours 28 minutes). The later jobs had
+  no limit of their own and were watched.
+- Two more job runners were started when the load was just under 7 and it then rose to 25: both runners and
+  the jobs they had begun (the IDE runs' must-fail part, the light's runs, the sameness check, the 16x list)
+  were ended by process number and run again later, one at a time behind a gate that reads the load.
+- The unit bench of the board's timing failed on the first of the new bounds: two of its expectations had
+  the number 1,023 in them (how many full holds fit into a busy time, and the largest count of holds in one
+  command). Both follow `HOLD` now; the RTL was right.
+- `syn/fast/same12net.sh selftest BASE` took `BASE` for a file's name and stopped without a line; `selftest`
+  may now stand in front of a base.
+- A loop that placed the 22x seeds of revision 9 read the ratio from the wrong file and went on to a third
+  seed; the coordinator's session pointed it out; the loop and the placement were ended by process number
+  and the two finished seeds rated with `syn/fast/pick.py`.
+- A placement was paused with SIGSTOP when the load was 140: the build script took it as ended and the seed
+  was lost; it was placed again. Placements are not paused.
+- The first README of revision 9 said the green LED blinks fast when the disk falls back to the slow clock:
+  a guess, and wrong. Corrected from `tb/led/README.md` (four blinks after power-up, then dark).
+- A lint of `b1-one` with a wrong list of files was given up; the synthesis was the check.
+
+**Provenance.** Read: `CLAUDE.md`; `docs/PLAN.md`; in `docs/LOG.md` the entries of D1, L1, C1 and F1 (as
+merged); `docs/IDE_SPEC.md` section 2; `docs/CACHE_SWITCH.md`; `docs/ADAPTER_SPEC.md` 3.2, 12.5 and 15.1;
+the repository's own RTL, benches and scripts. Of `~/Devel/cleanroom-68020-bitstreams/`: the folders'
+listings, and `id.txt`, `result.txt` and `README.txt` of `carol68k_3` and of `fast` (for the form of a
+hand-over and for F1's ratios); nothing was changed there. **No manual was opened and nothing was fetched
+from the web.** The MMULib package (`~/Devel/cleanroom-68020-bitstreams/mmulib/MMULib.lha`) was unpacked into the
+gitignored `build/one/build/mu/pkg/` for `tb/mu/run.sh`, which puts its libraries and MuForce on the card image: run as black
+boxes, none of its documents or sources was opened by this session. `lide.rom` (Release-40.12) was used by path, its SHA-256 checked by the scripts, run as a
+black box in the benches and built into the flash images unchanged by `tools/ide/mkflash.py`; nothing of it
+is in the repository. The source archive of lide.device was copied unopened into the hand-over folder with
+its SHA-256 checked. The Kickstart 3.1 image (`~/Devel/m68k-docs/rom/`) was used by path as a black box in
+the boot bench; it was not copied, not disassembled and is on no disk image. No other HDL implementation of
+a 68000-family processor, no other accelerator's gateware and nothing under `~/Devel/base64_gateware020/`
+was opened, listed or searched for; Musashi and WinUAE were not run. Nobody was contacted, nothing was
+pushed, no bitstream is in the repository and none was copied to a USB drive. Work was done only in this
+worktree and in the worktree of `b1-one` inside it (`build/one`); from `~/Devel/cleanroom-68020` only the tools in its `.venv` were used.
+
+**Questions for the coordinator and the owner** (each with a recommendation; the session went on with it).
+
+- **O-460. The combined design is revision 8 at every speed (`b=83`).** 7 was given twice. Recommendation:
+  keep 8; the README says what `b=73` could have been.
+- **O-461. The held read's bound is a time at the test speeds (1,364, 1,705 and 1,876 clocks, 12.02 us).**
+  The alternative was to leave 1,023 clocks, which is 6.6 ms of window at 22x: enough for the card model,
+  perhaps not for a real card's writes. Recommendation: keep the time; `dspeed` on the board at each speed
+  says whether the driver still sleeps (written about as fast as read: it does not).
+- **O-462. In main the disk light's fault inputs and the held read's shared three bits of `tb_fault2`.**
+  Only the benches' must-fail builds are concerned, no file for the board. It is put right here (the
+  light's are `tb_fault4[31:29]`). Recommendation: nothing more to do; a line in `tb/adapter/README.md`
+  now lists who has which bits of the four registers, to be kept up by whoever adds one.
+- **O-463. Fewer than 300 cells are left in the files of the test speeds: 185, 128 and 227.** 12x has 545.
+  The IDE board is not the reason (table above). Recommendation: accept it for these files, which are tests
+  outside the design rule and to which nothing more is added; the 300 stay the rule for 12x. If a test speed
+  becomes a normal build, the small session on the mapping step that O-431 recommends comes first.
+- **O-464. One of the eight 12x placements has 0.32 ns to spare (seed 2, 11.43 ns); the other seven have
+  0.73 ns or more, and the file has 1.00 ns.** All meet 11.75 ns, so the rule is kept and the exception
+  O-81 is not needed. Recommendation: hand over; note that the chip is 97.8 % full and that the next
+  feature should be placed eight times before it is promised.
+- **O-465. The job limit was changed by a message, not by the task** (three jobs at any load). Recommendation:
+  the owner says which rule holds for the sessions that follow; this session's long runs all finished.
+- **O-466. The best 22x placement of revision 10 is 1.667, above the 1.65 that was named; all eight were
+  made.** Revision 8 had 1.641, revision 9 1.646. The worst path is the supervisor bit into the MMU's
+  instruction address register, not anything new. Recommendation: test the file as it is (the test speeds
+  are outside the rule by decision); if 22x is to become a normal speed, that path is the first to register.
+- **O-467. Fault bits have clashed three times in two days** (L1 with D1, C1 with F1, R1 with D2), each time
+  found only at a merge. Recommendation: one table of the four registers in `tb/adapter/README.md` is there
+  now; a session that needs a bit takes it there first, and a lint in `tb/adapter/run.sh` that refuses two
+  users of one bit would take an hour to write.
+- **O-468. `syn/carol/mustfail.sh` and `syn/fast/same12net.sh`'s `BASEREV=` are not at revision 10.**
+  Recommendation: a small session; neither stands in the way of a hand-over.
+- **O-469. Revision 10 at 12x was placed three times, not eight** (all three meet, 0.5 ns and more to spare
+  on each). Recommendation: place seeds 4 to 8 before the file is called the normal build; D2's note that
+  the disk's own compare (`u_ide.left` to the block-size choice) was the worst path on two seeds of its own
+  placement says where to look if one misses.
+
 ## 28 and 29 December 2026: the disk's second form: the card read and written at 42.56 MHz where a search finds the point, check sums everywhere, a ring of eight sectors; a write test for the module, passed on the board; four data lines studied and a read-only bench test of the card's own mode (row A12, session D2; branch a12-d2)
 
 **Goal (the coordinator's task; the owner: "All good proceed", 27 December, and "go full speed on IDE so we
