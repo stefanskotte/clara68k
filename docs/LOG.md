@@ -1,5 +1,235 @@
 # Carol68k: log (newest first)
 
+## 28 and 29 December 2026: Chip RAM speed: no pause between two accesses on the Amiga bus (row A25, session R1; branch a25-chipram)
+
+**Goal (the coordinator's task, from the owner's decision of 28 December 2026: Chip RAM speed is the main
+goal).** A time demo of a 3D game on the owner's A500 (Kickstart 3.1, 512 KB of Chip RAM) with the 22x test
+file gives 98.5 frames/s in its test that draws into fast RAM and 30.7 in the one that draws into Chip RAM;
+another accelerator gives 71.4 and 37.9. xSysInfo's Chip RAM figure is 2.03 MB/s at 12x and 2.06 at 22x. The
+cause was not known and was not to be assumed. The goal: the game's Chip RAM test at 38 frames/s or better at
+22x, nothing slower elsewhere, and better at 12x too. Six steps: measure with programs of our own on the whole
+design with a display's DMA; check the bench against the board with a floppy that times itself; list the
+possible changes and choose by gain, under the rules that a read sees everything written before it, register
+writes are neither queued past nor merged, other masters see Chip RAM as before and the order on the bus stays
+the program's; the specification first, then RTL, directed tests, planted faults and the regressions; the
+cells and the timing; the gain before and after. Nothing is known about the other accelerator and nothing was
+looked for. The game's code was not asked for and not looked at.
+
+**The result in short.**
+
+- **The cause, measured.** The bus master ended an access at the rising edge of 7M that ends S7 and could
+  begin the next only at a rising edge at which the new request already stood, so the bus stood still for one
+  clock of 7M between two accesses. The chip bus works in slots of two clocks of 7M, so a cycle that begins
+  one clock late waits one more: a word written to Chip RAM cost 6 clocks of 7M where a 68000 needs 4, and
+  with four bitplanes 7.3. It is the same at 12x and 22x (the bus decides, not the processor's clock), which
+  is what xSysInfo showed.
+- **The bench agrees with the board.** The coordinator ran this session's floppy on the owner's A500 at 12x
+  (file carol68k_4, commit cfb64c8) and at 22x, before the change: every loop within 0.25 % of the bench's
+  figure at 12x (`empty` left out), two runs within 2 clocks, and the same clocks at 22x as at 12x.
+- **Built: section 4.11 of `docs/ADAPTER_SPEC.md`**, in `b64_bus.v` alone: an access is answered when its
+  last cycle's strobes go high (half a clock of 7M earlier), and the next begins at the edge that ends S7 if
+  it is asked for by then; from an idle bus an access may begin up to `LATE` system clocks after 7M's rising
+  edge (3 at 12x, 6 at 22x). Every cycle is the 68000's as before; the order and the data of the cycles are
+  unchanged; nothing is queued, merged or read ahead.
+- **The gain, in the bench (the 68030 build, `tools/chipprobe`, clocks of 7M):**
+
+  | Loop | Display | Before (12x and 22x) | After, 12x | After, 22x |
+  |---|---|---|---|---|
+  | 2,000 words written (`wfill`) | none | 12,114 | 8,042 (1.51 times as fast) | 8,042 |
+  | | 4 bitplanes | 14,640 | 8,046 (1.82) | 8,046 |
+  | | 5 bitplanes | 14,896 | 9,766 (1.53) | 9,766 |
+  | | 6 bitplanes | 14,896 | 12,418 (1.20) | 12,418 |
+  | 250 spans through masks (`span`) | 4 bitplanes | 21,968 | 12,072 (1.82) | 12,064 |
+  | | 5 bitplanes | 22,324 | 14,644 (1.52) | 14,640 |
+  | 1,000 long words written (`lfill`) | 5 bitplanes | 13,736 | 9,766 (1.41) | 9,766 |
+  | 1,000 long words read and added (`readl`) | 5 bitplanes | 13,736 | 13,736 (the same) | 9,774 (1.41) |
+  | 500 register writes (`regw`) | 5 bitplanes | 7,444 | 4,908 (1.52) | 4,908 |
+  | A loop that runs in Chip RAM (`chipcode`) | 5 bitplanes | 69,926 | 48,874 (1.43) | 48,874 |
+
+  A written word now costs what a 68000-style master without any pause needs: the bench's "ideal" for `wfill`
+  is 8,042, 8,042, 9,762 and 12,410 clocks. The whole table is below.
+- **Not known yet: the game's own figure.** Only the owner's board can give it. An estimate from the two
+  figures of the task (30.7 and 98.5 frames/s at 22x, so about 22.4 ms of a frame go to Chip RAM): if that
+  part behaves like the word and span loops under four or five bitplanes, 40 to 43 frames/s; under six
+  bitplanes 34 to 35. The floppy of this session will show on the board whether the table holds there.
+- **Cells and timing.** `b64_bus` grows by 20 logic cells and 6 flip-flops (`syn/blocks.py`). The whole 12x
+  68030 file synthesises to 24,061 cells in this branch against 23,743 on its base: the mapper gave other
+  blocks, which this session did not touch, a different result (`u_ports` +244, `u_mmu` +57). Seed 8, the
+  base's chosen one, meets 11.75 ns with 1.28 ns to spare (10.47 ns; the base 10.75 ns); its worst path
+  begins in the MMU block, as before. The merged design that session B1 built from this branch, the new disk
+  and the MuForce repair has 23,592 cells. At 22x (outside the design rule, as all test speeds) the file has 23,788 cells in this branch against 24,061 on the base, and its worst path is 10.46 ns with seed 2 and 10.86 ns with seed 7 (the base: 10.51 and 10.64 ns, and 10.51 to 12.05 ns over its eight seeds), in the MMU block and in the core's fetch address, not in the bus master: not clearly worse.
+- **Regressions:** the adapter list 301 of 301 (68020) and 308 of 308 (68030), no expectation file changed;
+  `tb/boot`'s check for both; Kickstart 3.1 on both builds to the reference state, and once with the chip
+  bus's slots. The disk board's lists (`make -C tb ide`) for both: the unit benches pass and 30 of 30
+  whole-design runs pass, after one constant of `tb/ide/top.sh` was changed (1,056,288 to 1,055,700; part 4).
+
+**What was read.** This repository's own documents and source (`docs/ADAPTER_SPEC.md` sections 4 to 7 and 14,
+`rtl/adapter/b64_bus.v`, `b64_ports.v`, `b64_grid.v`, `b64_top.v`, the benches under `tb/adapter` and
+`tb/boot`). For the chip bus's slots: general knowledge of the Amiga Hardware Reference Manual's description
+of the DMA time slots (the colour clock, the refresh slots, the bitplane fetch order in low and high
+resolution, the display data fetch and window registers, VPOSR and VHPOSR); no file was fetched and nothing
+of its text is copied. For the function code's time before AS: general knowledge of the MC68000 User's
+Manual's timing table (90 ns at 8 MHz). The owner's WinUAE port (`~/Devel/winuae-alice/build-cosim/winuae`)
+was run as a black box with Kickstart 3.1 by path, to see that the floppy starts, runs and writes its file;
+its source was not read. The Kickstart image (`~/Devel/m68k-docs/rom/kick40063.rom`) was used by path in
+`tb/boot` and in that emulator; it was not copied, not disassembled and is on no disk image. No manual of
+Motorola's was opened in this session. No HDL of any other 68000-family processor, no gateware of any other
+accelerator and nothing under `~/Devel/base64_gateware020` was opened; nothing about the other accelerator
+of the owner's comparison was looked for. The game was not asked for and not looked at. `lide.rom` was used by path as a black box in the disk
+board's runs; it is not in this repository. No oracle run.
+
+**1. The measurement.**
+
+- *The bench* (`tb/boot`, `agnus=1`; `tb/boot/README.md`): the chip bus's slots of two clocks of 7M, the four
+  refresh slots of a line, the bitplane DMA of the display the program sets up, and the beam registers. A
+  program times itself with a long word read of $DFF004 as on a real machine; for the stretch between two
+  such reads the bench prints where the clocks went: in cycles, lost to DMA slots, lost to the grid of the
+  slots, between cycles (a request standing, the hand-over between two accesses, settling time, the core not
+  asking), and what a perfect 68000-style master would have needed.
+- *The program* (`tools/chipprobe`): 18 loops (an empty one, words and long words written, cleared and moved
+  with MOVEM, long words at odd word addresses, spans with masked first and last words by words and by long
+  words, single pixels, a line, copies, reads, a register polled between writes, register writes, writes
+  under interrupts off and on, code in fast RAM with data in Chip RAM, and the code itself in Chip RAM), each
+  with no display DMA and with 4, 5 and 6 bitplanes. As a ROM for the bench and as a floppy for a real
+  machine, which shows the table and writes it to `chipprobe.txt`.
+- *What it showed before the change* (12x; 22x within 4 clocks of it in every loop): `wfill` 12,114 clocks
+  where the ideal is 8,042; of the 4,072 lost, half stood between two accesses (the hand-over) and half were
+  the grid's. With four bitplanes 14,640 against 8,042: the cycles that begin a clock late also meet the
+  DMA's slots. No loop waited for the queue or for the core.
+- *The board* (the coordinator's runs on the owner's A500, Kickstart 3.1, 28 December 2026; the tables are in
+  `build/handover/BOARD_12x.txt` and in the coordinator's message): at 12x `wfill` 12,114 / 14,636 / 14,892 /
+  14,896 against the bench's 12,114 / 14,640 / 14,896 / 14,896, the largest difference in any loop 0.25 %
+  (`irqw`); at 22x the same clocks as at 12x. The model of the slots holds.
+
+**2. The possible changes.**
+
+| Change | Gain | Cells | Risk | Decision |
+|---|---|---|---|---|
+| No pause between two accesses (4.11): the early answer and the late start | 1.2 to 1.8 times in every loop that writes; reads too at 22x | 20 and 6 flip-flops | low: each cycle is unchanged, two accesses look like the two cycles of a long word; the function code of a late start comes 35 ns later (105.7 ns before AS, the 68000's limit 90) | built |
+| A shorter way from a read's answer to the core's next read (13 system clocks in `ADD.L (A0)+,D0`, `DBRA`; 7 fit at 12x) | 1.25 to 1.4 times for loops that read Chip RAM in every turn, at 12x only | not known; it is in the core and the ports | medium: the paths of the read data into the core are among the longest | not built: question O-481 |
+| A larger `LATE` | none: 5 at 12x would be needed for nothing that occurs, and leaves 82 ns | 0 | breaks the 68000's limit | rejected |
+| Reads of Chip RAM answered from a copy in fast memory | large for read-and-write drawing | hundreds, and block RAM or SDRAM | the blitter and disk DMA write Chip RAM without the adapter seeing it: a read would no longer see everything written before it | rejected (the task's rule) |
+| Two words of the queue as one cycle, or writes past a register write | none on a 16-bit bus; a little for mixed code | some | changes the order or the number of cycles | rejected (the task's rule) |
+| A deeper write queue | none: every loop is bound by the bus, none by the queue | block RAM | none | not needed |
+
+**3. What was built.** `docs/ADAPTER_SPEC.md` 4.11 (the rule, how, the hand-over times, what nobody can
+tell, the tests) and a line in section 14. `rtl/adapter/b64_bus.v`: `pre`, `fin`, the counter `lc`, the
+parameter `LATE`, five fault inputs; `rtl/adapter/b64_top.v`: `BUS_LATE = (MUL * 41) / 141` and the fault
+wires `tb_fault4[19:15]`. `b64_ports.v` is unchanged. Not answered early, as before: a bus error, a cycle
+answered with VPA, the interrupt acknowledge, and an access after which the interrupt lines must settle.
+
+**4. Tests.**
+
+- *Directed* (`tb/adapter/rom/nogap.s`, `tb/adapter/gap_check.h`, `nogap=1`; 25 runs in
+  `tb/adapter/run.sh`): eight phases from fast RAM, every data cycle in the test's part of Chip RAM and in
+  the register space compared with a list written from what the program asks for (order, strobes, the
+  writes' data): 64 words and their read-back; 32 long words; register writes and a register read between
+  writes; read-and-write instructions on words, bytes and long words; another master asking in the middle of
+  32 words; the code itself in Chip RAM; a read from an idle bus after 48 lengths of code, from fast RAM and
+  from the ROM. The queued writes (175 of 176; one stands behind the other master's cycles) and the writes
+  behind their read (24 of 24) begin in the clock of 7M in which the cycle before ends. The check also holds
+  100 ns from a new function code to AS (105.7 ns measured at 12x). Run at each of 7M's twelve clocks, with
+  random waits, another master at random, an early DTACK, both other capture stages and 14x.
+- *Planted faults* (`tb_fault4` bits 15 to 19, the build with `B64_FAULTS`), each makes its run fail: no
+  early answer and no late start (the writes behind their read come a clock late: each of the two alone
+  still gives the queued writes their place, both are needed for these); the answer a clock too soon (the
+  program does not get through); a start up to 15 clocks after step 0 (the function code 94 ns before AS);
+  a start at S7's end although another master asks (it waits more than 100 clocks for the bus).
+  Session B1 found, on the merged tree, that the fault "no late start" passed at 22x: there S7 lasts 11 system
+  clocks and the write behind a read is asked for after 6, so no counted hand-over needs the late start, and
+  only accesses from an idle bus use it (26 of 214 in the run; none with the fault). The check now also wants
+  at least 8 accesses to begin late from an idle bus, which finds the fault at 22x (tried on this branch's own
+  22x fault build, with and without another master) and changes nothing at 12x.
+- *Lists:* `make -C tb adapter` 301 of 301; `make -C tb adapter MMU=1` 308 of 308, both with the interrupt
+  sweeps of session Q1; no expectation file changed. After the fault bits moved from [20:16] to [19:15] (the
+  disk's branch uses 20 and up): the 25 runs again on the 68020 build, all pass.
+- *`tb/boot`:* `make -C tb/boot check` and with `MMU=1`: pass. Kickstart 3.1, `run ARGS="max=400000000
+  gary=56"`: both builds at the reference state (exec 40.10 at `$00200810`, `AttnFlags` `$0003` and `$0007`,
+  8 libraries, console.device, trackdisk.device and input.device waiting, `LastAlert` empty, no checker
+  message), 7,904,279 cycles answered with DTACK, all of 4 clocks (6,955,137 before: 13.6 % more in the same
+  time), 56,105 chip bus reads, none after the slot. With `MMU=1` and `agnus=1`: the same state, no checker
+  message.
+- *The probe:* at 12x and 22x on the final RTL, no checker message.
+- *The disk board* (`make -C tb ide` and `MMU=1`): the unit benches pass ("PASS 82 checks" and the rest). Of the
+  30 whole-design runs six failed at first on both processors: the five "load X, board there and idle: the
+  whole run is N clocks later, not 1056288" and the FP load's timed pass (60,411 against 60,413 clocks). A
+  wanted change of a clock figure, found with a dump of every bus cycle of both runs (`tb_adapter cycfile=`,
+  new): the build without the board waits at its 87th bus cycle for the SDRAM to be ready, so its time is
+  fixed against power-up from there, and the build with the board has the long power-up hold and does not
+  wait; the difference between the runs is the hold minus the time of the first 87 cycles, which are now 588
+  system clocks (49 clocks of 7M) shorter. The cycles are the same. The reference run's refresh timer must
+  therefore start at 340 (1,055,700 mod 640), not 288. With `refph=340` and 1,055,700 in `tb/ide/top.sh`: 30 of
+  30 on both processors (`make -C tb ide-top`), every timed pass equal to the clock. The acceptance runs with
+  `lide.rom`: 2,197 KB/s read and 1,545 KB/s written in the standard run at 12x, as before the change (the
+  board's registers are not on the Amiga bus).
+- *The disk light* (`make -C tb led MMU=1`): its unit tests pass with 7 of 7 deliberate faults found, and 13 of 13
+  whole-design runs are as they must be.
+
+**5. The whole table** (the 68030 build, clocks of 7M; no DMA, 4, 5 and 6 bitplanes).
+
+| Loop | Before, 12x | After, 12x | After, 22x |
+|---|---|---|---|
+| wfill | 12114 14640 14896 14896 | 8042 8046 9766 12418 | 8042 8046 9766 12418 |
+| lfill | 10096 11360 13736 13740 | 8042 8046 9766 12418 | 8042 8046 9766 12418 |
+| lclr | 10098 11364 13736 13748 | 8042 8046 9766 12418 | 8042 8046 9766 12418 |
+| movem | 12118 13634 16492 16504 | 9654 9654 11734 14956 | 9654 9654 11734 14956 |
+| lodd | 10098 11364 13736 13748 | 8042 8046 9766 12418 | 8042 8046 9766 12418 |
+| span | 18176 21968 22324 22324 | 12068 12072 14644 18658 | 12064 12064 14640 18654 |
+| spanl | 16114 18926 21304 21304 | 12068 12072 14644 18658 | 12064 12064 14640 18654 |
+| pixel | 12116 14640 14900 14904 | 8046 8046 9766 12418 | 8042 8046 9766 12418 |
+| line | 12114 14640 14900 14904 | 8044 8050 9766 12418 | 8042 8046 9766 12418 |
+| copyw | 12114 14640 14900 14904 | 8042 8046 9766 12418 | 8042 8046 9766 12418 |
+| copyl | 10096 11364 13736 13748 | 8042 8046 9766 12418 | 8042 8046 9766 12418 |
+| readl | 10100 11362 13736 13740 | 10100 11362 13736 13740 | 8048 8050 9774 12418 |
+| poll | 6064 7326 7440 7440 | 5056 5680 6872 6872 | 4030 4032 4896 6238 |
+| regw | 6070 7332 7444 7448 | 4032 4040 4908 6246 | 4030 4036 4908 6246 |
+| irqw | 2828 3108 3144 3144 | 2420 2426 2936 2940 | 2420 2426 2936 2940 |
+| cmix | 3040 3668 3716 3716 | 2056 2056 2446 3148 | 2020 2020 2438 3144 |
+| chipcode | 52322 60594 69926 69926 | 40230 40228 48874 62246 | 40226 40228 48874 62246 |
+
+Before the change the 22x figures were the 12x ones within 4 clocks.
+
+**6. What was not done.**
+
+- No board has run the change. The probe's floppy is ready (`build/handover/chipprobe`, with the tables the
+  new build should show in `after_12x.txt` and `after_22x.txt`); the game's test is the owner's.
+- The other accelerator's 37.9 frames/s is the goal, not a model: nothing is known of how it works.
+- Loops that read Chip RAM in every turn gain nothing at 12x (O-481).
+- The blitter, the copper, sprites, audio and disk DMA are not in the bench's model of the slots.
+- Not run on this RTL by this session: `tb/fast` and `same12` (session B1 ran the no_pause runs at 22x on
+  the merged tree and told this session of them), the lists with `IDENT=1`, the mutant lists,
+  all eight placements (one was placed at 12x, two at 22x). Session B1 builds the merged design and runs
+  them there.
+- The cell count on top of the disk's branch alone was not synthesised: the merged design's figure (23,592,
+  session B1) took its place.
+
+**Messages of the day.** The coordinator: the board's two tables; the 300 cells to be kept free are no longer
+a limit (the owner, 28 December 2026); the owner wants one design with this change, the new disk and the
+MuForce repair, built by session B1 in `b1-one`; at most two heavy jobs at night. Session B1 merged this
+branch at ffaf3e6, and was told of 8171c4e (the check for the fault at 22x) after its question and of 365d840 (the constant of
+`tb/ide/top.sh`) when the disk board's list had shown it. This session answered both with the commit, what had passed and what had not, the tables
+and the commands (`build/handover/R1_STATUS.txt`). At the start of the evening this session had begun the
+adapter list with eight runs at a time on a full machine, against the task's rule of one heavy job; it
+stopped that run after a few minutes and ran the lists one run at a time.
+
+**Questions.**
+
+- **O-480: the late start and the function code.** From an idle bus an access may begin up to 3 system clocks
+  late at 12x (6 at 22x); the function code then stands 105.7 ns (102.5 ns) before AS, where the 68000's
+  limit is 90 ns and the design had 141 ns. Everything else in the cycle is where it was. Is that margin
+  wanted on every board? *Recommendation:* keep it; the board's test with interrupts running decides. If a
+  board shows trouble with the interrupt acknowledge, `BUS_LATE = 0` in `b64_top.v` switches it off, at the
+  cost of the write of a read-and-write instruction's place at 12x only.
+- **O-481: reads of Chip RAM in every turn of a loop at 12x.** The core asks for the next read 13 system
+  clocks after the answer of the one before; 7 fit at 12x, 15 at 22x. Shortening it is work in the core and
+  the ports, on paths that are among the longest. *Recommendation:* a session of its own after the board has
+  shown this change, and only if the game's test still wants it: first measure where the 13 clocks go.
+- **O-482: if the game's test stays under 38 frames/s on the board.** Then its drawing is not like the loops
+  of the probe. *Recommendation:* the owner says what the test shows on screen (how many colours, what is
+  drawn), and the probe gets loops like it; the game's code stays unopened.
+- **O-483: the probe's floppy as a standing test.** It takes a minute and compares a board with the bench to
+  a fraction of a percent. *Recommendation:* run it on every new build at 12x and 22x, and keep its tables
+  with the build.
 ## 28 December 2026: MuForce reported one illegal read without end: no interrupt is taken any more between RTE of a bus fault frame and the instruction it returns to (row A24, session X1; branch a24-muforce)
 
 **Goal (the coordinator's task).** On the owner's board (an A500, Kickstart 3.1, the 68030 with its MMU and
