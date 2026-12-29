@@ -211,6 +211,10 @@ static void list(const char *what, uint32_t l, bool addr = false) {
 }
 static uint32_t node_at = 0;
 static long sw_n = 0, sw_ei0 = 0, sw_ioff = 0, sw_doff = 0;     // (C1) the cache switch
+// (T2) interrupts and the instruction side: a request that rises at the core (ipl_core goes up) is counted by what
+// the instruction cache does in that clock: idle, in a line fill (states 4 to 6: by the clock of the fill, 1 the
+// first), or otherwise busy; and each interrupt the core takes, by the cache's state in that clock
+static long is_idle = 0, is_fill = 0, is_busy = 0, is_h[64], is_take[16], is_fills = 0; static int is_fk = 0, is_ipl = 0; static bool is_ev = false;
 static void structures() {
     uint32_t e = execbase();
     printf("the long word at 4 is $%08X; at $100: $%08X $%08X; overlay %s\n", mem(4, 4), mem(0x100, 4), mem(0x104, 4), m.overlay() ? "on" : "off");
@@ -410,7 +414,7 @@ int main(int argc, char **argv) {
 #ifdef B64_FAULTS
     top->eval(); top->rootp->b64_top__DOT__tb_fault2 = (uint32_t)num("fault2", 0); top->eval();   // after the first evaluation, which runs the initial values
 #else
-    if (kv.count("fault2")) { fprintf(stderr, "fault2= needs the build with FLT=1 (B64_FAULTS)\n"); return 2; }
+    if (kv.count("fault2") || kv.count("markfault")) { fprintf(stderr, "fault2= and markfault= need the build with FLT=1 (B64_FAULTS)\n"); return 2; }
 #endif
     // every access to the board
     FILE *idelog = kv.count("idelog") ? fopen(kv["idelog"].c_str(), "w") : nullptr;
@@ -628,6 +632,13 @@ int main(int argc, char **argv) {
         // (C1) the cache switch (docs/ADAPTER_SPEC.md 13.5): the writes of CACR, and the clocks a cache is off
         if (R(cache_wr)) { sw_n++; if (!R(cache_en)) sw_ei0++; }
         if (!R(u_ports__DOT__ic_on)) sw_ioff++;
+        { const int ist = R(u_ports__DOT__u_ic__DOT__ist), ipl = R(ipl_core); const bool fill = ist >= 4 && ist <= 6;
+          if (!fill) is_fk = 0; else { if (is_fk == 0) is_fills++; if (is_fk < 63) is_fk++; }
+          if (ipl > is_ipl) { if (fill) { is_fill++; is_h[is_fk]++; } else if (ist == 0) is_idle++; else is_busy++; }
+          is_ipl = ipl;
+          const bool ev = R(core__DOT__evt_take) && !R(core__DOT__tp);
+          if (ev && !is_ev) is_take[ist & 15]++;
+          is_ev = ev; }
         if (!R(u_ports__DOT__dc_on)) sw_doff++;
 #ifdef TB_IDE
         // the flash and the card see the pins of this clock; what they answer arrives `spid` clocks later
@@ -659,6 +670,12 @@ int main(int argc, char **argv) {
                     if ((d >> (ide_sz ? 8 : 0) & 0xFF) == 0x80) { ide_polls++; ide_bsy_run++; ide_bsy_k = k; } else ide_bsy_run = 0;
                 } else if ((ide_bsy_run = 0), tf_or_w && ide_sz != 3 && !(ide_sz && (ide_a & 1)) && dur != (one ? 5 : 8)) { if (ide_tbad++ < 10) printf("[clock %ld] IDE: $%04X size code %d %s was answered after %ld clocks\n", k, ide_a, ide_sz, ide_we ? "written" : "read", dur); }
                 if (dur > ide_long) ide_long = dur;
+#ifdef B64_FAULTS
+                // (T2) markfault=V: at the program's first mark $0001 the design's fault register takes V (b64_ports.v says
+                // what each bit takes away), so that a fault is there for the program and not for the start before it
+                if (!reg && !ide_we && ide_sz == 0 && ide_a == 1 && regs && kv.count("markfault") && !R(tb_fault)) {
+                    R(tb_fault) = (uint32_t)num("markfault", 0); printf("[clock %ld] the design's fault register is set to $%08X at the program's mark\n", k, (unsigned)R(tb_fault)); }
+#endif
                 if (!reg && !ide_we && ide_sz == 0 && (ide_a & 1) && regs) { ide_marks++; printf("[clock %ld, %.4f s] IDE: mark %ld: a byte of the ROM read at $%04X; so far the driver waited %ld times in the timer, %ld reads of the status said BSY, %ld were held (%ld clocks); the card: %ld sectors read, %ld written\n",
                                                                                k, k / CLK_HZ, ide_marks, ide_a, ide_waits, ide_polls, ide_held, ide_held_clk, card_rd, card_wr); }
             }
@@ -885,6 +902,11 @@ int main(int argc, char **argv) {
     printf("cache switch: CACR written %ld times, %ld of them with EI clear; clocks with the instruction cache off %ld, with the data cache off %ld; "
            "at the end the instruction cache is %s, the data cache is %s\n", sw_n, sw_ei0, sw_ioff, sw_doff,
            R(u_ports__DOT__ic_on) ? "on" : "off", R(u_ports__DOT__dc_on) ? "on" : "off");
+    printf("interrupts and the instruction side: %ld line fills; a request rose at the core %ld times in a line fill, %ld times with the instruction cache busy otherwise, %ld times with it idle; in a fill, by its clock:", is_fills, is_fill, is_busy, is_idle);
+    for (int i = 1; i < 64; i++) if (is_h[i]) printf(" %d%s: %ld", i, i == 63 ? " or more" : "", is_h[i]);
+    printf("; interrupts taken, by the instruction cache's state:");
+    for (int i = 0; i < 16; i++) if (is_take[i]) printf(" %d: %ld", i, is_take[i]);
+    printf("\n");
     m.summary(stdout); sd.summary(stdout);
     if (bootrep) report("the end of the run");
     else if (!diag && !num("quiet", 0)) structures();
