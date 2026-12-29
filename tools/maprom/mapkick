@@ -1,0 +1,4 @@
+; mapkick: copy the Kickstart of the socket into the board and run it from there
+; (the Amiga restarts by itself; close your programs first)
+romsave
+maprom LOAD RAM:kick.rom
