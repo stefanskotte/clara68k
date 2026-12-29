@@ -209,6 +209,11 @@ a7f: $(A7F)
 .PHONY: a7g
 a7g:
 	cd $(ROOT) && VJ=$(VJ) sh tb/a7/run_g.sh
+# bench test 0h (session D2): an SD card read in its own mode with one data line and with four, read only
+# (rtl/a7/a7_0h_sd4.v) on a model of a card in that mode (tb/a7/sdmode_model.h)
+.PHONY: a7h
+a7h:
+	cd $(ROOT) && VJ=$(VJ) sh tb/a7/run_h.sh
 # (faults 3 and 6, the CRC and the burst's length, cannot show in the flash test: it compares two CRCs of its own)
 A7B := $(A7)/tb_0c $(A7)/tb_0d $(foreach f,2 4 5,$(A7)/tb_0c_f$(f)) $(foreach f,2 3 4 5 6,$(A7)/tb_0d_f$(f)) \
        $(A7)/tb_0c_wr $(A7)/tb_0c_wr1 $(A7)/tb_0d_wr $(A7)/tb_0d_wr1 \

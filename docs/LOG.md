@@ -1,5 +1,271 @@
 # Carol68k: log (newest first)
 
+## 28 and 29 December 2026: the disk's second form: the card read and written at 42.56 MHz where a search finds the point, check sums everywhere, a ring of eight sectors; a write test for the module, passed on the board; four data lines studied and a read-only bench test of the card's own mode (row A12, session D2; branch a12-d2)
+
+**Goal (the coordinator's task; the owner: "All good proceed", 27 December, and "go full speed on IDE so we
+can get that sorted", 28 December).** Steps 2 and 3 of the disk plan (`docs/STUDY_IDE.md` 9.7). Stage 1: the
+card's clock doubled, the sampling point searched for each card at start-up from the card's own data, the
+slow clock as the way back at start-up and after any transfer that goes wrong, no CRC error ever passed on
+as good data, a second sector buffer so that card and driver work at the same time, a write "done" only as
+the data-safety rules allow, reset, no card, a card pulled out, old cards, all four processor speeds.
+Stage 2: if writes at the fast clock cannot be trusted without a board test, that test, early, for the
+module alone. Stage 3: four data lines: what they cost and bring first; built if it fits, else a design
+with numbers. The cells: 245 to spend at the start (23,743 of 24,288 used, 300 to stay free), shared with
+session R1. During the session the coordinator's message added two things (passed on by another session,
+not by the owner directly; taken as additions to the task and logged here): the green light (the owner:
+green blinks for some seconds after power-on and then stays off), and the board's figures of the 12x file
+of 14935cb with the request to find what separates them from the simulation.
+
+**The result in short.**
+
+- **Stage 1 is built, tested, handed over and has run on the owner's Amiga** (`build/handover/carol68k_5`,
+  `READY_D2.txt`; commit 3d0a82f): the 12x 68030 file with the disk's second form, `b=93`. Reads go at
+  42.56 MHz where the search finds a row of right sampling points; every command, every sector read and
+  every sector written carries a check sum that is checked; a transfer that goes wrong at the fast clock is
+  repeated at the slow clock and the fast clock is given up until the next power-up; the buffer is a ring of
+  eight sectors on which the card and the host work at the same time. In that file writes are at 21.28 MHz.
+  **On the board** (the owner, 28 December, 22:50 to 22:54, passed on by the coordinator; the card was not
+  named and the serial line was not read): it starts from the card, 8 MB through the file system at 1,039 to
+  1,110 KB/s written and 1,773 to 2,560 read, no long word wrong (set 4 on the same machine: 918 to 935 and
+  1,201 to 1,256).
+- **Stage 2, bench test 0g, passed on the board** (`build/handover/a7_0g_sdfast`, `READY_CARDTEST.txt`): 8 runs
+  of 8 with `res=1` on the owner's four cards, 65,536 sectors written at 42.5 MHz and read back, none wrong,
+  no fall-back. **So writes go at the fast clock too** (`SDC_WFAST` = 1 is the default since commit 3e0ebd0,
+  only with a card that took CMD59): the driver's routines write at 3,801 KB/s in place of 2,527. That netlist
+  is in the combined files session B1 builds; it has not run on an Amiga.
+- **Speeds** (the 68030 at 12x; KB/s):
+
+  | | Revision 8 | Revision 9, writes slow | Revision 9, writes fast |
+  |---|---|---|---|
+  | The driver's own routines, 300 sectors read / 258 written (the acceptance program) | 2,280 / 1,545 | 5,068 / 2,527 | **5,068 / 3,801** |
+  | Kickstart 3.1 from the card, 512 KB through the file system, a card that answers at once: written / read | 1,613 / 1,846 (D1) | **1,908 / 3,695** | **2,961 / 3,713** |
+  | The same on a card set from the board's figures of the owner's slowest card | 950 / 1,245 (the board: 918 to 935 / 1,201 to 1,222) | **947 / 1,745** | **1,013 / 1,722** |
+
+- **Cells.** The file that was handed over: 23,808 of 24,288, 480 left (65 more than the file of 14935cb,
+  two block RAMs more: 52 of 56); all eight placements meet 11.75 ns (10.48 to 11.37 ns); the file is seed
+  4, 1.27 ns to spare. The tree as it stands (fast writes): **23,539 cells, 749 left**, all eight meet
+  (10.77 to 11.63 ns). The first form of the card's side did not fit (24,425 cells asked for); the second
+  form, a program in a block RAM, made the card's side smaller than it was before the session (667 and 568
+  cells against 893).
+- **Stage 3: the cost and the gain are worked out (`docs/STUDY_IDE.md` 9.8), a read-only bench test of the
+  card's own mode is built and handed over (9.9; `build/handover/a7_0h_sd4`, `READY_SD4TEST.txt`), and
+  nothing of four lines is in the Amiga design.** The design would cost 85 to 135 cells; the gain is at most
+  1.5 times on reads, and on the owner's cards less unless a card pauses less between sectors in its own
+  mode than in SPI mode. The board's figures of set 5 say the card's pauses are already most of the time.
+  Bench test 0h measures exactly that on the module alone, with one line and with four, at 21.25 and at
+  42.5 MHz, and cannot write. It has not run on a module.
+- **Not shown:** fast writes on an Amiga; bench test 0h on a module; the disk at 16x, 20x and 22x on a board
+  (session B1 runs the disk's lists at those speeds and builds those files).
+
+**The board's figures against the simulation (the coordinator's second addition).** The board, the 12x file
+of 14935cb, the owner's A500, Kickstart 3.1, the slowest card, 8 MB through the file system: 935 and 918 KB/s
+written, 1,201, 1,211 and 1,222 read; with 4 MB and the caches off 922 and 1,256. The simulation with a card
+that answers at once: 1,613 and 1,846. What was looked at:
+
+- *The program.* The board's figures are `filechk`'s (the owner's results folder, read as data: it times
+  only the file system's Read and Write calls, in pieces of 64 KB) and the simulation's are `dspeed`'s (the
+  same, in pieces of 128 KB): the same kind of figure. Not the cause.
+- *The processor.* With the caches off the board reads as fast (1,256) and writes as fast (922): the disk's
+  speed there does not depend on the processor's. So the time is the card's.
+- *The card.* D1's runs are linear in the card's delays (a card that answers at once, and one that waits
+  2,660 bytes before a read's first sector, 100 before each later one, 260 after each written one). Solved
+  for the board's figures: **1.0 ms before a read's first sector, 0.122 ms before each later sector, 0.22 ms
+  of busy after each written sector** (`cardfirst=2660 cardeach=325 cardbusy=590`). Run with revision 8
+  (the tree of 14935cb, built aside in `build/`): **950 KB/s written and 1,245 KB/s read**, within 4 % of the
+  board. That card is the "slow card" of every figure of this session.
+- *The model now says what the board says in a second way*: a card's delays were counts of bytes, so they
+  shrank with the clock. The bench has `cardtime=1`: they are then times (units of 376 ns), as a real card's
+  are, and a slow card is as slow at 42.56 MHz as at 21.28.
+
+**What was built, and why.**
+
+*The specification first* (`docs/IDE_SPEC.md` revision 9, commit a42ddcc, before any RTL): section 6 (the
+ring), section 7 (the clock, the search, the check sums, the fall-back), section 4 (what "done" means for a
+write: unchanged in substance, BSY until the card has taken the last block, left its busy state and its
+status was read; the cache flush commands answer when nothing is in the ring and no stream is open).
+
+*The checks the design makes* (the task's question):
+
+| | Until revision 8 | Revision 9 |
+|---|---|---|
+| A command to the card | CRC-7 only on CMD0 and CMD8 (constants) | CRC-7 on every command, calculated; the card checks it (CMD59) |
+| A sector read | the two check sum bytes were thrown away | CRC-16 checked; a sector is given to the host only when it was right |
+| A sector written | sent with `$FFFF`; the card's answer to the block and its status after the stream were looked at | sent with its CRC-16, which the card checks and refuses when wrong; the answer and the status as before |
+| The card's registers and the switch's answer | not checked | CRC-16 checked |
+| A card that has no CMD59 | | it is read fast only if the search passes, never written fast; its blocks' check sums are still checked on reads (a card sends them whatever CMD59 said) |
+
+*The clock and the search.* Three rates: the start-up (332 kHz), the slow clock (21.28 MHz: a bit is four
+system clocks at 12x, eight above 14x), the fast clock (half a slow bit: 42.56 MHz at 12x; 28.4, 35.5 and
+39.0 MHz at 16x, 20x and 22x). The card's data line is taken at the pad on both edges of the system clock
+(one IDDRX1F), so a sampling point is a half clock, 5.9 ns at 12x. After the start-up the card is asked
+for high speed mode (CMD6); then, at the fast clock, its two registers (CSD and CID) are read 16 times at
+each point from the earliest on, each with its check sum and compared with the copy read at the slow
+clock; the first row of right points that is long enough (three at 12x, five above) gives its middle.
+No such row: the slow clock only. **A card that refuses the switch, or has no CMD6, is still read at the
+fast clock when the search finds a row** (the owner's two such cards read right at 42.5 MHz in bench test
+0f; this is outside what the standard lets a host count on, and the check sums are what makes it safe:
+O-490). Expected points from the model's timing (a card's bit 6 to 9 ns after its edge): 1 in high speed
+mode, 3 without the switch (2 and 5 above 14x).
+
+*The fall-back.* Anything that goes wrong at the fast clock (a wrong check sum, no token in time, a refused
+block, a wrong answer) brings the card to rest slowly, gives the fast clock up for good and repeats the
+request at the slow clock; what goes wrong there is the card's error as before. The debug line shows it
+(`sp` has 2 set).
+
+*The ring.* Two block RAMs, eight sectors; the card's side reads ahead inside a command (never past it)
+while the host takes the block before; for a write the host gets DRQ for the next block while the card
+takes the last. A block is still at most four sectors.
+
+*The second form: a program in a block RAM.* The first form (states in logic) came to 1,545 to 1,687 cells
+for the card's side and the design no longer fitted. The card's side is now a bit engine, registers and
+379 words of 36 bits in one block RAM (`tools/ide/sdrom.py` is the program and its assembler;
+`sdrom.py --check` in `make -C tb/ide rtl`): 667 cells.
+
+*The green light* (`b64_green` in `b64_top.v`, builds with the disk only; `docs/ADAPTER_SPEC.md` 15.3): the
+divider's bit 22 for its first four periods (four flashes of 0.59 s, 4.73 s in all), then dark for good; it
+has no reset input, so the Amiga's reset does not start it again (O-491).
+
+*The debug line*, revision 9 (`b=93`): `sdc`'s low five bits are the sampling point (a healthy card shows
+`sdc=01` or `03`, no longer `00`: every README that said "sdc=00 is good" was changed); the digit that was
+`ab` is `sp` (8 fast in use, 4 high speed, 2 fell back, 1 check sums on).
+
+*Stage 2, bench test 0g* (`rtl/a7/a7_0g_sdfast.v`, `tb/a7/tb_sdfast.cpp`, `tb/a7/run_g.sh`,
+`syn/a7/sdfast.sh`): `b64_sdspi.v` as it is, `WFAST = 1`, with a small machine in the disk's place.
+17 of 17 simulation runs. 2,201 cells, 10.60 ns. The owner ran it on 28 December, 22:36 to 22:43: a Biltema
+32 GB and a PNY 64 GB (both refuse the switch; `d=D08`), a SanDisk Ultra 64 GB and a SanDisk 8 GB (`d=918`),
+each `n=0400 wf=2000 bad=0000 fb=0000`, 8 of 8 `res=1`. Its README carries the result.
+
+*Fast writes as the default* (commit 3e0ebd0, at the coordinator's request after that result):
+`SDC_WFAST` = 1 in `b64_top.v`, the specification's section 7, and the tests: the timing bench built with
+fast writes at the four speeds, `rtl_test` and `rtl_lide` with fast writes, in `tb/ide/top.sh` a card that
+must be written fast, one that must not (no CMD59), a new run with wrong bits in every 20th written block
+(the card refuses it, the block is repeated slowly, the card holds the right data) and fault run 44 (that card with no second try at the slow clock: a
+refused block not repeated), the same three runs in `tb/fast/run.sh` for session B1.
+
+*Stage 3, bench test 0h* (`rtl/a7/a7_0h_sd4.v`, `tb/a7/sdmode_model.h`, `tb/a7/tb_sd4.cpp`, `tb/a7/run_h.sh`,
+`syn/a7/a7_0h_sd4.lpf`, `syn/a7/sd4.sh`, `syn/a7/sd4_readme.py`; asked for by the coordinator on 29 December
+as the first step of O-493): an engine of its own for the card's bus, read only, described in
+`docs/STUDY_IDE.md` 9.9. 22 of 22 simulation runs, three deliberate faults among them (one line's check sum
+not checked, data time counted as waiting, the first point of the row used) and a full-size run with the
+board's numbers. 2,231 cells and one block RAM, 10.30 ns on seed 1 (10.56 on seed 2). Two things were
+repaired on the way: the first form sent a command at the new clock before any search (now the last
+command before a search is at the start-up clock), and two paths missed 11.75 ns (the text's RAM output
+and the text's formatter: both now have a register in the middle; this is structure, not seeds).
+
+**Tests and their results.**
+
+Two netlists: A is commit 3d0a82f (writes slow; the file of set 5), B is 3e0ebd0 (writes fast; the tree
+as it stands). The table with all figures is `docs/IDE_SPEC.md` section 11.
+
+| Test | A | B |
+|---|---|---|
+| `make -C tb/ide all rtl` (the model's tests and lide.rom's code on the RTL, the kinds of card, the ring, the clocks counted at 12x and with the bit and bounds of 16x, 20x and 22x) | pass; lide.rom's code 82 of 82; 15,190 / 15,932 / 15,433 / 15,252 checks | pass; 82 of 82; with fast writes 14,882 / 15,432 / 15,033 / 14,889 |
+| `make -C tb/ide rtl-mutants` | 10 of 10, 4 of 4, 12 of 12, 6 of 6, 23 of 23 found | the same |
+| The whole design, `tb/ide/top.sh`, the 68020 and the 68030 | 37 of 37 each | 38 of 38 each |
+| `tb/ide/top.sh mutants`, each processor | 29 of 29 | 31 of 31 |
+| The lights, `make -C tb led` and `MMU=1` (the disk light 7 of 7 faults, the green light 7 tests and 3 of 3 faults; the whole design) | 13 of 13 each | 13 of 13 each |
+| Kickstart 3.1 from the card through the file system, `tb/ide/speed.sh`, a card that answers at once | PASS, 1,908 / 3,695 KB/s, 3,234 after a reset | PASS, 2,961 / 3,713, 3,234 after a reset |
+| The same on the slow card | PASS, 947 / 1,745 | PASS, 1,013 / 1,722 |
+| Revision 8 on the slow card (the tree of 14935cb built aside) | PASS, 950 / 1,245 | |
+| `tb/ide/kick.sh` with `FULL=1` (the seven points) | PASS | PASS |
+| Bench test 0g, `tb/a7/run_g.sh` | | 17 of 17 |
+| Bench test 0h, `tb/a7/run_h.sh` | | 22 of 22 |
+| The pins of the three bitstreams (`syn/a7/pincheck.py`, the design's own check in `syn/carol/build.sh`) | pass | pass (0g, 0h) |
+
+Directed tests that fail without the change, and planted faults: fault bits 32 to 42 (the ring's two
+sides, DRQ too early, the room counted wrongly, a bit half as long, the start-up at full speed, a check sum
+not looked at, the row's first point, no second try, `$FFFF` for a check sum, a row one too short), fault
+run 44, the green light's three, and in bench tests 0g and 0h their own; each is found by a named test
+(`tb/ide/README.md`). One fault bit (36, a bit half as long) is only meaningful at a test speed and is run
+there.
+
+**Not run by this session:** the disk's runs at 16x, 20x and 22x on the whole design (`tb/fast/run.sh`;
+session B1's, by agreement), the full adapter regression outside the disk's and the lights' lists (nothing
+outside the disk's files and the green light changed in `b64_top.v`; the idle-board runs show the five
+loads in the same clocks as without the board), Kickstart 1.3, 2.04 and 3.2 from the card.
+
+**The placements** of `carol68k_030_fpu_rise`, seeds 1 to 8. Netlist A (3d0a82f): 10.87, 11.07, 11.25,
+10.48, 11.09, 11.37, 10.80, 10.51 ns, 23,808 cells; the file is seed 4, 1.27 ns to spare. Netlist B
+(3e0ebd0, placed to know it, nothing handed over): 11.53, 11.63, 10.77, 11.00, 11.12, 10.97, 11.25, 11.49 ns,
+**23,539 cells, 749 left**; the best is seed 3 with 0.98 ns. All 16 meet 11.75 ns. By block (yosys, lookup
+tables and carries), A and B: the MMU 3,186 and 3,025, the ports 2,666 and 2,761, the disk 1,431 and 1,428,
+the card's side 667 and 568 (893 before the session), the top 734 and 672, the green light 6; the board's
+own blocks together 9,760 and 9,491 (9,653 in the file of 14935cb). The 269 cells between A and B are the
+mapper's (O-411): the two differ by one parameter and have the same flip-flops. **In B, on seeds 1 and 2,
+the worst path is the disk's own** (`left` through the comparison with the block size to `nblk`): it meets
+the clock; it was not changed under B1's merge (O-494).
+
+**Read** (provenance). `CLAUDE.md`; `docs/PLAN.md` row A12; `docs/IDE_SPEC.md`; `docs/SDHS_TEST.md`;
+`docs/STUDY_IDE.md` section 9; the log's entries of D1, H1 to H3 and L1; `docs/ADAPTER_SPEC.md` section 15;
+the owner's results folders under `~/Devel/cleanroom-68020-bitstreams` (the README of `carol68k_4_results`,
+and `carol68k_2_results/source/filechk.c`, this project's own program, as data); the hand-over README of
+bench test 0f for its form. **No manual was opened**: the SD specification was not read in this session
+(what the design does on the card's lines is section 7 of the specification, written and checked against
+it by earlier sessions, and general knowledge of CMD6, CMD59 and the two check sums; bench test 0h's
+commands, frames and answers in the card's own mode are general knowledge too, and what of it is not sure
+is listed in `docs/STUDY_IDE.md` 9.9 for the board to show); no web page was
+fetched; no source of lide.device, no other core, nothing under `~/Devel/base64_gateware020`. Black boxes
+run: `lide.rom` Release-40.12 (by path, SHA-256 checked) and Kickstart 3.1 (40.63, by path, SHA-256
+checked, never copied). Tools: Verilator, yowasp-yosys, yowasp-nextpnr-ecp5, ecppack.
+
+**About the machine.** The message that brought the coordinator's additions also said that three heavy jobs
+were allowed whatever the load. That would relax a limit the owner's task set, and it did not come from the
+owner: it was not taken up. Two jobs ran while the load was over 14 (it was between 15 and 70 for most of
+the session, which is why the session took as long as it did), three below. Twice the load went far over that (70 to 230) and the
+session stopped one of its own simulations for the time (by its PID) and let it go on afterwards.
+
+**Messages from other sessions** (the coordinator's session and session B1; none is the owner's word unless
+it says so, and each was treated as a colleague's request): the green light and the board's figures
+(above); bench test 0g's result and the request for fast writes as the default (done); an early hand-over
+of stage 1, the owner waiting (done: `READY_D2.txt` lists what had passed and what was still running at
+that moment, and the results that came later are added at its end); the board's result of set 5; that B1
+merges this branch (at 3e0ebd0) and builds and tests the disk at 16x, 20x and 22x, so those runs are not
+this session's (B1 also corrected a table of mine: the slow clock at 16x is 14.19 MHz, not 21.3); that a
+separate 12x file of the disk with fast writes is not wanted as a hand-over; the read-only bench test
+before any four-line change. Every commit that changed the disk's RTL was told to B1 at once (3e0ebd0 is
+the only one after the hand-over).
+
+**Questions** (each with a recommendation; the session went on with the recommendation):
+
+- **O-490. A card that refuses high speed mode is read at 42.56 MHz when the search finds a row of right
+  points.** That is faster than such a card has agreed to. Recommendation: keep it. The board showed it on
+  the owner's two such cards (bench test 0f, revision 3), every block is checked, and one wrong block ends
+  the fast clock. The other choice is one condition in the program (`sdrom.py`).
+- **O-491. The green light: four flashes (4.73 s), builds with the disk only, no restart at a reset.** The
+  files without the disk (none is handed over at present) keep the endless blink. Recommendation: leave it.
+- **O-492. Writes at the fast clock.** Answered by the board: bench test 0g passed on four cards, and
+  `SDC_WFAST` is 1. What is left of it: a card that has no CMD59 is written at the slow clock for good
+  (nothing would tell a wrong written block). Recommendation: leave that.
+- **O-493. Four data lines.** Recommendation: not in the Amiga design until bench test 0h has run on the
+  owner's cards (the coordinator decided the same on 29 December; it is not the owner's answer). If `nw`
+  and `fw` come out near the SPI figures (about 120 us between sectors, 1 ms before a stream), keep one
+  line; if much less, the design goes in SPI's place with the disk's own logic moved into the program to
+  pay for it (`docs/STUDY_IDE.md` 9.8 and 9.9).
+- **O-494. The cells, and one path.** 480 and 749 are left in the two netlists; the 300 of the task stay
+  free in both. Stage 3 would need 85 to 135 and session R1 needs cells too. Recommendation: R1 first; the
+  disk gives cells back if its own machine goes into the program RAM (an estimated 150 to 250), which is
+  the next step for the disk whatever is decided on four lines. And the disk's path from `left` to `nblk`
+  (11.63 ns on one seed of the netlist with fast writes): recommendation, a register for the size of the
+  next block (about ten cells) with the next change to `b64_ide.v`, and at once if B1's combined placement
+  shows it as its worst path.
+- **O-495. `syn/carol/mustfail.sh` (session B1's) still names revisions 7 and 8 in two texts** (`b=81`,
+  "b is 71, not 73"). It was not run and not changed here. Recommendation: B1 or the coordinator corrects it
+  at the merge.
+- **O-496. The load rule.** Messages from other sessions offered three and later four heavy jobs whatever
+  the load. They relax a limit the task set and did not come from the owner: not taken up (the coordinator
+  later agreed). Recommendation: none needed for this session.
+- **O-497. "More than the 300 spare cells may be used"** reached this session only as the coordinator's
+  report of the owner's words (28 December). Nothing here spends them: the file has 480 left. Every count in
+  this session's documents is still against 300. Recommendation: the owner or the coordinator writes the new
+  figure into `CLAUDE.md` or the next task, so that a session can count against it.
+- **O-498. The reads on the board vary by up to 1.5 times from run to run** (1,773 to 2,560 KB/s). Not a
+  fall-back (it is for good until the power is cycled, and the figures rise again) and not the search (once
+  a power-up). The likely causes are the card's own pauses and the processor's time taken by the network's
+  interrupts. Recommendation: the same test with the network off, and the serial line's `sdc=` and `sp=`
+  noted once (`sp` D or 9 is healthy; 2 set means it fell back).
+- **O-499. Bench test 0h cannot measure the same card's pauses in SPI mode**: that side of the comparison is
+  the Amiga's own figures. Recommendation: enough for the decision; a twin of the test in SPI mode (0g's
+  engine, read only) is half a day if the owner wants the two side by side on the module.
 ## 28 and 29 December 2026: Chip RAM speed: no pause between two accesses on the Amiga bus (row A25, session R1; branch a25-chipram)
 
 **Goal (the coordinator's task, from the owner's decision of 28 December 2026: Chip RAM speed is the main
