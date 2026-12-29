@@ -11,6 +11,16 @@ Written from scratch in Verilog for the Lattice ECP5 (LFE5U-25F). It runs a real
 *xSysInfo 0.12 on a real Amiga 500, Clara68k 030 at 156 MHz. The program guesses the model and the clock
 ("Amiga 1000", "227 MHz") from what it measures.*
 
+## Download
+
+Ready-made files for the Base64 Rev C are on the [releases page](https://github.com/stefanskotte/clara68k/releases).
+Each zip holds the file to load, a README with the steps, the MapROM tools, and an FPU and a disk test.
+
+| | Speed | For |
+|---|---|---|
+| [**clara68k-030-12x-r10**](https://github.com/stefanskotte/clara68k/releases/tag/r10-12x) | 85 MHz | the safe start: meets the FPGA tool's timing |
+| [**clara68k-030-22x-r12**](https://github.com/stefanskotte/clara68k/releases/tag/r12-22x) | 156 MHz | the fastest, with the four-line SD card: the numbers below. Outside the tool's timing |
+
 ## Benchmarks
 
 Measured on 29 December 2026 on an Amiga 500 (PAL, Kickstart 3.1), at 22x (156 MHz), with a SanDisk Ultra 64 GB card.
