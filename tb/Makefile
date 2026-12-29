@@ -178,7 +178,9 @@ est: $(B)/tb_est
 # (adapter/rom/ident.s); a build directory of its own again
 # VJ: how many compilers a build of a bench may run at once (a shared machine: make VJ=2)
 VJ    ?= 8
-AD    := adapter$(if $(MMU),030)$(if $(IDENT),id)
+# EQV=1: revision 10's MMU block, disk board and instruction cache beside the new ones, every output compared in
+# every clock (tb/eqv/README.md; after python3 tb/eqv/gen.py); a build directory of its own
+AD    := adapter$(if $(MMU),030)$(if $(IDENT),id)$(if $(EQV),eqv)
 ROMAS := m68k-elf-as -m68020 $(if $(IDENT),--defsym IDENT=1) $(if $(IDENT32K),--defsym IDENT32K=1)
 export ADIR := build/$(AD)
 A     := $(ROOT)/build/$(AD)
@@ -186,7 +188,7 @@ ARTL  := $(if $(MMU),rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v) \
           rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
          rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
-         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF) $(if $(MMU),+define+CR68030 -CFLAGS "-DTB_MMU")
+         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF) $(if $(MMU),+define+CR68030 -CFLAGS "-DTB_MMU") $(if $(EQV),+define+TB_EQV -Ibuild/eqv)
 APWR  ?= 10
 # the debug channel in the bench: 8 clocks a bit, a status line every 400,000 clocks
 AGEN  := -GPWRUP_BIT=$(APWR) -GDBG_BAUD=8 -GDBG_SEC=400000
@@ -262,7 +264,7 @@ CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_ctl.v rtl/adapter/b64_sdram.v 
 $(A)/tb_cache_rt: adapter/tb_cache_rt.cpp adapter/sdram_model.h $(addprefix $(ROOT)/,$(CRTL)) $(ROOT)/fw/bootrom.hex
 	mkdir -p $(A)/obj_crt
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING \
-	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt -o ../tb_cache_rt >/dev/null
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" $(if $(EQV),+define+TB_EQV -Ibuild/eqv) --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt -o ../tb_cache_rt >/dev/null
 
 # ... with the memory of the 14x build: CAS latency 3, the period
 $(A)/tb_cache_rt14: $(A)/tb_cache_rt
