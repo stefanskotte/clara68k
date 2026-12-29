@@ -2007,6 +2007,25 @@ next clock). They equal the block's gate on `d_ack` and `d_berr` in every clock,
 enforces. Nothing of the 68000 bus timing is in them; `PHASE_OFS` and `DTACK_LAT` are untouched and stay the
 two parameters of `b64_top.v` that both builds share. `docs/ARCH.md` section 29, `docs/MMU_SPEC.md` 12.7.
 
+### 13.7 The 68030 build: the fetch address's compares for two registers (session T2, revision 11)
+
+Only with `CR68030`, and only with `CR_ISIDE` not 0 (`b64_icache.v`'s parameter `SPLIT`). The fetch address at
+the instruction cache is one of two registers: the core's (`i_ca`) or the MMU block's (`i_xa`), and the block
+says which in each clock (`i_xs`, from the block's state register and TC's E). Until revision 10 the cache
+compared the chosen address (`i_addr`). Now every compare of the address that the hit and the acknowledge are
+made of (the four recent lines, the line looked up ahead, the line the state machine works on, the long word in
+it, the index of a write not yet followed) is made for both registers, and `i_xs` chooses between the two
+results. `i_addr` still goes to the two memories' address inputs and into the cache's own registers. The
+results are the same in every clock: `i_addr` is by definition the register `i_xs` names, which a check in
+simulation enforces (`$stop`).
+
+What it gave: nothing that can be measured on the acknowledge's arrival (it is as late as before: its cone is
+wide, about 230 registers, not deep; `docs/MMU_SPEC.md` 12.7 said so of this family before), and a netlist that
+is about 370 lookup tables smaller at 22x. It stays for the second reason, and because the two address
+registers no longer meet in front of thirty lookup tables that everything else waits for. A unit of its own for
+the acknowledge (mapped two levels shorter, 930 cells more) was measured and is not in the source: the
+acknowledge arrived 0.6 to 1.5 ns later in it.
+
 ## 14. Chip RAM writes
 
 - A write to `$000000` - `$1FFFFF` that needs the Amiga bus is put in a

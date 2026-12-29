@@ -128,6 +128,9 @@ module cr68020 #(
     output wire        i_req,
     output wire [31:2] i_addr,
     output wire        i_super,
+    // (T2; docs/MMU_SPEC.md 12.8) the inverse of i_super from a flip-flop of its own (1: user), for the MMU block's fetch
+    // side in the 68030 build: a copy that synthesis cannot merge with SR's bit, and no lookup table at this port
+    output wire        i_usr,
     input  wire        i_ack,
     input  wire [31:0] i_rdata,
     input  wire        i_berr,
@@ -379,6 +382,12 @@ module cr68020 #(
     // status register
     // ------------------------------------------------------------------
     reg        sr_t1, sr_t0, sr_s, sr_m;
+    // (T2; docs/MMU_SPEC.md 12.8) The supervisor bit a second time, for the instruction port alone.  SR's own bit has
+    // many loads all over the core and is placed among them; the fetch port's bit goes into the compares of the MMU
+    // block and of the instruction cache, which were the longest paths of the 22x files.  The copy holds the
+    // inverse (1: user), so that synthesis cannot merge the two; it is written in every place that writes sr_s,
+    // and a check in simulation compares them in every clock.
+    reg        sr_u;
     reg  [2:0] sr_i;
     reg        cc_x, cc_n, cc_z, cc_v, cc_c;
     reg        zn_pend, zn_dout, zn_sticky;   // N and Z are resolved one clock late
@@ -500,6 +509,13 @@ module cr68020 #(
     assign i_req = freq;
     assign i_addr = fpc;
     assign i_super = sr_s;
+    assign i_usr = sr_u;
+`ifndef SYNTHESIS
+    always @(posedge clk) if (!rst && sr_u !== ~sr_s) begin
+        $display("cr68020: the fetch port's copy of the supervisor bit (user %b) is not SR's (supervisor %b)", sr_u, sr_s);
+        $stop;
+    end
+`endif
 
     // ------------------------------------------------------------------
     // register file: 32 x 32 LUT RAM, two read ports
@@ -2777,7 +2793,7 @@ module cr68020 #(
     wire mul_v;
     always @(posedge clk) begin
         if (rst) begin
-            sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_s <= 1'b1; sr_m <= 1'b0; sr_i <= 3'd7;
+            sr_t1 <= 1'b0; sr_t0 <= 1'b0; sr_s <= 1'b1; sr_u <= 1'b0; sr_m <= 1'b0; sr_i <= 3'd7;
             cc_x <= 1'b0; cc_n <= 1'b0; cc_z <= 1'b0; cc_v <= 1'b0; cc_c <= 1'b0;
             zn_pend <= 1'b0; zn_dout <= 1'b0; zn_sticky <= 1'b0; zn_sz <= 2'd2;
             vec <= 8'd0; sfc <= 3'd0; dfc <= 3'd0; cacr <= 2'd0; srsh_v <= 1'b0;
@@ -2793,7 +2809,7 @@ module cr68020 #(
             end
             // (not for the address error of an odd vector: that exception's processing is complete,
             // and the frame of the address error holds the SR it left, as on the 68020)
-            if (flt_r & srsh_v & (fmid | evx) & (df_p | ~pc0)) {sr_t1, sr_t0, sr_s, sr_m, sr_i} <= sr_sh;
+            if (flt_r & srsh_v & (fmid | evx) & (df_p | ~pc0)) begin {sr_t1, sr_t0, sr_s, sr_m, sr_i} <= sr_sh; sr_u <= ~sr_sh[4]; end
             if (zn_pend) begin cc_n <= n_now; cc_z <= z_now; end
             zn_pend <= 1'b0;
 `ifdef CR68020_FPU
@@ -2831,10 +2847,10 @@ module cr68020 #(
 `endif
                 // (one of these at most)
                 if (srw_q) begin
-                    sr_t1 <= r0[15]; sr_t0 <= r0[14]; sr_s <= r0[13]; sr_m <= r0[12];
+                    sr_t1 <= r0[15]; sr_t0 <= r0[14]; sr_s <= r0[13]; sr_u <= ~r0[13]; sr_m <= r0[12];
                     sr_i <= r0[10:8];
                 end
-                if (sets_q | seti_q) begin sr_s <= 1'b1; sr_t1 <= 1'b0; sr_t0 <= 1'b0; end
+                if (sets_q | seti_q) begin sr_s <= 1'b1; sr_u <= 1'b0; sr_t1 <= 1'b0; sr_t0 <= 1'b0; end
                 // interrupt: the mask becomes the level; the vector comes from the
                 // acknowledge cycle (autovector, the device's byte, or spurious)
                 if (seti_q) begin sr_i <= ilv; vec <= iberr_r ? 8'd24 : avec_r ? {5'b00011, ilv} : din[7:0]; end

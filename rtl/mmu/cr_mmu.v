@@ -31,6 +31,9 @@
 //
 // What the second probe answered (section 15) is marked "(Qn)" where it is built; "Q05", "Q13.1" are its cases.
 `default_nettype none
+`ifndef CR_ISIDE
+`define CR_ISIDE 1
+`endif
 
 module cr_mmu #(
     parameter SPEC_NOSEARCH = 1,    // a guessed fetch (ci_spec) that misses is answered as a bus error, not searched for (11.3)
@@ -38,7 +41,10 @@ module cr_mmu #(
                                     //   from its recent lines, [1] the instruction cache a fetch; 0: the simple form of S5.
                                     //   (P1, 12.5.3) the last pages: [2] of the data port, [3] of the instruction port
     parameter LDN = 2,              // the last pages the data port keeps (12.5.3)
-    parameter LIN = 2               // ... and the instruction port
+    parameter LIN = 2,              // ... and the instruction port
+    parameter ISIDE = `CR_ISIDE     // (T2, 12.8) the instruction side's registers from short cones: 1 as built since
+                                    //   revision 11, 0 the text of revision 10 (for the comparison of the two; the define
+                                    //   CR_ISIDE=0 sets it everywhere)
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -49,6 +55,10 @@ module cr_mmu #(
     input  wire        ci_spec,
     output wire        ci_ack,
     output wire        ci_berr,
+    // (T2, 12.8) for the instruction cache's compares: the block's address register, and which of the two
+    // registers ai_addr is in this clock (1: the block's, 0: the core's ci_addr)
+    output wire [29:0] ai_xa,
+    output wire        ai_xs,
     output wire        ci_ok,       // (S5) the two parts of ci_ack and ci_berr beside ai_ack and ai_berr, for a core
     output wire        ci_flt,      // that joins them itself: ci_ack = ai_ack && ci_ok || ci_flt, and ci_berr likewise
     // the core's data port (logical)
@@ -162,7 +172,13 @@ module cr_mmu #(
     // ---- the layout that TC names ----------------------------------------------------------------------------
     wire [3:0] t_is = tc[19:16], t_a = tc[15:12], t_b = tc[11:8], t_c = tc[7:4], t_d = tc[3:0];
     wire [2:0] ps3  = tc[22:20];            // the page size less 8 (a size below 8 passes no check and is taken as 8 more)
-    wire [6:0] pgm  = {ps3 > 3'd6, ps3 > 3'd5, ps3 > 3'd4, ps3 > 3'd3, ps3 > 3'd2, ps3 > 3'd1, ps3 > 3'd0};  // address bits 14 to 8 inside the page
+    // address bits 14 to 8 inside the page.  (T2, 12.8) With ISIDE they are seven flip-flops, written in the clock
+    // that writes TC with the value's own PS field, so they are TC's in every clock; a check in simulation is below.
+    function [6:0] pgm_of(input [2:0] p);
+        pgm_of = {p > 3'd6, p > 3'd5, p > 3'd4, p > 3'd3, p > 3'd2, p > 3'd1, p > 3'd0};
+    endfunction
+    reg  [6:0] pgm_r = 7'd0;
+    wire [6:0] pgm  = ISIDE != 0 ? pgm_r : pgm_of(ps3);
     wire [2:0] nlev = t_a == 4'd0 ? 3'd0 : t_b == 4'd0 ? 3'd1 : t_c == 4'd0 ? 3'd2 : t_d == 4'd0 ? 3'd3 : 3'd4;
 
     // ---- transparent translation (5.1) -----------------------------------------------------------------------
@@ -170,6 +186,17 @@ module cr_mmu #(
         tt_m = t[15] && ((a ^ t[31:24]) & ~t[23:16]) == 8'd0 && ((fc ^ t[6:4]) & ~t[2:0]) == 3'd0
                && (t[8] || (!rmw && t[9] != we));
     endfunction
+    // (T2, 12.8) What a transparent translation register says to a fetch, but for the address: E, the function code
+    // (2 for the user, 6 for the supervisor) and the read/write field for a read.  Two flip-flops for each register,
+    // written in the clocks that write the register, with the value it gets.
+    function [1:0] tti_of(input [31:0] t);                                  // {supervisor, user}
+        tti_of = {t[15] && ((3'd6 ^ t[6:4]) & ~t[2:0]) == 3'd0 && (t[8] || t[9]),
+                  t[15] && ((3'd2 ^ t[6:4]) & ~t[2:0]) == 3'd0 && (t[8] || t[9])};
+    endfunction
+    function tt_a(input [31:0] t, input [7:0] a);
+        tt_a = ((a ^ t[31:24]) & ~t[23:16]) == 8'd0;
+    endfunction
+    reg  [1:0] ti0 = 2'd0, ti1 = 2'd0;
 
     // ---- the translation cache (section 7) -------------------------------------------------------------------
     // Which entry a function code and an address have: the 9 address bits above the page offset, the two upper
@@ -281,6 +308,7 @@ module cr_mmu #(
     reg        i_fsp = 1'b0;                // the refusal on its way is of a guessed fetch without an entry, not of an entry with B
     // the faster form (12.5, S9)
     localparam F_D = (FAST & 1) != 0, F_I = (FAST & 2) != 0;
+    localparam IS_X = ISIDE != 0 && F_I;    // (T2, 12.8; without F_I the block's address is at the adapter in every clock)
     reg        x_iid = 1'b0;                // the fetch at the adapter's port is of a page mapped onto itself
     reg        cw_q = 1'b0;                 // a write of the core was at the data port in the clock before
     reg        nopk = 1'b0;                 // a command is being carried out: the marks of the caches are not to be used
@@ -354,7 +382,10 @@ module cr_mmu #(
 
     // ---- the instruction port, combinational ----------------------------------------------------------------
     wire [2:0]  i_fc    = {ci_super, 2'b10};
-    wire        tt_i    = tt_m(tt0, i_fc, ci_addr[29:22], 1'b0, 1'b0) || tt_m(tt1, i_fc, ci_addr[29:22], 1'b0, 1'b0);
+    wire        tt_io   = tt_m(tt0, i_fc, ci_addr[29:22], 1'b0, 1'b0) || tt_m(tt1, i_fc, ci_addr[29:22], 1'b0, 1'b0);
+    wire        tt_in   = ((ci_super ? ti0[1] : ti0[0]) && tt_a(tt0, ci_addr[29:22]))
+                       || ((ci_super ? ti1[1] : ti1[0]) && tt_a(tt1, ci_addr[29:22]));
+    wire        tt_i    = ISIDE != 0 ? tt_in : tt_io;
     wire        i_same  = ci_req && ci_addr == il_addr && ci_super == il_super;
     wire        eq_ip   = q_tag[2:0] == il_addr[17:15] && q_fc == {il_super, 2'b10};
     always @(posedge clk) begin
@@ -468,7 +499,9 @@ module cr_mmu #(
     // (S9) With the faster form the core's own address is at the adapter whenever the block has no request of its
     // own there, so that the instruction cache can answer it.  (With E just cleared the state may still be one of
     // the block's own for a clock: the address is then the core's, as the request is.)
-    assign ai_addr  = (F_I ? (i_st[3] && tc_e) : tc_e) ? x_iaddr : ci_addr;
+    assign ai_xs    = F_I ? (i_st[3] && tc_e) : tc_e;
+    assign ai_xa    = x_iaddr;
+    assign ai_addr  = ai_xs ? x_iaddr : ci_addr;
     assign ai_super = ci_super;
     assign ci_ack   = (ai_ack && iok) || x_iflt;
     assign ci_berr  = (ai_berr && iok) || x_iflt;
@@ -549,6 +582,13 @@ module cr_mmu #(
                  x_go, x_try && v_go, pd_a, m_idle && !d_gate && tc_e && !x_chg);
         $stop;
     end
+    // (T2, 12.8; in simulation only) the flip-flops that stand for a part of TC, TT0 and TT1 are those parts in every
+    // clock, and the fetch's transparent verdict from them is the one from the registers
+    always @(posedge clk) if (pgm_r !== pgm_of(ps3) || ti0 !== tti_of(tt0) || ti1 !== tti_of(tt1) || (!rst && tt_in !== tt_io)) begin
+        $display("cr_mmu: the page mask's flip-flops (%b), a transparent register's fetch bits (%b %b) or the fetch's verdict (%b) are not the registers' (%b, %b %b, %b)",
+                 pgm_r, ti0, ti1, tt_in, pgm_of(ps3), tti_of(tt0), tti_of(tt1), tt_io);
+        $stop;
+    end
     // (in simulation only: every bench stops in the clock in which the block's own bus error is not what cd_fnx said
     // in the clock before)
     reg         fnx_q = 1'b0;
@@ -598,6 +638,10 @@ module cr_mmu #(
                 // the core shows now (pi_req): it counts.  (In the first clock here after a request of the block's
                 // own, `iok` is still low, and an answer to that request is dropped as before.)
                 x_iflt <= 1'b0; iok <= F_I;
+                // (T2, 12.8) The block's address register takes the core's address in every clock of this state: it
+                // is at the adapter only in I_CHK and I_OWN, and the one way from here to I_OWN is the line below
+                // that loaded it.  So what the transparent registers and the last pages say is no part of its path.
+                if (IS_X) begin x_iaddr <= ci_addr; x_iid <= 1'b1; end
                 if (ci_req && !(F_I && ai_ack)) begin           // (with ai_ack: the request the cache has just answered)
                     il_addr <= ci_addr; il_super <= ci_super; il_spec <= ci_spec;
                     if (d_wpend) ;                              // (a write of the core goes first)
@@ -637,7 +681,9 @@ module cr_mmu #(
                 else iok <= 1'b1;
             end
             I_WANT: if (!i_same) i_st <= I_IDLE;        // (the sequencer below takes it from here to I_WALKING)
-            I_WALKING: ;                                // until the search ends
+            // until the search ends.  (T2, 12.8) The search's address is taken in every clock of it; its last clock
+            // (W_FIN) is the one that counts, and the address is not at the adapter before I_OWN.
+            I_WALKING: if (IS_X) x_iaddr <= phys[31:2];
             I_FLTP: if (!i_same) i_st <= I_IDLE;
                     else if (i_fsp && !ci_spec) i_st <= I_WANT;         // (the guess came true in this clock or the one before)
                     else begin x_iflt <= 1'b1; i_st <= I_FLT; end
@@ -682,15 +728,15 @@ module cr_mmu #(
                             OP_REG: begin
                                 case (k_reg)
                                     R_TC: begin
-                                        tc <= {tcv[31] && tc_okr, tcv[30:0]};
+                                        tc <= {tcv[31] && tc_okr, tcv[30:0]}; pgm_r <= pgm_of(tcv[22:20]);
                                         k_inv <= tcv[31] && !tc_okr;
                                         d_gate <= !(tcv[31] && tc_okr);
                                     end
                                     R_MMUSR: mmusr <= k_wdata[47:32] & 16'hEE47;
                                     R_SRP: begin srp <= k_wdata; k_inv <= k_wdata[33:32] == 2'd0; end
                                     R_CRP: begin crp <= k_wdata; k_inv <= k_wdata[33:32] == 2'd0; end
-                                    R_TT0: tt0 <= k_wdata[63:32] & 32'hFFFF8777;
-                                    R_TT1: tt1 <= k_wdata[63:32] & 32'hFFFF8777;
+                                    R_TT0: begin tt0 <= k_wdata[63:32] & 32'hFFFF8777; ti0 <= tti_of(k_wdata[63:32] & 32'hFFFF8777); end
+                                    R_TT1: begin tt1 <= k_wdata[63:32] & 32'hFFFF8777; ti1 <= tti_of(k_wdata[63:32] & 32'hFFFF8777); end
                                     default: ;
                                 endcase
                                 // the flush is made also when the configuration exception is taken (Q12)
@@ -912,7 +958,7 @@ module cr_mmu #(
                     SRC_I: begin
                         if (i_st == I_WALKING) begin
                             if (e_b) begin i_fsp <= 1'b0; i_st <= I_FLTP; end
-                            else begin x_iaddr <= phys[31:2]; x_iid <= 1'b0; x_ireq <= 1'b1; iok <= 1'b0; i_st <= I_OWN; end
+                            else begin if (!IS_X) x_iaddr <= phys[31:2]; x_iid <= 1'b0; x_ireq <= 1'b1; iok <= 1'b0; i_st <= I_OWN; end
                         end
                         m_st <= S_IDLE;
                     end
@@ -930,7 +976,7 @@ module cr_mmu #(
 
         if (rst) begin
             // E of TC, TT0 and TT1 cleared, the translation cache emptied (2.1, 11.6, D-9); nothing else of the six
-            tc[31] <= 1'b0; tt0[15] <= 1'b0; tt1[15] <= 1'b0;
+            tc[31] <= 1'b0; tt0[15] <= 1'b0; tt1[15] <= 1'b0; ti0 <= 2'd0; ti1 <= 2'd0;
             m_st <= S_CLR; clr_cnt <= 9'd0; clr_k <= 1'b0;
             d_gate <= 1'b1;
             x_req <= 1'b0; x_ownr <= 1'b0; x_lowr <= 1'b0; x_walk <= 1'b0; x_we <= 1'b0; x_wsel <= 1'b0; x_noack <= 1'b0;
@@ -942,5 +988,11 @@ module cr_mmu #(
     end
 
     wire _unused = &{1'b0, tlb_q[24], pg, 1'b0};
+`ifdef TB_EQV
+`include "cr_mmu_eqv.vh"         // (T2; tb/eqv/gen.py) revision 10's module beside this one, every output compared in every clock
+`endif
 endmodule
+`ifdef TB_EQV
+`include "cr_mmu_old.v"
+`endif
 `default_nettype wire

@@ -1308,6 +1308,15 @@ core and the MMU were). It was left as it is, because the tree is being merged i
 this is written; a register for `n_now`, loaded where `left` changes, would take it off the list for about
 ten cells and the IDE lists would run again (O-494).
 
+**Revision 11 (session T2): that register is built.** `n_now`, the size of the host's next block (the smaller
+of the sectors left and the block size), comes from a register `n_q` when `CR_ISIDE` is not 0. In each clock a
+second register `n_aft` takes the same minimum for the count as it will be after the block in progress
+(`left` less `nblk`); `n_q` takes `n_aft` in the clock in which a block's last word is transferred and the
+count goes down, and the plain minimum of the current count in every other clock. While a command runs `n_q`
+equals the old expression in every clock, which a check in simulation enforces (`$stop`); it is used nowhere
+else. The path from `blk` through the comparison into `left` and `nblk` (10.83 ns at 22x in one placement of
+revision 10, the worst of that placement) is gone.
+
 **The card's clock at the four speeds** (the slow clock is a bit of four system clocks at 12x and of eight
 above 14x; the fast clock half of that): 21.28 and 42.56 MHz at 12x; 14.19 and 28.38 at 16x; 17.73 and 35.47
 at 20x; 19.51 and 39.02 at 22x. All are inside 25 MHz for the slow clock and 50 MHz for the fast clock; the

@@ -15,6 +15,9 @@
 // B64_IDE defined, and nothing of it in any other build): the IDE board, an ATA
 // disk on the module's SD card (b64_ide.v, b64_sdspi.v), with its ROM fetched
 // from the configuration flash into the SDRAM (b64_flash.v); docs/IDE_SPEC.md.
+`ifndef CR_ISIDE
+`define CR_ISIDE 1     // (T2; docs/MMU_SPEC.md 12.8) 0: the instruction side as it was in revision 10
+`endif
 `default_nettype none
 
 module b64_top #(
@@ -264,6 +267,11 @@ module b64_top #(
     wire        c_i_req, c_i_super, c_i_spec, c_i_ack, c_i_berr, c_i_ok, c_i_flt, c_d_req, c_d_we, c_d_rmw, c_d_ack, c_d_berr, mmu_aw;
     wire [31:2] c_i_addr;
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata;
+    // (T2; docs/MMU_SPEC.md 12.8) the block's supervisor bit comes from the core's flip-flop for the fetch port (1: user)
+    wire        c_i_super_s, c_i_usr;
+    wire [31:2] i_xa;           // the block's address register and its choice, for the instruction cache's compares
+    wire        i_xs;
+    assign      c_i_super = (`CR_ISIDE != 0) ? ~c_i_usr : c_i_super_s;
     wire [1:0]  c_d_size, c_d_part;
     wire [31:8] c_d_pdata;      // (S6) with a bus error after a part of a read: the bytes already read
     wire [2:0]  c_d_fc;
@@ -316,7 +324,7 @@ module b64_top #(
     ) core (
         .clk(clk), .rst(core_rst),
 `ifdef CR68030
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_super(c_i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_super(c_i_super_s), .i_usr(c_i_usr), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .d_req(c_d_req), .d_we(c_d_we), .d_addr(c_d_addr), .d_size(c_d_size), .d_wdata(c_d_wdata), .d_fc(c_d_fc),
         .d_rmw(c_d_rmw), .d_ack(c_d_ack), .d_rdata(c_d_rdata), .d_berr(c_d_berr), .d_avec(d_avec),
 `else
@@ -349,7 +357,7 @@ module b64_top #(
         .mmu_go(mmu_go), .mmu_op(mmu_op), .mmu_reg(mmu_reg), .mmu_fd(mmu_fd), .mmu_wdata(mmu_wdata), .mmu_mode(mmu_mode),
         .mmu_mask(mmu_mask), .mmu_fc(mmu_fc), .mmu_rw(mmu_rw), .mmu_rdata(mmu_rdata), .mmu_done(mmu_done),
         .mmu_cfg(mmu_cfg), .mmu_daddr(mmu_daddr), .mmu_aw(mmu_aw),
-        .a_i_req(i_req), .a_i_addr(i_addr), .a_i_super(i_super), .a_i_ack(i_ack), .a_i_berr(i_berr),
+        .a_i_req(i_req), .a_i_addr(i_addr), .a_i_xa(i_xa), .a_i_xs(i_xs), .a_i_super(i_super), .a_i_ack(i_ack), .a_i_berr(i_berr),
         .a_d_req(d_req), .a_d_we(d_we), .a_d_addr(d_addr), .a_d_size(d_size), .a_d_wdata(d_wdata), .a_d_fc(d_fc),
         .a_d_rmw(d_rmw), .a_d_walk(d_walk), .a_d_ack(d_ack), .a_d_berr(d_berr), .a_d_rdata(d_rdata),
         .x_own(), .x_low(), .x_adr(), .x_chg(mmu_chg), .tr_on(mmu_tr_on),
@@ -515,7 +523,7 @@ module b64_top #(
 `ifdef CR68030
         .cache_den(cache_den), .cache_dfrz(cache_dfrz),
         // (the marks go when the translation changes and when the map of addresses to the SDRAM does)
-        .d_pk(pd_req), .d_pkf(pd_fl), .d_pkg(pd_go), .i_pk(pi_req), .i_pkf(pi_fl), .i_pke(pi_en), .pk_clr(mmu_chg | map_chg),
+        .d_pk(pd_req), .d_pkf(pd_fl), .d_pkg(pd_go), .i_pk(pi_req), .i_pkf(pi_fl), .i_pke(pi_en), .i_ca(c_i_addr), .i_xa(i_xa), .i_xs(i_xs), .pk_clr(mmu_chg | map_chg),
         .g_nak(c_d_nak), .g_walk(d_walk), .g_fnx(c_d_fnx), .c_ack(c_d_ack), .c_berr(c_d_berr),
 `endif
 `ifdef B64_IDE
@@ -621,8 +629,10 @@ module b64_top #(
     // 10: the one design of 29 December 2026 (session B1, branch b1-one): revision 9's disk with writes at the
     //    fast clock, the faster Chip RAM of session R1 (docs/ADAPTER_SPEC.md 4.11) and, in the 68030, session
     //    X1's repair of the restart behind a bus error (rhold in cr68020.v).  b=A3 with the 68030 and the FPU.
+    // 11: revision 10 with the instruction side's registers from shorter cones (session T2, 29 December 2026;
+    //    docs/MMU_SPEC.md 12.8): the same behaviour in every clock.  b=B3 with the 68030 and the FPU.
 `ifdef B64_IDE
-    localparam [3:0] DBG_REV = 4'd10;
+    localparam [3:0] DBG_REV = 4'd11;
 `else
     localparam [3:0] DBG_REV = 4'd1;
 `endif

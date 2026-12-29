@@ -19,6 +19,8 @@ import json, re, sys, glob
 d, mul = sys.argv[1], int(sys.argv[2]); want = set(sys.argv[3:])
 per = 1e3 / (7.09379 * mul)
 K = ('u_ports.u_ic.i_ack', 'u_mmu.u_blk.x_ireq', 'u_mmu.u_blk.x_iaddr', 'u_mmu.u_blk.i_st')
+# (T2, revision 11) the address register is also an output of the block and has that name in the netlist
+ALSO = {'u_mmu.u_blk.x_iaddr': ('u_mmu.u_blk.ai_xa',)}
 print('period %.2f ns; seed: i_ack x_ireq x_iaddr i_st | the latest of all (ratio), its end' % per)
 for f in sorted(glob.glob(d + '/report_*.json'), key=lambda f: int(re.findall(r'(\d+)\.json', f)[0])):
     s = re.findall(r'(\d+)\.json', f)[0]
@@ -31,6 +33,7 @@ for f in sorted(glob.glob(d + '/report_*.json'), key=lambda f: int(re.findall(r'
             t = max(e['delay'])
             if t > w[0]: w = (t, re.sub(r'_TRELLIS_FF_Q.*', '', e['cell']) + ':' + e['port'])
             for k in K:
-                if e['cell'].startswith(k + '_TRELLIS') and e['port'] not in ('CE', 'LSR'): a[k] = max(a.get(k, 0), t)
+                if e['port'] in ('CE', 'LSR'): continue
+                if any(e['cell'].startswith(x + '_TRELLIS') for x in (k,) + ALSO.get(k, ())): a[k] = max(a.get(k, 0), t)
     if len(a) != len(K): sys.exit('iside.py: seed %s: a register of the instruction side was not found (%s)' % (s, sorted(a)))
     print('%2s: ' % s + ' '.join('%5.2f' % a[k] for k in K) + ' | %5.2f (%.3f) %s' % (w[0], w[0] / per, w[1][-44:]))

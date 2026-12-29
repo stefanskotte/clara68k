@@ -89,6 +89,9 @@
 // A sector that is on its way to or from the card is finished; then the card's
 // stream is closed.  A command that comes before that is done waits (BSY).
 `default_nettype none
+`ifndef CR_ISIDE
+`define CR_ISIDE 1
+`endif
 
 `ifdef B64_FAST
 module b64_ide #(
@@ -324,7 +327,31 @@ module b64_ide (
     reg  [33:0] c_end;
     wire [47:0] lba48 = c_ext ? {lba2_p, lba1_p, fault[9] ? 8'd0 : lba0_p, lba2, lba1, lba0} : {20'd0, dev[3:0], lba2, lba1, lba0};
     wire [16:0] n_sec = c_ext ? {{cnt_p, cnt} == 16'd0, cnt_p, cnt} : {8'd0, cnt == 8'd0 && !fault[5], cnt[7:1], cnt[0] || (fault[5] && cnt == 8'd0)};
-    wire [2:0]  n_now = left < {14'd0, blk} ? left[2:0] : blk;       // sectors in the host's next block
+    // sectors in the host's next block.  (T2, revision 11; docs/IDE_SPEC.md 2.1) It is a register: the compare of
+    // `left` went on through the ring's sums into the states of the command and was the longest path of the board.
+    //   n_aft  what n_now will be when the host has moved this block: from `left - nblk`, in every clock.  `left`,
+    //          `nblk` and `blk` stand for at least the 255 accesses of a block before its last word, so n_aft is that
+    //          value in the clock of the last word.
+    //   n_q    takes n_aft in the clock that takes the block away from `left` (the one write of `left` that can be
+    //          followed by a clock of C_RUN), and the compare of `left` in every other clock.  n_now is used in
+    //          C_RUN only; every other write of `left` is followed by a clock of another state (C_RW2, C_CLOSE,
+    //          C_IDLE, C_RSTW), in which n_q catches up.  A check in simulation is below.
+    localparam  NQ = `CR_ISIDE;
+    wire [2:0]  n_now_c = left < {14'd0, blk} ? left[2:0] : blk;
+    wire [16:0] l_aft = left - {14'd0, nblk};
+    reg  [2:0]  n_aft = 3'd0, n_q = 3'd0;
+    wire        l_step = (d_rd || d_wrw) && !(fault[2] && second) && d_last && !fault[3];   // `left` loses this block
+    always @(posedge clk) begin
+        n_aft <= l_aft < {14'd0, blk} ? l_aft[2:0] : blk;
+        n_q   <= l_step ? n_aft : n_now_c;
+    end
+    wire [2:0]  n_now = NQ != 0 ? n_q : n_now_c;
+`ifndef SYNTHESIS
+    always @(posedge clk) if (cs == C_RUN && n_q !== n_now_c) begin
+        $display("b64_ide: the registered count of the next block (%d) is not the compare's (%d) (left %d, blk %d)", n_q, n_now_c, left, blk);
+        $stop;
+    end
+`endif
     wire        run   = cs == C_RUN;
     wire        c_ok  = run && sd_req && sd_ack && !sd_err;           // the card's side has moved a sector
     wire        b_end = run && (d_rd || d_wrw) && d_last && !ident && !fault[3];      // the host has moved a block
@@ -534,5 +561,11 @@ module b64_ide (
     task abort; begin
         bsy <= 1'b0; erf <= 1'b1; error <= 8'h04; cs <= C_IDLE;
     end endtask
+`ifdef TB_EQV
+`include "b64_ide_eqv.vh"         // (T2; tb/eqv/gen.py) revision 10's module beside this one, every output compared in every clock
+`endif
 endmodule
+`ifdef TB_EQV
+`include "b64_ide_old.v"
+`endif
 `default_nettype wire
