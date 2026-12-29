@@ -215,6 +215,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<LinkCheck> lnk; if (num("link", 0) != 0) lnk.reset(new LinkCheck(m));
     if (kv.count("cycfile")) m.cyc_file = fopen(kv["cycfile"].c_str(), "w");
     std::unique_ptr<GapCheck> gap; if (num("nogap", 0) != 0) gap.reset(new GapCheck(m));
+    if (gap) gap->late_max = MUL == 12 ? 3 : MUL <= 16 ? 4 : MUL == 20 ? 5 : 6;   // (B1) the specification's LATE (4.11), the bench's own table
     const bool dbg_on = num("dbg", 1) != 0, cmds = num("cmds", 0) != 0;
     long reload = (long)num("reload", 0), k_cfg = 0, k_clr = -1; bool trig_seen = false;     // k_cfg: the clock the (last) configuration ended at
 

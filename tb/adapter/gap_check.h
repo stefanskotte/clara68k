@@ -104,7 +104,13 @@ struct GapCheck {
     // told by the bench of every access that begins from the idle bus: lc is what was left of the clocks in which a
     // start is allowed (LATE at the first clock after step 0, 1 at the last, 0 at step 0 itself)
     long n_lc[16] = {0}, n_lcfc[16] = {0};
-    void began(int lc, bool newfc) { n_lc[lc & 15]++; if (newfc) n_lcfc[lc & 15]++; }
+    // (B1) late_max is the specification's LATE for the bench's speed (docs/ADAPTER_SPEC.md 4.11: 3 at 12x, 4 at 14x
+    // and 16x, 5 at 20x, 6 at 22x), set by the bench from its own table and not read out of the design: no access may
+    // begin with more clocks left than that.  This finds a start that is allowed for longer than LATE at every speed,
+    // also where no access with a new function code happens to begin in the clocks that shorten its time before AS
+    // (16x: the planted fault of 15 clocks was not found by that time alone).
+    int late_max = 3; long n_over = 0; int over_most = 0;
+    void began(int lc, bool newfc) { n_lc[lc & 15]++; if (newfc) n_lcfc[lc & 15]++; if (lc > late_max) { n_over++; if (lc > over_most) over_most = lc; } }
     bool finish() {                                          // true: good
         if (phase) m.bench_err(0, "no pause: the program did not end its last phase");
         if (n_phases != 9) m.bench_err(0, ("no pause: " + std::to_string(n_phases) + " phase marks, 9 expected").c_str());
@@ -115,6 +121,8 @@ struct GapCheck {
         if (m.fc_min < 100.0) { char b[120]; snprintf(b, sizeof b, "no pause: a new function code only %.1f ns before AS (this design keeps 100)", m.fc_min); m.bench_err(0, b); }
         // the late start is in use at every speed (phases 7 and 8 ask at every clock of 7M's period); at the speeds at
         // which the write behind a read is asked for before S7 ends (22x), this is what notices a late start that is missing
+        if (n_over) m.bench_err(0, ("no pause: " + std::to_string(n_over) + " accesses began from an idle bus with more clocks left to begin in than LATE allows (up to " +
+                                    std::to_string(over_most) + " left; the specification gives " + std::to_string(late_max) + " at this speed)").c_str());
         { long late = 0; for (int i = 1; i < 16; i++) late += n_lc[i];
           if (late < 8) m.bench_err(0, ("no pause: only " + std::to_string(late) + " accesses began late from an idle bus (the late start of 4.11)").c_str()); }
         fprintf(stderr, "no pause: accesses that began from the idle bus, by the clocks left (0: at step 0):");
