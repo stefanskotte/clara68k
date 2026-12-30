@@ -20,8 +20,8 @@ MapROM tools, and an FPU and a disk test. All files: [releases](https://github.c
 | Speed | [Revision 10](https://github.com/stefanskotte/clara68k/releases/tag/r10) | [Revision 12](https://github.com/stefanskotte/clara68k/releases/tag/r12): four-line SD card |
 |---|---|---|
 | 12x (85 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-12x-r10.zip): runs on our A500, meets the FPGA tool's timing | to come |
-| 16x (113 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-16x-r10.zip): simulated, not run on a board yet | to come |
-| 20x (142 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-20x-r10.zip): simulated, not run on a board yet | to come |
+| 16x (113 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-16x-r10.zip): simulated, not run on a board yet | [download](https://github.com/stefanskotte/clara68k/releases/download/r12/clara68k-030-16x-r12.zip): simulated, not run on a board yet |
+| 20x (142 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-20x-r10.zip): simulated, not run on a board yet | [download](https://github.com/stefanskotte/clara68k/releases/download/r12/clara68k-030-20x-r12.zip): simulated, not run on a board yet |
 | 22x (156 MHz) | [download](https://github.com/stefanskotte/clara68k/releases/download/r10/clara68k-030-22x-r10.zip): ran five hours on our A500 without an error | [download](https://github.com/stefanskotte/clara68k/releases/download/r12/clara68k-030-22x-r12.zip): runs on our A500, the numbers below |
 
 16x, 20x and 22x are overclocks: they are outside the FPGA tool's timing, and no two modules are the same.
