@@ -132,6 +132,8 @@ same commands in the same order).
 | `make -C tb MMU=1 ide` (the disk board alone, its RTL lists, the whole design) | PASS: the lists' checks (82 for the RTL), **38 of 38 runs of the whole design** |
 | `make -C tb MMU=1 fast FAST=22` (the 22x list, with the disk runs at 22x) | **139 of 139 runs pass** |
 | Speeds, `tb/adapter/speed.py` (68020; 68030 with translation off, identity mapping, library-shaped mapping; the FPU load) | **not lower: the recorded clocks.** `bench_c` 32,657 clocks (4.425 clocks per instruction), `cc` 86,708 (5.157), `dhry` 182,032 (5.530), `os` 129,940 (5.640), `copy` 33,851 (6.814), `mem` 247,331 (8.859); with translation on 33,624, 88,820, 189,299, 130,616, 34,708 and 261,084; `fp` 60,413 (11.991), 60,598 with translation. Against the table of 27 December (`docs/LOG.md`, session P1): the same on every load but `bench_c` (2 clocks fewer of 32,659) and `mem` (20 more of 247,311, 5 fewer of 261,089), which move with the SDRAM's refresh; the side-by-side runs of `tb/eqv top` show that revision 11 itself moves no clock |
+| Kickstart 3.1 from the card at 12x with a reset (`RESET=1 sh tb/ide/speed.sh`) | PASS: 512 KB written at 3,079 KB/s and read back at 3,801 KB/s, no long word wrong; after the reset and a second start from the card the file is still what was written (checked at 3,358 KB/s); no access outside its clocks, no read of the status held longer than 1,023 clocks; the card model's rules kept |
+| `sh tb/ide/kick.sh` (Kickstart 3.1 with the disk board, 12x) | PASS |
 T2-TABLE
 
 **The bench for a design fault in the owner's steps** (step 5; `tools/ide/cstress`, `tb/ide/stress.sh`,
