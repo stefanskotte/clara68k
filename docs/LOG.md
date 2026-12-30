@@ -154,6 +154,12 @@ that reach the core inside an instruction line fill.
   and 135 rounds, none wrong. Interrupt requests reached the core inside an instruction line fill 962 times,
   in 22 different clocks of a fill; 439,655 line fills; the processor never halted and took no exception
   other than interrupts.
+- **22x (`MUL=22`, the boot bench built with `FAST=22`): PASS.** Both runs GOOD with both caches on: 80
+  loads and 160 calls each, none wrong, the generator's check sum; 1,792 and 1,823 timer interrupts; the
+  tasks did 108 and 108, then 107 and 109 rounds, none wrong. Interrupt requests reached the core inside an
+  instruction line fill 701 times, in 26 different clocks of a fill; 379,221 line fills; no halt, no
+  exception other than interrupts. **No design fault was found at either speed**, so the restructure was
+  not stopped.
 T2-STRESS
 
 T2-RESULTS
