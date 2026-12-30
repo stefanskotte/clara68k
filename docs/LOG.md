@@ -172,6 +172,54 @@ that reach the core inside an instruction line fill.
   That is a limit of the bench, said here plainly (O-508).
 T2-STRESS
 
+**The hand-over** (`build/handover/carol68k_8`, not in the repository; made by `syn/all/deliver.sh` with
+`README=syn/all/readme11.py`, every file proved again before it was copied; `SHA256SUMS.txt` verified):
+
+| Folder | File | Seed, worst path | Flash image, SHA-256 |
+|---|---|---|---|
+| `22x/` | `carol68k_030_fpu_22x_rise` (`id=56E8 b=B3`), netlist from commit `a9c06f8` | seed 4 of eight, chosen by the rule; 10.20 ns of 6.41, ratio 1.592 | `b3d27627fd5b24a26fcc6248b8772d080e4cff3e751ffcb9e4931a6a330862b4` |
+| `12x/` | `carol68k_030_fpu_rise` (`id=13E4 b=B3`), netlist from commit `6ae3a6a` | seed 1 of eight; 10.38 ns of 11.75 | `fcca13e18547f4aaf663c9fdc37dc27e995dbbfb6ccbbd58a49d59368c7f3fc0` |
+
+The RTL has not changed since commit `ad7504c`; the two netlists were made from later commits that changed
+tests, scripts and documents. With the folders: `README.txt` for a tester (Windows and Mac), `READY_22x.txt`
+(29 December, about 16:20), `READY_12x.txt` (30 December, about 01:50), `READY_ALL.txt`, lide.rom's notice,
+`COPYING` and the unopened source archive, the floppy images of the FPU check and of `dspeed` (the latter
+taken as files from `~/Devel/cleanroom-68020-bitstreams/carol68k_7/dspeed`, read only). The early figures
+are in `build/handover/T2_STATUS.txt`. Nothing was flashed, sent or copied to a USB drive.
+
+**Changed on the word of the coordinator's session** (two messages between sessions, 29 and 30 December;
+they are not the owner's):
+- 29 December: the 22x file of revision 10 with seed 2, the same netlist as the failing seed 1, runs on the
+  owner's A500 (11 of 11 starts), so the failure was the placement's timing; the bench of step 5 was moved
+  behind the early 22x placements. That point (9.72, 10.01 ns) is in `syn/fast/iside.py`'s `RAN`.
+- 30 December, after `READY_12x.txt`: **16x and 20x are not built or simulated for revision 11** (a later
+  revision, session S4, branched from `6ae3a6a`, carries this rearrangement and is offered at all four
+  speeds); **`make -C tb mmu30-whole` is not started**; one job at a time; then the identity-mapped list
+  with its must-fail copies, the 68020's whole adapter list, the stress bench at 22x with its must-fail
+  case, and `kick.sh`.
+
+**Not done, and why:**
+- **16x and 20x**: not built, on the coordinator's word (above). `syn/all/readme11.py` and `README.txt`
+  speak of the two speeds that are in the folder.
+- **`make -C tb mmu30-whole`** (both probes on the whole design with the caches off, about twelve hours on
+  a core of its own): **has not run on this revision.** The probes pass on the core with its block against
+  the chip's recorded answers, and `whole.sh build lf` and `us_whole.sh` pass on the whole design.
+- **The 20x and 16x lists** (`make -C tb MMU=1 fast FAST=16` and `20`): not run; no file of those speeds.
+- `tb/eqv` leaves out random traffic seed 43 with `-p -u` (O-502), and the two flash copies of
+  `mutants_s9b.sh` were skipped (they need `make -C tb MMU=1 IDENT=1 ide`, which is not in this plan).
+- The stress bench was not run at 16x and 20x.
+- Nothing has run on a board.
+
+**Things that went wrong in this session, for whoever reads the numbers:**
+- The first start of the 22x list ran eight simulations at once for about five minutes (O-507).
+- A count in the first status note said `x_ireq` was earlier in four of eight placements; it is three. The
+  log, the status file and the coordinator's session have the corrected number.
+- The first form of the stress program never ran its two tasks and left the data cache off (above).
+- The 68020's adapter list was started at 14:22 on 29 December, paused for the load, and ended by its own
+  time limit of eight hours at 41 of 301 runs while paused; it was run again whole.
+- The load governor found this session's own command shell by the name of a job chain twice and paused it;
+  the shell was ended by its process id, no test was touched.
+
 T2-RESULTS
 
 **Questions, each with a recommendation; the session went on with the recommendation.**
