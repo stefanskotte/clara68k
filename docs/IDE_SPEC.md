@@ -1264,6 +1264,50 @@ the module since 29 December, not run yet); Kickstart 1.3, 2.04 and 3.2 from the
 card pulled out on hardware (in simulation a card that stops answering ends the command with the card's
 error after the attempts of section 7, and it stays gone until the FPGA is loaded, as before).
 
+**Revision 12 (session S4, 29 and 30 December 2026): the card's own mode, four data lines, reading ahead**
+(section 7A, and section 6 for reading ahead). `tb/ide/README.md` has the benches, the model's settings and
+the fault bits.
+
+| Check | Result |
+|---|---|
+| The program of the card's side (`tools/ide/sdprog.py --check`) | passes: 990 words |
+| The model's tests on the RTL (`make -C tb/ide SD4=1 rtl4`): 16 runs, one for each kind of card and of fault of a card (counting in blocks, in bytes, of the first version; refusing four lines; a data line stuck; left in SPI mode; found at rest, in a read stream, in a block, programming; a block that comes early; wrong bits read, wrong bits written; no high speed; no CMD6; nonsense above 25 MHz) | all pass: 2.1 to 2.8 million accesses compared in each, 0 mismatches, 0 rules of the card broken |
+| The own mode's bench (`make -C tb/ide SD4=1 sd4`, `tb/ide/tb_sd4.cpp`) at 12x clocks and at 22x clocks: the kinds of card, wrong bits on each single line, reading ahead and what closes the stream, a block counts as written only when the card is no longer busy, resets and reloads inside a transfer, no card, a card pulled out | 2,233 checks at each, 0 failed |
+| Its planted faults (`sd4-mutants`): 17 of `b64_sdc.v`, 3 of reading ahead, and "every bit half as long" at 22x clocks | 20 of 20 found, and the 21st |
+| Old beside new: `b64_ide.v` with reading ahead off and the SPI pair, against revision 10 (`tb/eqv/run.sh ide`) | 82 checks, no difference in any clock |
+| The whole design at 12x, the disk list (`make -C tb MMU=1 ide-top`), with the own mode's cards and faults | 49 of 49 runs |
+| Its fault runs (`tb/ide/top.sh mutants`), with four new fault bits of the card's side | 37 of 37 as they must be |
+| The lights (`tb/led`) | unit: 7 of 7 faults found; whole design: 13 of 13 |
+| The adapter's list at 12x (`make -C tb MMU=1 adapter`) | 308 of 308 runs |
+| The 22x list (`make -C tb MMU=1 FAST=22 fast`): the bus runs of that speed, the acceptance program with `lide.rom`, the own mode's cards and faults | 143 of 143 runs |
+| Kickstart 3.1 from the card at 22x, a card that pauses, with a RESET and a second start (`tb/ide/speed.sh`, `RESET=1`) | passes: 512 KB written, read and compared through the file system, 0 long words wrong, also after the reset; every access in its fixed clocks; the card's rules kept |
+| The same at 12x | passes, the same checks |
+| Bench test 0i for the module alone (`rtl/a7/a7_0i_sd4w.v`, `sh tb/a7/run_i.sh`): 4 KB in the middle of the card written with four lines and put back | 29 of 29 runs as they must be (26 cards and faults of cards, 3 planted faults) |
+
+**Two runs and two fault runs had to be corrected, and what that says.** In the first pass of the 12x disk
+list two runs failed and in its fault runs two were not as they must be. All four were expectations of
+revision 11's SPI mode: (1) a card without CMD59 has no check sums in SPI mode and is written at the slow
+clock, but in its own mode the check sums are always on, so it is written at the fast clock; the old case is
+kept as a second run with the card left in SPI mode. (2) With one wrong block in 20 the fast clock is given up
+only when two failures follow each other, which is chance; the list now has a run with one in 20 that expects
+the clock kept and one with one in 2 that expects it given up. (3) The fault "ACMD6(0) left out" was hidden by
+the next step of the way back; its run now asks that reads stay at the fast clock. (4) A "reference" with
+wrong bits at every clock failed, and must: such a card ends in the card's error, never in wrong data without
+an error; it was removed. The corrected runs were run again alone and then in the whole list above.
+
+**On the board** (given by the coordinator's session; not measured by this one). Bench test 0i on the module
+alone with three cards (a PNY 64 GB, a SanDisk Ultra 64 GB, a SanDisk 8 GB SDHC): every confirmed run good
+(`res=1 n=0400 wf=2000 bad=0000 fb=0000 d=CD08`), also a reload of the file with the card still in its own
+mode. The 22x file of this revision on the owner's A500 with the SanDisk Ultra 64 GB: about 40 minutes and 15
+starts, 0 wrong in every finished compare; `fpucheck` 111 of 111; 5 of 5 resets with MapROM reached the
+desktop; speeds in section 12.
+
+**Not shown:** how long a real card pauses in its own mode (bench test 0h has not run; 0i gave a rough sign
+only); the 12x, 16x and 20x files on a board; cold starts in a row, hours of use, sound, other cards in the
+Amiga; a card that refuses four lines or that an older file left in SPI mode, on hardware (in simulation
+both go the way back that section 7A.5 gives); the test lists of 16x and 20x with this revision (their
+files were built, the 22x list and the 12x lists were run); Kickstart 1.3, 2.04 and 3.2.
+
 ## 12. Size and timing
 
 (The newest measurements are at the end of this section: revision 5 with the board's inputs behind
@@ -1585,3 +1629,72 @@ A read of 512 KB now spends 63 ms of its 138 ms waiting for the card's side with
 once, and 207 of 297 ms on the slow card: **on a slow card the card's own pauses are two thirds of a read
 and more of a write**, and a faster clock or more data lines can only shorten the rest. That is the
 question bench test 0h puts to the cards (`docs/STUDY_IDE.md` 9.8 and 9.9).
+
+**Revision 12 (session S4, 29 and 30 December 2026): the card's own mode with four lines.** The card's side
+is `b64_sdc.v` (one bit engine and a program of 990 words of 36 bits in two block RAMs) in place of
+`b64_sdspi.v`, and `b64_ide.v` reads ahead. The adapter alone, flat: 8,687 LUT4 (revision 11: 7,951).
+
+| Build (the 68030 with its MMU, the FPU, the IDE board) | Cells of 24,288 (left) | Flip-flops | Block RAMs | Multipliers | Worst path, the eight seeds | Used |
+|---|---|---|---|---|---|---|
+| 12x, `carol68k_030_fpu_rise`, 11.75 ns | 23,908 (380) | 9,560 | 53 | 8 | 11.05 11.34 10.84 10.61 10.69 **11.78** 10.60 10.60 ns | not handed over (below) |
+| 16x, 8.81 ns | 23,667 (621) | 9,612 | 53 | 8 | ratios 1.181 1.218 1.247 1.291 1.175 1.206 1.207 1.193 | seed 5, 10.35 ns |
+| 20x, 7.05 ns | 23,752 (536) | 9,618 | 53 | 8 | ratios 1.557 1.478 1.500 1.553 1.494 1.518 1.472 1.532 | seed 7, 10.37 ns |
+| 22x, 6.41 ns | 23,701 (587) | 9,618 | 53 | 8 | ratios 1.663 1.695 1.701 1.653 1.673 1.656 1.688 1.641 | seed 7, 10.82 ns |
+
+**12x: one placement of eight misses** (seed 6: 11.78 ns, 0.03 ns over; seed 2 has 0.41 ns of margin, the
+other six 0.70 to 1.15 ns). The path is inside the core (`jp` through `i_spec`, `bbad`, `wst` and `ibh` to
+`dgo`: eight LUT levels, 7.4 of its 11.78 ns routing) and no cell of the disk is on it: the chip is fuller
+(revision 11 at 22x: 23,150 cells) and the placer has less room. Whether a 12x file is handed over under the
+exception for one placement of eight is the owner's to say; none was. At 22x one placement of eight is inside
+the rule of `i_ack` and `x_ireq` (`syn/fast/iside.py`; revision 11: five of eight), and it was used. No cell
+of the disk is on the worst paths of the 22x placement (`paths.txt`): its worst is the reset's register to a
+pad's enable.
+
+**Speed with revision 12, unit level** (`make -C tb/ide SD4=1 sd4-speed`: the disk board and the card's side
+alone, 128 sectors in two commands of 64, a host that takes one long word after the other; KB/s read /
+written; a pause is the same time in every column; a row counts only if no command ended in an error and
+the fast clock was kept):
+
+| The card's pauses (between sectors, before a stream, busy after a sector written) | SPI, a stream a command (as revision 11) | Four lines, no reading ahead | Four lines, reading ahead |
+|---|---|---|---|
+| 12x: none | 5,067 / 5,021 | 18,692 / 18,373 | 19,001 / 18,373 |
+| 12x: 40 us, 0.3 ms, 0.3 ms | 3,504 / 1,249 | 7,175 / 1,524 | 7,443 / 1,524 |
+| 12x: 120 us, 1 ms, 1 ms | 2,153 / 455 | 3,136 / 487 | 3,287 / 487 |
+| 12x: 250 us, 2 ms, 2 ms | 1,330 / 238 | 1,649 / 247 | 1,730 / 247 |
+| 22x: none | 4,682 / 4,645 | 17,764 / 17,390 | 17,970 / 17,390 |
+| 22x: 40 us, 0.3 ms, 0.3 ms | 3,321 / 1,225 | 7,004 / 1,517 | 7,240 / 1,517 |
+| 22x: 120 us, 1 ms, 1 ms | 2,081 / 452 | 3,103 / 486 | 3,247 / 486 |
+| 22x: 250 us, 2 ms, 2 ms | 1,302 / 237 | 1,640 / 246 | 1,719 / 246 |
+
+One line in the own mode with reading ahead is SPI's figure to within 2 % (12x: 5,078 / 5,028 without
+pauses). With a host that waits 30 clocks between two long words the 12x figures without pauses are 4,927
+and 8,399: the host's copy is then the limit.
+
+**Speed with revision 12, the whole design** (Kickstart 3.1, the 68030, 512 KB written and read back through
+the file system by `tools/ide/dspeed`, `tb/ide/speed.sh`; KB/s written and read; "old" is the same netlist's
+source built with `SDC_OWN = 0` and `IDE_RA = 0`: the same engine held to SPI mode, no reading ahead, which
+is what revision 11 does):
+
+| | Old (SPI, one line) | New (four lines, reading ahead) |
+|---|---|---|
+| 22x, a card that never pauses | 2,921 and 3,540 | **5,168 and 8,559** |
+| 22x, a card that pauses 120 us between sectors, 1 ms before a stream, 1 ms busy | 417 and 1,837 | **478 and 2,768** |
+| 12x, the same pausing card | not run | 479 and 2,816 |
+
+Said plainly about the second row: the SPI model counts a pause in bytes that the board clocks, the own
+mode's model in time. A first old run, with the bytes worked out from the unit bench (2,025 bytes for 1 ms
+busy), gave 731 and 2,399, but its card was busy for about 0.5 ms a sector, not 1 ms: in the whole design a
+waiting byte takes the board about 250 ns at 22x where the unit bench measured 494 ns (why they differ was
+not looked into). The row's old figure is from a second run with the bytes set from the whole design's own
+times (4,000 bytes busy, 538 between sectors, 4,484 before a stream); its calls show the pauses meant (a
+sector written takes 1.16 ms where it takes 0.15 ms without pauses, a sector read 0.27 ms against 0.14).
+**With a card that is busy a millisecond after every sector, four lines give 1.15 times the writes** (the
+busy time is nearly all of it) **and 1.5 times the reads.**
+
+**On the board** (given by the coordinator's session, the owner's A500, SanDisk Ultra 64 GB, the 22x file of
+this revision, 0 wrong in every finished compare): without MapROM the file system reads 5.8 to 6.5 MB/s and
+writes 3.7 to 3.9 MB/s, and xSysInfo's drive test shows 12.1 MB/s; with MapROM reads 14.1 to 15.8 MB/s,
+writes 5.9 to 6.1 MB/s, the drive test 16.0 MB/s. Revision 10 on the same board and card at 22x, one line:
+2,712 and 2,730 KB/s read, 2,167 written, the drive test 3.5 MB/s. So this card pauses far less than the
+model's "pausing card" above; how long it does pause in its own mode has still not been measured (bench
+test 0h).
