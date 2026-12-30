@@ -215,6 +215,27 @@ T2-RESULTS
   22x list ran so for about five minutes before it was stopped (by its process ids) and started again with
   `TBJ=1`. **Recommendation: the coordinator's task texts name `TBJ`**, or the default becomes 1.
 
+- **O-508. The new bench notices a cache that keeps stale lines only now and then.** Its must-fail case
+  (the instruction cache follows no write and no cache clear from the program's first mark) let the first
+  run of the program pass and was noticed in the second, by one illegal instruction. The pieces are loaded
+  into one buffer, but the code that runs between two calls has usually replaced the buffer's lines in the
+  cache by then. The bench does what the owner's steps did; it is not a sharp test of the cache's rules (the
+  adapter's list has those: `tb/adapter/cache_rt.v`, the cache switch's runs). **Recommendation: keep the
+  bench as the picture of the owner's steps, and if a sharper one is wanted, add a mode in which the piece
+  is called, changed in place and called again with nothing between** (no file system call, the tasks not
+  woken); a short session, not part of this row.
+- **O-509. Eighteen runs of the adapter's list fail under the identity mapping (`make -C tb MMU=1 IDENT=1
+  adapter`), on revision 10's logic as well.** They are R1's "no pause" runs (`no_pause_phase_0` to `_11`
+  and six more; `rom=nogap`): the bench's check says that a Chip RAM cycle began one clock of the Amiga's
+  7 MHz after the one before it and that too few cycles followed without a pause. The same bench built
+  with `CR_ISIDE=0` (revision 10's instruction side) gives the same text byte for byte on
+  `no_pause_phase_0`, so revision 11 did not make it. R1's log says the lists with `IDENT=1` were not run
+  on that change; with translation on, an access leaves the core a clock later, which is probably all it
+  is, but that was not looked into here. Without the mapping all of them pass (308 of 308). **Recommendation:
+  R1's rows get a line on what "no pause" means with translation on**: either the check is not asked under
+  `IDENT=1`, or the pause is a loss of Chip RAM speed under the MMU libraries that someone wants back. The
+  coordinator decides; this session changed nothing for it.
+
 T2-QUESTIONS
 
 ## 28 and 29 December 2026: one design with everything that is finished, and board files of it at four fixed speeds (row A26, session B1; branches b1-all and b1-one)
