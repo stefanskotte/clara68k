@@ -135,6 +135,7 @@ same commands in the same order).
 | Kickstart 3.1 from the card at 12x with a reset (`RESET=1 sh tb/ide/speed.sh`) | PASS: 512 KB written at 3,079 KB/s and read back at 3,801 KB/s, no long word wrong; after the reset and a second start from the card the file is still what was written (checked at 3,358 KB/s); no access outside its clocks, no read of the status held longer than 1,023 clocks; the card model's rules kept |
 | `sh tb/ide/kick.sh` (Kickstart 3.1 with the disk board, 12x) | PASS |
 | `make -C tb MMU=1 IDENT=1 adapter` (the same list with translation on: the identity mapping) | **289 of 307 pass; 18 fail, and they fail on revision 10's logic as well** (R1's "no pause" runs; O-509) |
+| The must-fail copies of the 68030's lists (`make -C tb mmu-top-mutants`'s scripts, then `tb/mmu30/mutants_us.sh`) | 78 copies noticed (the top level's 5, `mutants_fl.sh` 5, `_s6` 6, `_s7` 17, `_s8` 7, `_s9` 17, `_s9b` 10 with its two flash copies skipped for want of `MMU=1 IDENT=1 ide`, `_p1` 11); `lf.sh mutants` 3 of 3; `mutants_us.sh` 6 of 6. **`us_whole.sh mutants`: `super_late6` was NOT noticed at first**: the copy delays the core's `i_super`, and since revision 11 the adapter takes the bit from the core's second output `i_usr`, so the planted fault no longer reached the cache. The copy now delays both (commit `bb52ba6`); with that 4 of 4, `super_late6` in 3 of 3 runs |
 T2-TABLE
 
 **The bench for a design fault in the owner's steps** (step 5; `tools/ide/cstress`, `tb/ide/stress.sh`,
