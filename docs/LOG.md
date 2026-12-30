@@ -1,6 +1,6 @@
 # Carol68k: log (newest first)
 
-## 29 December 2026: revision 11, more time on the instruction side without a clock more (row A27, session T2; branch a27-iside)
+## 29 and 30 December 2026: revision 11, more time on the instruction side without a clock more (row A27, session T2; branch a27-iside)
 
 **Goal (the coordinator's task).** On 29 December the 22x file of revision 10 (seed 1, ratio 1.667) failed on
 the owner's A500 with the instruction cache on; its 12x file is good. Session B1's table of the latest
@@ -17,7 +17,9 @@ changed the order): the 22x TEST file of revision 10 with seed 2, the same netli
 RUNS on the owner's A500 with both caches on (11 of 11 starts). So the failure was that placement's timing,
 not the design. The goal stays; the bench for a design fault is no longer urgent and comes after the early
 placements; "if the restructure turns out to cost more than it gives, say so early: a good choice of seed
-is a working fallback". This session answered once, with the early figures.
+is a working fallback". This session answered three times: with the early figures, at the 22x hand-over
+and at the 12x hand-over. A second message, of 30 December, cut the plan short (below, "Changed on the word of
+the coordinator's session").
 
 **What was read.** No Motorola manual and no other outside document was opened in this session: the work
 is a rearrangement of this project's own logic. Read: `CLAUDE.md`, `docs/PLAN.md` rows A22 to A26,
@@ -136,7 +138,7 @@ same commands in the same order).
 | `sh tb/ide/kick.sh` (Kickstart 3.1 with the disk board, 12x) | PASS |
 | `make -C tb MMU=1 IDENT=1 adapter` (the same list with translation on: the identity mapping) | **289 of 307 pass; 18 fail, and they fail on revision 10's logic as well** (R1's "no pause" runs; O-509) |
 | The must-fail copies of the 68030's lists (`make -C tb mmu-top-mutants`'s scripts, then `tb/mmu30/mutants_us.sh`) | 78 copies noticed (the top level's 5, `mutants_fl.sh` 5, `_s6` 6, `_s7` 17, `_s8` 7, `_s9` 17, `_s9b` 10 with its two flash copies skipped for want of `MMU=1 IDENT=1 ide`, `_p1` 11); `lf.sh mutants` 3 of 3; `mutants_us.sh` 6 of 6. **`us_whole.sh mutants`: `super_late6` was NOT noticed at first**: the copy delays the core's `i_super`, and since revision 11 the adapter takes the bit from the core's second output `i_usr`, so the planted fault no longer reached the cache. The copy now delays both (commit `bb52ba6`); with that 4 of 4, `super_late6` in 3 of 3 runs |
-T2-TABLE
+| `make -C tb adapter` (the 68020 build, the whole list at 12x) | **301 of 301 runs pass** |
 
 **The bench for a design fault in the owner's steps** (step 5; `tools/ide/cstress`, `tb/ide/stress.sh`,
 `tb/ide/README.md`). Kickstart 3.1 (by its path, a black box) on the whole design with the 68030, its MMU,
@@ -170,7 +172,6 @@ that reach the core inside an instruction line fill.
   likely the code that runs between two calls (the file system, the driver, the two tasks' routines of 12 KB
   each) has by then replaced the lines of the buffer in the cache, so a stale line is seldom still there.
   That is a limit of the bench, said here plainly (O-508).
-T2-STRESS
 
 **The hand-over** (`build/handover/carol68k_8`, not in the repository; made by `syn/all/deliver.sh` with
 `README=syn/all/readme11.py`, every file proved again before it was copied; `SHA256SUMS.txt` verified):
@@ -220,7 +221,6 @@ they are not the owner's):
 - The load governor found this session's own command shell by the name of a job chain twice and paused it;
   the shell was ended by its process id, no test was touched.
 
-T2-RESULTS
 
 **Questions, each with a recommendation; the session went on with the recommendation.**
 
@@ -287,7 +287,6 @@ T2-RESULTS
   `IDENT=1`, or the pause is a loss of Chip RAM speed under the MMU libraries that someone wants back. The
   coordinator decides; this session changed nothing for it.
 
-T2-QUESTIONS
 
 ## 28 and 29 December 2026: one design with everything that is finished, and board files of it at four fixed speeds (row A26, session B1; branches b1-all and b1-one)
 
