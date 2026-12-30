@@ -27,7 +27,7 @@
 #include <cstring>
 #include <unistd.h>
 #include "Vide_unit.h"
-#include "sdcard_model.h"
+#include "sdpins.h"
 extern "C" {
 #include "ide_model.h"
 void rt_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors);
@@ -37,7 +37,7 @@ void rt_write(ide_model *m, uint32_t offs, int size, uint32_t data);
 }
 
 static Vide_unit *top;
-static SdCard *sd;
+static SdCardT *sd;
 static ide_model *cur;
 static const uint8_t *g_rom;
 static unsigned long long now, t_start;
@@ -67,10 +67,10 @@ static void tick()
         uint8_t b0 = g_rom[(xaddr * 2) & 0x7fff], b1 = g_rom[(xaddr * 2 + 1) & 0x7fff];
         top->x_beat = 1; top->x_data = ((uint32_t)b0 << 24) | (b0 << 16) | (b1 << 8) | b1; xcnt = -1;
     }
-    top->sd_miso = sd->miso(now * TCK + TCK / 2); top->clk = 0; top->eval();
+    SD_LEVELS(top, sd, now * TCK + TCK / 2); top->clk = 0; top->eval();
     now++;
-    top->sd_miso = sd->miso(now * TCK); top->clk = 1; top->eval();
-    sd->pins(top->sd_cs_n, top->sd_clk, top->sd_mosi, now * TCK);
+    SD_LEVELS(top, sd, now * TCK); top->clk = 1; top->eval();
+    SD_PINS(top, sd, now * TCK);
     if (top->x_want && xcnt < 0) { xcnt = 2 + (int)(rnd() % 6); xaddr = top->x_addr; }
 }
 static void idle(int n) { while (n-- > 0) tick(); }
@@ -109,7 +109,12 @@ static void card_gone()
     sd_rdf += sd->n_rd_fast; sd_wrf += sd->n_wr_fast; sd_flip += sd->n_flip; sd_crcbad += sd->n_crcbad; sd_over += sd->n_over;
     if (sd->need13) { sd_err++; fprintf(stderr, "CHECK [SD card]: the status was never read after a write\n"); }
     sd_err += sd->errors; sd_rd += sd->n_rd; sd_wr += sd->n_wr; sd_cmd += sd->n_cmd; sd_13 += sd->n_13; sd_13bad += sd->n_13bad;
-    if (sd->stream && sd->stream != 3) { sd_err++; fprintf(stderr, "CHECK [SD card]: a stream was left open\n"); }
+#ifdef SD4
+    if (sd->stream == 2)                    // (revision 12: a read stream stays open, for reading ahead)
+#else
+    if (sd->stream && sd->stream != 3)
+#endif
+    { sd_err++; fprintf(stderr, "CHECK [SD card]: a stream was left open\n"); }
     delete sd; sd = 0;
 }
 static void report()
@@ -137,7 +142,7 @@ static void start_limit(const uint8_t *rom)
     const double ms = 1000 * 11.75;
     for (int never = 0; never < 2; never++) {
         g_rom = rom; top = new Vide_unit; xcnt = -1; top->fault = 0; top->fault2 = 0;
-        sd = new SdCard; sd->present = true; sd->sectors = 1u << 21; sd->ready_after = 0; sd->ready_ns = never ? 1e30 : 1200 * ms;
+        sd = new SdCardT; sd->present = true; sd->sectors = 1u << 21; sd->ready_after = 0; sd->ready_ns = never ? 1e30 : 1200 * ms;
         sd->io = [](uint64_t, uint8_t *, int) { return 0; };
         top->amiga_rst = 1; top->core_rst = 1; idle(20); top->amiga_rst = 0; top->core_rst = 0;
         t_start = now;
@@ -161,7 +166,7 @@ void rt_init(ide_model *m, const uint8_t *rom, uint8_t *disk, uint64_t sectors)
     card_gone(); if (top) { top->final(); delete top; }
     top = new Vide_unit; xcnt = -1;
     int f = envi("IDE_FAULT", 0); top->fault = (f && f < 32) ? 1u << (f - 1) : 0; top->fault2 = f >= 32 ? 1u << (f - 32) : 0;
-    sd = new SdCard; sd->rs = rnd() | 1;
+    sd = new SdCardT; sd->rs = rnd() | 1;
     int kind = envi("IDE_CARD", 0); if (sectors > (1u << 22)) kind = 0;
     sd->present = m->present != 0; sd->ver = kind == 2 ? 1 : 2; sd->ccs = kind == 0; sd->sectors = sectors;
     sd->ready_after = (int)(rnd() % 5); sd->slow = 1 + (int)(rnd() % 6);

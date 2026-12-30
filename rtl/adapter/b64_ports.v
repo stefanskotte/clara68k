@@ -48,6 +48,9 @@
 //  - a data access is taken when d_req is high and neither d_ack nor d_berr.
 `default_nettype none
 
+`ifndef CR_ISIDE
+`define CR_ISIDE 1     // (T2; docs/MMU_SPEC.md 12.8) 0: the instruction side as it was in revision 10
+`endif
 module b64_ports (
     input  wire        clk,
     input  wire        rst,              // with the core's reset
@@ -101,6 +104,8 @@ module b64_ports (
 `ifdef CR68030
     // the 68030's faster form of translation (docs/MMU_SPEC.md 12.5): from the MMU block to the two caches
     input  wire        d_pk, d_pkf, d_pkg, i_pk, i_pkf, i_pke, pk_clr,
+    input  wire [31:2] i_ca, i_xa,      // (T2) b64_icache.v: the two registers i_addr is chosen from, and the choice
+    input  wire        i_xs,
     // (S9b, O-242; docs/MMU_SPEC.md 12.7) The answers of the data port as the core may see them, in registers of this
     // module's own.  The MMU block lets d_ack and d_berr through to the core or not (a table search's accesses and the
     // first part of an access over a page's end are not the core's) and adds its own bus error; that gate stood behind
@@ -305,7 +310,12 @@ module b64_ports (
     always @(posedge clk) begin
         wl_q <= d_req && d_we && d_sd && !rst; wl_xl <= d_wxl; wl_idx <= d_addr[7:4];
     end
+`ifdef CR68030
+    b64_icache #(.SPLIT(`CR_ISIDE)) u_ic (
+        .i_ca(i_ca), .i_xa(i_xa), .i_xs(i_xs),
+`else
     b64_icache u_ic (
+`endif
         .clk(clk), .rst(rst),
         .i_req(i_req && !away), .i_addr(i_addr), .i_super(i_super), .i_ack(i_ack), .i_rdata(i_rdata), .i_berr(i_berr),
         .i_bus(i_bus), .i_sd(i_sd), .i_sda(i_sda),

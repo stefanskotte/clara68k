@@ -68,12 +68,20 @@
 // as new whenever i_req is high and i_ack is not.
 `default_nettype none
 
-module b64_icache (
+module b64_icache #(
+    // (T2; docs/ADAPTER_SPEC.md 13.7) 1: the compares of the fetch address are made twice, of the core's address
+    // register and of the MMU block's, and the block's choice between the two (i_xs) joins their results; 0: they are
+    // made of i_addr, the address behind that choice, as until revision 10.  The answers are the same in every clock.
+    parameter SPLIT = 0
+) (
     input  wire        clk,
     input  wire        rst,
     // the core's instruction port
     input  wire        i_req,
     input  wire [31:2] i_addr,
+    input  wire [31:2] i_ca,             // (SPLIT) the core's address register,
+    input  wire [31:2] i_xa,             //   the MMU block's,
+    input  wire        i_xs,             //   and which of them i_addr is in this clock (1: the block's)
     input  wire        i_super,
     output reg         i_ack,
     output wire [31:0] i_rdata,
@@ -177,8 +185,22 @@ module b64_icache (
     reg  [1:0]  im_next = 2'd0;
     reg  [27:0] in_la;
     reg         in_v = 1'b0;
-    wire [3:0]  im_hit = {im_v[3] && im_la[3] == i_la, im_v[2] && im_la[2] == i_la,
-                          im_v[1] && im_la[1] == i_la, im_v[0] && im_la[0] == i_la};
+    // (T2) every compare of the fetch address below is made for the core's register and for the block's, and i_xs
+    // chooses behind the compare.  i_addr itself goes to the memories and into registers only.
+    wire [27:0] la_c = SPLIT != 0 ? i_ca[31:4] : i_la, la_x = i_xa[31:4];
+    wire [5:0]  lo_c = SPLIT != 0 ? i_ca[7:2] : i_addr[7:2], lo_x = i_xa[7:2];
+    wire        xs   = SPLIT != 0 && i_xs;
+    wire [3:0]  im_hc = {im_v[3] && im_la[3] == la_c, im_v[2] && im_la[2] == la_c,
+                         im_v[1] && im_la[1] == la_c, im_v[0] && im_la[0] == la_c};
+    wire [3:0]  im_hx = {im_v[3] && im_la[3] == la_x, im_v[2] && im_la[2] == la_x,
+                         im_v[1] && im_la[1] == la_x, im_v[0] && im_la[0] == la_x};
+    wire [3:0]  im_hit = xs ? im_hx : im_hc;
+`ifndef SYNTHESIS
+    always @(posedge clk) if (SPLIT != 0 && !rst && i_addr !== (i_xs ? i_xa : i_ca)) begin
+        $display("b64_icache: i_addr %h is not the address i_xs chooses (%b: %h, %h)", {i_addr, 2'b00}, i_xs, {i_ca, 2'b00}, {i_xa, 2'b00});
+        $stop;
+    end
+`endif
 
     // The look-up of the next line (A8: 3 clocks).  It starts with every acknowledge of a fetch from
     // the cache, and the line can be hit in the third clock after that one:
@@ -197,7 +219,7 @@ module b64_icache (
     reg         nxv1 = 1'b0, nxv2 = 1'b0, nxv3 = 1'b0, nxv4 = 1'b0;
     reg         it_m, in_m, is_m;
     wire        in_ve  = in_v || (nxv4 && in_m && in_ok);
-    wire        in_hit = in_ve && in_la == i_la;
+    wire        in_hit = in_ve && (xs ? in_la == la_x : in_la == la_c);
     assign it_ra = nxv1 ? nx_pre[9:0] : i_addr[13:4];
     always @(posedge clk) begin
         it_m <= it_qr == {1'b1, i_sdq[22:12]};
@@ -216,9 +238,11 @@ module b64_icache (
     wire [9:0]  drop_idx = (ist == I_CLRE) ? clre_idx : i_aq[13:4];   // a line that a fill replaces, or a cleared entry
     wire        drop_now = ((ist == I_FW || ist == I_FILL) && !fw_t) || ist == I_CLRE;
     // ---- a write that the cache has not yet followed
+    function wr_a(input [3:0] a);
+        wr_a = (d_wlive && (d_wxl || d_widx == a)) || (s1_v && s1_la[3:0] == a) || (s2_v && s2_la[3:0] == a) || (s3_v && s3_la[3:0] == a);
+    endfunction
     wire        wr_act_i = !fault[4] && !nosn &&
-                           ((d_wlive && (d_wxl || d_widx == i_addr[7:4])) || (s1_v && s1_la[3:0] == i_addr[7:4]) ||
-                            (s2_v && s2_la[3:0] == i_addr[7:4]) || (s3_v && s3_la[3:0] == i_addr[7:4]));
+                           (xs ? wr_a(lo_x[5:2]) : wr_a(lo_c[5:2]));
     wire        wr_act_p = (s1_v && s1_la[3:0] == nx_pre[3:0]) || (s2_v && s2_la[3:0] == nx_pre[3:0]) ||
                            (s3_v && s3_la[3:0] == nx_pre[3:0]);             // (the look-up in nxv1)
     wire        wr_act_n = (s1_v && s1_la[3:0] == nx_la[3:0]) || (s2_v && s2_la[3:0] == nx_la[3:0]) ||
@@ -250,12 +274,14 @@ module b64_icache (
 `else
     wire        i_fast   = i_req && !i_ack && !i_hold && hits_on && !wr_act_i && !map_chg && (|im_hit || in_hit);
 `endif
-    wire        aq_line  = i_la == i_aq[31:4] && !norec;
-    wire        i_live   = i_req && !i_ack && aq_line && i_addr[3:2] == i_aq[3:2] && !map_chg;
+    wire        aq_line  = (xs ? la_x == i_aq[31:4] : la_c == i_aq[31:4]) && !norec;
+    wire        aq_lw    = xs ? lo_x[1:0] == i_aq[3:2] : lo_c[1:0] == i_aq[3:2];      // the long word of i_aq,
+    wire        rd_lw    = xs ? lo_x[1:0] == rd_idx : lo_c[1:0] == rd_idx;            // of the burst's beat
+    wire        i_live   = i_req && !i_ack && aq_line && aq_lw && !map_chg;
     wire        ft_ok    = (!poi && !poi_now && !poi_live) || fault[3];
     // a long word of the burst goes to the core directly only while no write has reached the line
     // since the burst began (the burst does not hold that write)
-    wire        i_beat   = ist == I_FILL && rd_beat && i_req && !i_ack && aq_line && i_addr[3:2] == rd_idx && !map_chg &&
+    wire        i_beat   = ist == I_FILL && rd_beat && i_req && !i_ack && aq_line && rd_lw && !map_chg &&
                            ((!poi && !poi_now && !wr_act_i) || fault[3]);
     wire        r1_ok    = (!poi && !poi_now && !wr_act_i) || fault[3];
     // A look-up is given up if a write to its line may be on its way, if any tag is written, at a clear
@@ -314,7 +340,7 @@ module b64_icache (
     wire        ak_line  = (ist == I_NXT && !wr_act_i && !i_hold && it_m && hits_on) || (ist == I_R1 && rd_beat && r1_ok) ||
                            (ist == I_BUS && bus_done) || ist == I_ZERO;                    // the long word of i_aq
     wire        ak_beat  = ist == I_FILL && rd_beat && r1_ok;                              // the long word of the burst
-    wire        ak_aq    = (ak_line && i_addr[3:2] == i_aq[3:2]) || (ak_beat && i_addr[3:2] == rd_idx);
+    wire        ak_aq    = (ak_line && aq_lw) || (ak_beat && rd_lw);
     wire        ak_fast  = !i_hold && hits_on && !wr_act_i;
 `ifdef CR68030
     wire        ack_nx   = !i_ack && !map_chg && ((ak_fast && line_ok) || (i_req && aq_line && ak_aq));
@@ -481,5 +507,12 @@ module b64_icache (
             nxv1 <= 1'b0; nxv2 <= 1'b0; nxv3 <= 1'b0; nxv4 <= 1'b0; i_ack <= 1'b0; ib_sel <= 1'b0;
         end
     end
+`ifdef TB_EQV
+`include "b64_icache_eqv.vh"
+`endif
 endmodule
+
+`ifdef TB_EQV
+`include "b64_icache_old.v"
+`endif
 `default_nettype wire

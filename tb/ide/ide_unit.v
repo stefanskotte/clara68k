@@ -39,7 +39,7 @@ module ide_unit #(parameter integer MS = 1000, parameter integer HOLD = 1023, pa
         .x_want(x_want), .x_addr(x_addr), .x_beat(x_beat), .x_data(x_data),
         .sd_starting(starting), .sd_present(present), .sd_sectors(sectors),
         .sd_req(req), .sd_kind(kind), .sd_lba(lba), .sd_slot(slot), .sd_ack(ack), .sd_err(err), .sd_sess(sess),
-        .cb_we(bw), .cb_addr(ba), .cb_wd(bwd), .cb_rd(brd), .dbg(ide_dbg), .rest(rest), .fault(fault[13:1]), .fault_q(fault[31:23]), .fault_r(fault2[3:0]));
+        .cb_we(bw), .cb_addr(ba), .cb_wd(bwd), .cb_rd(brd), .dbg(ide_dbg), .rest(rest), .fault(fault[13:1]), .fault_q(fault[31:23]), .fault_r(fault2[3:0]), .fault_a(3'd0));
     b64_sdspi #(.MS(MS), .NS(NS), .WFAST(WFAST)) u_sdc (
         .clk(clk), .starting(starting), .present(present), .sectors(sectors),
         .req(req), .kind(kind), .lba(lba), .slot(slot), .ack(ack), .err(err), .sess(sess),

@@ -58,6 +58,8 @@ module cr030_mmu #(
     // the adapter's instruction port
     output wire        a_i_req,
     output wire [29:0] a_i_addr,
+    output wire [29:0] a_i_xa,      // (T2) cr_mmu.v's ai_xa and ai_xs
+    output wire        a_i_xs,
     output wire        a_i_super,
     input  wire        a_i_ack,
     input  wire        a_i_berr,
@@ -122,7 +124,7 @@ module cr030_mmu #(
         .k_req(kq2), .k_op(k_op_r), .k_reg(k_reg_r), .k_fd(k_fd_r), .k_wr(k_wr_r), .k_fc(k_fc_r), .k_mask(k_mask_r),
         .k_level(k_level_r), .k_addr(c_d_addr), .k_wdata(kwd),
         .k_done(k_done), .k_inv(mmu_cfg), .k_rdata(k_rdata), .k_a(mmu_daddr), .k_aw(mmu_aw),
-        .ai_req(a_i_req), .ai_addr(a_i_addr), .ai_super(a_i_super), .ai_ack(a_i_ack), .ai_berr(a_i_berr),
+        .ai_req(a_i_req), .ai_addr(a_i_addr), .ai_xa(a_i_xa), .ai_xs(a_i_xs), .ai_super(a_i_super), .ai_ack(a_i_ack), .ai_berr(a_i_berr),
         .ad_req(a_d_req), .ad_we(a_d_we), .ad_addr(a_d_addr), .ad_size(a_d_size), .ad_wdata(a_d_wdata), .ad_fc(a_d_fc),
         .ad_rmw(a_d_rmw), .ad_walk(a_d_walk), .ad_ack(a_d_ack), .ad_berr(a_d_berr), .ad_rdata(a_d_rdata),
         .x_own(x_own), .x_low(x_low), .x_adr(x_adr), .x_chg(x_chg), .tr_on(tr_on),

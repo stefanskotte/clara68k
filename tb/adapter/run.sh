@@ -290,9 +290,21 @@ esac
 # (F1) RUNLIST=file: that list in place of the one above, with its results in RUNRES (tb/fast/run.sh)
 [ -z "$RUNLIST" ] || L=$RUNLIST
 R=${RUNRES:-$A/results.txt}
-# eight runs at a time
-xargs < $L -P ${TBJ:-8} -L 1 sh -c '
+# eight runs at a time (TBJ=N: N).  TBJ=auto: one run at a time while the machine's load is 7 or more, three below
+# that (the rule of a shared machine): three workers, of which the second and third wait while the load is high
+rm -rf $A/.slot1 $A/.slot2 $A/.slot3
+case "$TBJ" in auto) NP=3; export TBGATE=1 ;; *) NP=${TBJ:-8}; unset TBGATE ;; esac
+xargs < $L -P $NP -L 1 sh -c '
   A=${ADIR:-build/adapter}
+  if [ -n "$TBGATE" ]; then
+    slot=
+    while [ -z "$slot" ]; do
+      n=1; [ "$(sysctl -n vm.loadavg | awk "{ print int(\$2) }")" -ge 7 ] || n=3
+      for i in 1 2 3; do [ $i -le $n ] || break; if mkdir $A/.slot$i 2> /dev/null; then slot=$i; break; fi; done
+      [ -n "$slot" ] || sleep 3
+    done
+    trap "rmdir $A/.slot$slot" EXIT
+  fi
   name=$0; bin=$A/tb_adapter; must=pass; rom=rom; exp=tb/adapter/rom/rom.exp; want=
   case $name in
     ~%*) must=fail; bin=$A/tb_cache_rt ;;

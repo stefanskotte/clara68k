@@ -52,10 +52,10 @@
 #include <cstring>
 #include <vector>
 #include "Vide_unit.h"
-#include "sdcard_model.h"
+#include "sdpins.h"
 
 static Vide_unit *top;
-static SdCard *sd;
+static SdCardT *sd;
 static std::vector<uint8_t> disk;
 static uint8_t rom[32768];
 static unsigned long long now;
@@ -90,10 +90,10 @@ static void tick()
         uint8_t b0 = rom[(xaddr * 2) & 0x7fff], b1 = rom[(xaddr * 2 + 1) & 0x7fff];
         top->x_beat = 1; top->x_data = ((uint32_t)b0 << 24) | (b0 << 16) | (b1 << 8) | b1; xcnt = -1;
     }
-    top->sd_miso = sd->miso(now * TCK + TCK / 2); top->clk = 0; top->eval();
+    SD_LEVELS(top, sd, now * TCK + TCK / 2); top->clk = 0; top->eval();
     now++;
-    top->sd_miso = sd->miso(now * TCK); top->clk = 1; top->eval();
-    sd->pins(top->sd_cs_n, top->sd_clk, top->sd_mosi, now * TCK);
+    SD_LEVELS(top, sd, now * TCK); top->clk = 1; top->eval();
+    SD_PINS(top, sd, now * TCK);
     if (top->x_want && xcnt < 0) { xcnt = XL; xaddr = top->x_addr; }
     if (!top->x_want) xcnt = -1;
 }
@@ -156,7 +156,7 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < disk.size(); i++) disk[i] = (uint8_t)(i * 31 + (i >> 9) * 7);
     const uint32_t F1 = (f && f < 32) ? 1u << (f - 1) : 0, F2 = f >= 32 ? 1u << (f - 32) : 0;
     top = new Vide_unit; top->fault = F1; top->fault2 = F2;
-    sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1; sd->fast_ns = IDE_NS * 0.625 * TCK;
+    sd = new SdCardT; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1; sd->fast_ns = IDE_NS * 0.625 * TCK;
     sd->io = [](uint64_t lba, uint8_t *s, int w) { if (lba >= 8192 || (lba == 7000 && !w) || (lba == 7001 && w)) return 1; if (w) memcpy(&disk[lba * 512], s, 512); else memcpy(s, &disk[lba * 512], 512); return 0; };
     top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
     for (long i = 0; top->starting; i++) { tick(); if (i > 20000000) { fprintf(stderr, "TIME FAIL: the card's start-up does not end\n"); return 1; } }
@@ -446,7 +446,7 @@ int main(int argc, char **argv)
             if (kd.maxmhz > 0 && 1000.0 / (IDE_NS / 2 * TCK) <= kd.maxmhz) continue;      // (the fast clock is not above it at this speed)
             top->final(); delete top; delete sd;
             top = new Vide_unit; top->fault = F1; top->fault2 = F2; xcnt = -1;
-            sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 2; sd->fast_ns = IDE_NS * 0.625 * TCK; sd->rs = rnd() | 1;
+            sd = new SdCardT; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 2; sd->fast_ns = IDE_NS * 0.625 * TCK; sd->rs = rnd() | 1;
             sd->hs_ok = kd.hs > 0; sd->has_c6 = kd.hs >= 0; sd->dly_min = kd.d0; sd->dly_max = kd.d1; sd->max_mhz = kd.maxmhz; sd->crc_ok = !kd.nocrc;
             sd->flip_rd = kd.flip_rd; sd->flip_wr = kd.flip_wr;
             sd->io = [](uint64_t lba, uint8_t *s2, int wr2) { if (lba >= 8192) return 1; if (wr2) memcpy(&disk[lba * 512], s2, 512); else memcpy(s2, &disk[lba * 512], 512); return 0; };
@@ -485,7 +485,7 @@ int main(int argc, char **argv)
         // (the card of the parts that follow)
         top->final(); delete top; delete sd;
         top = new Vide_unit; top->fault = F1; top->fault2 = F2; xcnt = -1;
-        sd = new SdCard; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1; sd->fast_ns = IDE_NS * 0.625 * TCK;
+        sd = new SdCardT; sd->present = true; sd->sectors = 8192; sd->ready_after = 1; sd->slow = 1; sd->fast_ns = IDE_NS * 0.625 * TCK;
         sd->io = [](uint64_t lba, uint8_t *s2, int wr2) { if (lba >= 8192 || (lba == 7000 && !wr2) || (lba == 7001 && wr2)) return 1; if (wr2) memcpy(&disk[lba * 512], s2, 512); else memcpy(s2, &disk[lba * 512], 512); return 0; };
         for (size_t i = 0; i < disk.size(); i++) disk[i] = (uint8_t)(i * 31 + (i >> 9) * 7);
         top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
@@ -686,7 +686,7 @@ int main(int argc, char **argv)
         for (int card = 0; card < 2; card++) {
             top->final(); delete top; delete sd;
             top = new Vide_unit; top->fault = F1; top->fault2 = F2; xcnt = -1;
-            sd = new SdCard; sd->present = card != 0; sd->sectors = 8192; sd->ready_after = 400; sd->slow = 1;
+            sd = new SdCardT; sd->present = card != 0; sd->sectors = 8192; sd->ready_after = 400; sd->slow = 1;
             sd->io = [](uint64_t, uint8_t *, int) { return 1; };
             top->amiga_rst = 1; top->core_rst = 1; top->start = 0; idle(20); top->amiga_rst = 0; top->core_rst = 0;
             if (card) {

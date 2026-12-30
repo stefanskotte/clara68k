@@ -23,14 +23,14 @@ case $STEP in all|synth|place|pack) ;; *) echo "unknown step $STEP"; exit 1 ;; e
 O=build/a19/$N; mkdir -p "$O"
 if [ $STEP = all ] || [ $STEP = synth ]; then echo "$CPU" > "$O/cpu.txt"
 elif [ "$(cat "$O/cpu.txt" 2>/dev/null)" != "$CPU" ]; then echo "$N was synthesised as another processor than CPU=$CPU (build/a19/$N/cpu.txt)"; exit 1; fi
-SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v"
+SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdc.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v"
 case $N in
   a19_1_fpu_*)   DEF="-DB64_IDE $CPUDEF -DCR68020_FPU"; SRC="$SRC rtl/cr_fpu.v" ;;
   a19_1_nofpu_*) DEF="-DB64_IDE $CPUDEF" ;;
   *) echo "unknown bitstream $N"; exit 1 ;;
 esac
 case $N in *_rise) E=1 ;; *_fall) E=0 ;; *) echo "unknown bitstream $N"; exit 1 ;; esac
-sed -e 's/"sd_d\[3\]"/"sd_cs_n"/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
+sed -e '/IOBUF PORT "sd_d\[[012]\]"/s/IO_TYPE=LVCMOS33/IO_TYPE=LVCMOS33 SLEWRATE=FAST/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
 cat >> "$O/pins.lpf" <<'PINS'
 LOCATE COMP "flash_cs_n" SITE "N8" ;
 IOBUF PORT "flash_cs_n" IO_TYPE=LVCMOS33 PULLMODE=UP ;

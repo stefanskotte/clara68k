@@ -385,7 +385,7 @@ __attribute__((section(".text.entry"))) int run(void)
       for (j = 0; j < 4; j++) {
         u8 s1, s2;
         CK(wait_ready(), 700);
-        RB(REG(6)) = 0xE0; RB(REG(2)) = 1; RB(REG(3)) = (u8)(70 + j); RB(REG(4)) = 0; RB(REG(5)) = 0; RB(REG(7)) = 0x20;
+        RB(REG(6)) = 0xE0; RB(REG(2)) = 1; RB(REG(3)) = (u8)(70 + 16 * j); RB(REG(4)) = 0; RB(REG(5)) = 0; RB(REG(7)) = 0x20;   /* (16 apart: not the sector behind the last, which revision 12 has read ahead and gives without being busy) */
         for (i = 0; i < 8; i++) RW(0x00020000ul + 0x100 * j + 2 * i) = (u16)(0x6000 + 16 * j + i);   /* queued: the core runs on */
         s1 = RB(REG(7));                                         /* held while the disk is busy; the queue empties meanwhile */
         EQ(RB(REG(1)), 0, 701);                                  /* the error register, the count and the device: never held */
@@ -397,7 +397,7 @@ __attribute__((section(".text.entry"))) int run(void)
         CK(s1 == 0x80 || s1 == 0x58, 705); CK(s2 == 0x80 || s2 == 0x58, 706);
         CK(wait_ready(), 707); EQ(RB(REG(7)), 0x58, 708);
         for (i = 0; i < 128; i++) RL(BUF + 4 * i) = RL(REG(0));
-        CK(same_as_card(BUF, 70 + j, 1), 709);
+        CK(same_as_card(BUF, 70 + 16 * j, 1), 709);
         CK(wait_ready(), 710); EQ(RB(REG(7)), 0x50, 711);
         for (i = 0; i < 8; i++) EQ(RW(0x00020000ul + 0x100 * j + 2 * i), 0x6000 + 16 * j + i, 712);
       }

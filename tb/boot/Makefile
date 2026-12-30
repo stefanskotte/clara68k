@@ -39,10 +39,10 @@ ARTL  += rtl/cr_fpu.v
 XDEF  += +define+CR68020_FPU
 endif
 ifdef IDE
-ARTL  += rtl/adapter/b64_ide.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_flash.v
+ARTL  += rtl/adapter/b64_ide.v rtl/adapter/b64_sdc.v rtl/adapter/b64_flash.v
 XDEF  += +define+B64_IDE
 BCF   += -DTB_IDE
-BDEP  += $(ROOT)/tb/ide/flash_model.h $(ROOT)/tb/ide/sdcard_model.h
+BDEP  += $(ROOT)/tb/ide/flash_model.h $(ROOT)/tb/ide/sdcard_model.h $(ROOT)/tb/ide/sdcard4_model.h
 endif
 ifdef FLT
 XDEF  += -DB64_FAULTS

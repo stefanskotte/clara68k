@@ -68,6 +68,18 @@ a write is done. Section 6 (the buffers), section 7 ("The card's clock, the samp
 sums"), section 4 (when DRQ comes in a write; FLUSH CACHE), section 5 (words 53 to 58), section 11 the checks,
 section 12 the size, the timing and the speed.
 
+**Revision 12, 29 December 2026** (session S4; the owner's decision of that day: "Start work on four lines
+directly", which settles O-493 without waiting for bench test 0h): **the card is used in its own mode, with
+four data lines, and a read's stream stays open between commands.** The card's side is a new module
+(`rtl/adapter/b64_sdc.v`, its program `tools/ide/sdprog.py`); it speaks the card's own bus (commands and
+answers on the command line, a block on one or four data lines with a check sum for every line) and keeps
+SPI mode, on the same pins and the same engine, as the last way back. The disk reads ahead into the ring
+after a read command and gives a read that follows on what is already there. **What the driver sees does not
+change**: the same registers, the same answers, the same rule for when a write is done, the same light.
+**Bench test 0h has not run on a module: how long the owner's cards pause in their own mode is not known**,
+and nothing in this text says it is. Section 6 ("The stream that stays open"), the new section 7A, section
+11 the checks, section 12 the size, the timing and the speed.
+
 ## 1. The board in the autoconfig chain
 
 | | Board 3: IDE |
@@ -520,6 +532,36 @@ and a count of the sectors that lie between them (0 to 8).
   only when DRQ has been set for two clocks, as before; the card's side takes its byte through a register
   of its own.
 
+**Revision 12: the stream that stays open, and reading ahead** [M]. Until revision 11 a read command's
+stream was closed when its last sector had been fetched, and the next read opened a new one: the card's wait
+before a stream's first block (1.0 ms on the owner's slowest card in SPI mode) was paid by every command. Now:
+
+- **After a read command that ended without an error the stream stays open**, and the card's side goes on
+  fetching the sectors that follow into the ring while there is room (eight sectors at most, less what the
+  host has not taken) and the card has sectors left. It never asks the card for a sector behind its last one.
+- **A read command that begins at the sector after the last one the host was given** (the 48 bits of its
+  address equal the end of the read before) **continues**: the ring, its places and the stream are kept, and
+  DRQ comes as soon as the block is complete, which is at once if it was read ahead.
+- **Every other command ends it first**: a read elsewhere, every write, IDENTIFY DEVICE, and every command of
+  section 4's lists. The request that is with the card is finished, the ring is emptied, the stream is closed
+  (CMD12), and only then is the command looked at. A RESET ends it in the same way. So **nothing that was
+  read ahead can be given to the host after anything was written**: a sector reaches the card only through
+  a write command, and a write command empties the ring before its first sector moves. There is no other
+  way to the card (the FPGA being loaded anew starts everything again).
+- **An error while reading ahead is not an error of any command**: the ring is emptied and the stream closed,
+  and nothing is shown. If the host then asks for that sector, it is fetched again and its error, if it
+  still has one, is the command's.
+- The light: the request line is high while a sector is read ahead, as for any sector; reading ahead ends
+  within about eight sectors of the command's end, inside the flash the command made. The stream is not closed by a timer
+  (that would flash the light with nobody using the disk); it stays open until the next command that does
+  not continue it.
+- The parameter `RA` of `b64_ide` (1 in every build; 0: every command opens and closes its own stream, as
+  until revision 11) is there for the comparison of section 12.
+
+What the host can see of this is time only. A command that continues is answered sooner; a command that
+does not continue waits for the sector that is being read ahead (one sector's time at most) and for CMD12,
+which until revision 11 ran in the background after the read.
+
 A block is still at most four sectors (word 47): the driver's own rule for a block is not changed, and with
 the ring a larger block would gain nothing.
 
@@ -791,6 +833,212 @@ time-outs, the last answer byte).
 - **To know for any program on these pins:** a card keeps "out of range" in its status until the status is
   read (4.10.1). Bench tests 0d and 0e read behind the card's end on purpose and read the status right after.
 
+## 7A. The SD card in its own mode (revision 12) [G, SD]
+
+Section 7 is SPI mode and stays true for the way back. This section is the card's own bus, which is what the
+board uses first. Sources: general knowledge of the card's bus, bench test 0h's engine and model (this
+project's own, `docs/STUDY_IDE.md` 9.9), and the SD Association's Physical Layer Simplified Specification,
+version 9.10 (**[SD]**: its sections 3.6, 4.2, 4.3, 4.4, 4.6, 4.7, 4.9, 4.10 and 7.2.1 were read for this
+revision, by page text extracted into `build/` and deleted afterwards; nothing of it is copied). The
+simplified edition leaves out the timing diagrams of the bus, so the numbers of clocks between a command, its
+answer and a block are general knowledge and **are for the board to show**.
+
+**Pins** (`syn/adapter/base64_revc.lpf`: the clock J12, the command line H12, the data lines K12, L12, F12,
+G12, each a 3.3 V pin, the command and data lines with the FPGA's pull-up). The clock is an output with its
+register at the pad, as before. **The command line and the four data lines are two-way pins**: each has an
+input register at the pad that takes both edges of the system clock (`IDDRX1F`), an output register and an
+enable. A pad of this FPGA cannot hold the both-edge input and a plain output register together (tried:
+`build/padt`), so the five output registers and the enables are in the logic beside the pads, and what they
+add to the output's delay is for the board to show (the search below is made on the card's answers and does
+not cover the board's outputs; the card's own check of every written block does). A line is driven only
+while the board sends on it; otherwise the pull-ups hold it.
+
+### 7A.1 The bus, as the board uses it
+
+- **A command** is 48 bits on the command line, the first two 0 and 1, six bits of number, 32 of argument, a
+  CRC-7 and a 1. The board drives the line for these and lets go.
+- **An answer** comes on the same line: a 0 some clocks later, 48 bits in all with a CRC-7 (the answers to
+  CMD2 and CMD9 are 136 bits, with a CRC-7 of their own over the 120 bits behind the first eight; the answer
+  to ACMD41 has no check sum). The board clocks one bit at a time until the 0 comes (255 bits at most),
+  then takes the rest by bytes. **Every answer that has a check sum is checked.** A card does not answer a
+  command whose check sum was wrong or which it does not allow [SD 4.6.1]: no answer is a failure.
+- **A block** is on data line 0 alone, or on all four: a 0 on each line used, the data (with four lines a half
+  byte a clock, the upper half first, bit 3 on line 3), **16 bits of CRC-16 for each line, of that line's
+  bits**, a 1. The card may begin a block it sends while its answer is still on the command line. The board
+  cannot listen to both: **for a command that is answered with a block (CMD18, ACMD13, CMD6) it does not read the
+  answer and watches data line 0 for the block's start**. What such an answer would have said (a refusal) is
+  then seen as a block that does not come (200 ms).
+- **A block the board sends** (a write) is answered on data line 0, two clocks or more after the block's
+  end: a 0, three bits (010 taken, 101 its check sum was wrong, 110 a write error), a 1; then the card holds
+  the line low while it is busy.
+- **The clock stops, low, whenever the board has nothing to move**, also between two blocks of a stream: a
+  card may be stopped there for as long as the host likes. After a command without an answer, after an
+  answer, and after the answer to a written block the board gives eight clocks more before it stops [SD
+  4.4]; after a block of a read stream it stops at once, because the next block may follow eight clocks later.
+
+### 7A.2 The clock, the sampling point and the check sums
+
+The three rates of section 7 and their limits are unchanged (332 kHz, 21.28 MHz and **42.56 MHz** at 12x;
+at 16x, 20x and 22x a start-up of 222, 277 and 305 kHz, a slow clock of 14.19, 17.74 and 19.51 MHz and a
+fast clock of 28.38, 35.47 and 39.02 MHz). So are the points: all five inputs are taken at both edges, one
+point serves all five, the slow clock's point is fixed (point 3 at 12x, 6 above), and the fast clock's
+point is searched at every start-up: at each point from the earliest on, 16 reads of the card's status
+register (ACMD13: a command with an answer that is checked, a second command, and a block of 64 bytes on
+all the data lines in use, each line's CRC-16 checked); the first row of right points that is long enough
+(three at 12x, five above) gives its middle; no such row, the slow clock only. **To know:** a data line
+whose 64 bytes happen to be all zero has an all-zero check sum too and does not move during the search, so
+the search says nothing of that line; a real block later does (every line's sum is checked in every block,
+and one wrong block costs the fast clock as below).
+
+**The check sums are not optional in this mode** and none is skipped: every command's CRC-7 (the card
+checks it), every answer's (the board checks it), **each data line's CRC-16 in every block read** (a sector
+counts as fetched only when all the lines in use were right), and each line's CRC-16 in every block written
+(the card checks them and answers; the board treats everything but "taken" as not written).
+
+### 7A.3 Start-up, from any state
+
+The FPGA being loaded does not take the card's power away, so the card may be in any state: fresh, in its
+own mode with four lines and at high speed, in the middle of a stream it is sending, receiving or
+programming a written block, or in SPI mode from an earlier file. Once after the FPGA is loaded (not at the
+Amiga's RESET, as before):
+
+1. 2 ms, then **256 clocks** at the start-up rate with every line let go. (80 would do for a fresh card. A card
+   that was in the middle of a long answer when the FPGA was loaded must have sent it to its end before the
+   board drives the command line: found by the bench at 22x, where a reload fell into an answer of 136 bits.)
+2. **CMD12**, its answer taken if one comes and not looked at; then data line 0 is watched until it has
+   been high for 15 bytes in a row, for a second at most. A card that was sending stops; a card that was
+   receiving or programming finishes the blocks whose check sums were right and comes to rest. **CMD0 is not
+   sent to a card that is still busy**: it would end the programming and may destroy what was being written
+   [SD 4.3]. (After the second it is sent all the same: a card that holds the line low for a second is not
+   programming any more.)
+3. **CMD0** with data line 3 not driven (high by its pull-ups): a card in its own mode goes to its idle state
+   at the default speed with one data line. A card in SPI mode does not hear it (it is not selected).
+4. **CMD8** (`$000001AA`). An answer with the right check sum and the same twelve bits: a card of the second
+   version. No answer: a card of the first version, a card in SPI mode, or no card: step 5 decides.
+5. **CMD55 and ACMD41** (the voltage window, and the high-capacity bit for a card of the second version),
+   repeated until the answer's top bit is set, 1.5 s at most. **No answer to CMD55: SPI mode** (step 12).
+6. **CMD2** (the card's identity, not used), **CMD3** (the card gives itself an address, which is kept),
+   **CMD9** with that address (the size, from the two layouts of section 7), **CMD7** (the card is selected;
+   its busy time waited for), and for a card that counts in bytes **CMD16** with 512.
+7. The clock goes to the slow rate.
+8. **Four lines: ACMD6 with 2.** Then the status register is read four times (ACMD13) with all four lines:
+   every line's check sum must be right and the register itself must say "four lines". If so, four lines
+   are used. **If the card refuses, does not answer, or one read is wrong: ACMD6 with 0, one line**, and
+   the four reads are made again with one line. Wrong again: SPI mode (step 12).
+9. **CMD6** (the switch to high speed: function 1 of group 1), its status block of 64 bytes read on the
+   lines in use and checked. A card of the first version does not answer and sends no block: 200 ms are
+   waited once, and it stays as it is.
+10. The search for the fast clock's point (7A.2), whether or not the card has switched, as in section 7 and
+    by the same decision of the owner (O-490).
+11. The disk leaves BSY: the card is there.
+12. **SPI mode, the last way back**: reached from steps 5 and 8, and from any step before 7 that got an
+    answer it could not use. Data line 3 becomes the chip select and is driven, the command line is driven
+    for good, and the start-up of section 7 runs from its first clock (CMD0 with the card selected, which
+    also takes a card out of its own mode). No answer there in three tries: **no card**. A card that was
+    left in SPI mode by an earlier file therefore works without its power being cycled, at the speed of
+    revision 11. The debug line says which mode is in use.
+
+What stops the start-up for good ("no card", with the number of the place on the debug line) is what
+stopped it in section 7: no answer to SPI's CMD0, a size the board cannot use, a card that is never ready.
+
+### 7A.4 A read, a write, the end of a stream
+
+The disk's three requests are those of `b64_sdspi.v` (a sector read into the ring, a sector written from
+it, the end of the stream), with the same answers.
+
+- **A sector read.** The first one of a stream: CMD18 with the sector (the address in sectors or in bytes as
+  the card counts). Then for each sector: data line 0 watched until the block starts (200 ms at most), 512
+  bytes into the ring, the check sums, the end bit. **Right only if every line's sum is right.**
+- **A sector written.** The first one of a stream: CMD25, its answer read and checked (a refusal there is
+  the card's error). Then for each sector: the start bit, 512 bytes from the ring, each line's check sum,
+  the end bit; the card's answer on line 0 (16 clocks waited at most); then the card's busy time (a second
+  at most). **The sector counts as written when the answer was "taken" and the line is high again.**
+- **The end of a stream.** CMD12, its answer read, the busy time waited for. After a write stream then
+  **CMD13**: the answer's check sum must be right, none of its error bits may be set (the address or the
+  range, write protection, the card's ECC or controller, a general error) and the card must be back in its
+  transfer state. Otherwise the write failed, as in section 7 since revision 4. The error bits of CMD25's
+  and CMD12's own answers are looked at in the same way (a card shows a bit once and clears it).
+- **What "done" means for a write is section 4's, unchanged**: BSY ends only when every sector was answered
+  with "taken", the card is no longer busy after CMD12, and its status says that nothing failed. A write
+  stream is never kept open behind its command (the card may hold blocks back until CMD12).
+- **A RESET or a loaded FPGA in the middle of a write.** At the Amiga's RESET the sector that is on its way
+  is finished and answered, the rest of the ring is dropped, the stream is closed with CMD12 and CMD13 (as
+  before). When the FPGA is loaded in the middle of a block, the card has part of a block: step 2 of the
+  start-up ends the stream, and the card keeps the blocks that were complete and right and drops the
+  partial one [SD 4.3]. A sector is therefore either the old one or the new one whole, as far as the card
+  keeps that rule; a sector whose write the driver was told was done is not touched by either event.
+
+### 7A.5 When something goes wrong: the ways back
+
+One rule everywhere: **never wrong data without an error**. A block whose check sum is wrong is never
+given on, and a request is answered "good" only by a transfer that was right.
+
+| What is in use | What went wrong | What the board does |
+|---|---|---|
+| The fast clock | a wrong check sum (a block's, an answer's), the card answers a written block with "check sum wrong", no answer, no block in 200 ms, the card busy for a second | The card is brought to rest (below) and the same request is tried **once more at the fast clock**. Wrong again: **the fast clock is given up until the FPGA is loaded anew**, and the request is tried at the slow clock |
+| The slow clock, four lines | the same | The card is brought to rest, **ACMD6 with 0: one line from now on**, until the FPGA is loaded anew; the request is tried again |
+| The slow clock, one line (or SPI mode at its slow clock) | the same | The card's error, as in sections 4 and 7 |
+| Any | the card itself refuses: an answer with a right check sum and an error bit, or "write error" for a written block | The card's error at once; no clock and no line is given up for it |
+
+*Brought to rest:* the clock goes to the start-up rate, where the card can always be read; a stream is
+ended with CMD12; data line 0 is watched until it has been high for 15 bytes in a row (a block that was
+under way has gone by, a busy card has finished; a second at most). Sectors the card took before stay
+taken; what became of them is in the card's status at the command's end, as always.
+
+At the start-up the same ladder is walked by the checks of 7A.3: four lines only if four reads with four
+lines are right; the fast clock only where the search finds a row; SPI mode if the card's own mode cannot
+be brought up at all.
+
+**No card, and a card pulled out.** No card: no answer in either mode, the disk is not there (the task
+file reads `$FF`), as before. A card pulled out later: its requests go down the ladder (about 0.2 s a
+step) and end as the card's error; later ones fail in the same way. It is not started again until the
+FPGA is loaded, as before.
+
+### 7A.6 As built: one engine, one program
+
+`rtl/adapter/b64_sdc.v` is revision 9's second form made wider: **a bit engine** that moves a unit of 1, 7 or
+8 bits on the command line or on data line 0, or a byte as two half bytes on four lines, at one of the three
+rates, with the five pin inputs and the sampling point, a CRC-7 for both directions of the command line and
+four CRC-16; **registers**; and **a program** of 36-bit words in two block RAMs (1,024 words), which holds
+the card's own mode and section 7's SPI program. `tools/ide/sdprog.py` is its source and its assembler
+(`--check` in `make -C tb/ide rtl4`). `b64_sdspi.v` is no longer in the Amiga design; it stays in the
+repository for bench test 0g, which is a file that ran on the board.
+
+**The debug line.** `sdc`'s low five bits: with a card, 16 if four lines are in use, plus the fast clock's
+sampling point (0 when there is none); without a card, where the start-up stopped. The digit `sp`: 8 the
+fast clock is in use, 4 the card has switched to high speed, 2 the fast clock was given up since the
+start-up, **1 the card's own mode (0: SPI mode)**. A healthy card: `sdc=1x`, `sp=D` or `9`. A card in its own
+mode on one line (it refused four, a line is stuck, or a block failed at the slow clock with four): `sdc=0x`
+with `sp=D`, `9`, `7` or `3`. A card in SPI mode: `sp=8` or `C` and `sdc=0x`, as revision 11 showed it but
+for the lowest bit. The three bits above the five of `sdc` are, as before, a read that failed, a write that
+failed, a time limit that ran out; **a block that failed while reading ahead sets them too**, though the
+host is told nothing of it (it did not ask for that sector yet). The item `b` begins with `C` (revision 12).
+
+**As built, where it says more than 7A.3 to 7A.5:**
+
+- *One more try at the fast clock is counted per run of failures*: a block that goes right clears the count,
+  so the fast clock is given up only by two failures in a row, not by two in a day.
+- *A time limit that runs out is a failure like a wrong check sum* and walks the same ladder.
+- *An error bit in the answer to CMD12* (the card's own word on the stream it has just ended) is the card's
+  error at once, without the ladder.
+- *After a write stream* CMD13 is repeated while the card says it is still programming (its state in the
+  answer), for a second at most; the write counts as done only with the card back in its transfer state.
+- *A refusal of ACMD6* (no answer, or an answer with an error bit) is "one line", not SPI mode.
+- *Reading ahead* (`b64_ide.v`, parameter `RA`): after the last sector of a read command the stream is left
+  open and up to eight sectors more are fetched into the ring, never beyond the card's last sector. A read
+  command whose first sector is the one behind the last one given continues from the ring; **every other
+  command closes the stream and drops what was read ahead before it does anything else** (a write, a read
+  elsewhere, IDENTIFY, SET MULTIPLE, a reset), so nothing read ahead can be given out after a write. An error
+  while reading ahead is dropped with the data: the sector is fetched again when it is asked for, and fails
+  then if it still does.
+- *The check sums of the four lines* are made in one shared step (the four registers shift together, with the
+  bits taken from the pins, the bits sent, or their own top bits when a sum is sent): written as separate
+  cases the synthesis made about 850 cells more of the same logic.
+
+**Not built, and why:** the announcement of a write's length (ACMD23: sectors announced and then not
+written, because a RESET ended the command, may read as erased; it can only be judged on real cards); a
+write stream kept open (above); more than eight sectors read ahead (the ring).
+
 ## 8. The ROM in the SDRAM
 
 64 KB of the SDRAM's unused 7 MB (`docs/ADAPTER_SPEC.md` section 10): **`$0900000` - `$090FFFF`**. The word
@@ -1015,6 +1263,50 @@ fall-back: a fall-back is for good until the power is cycled, and the figures ro
 the module since 29 December, not run yet); Kickstart 1.3, 2.04 and 3.2 from the card with revision 9; a
 card pulled out on hardware (in simulation a card that stops answering ends the command with the card's
 error after the attempts of section 7, and it stays gone until the FPGA is loaded, as before).
+
+**Revision 12 (session S4, 29 and 30 December 2026): the card's own mode, four data lines, reading ahead**
+(section 7A, and section 6 for reading ahead). `tb/ide/README.md` has the benches, the model's settings and
+the fault bits.
+
+| Check | Result |
+|---|---|
+| The program of the card's side (`tools/ide/sdprog.py --check`) | passes: 990 words |
+| The model's tests on the RTL (`make -C tb/ide SD4=1 rtl4`): 16 runs, one for each kind of card and of fault of a card (counting in blocks, in bytes, of the first version; refusing four lines; a data line stuck; left in SPI mode; found at rest, in a read stream, in a block, programming; a block that comes early; wrong bits read, wrong bits written; no high speed; no CMD6; nonsense above 25 MHz) | all pass: 2.1 to 2.8 million accesses compared in each, 0 mismatches, 0 rules of the card broken |
+| The own mode's bench (`make -C tb/ide SD4=1 sd4`, `tb/ide/tb_sd4.cpp`) at 12x clocks and at 22x clocks: the kinds of card, wrong bits on each single line, reading ahead and what closes the stream, a block counts as written only when the card is no longer busy, resets and reloads inside a transfer, no card, a card pulled out | 2,233 checks at each, 0 failed |
+| Its planted faults (`sd4-mutants`): 17 of `b64_sdc.v`, 3 of reading ahead, and "every bit half as long" at 22x clocks | 20 of 20 found, and the 21st |
+| Old beside new: `b64_ide.v` with reading ahead off and the SPI pair, against revision 10 (`tb/eqv/run.sh ide`) | 82 checks, no difference in any clock |
+| The whole design at 12x, the disk list (`make -C tb MMU=1 ide-top`), with the own mode's cards and faults | 49 of 49 runs |
+| Its fault runs (`tb/ide/top.sh mutants`), with four new fault bits of the card's side | 37 of 37 as they must be |
+| The lights (`tb/led`) | unit: 7 of 7 faults found; whole design: 13 of 13 |
+| The adapter's list at 12x (`make -C tb MMU=1 adapter`) | 308 of 308 runs |
+| The 22x list (`make -C tb MMU=1 FAST=22 fast`): the bus runs of that speed, the acceptance program with `lide.rom`, the own mode's cards and faults | 143 of 143 runs |
+| Kickstart 3.1 from the card at 22x, a card that pauses, with a RESET and a second start (`tb/ide/speed.sh`, `RESET=1`) | passes: 512 KB written, read and compared through the file system, 0 long words wrong, also after the reset; every access in its fixed clocks; the card's rules kept |
+| The same at 12x | passes, the same checks |
+| Bench test 0i for the module alone (`rtl/a7/a7_0i_sd4w.v`, `sh tb/a7/run_i.sh`): 4 KB in the middle of the card written with four lines and put back | 29 of 29 runs as they must be (26 cards and faults of cards, 3 planted faults) |
+
+**Two runs and two fault runs had to be corrected, and what that says.** In the first pass of the 12x disk
+list two runs failed and in its fault runs two were not as they must be. All four were expectations of
+revision 11's SPI mode: (1) a card without CMD59 has no check sums in SPI mode and is written at the slow
+clock, but in its own mode the check sums are always on, so it is written at the fast clock; the old case is
+kept as a second run with the card left in SPI mode. (2) With one wrong block in 20 the fast clock is given up
+only when two failures follow each other, which is chance; the list now has a run with one in 20 that expects
+the clock kept and one with one in 2 that expects it given up. (3) The fault "ACMD6(0) left out" was hidden by
+the next step of the way back; its run now asks that reads stay at the fast clock. (4) A "reference" with
+wrong bits at every clock failed, and must: such a card ends in the card's error, never in wrong data without
+an error; it was removed. The corrected runs were run again alone and then in the whole list above.
+
+**On the board** (given by the coordinator's session; not measured by this one). Bench test 0i on the module
+alone with three cards (a PNY 64 GB, a SanDisk Ultra 64 GB, a SanDisk 8 GB SDHC): every confirmed run good
+(`res=1 n=0400 wf=2000 bad=0000 fb=0000 d=CD08`), also a reload of the file with the card still in its own
+mode. The 22x file of this revision on the owner's A500 with the SanDisk Ultra 64 GB: about 40 minutes and 15
+starts, 0 wrong in every finished compare; `fpucheck` 111 of 111; 5 of 5 resets with MapROM reached the
+desktop; speeds in section 12.
+
+**Not shown:** how long a real card pauses in its own mode (bench test 0h has not run; 0i gave a rough sign
+only); the 12x, 16x and 20x files on a board; cold starts in a row, hours of use, sound, other cards in the
+Amiga; a card that refuses four lines or that an older file left in SPI mode, on hardware (in simulation
+both go the way back that section 7A.5 gives); the test lists of 16x and 20x with this revision (their
+files were built, the 22x list and the 12x lists were run); Kickstart 1.3, 2.04 and 3.2.
 
 ## 12. Size and timing
 
@@ -1308,6 +1600,15 @@ core and the MMU were). It was left as it is, because the tree is being merged i
 this is written; a register for `n_now`, loaded where `left` changes, would take it off the list for about
 ten cells and the IDE lists would run again (O-494).
 
+**Revision 11 (session T2): that register is built.** `n_now`, the size of the host's next block (the smaller
+of the sectors left and the block size), comes from a register `n_q` when `CR_ISIDE` is not 0. In each clock a
+second register `n_aft` takes the same minimum for the count as it will be after the block in progress
+(`left` less `nblk`); `n_q` takes `n_aft` in the clock in which a block's last word is transferred and the
+count goes down, and the plain minimum of the current count in every other clock. While a command runs `n_q`
+equals the old expression in every clock, which a check in simulation enforces (`$stop`); it is used nowhere
+else. The path from `blk` through the comparison into `left` and `nblk` (10.83 ns at 22x in one placement of
+revision 10, the worst of that placement) is gone.
+
 **The card's clock at the four speeds** (the slow clock is a bit of four system clocks at 12x and of eight
 above 14x; the fast clock half of that): 21.28 and 42.56 MHz at 12x; 14.19 and 28.38 at 16x; 17.73 and 35.47
 at 20x; 19.51 and 39.02 at 22x. All are inside 25 MHz for the slow clock and 50 MHz for the fast clock; the
@@ -1328,3 +1629,72 @@ A read of 512 KB now spends 63 ms of its 138 ms waiting for the card's side with
 once, and 207 of 297 ms on the slow card: **on a slow card the card's own pauses are two thirds of a read
 and more of a write**, and a faster clock or more data lines can only shorten the rest. That is the
 question bench test 0h puts to the cards (`docs/STUDY_IDE.md` 9.8 and 9.9).
+
+**Revision 12 (session S4, 29 and 30 December 2026): the card's own mode with four lines.** The card's side
+is `b64_sdc.v` (one bit engine and a program of 990 words of 36 bits in two block RAMs) in place of
+`b64_sdspi.v`, and `b64_ide.v` reads ahead. The adapter alone, flat: 8,687 LUT4 (revision 11: 7,951).
+
+| Build (the 68030 with its MMU, the FPU, the IDE board) | Cells of 24,288 (left) | Flip-flops | Block RAMs | Multipliers | Worst path, the eight seeds | Used |
+|---|---|---|---|---|---|---|
+| 12x, `carol68k_030_fpu_rise`, 11.75 ns | 23,908 (380) | 9,560 | 53 | 8 | 11.05 11.34 10.84 10.61 10.69 **11.78** 10.60 10.60 ns | not handed over (below) |
+| 16x, 8.81 ns | 23,667 (621) | 9,612 | 53 | 8 | ratios 1.181 1.218 1.247 1.291 1.175 1.206 1.207 1.193 | seed 5, 10.35 ns |
+| 20x, 7.05 ns | 23,752 (536) | 9,618 | 53 | 8 | ratios 1.557 1.478 1.500 1.553 1.494 1.518 1.472 1.532 | seed 7, 10.37 ns |
+| 22x, 6.41 ns | 23,701 (587) | 9,618 | 53 | 8 | ratios 1.663 1.695 1.701 1.653 1.673 1.656 1.688 1.641 | seed 7, 10.82 ns |
+
+**12x: one placement of eight misses** (seed 6: 11.78 ns, 0.03 ns over; seed 2 has 0.41 ns of margin, the
+other six 0.70 to 1.15 ns). The path is inside the core (`jp` through `i_spec`, `bbad`, `wst` and `ibh` to
+`dgo`: eight LUT levels, 7.4 of its 11.78 ns routing) and no cell of the disk is on it: the chip is fuller
+(revision 11 at 22x: 23,150 cells) and the placer has less room. Whether a 12x file is handed over under the
+exception for one placement of eight is the owner's to say; none was. At 22x one placement of eight is inside
+the rule of `i_ack` and `x_ireq` (`syn/fast/iside.py`; revision 11: five of eight), and it was used. No cell
+of the disk is on the worst paths of the 22x placement (`paths.txt`): its worst is the reset's register to a
+pad's enable.
+
+**Speed with revision 12, unit level** (`make -C tb/ide SD4=1 sd4-speed`: the disk board and the card's side
+alone, 128 sectors in two commands of 64, a host that takes one long word after the other; KB/s read /
+written; a pause is the same time in every column; a row counts only if no command ended in an error and
+the fast clock was kept):
+
+| The card's pauses (between sectors, before a stream, busy after a sector written) | SPI, a stream a command (as revision 11) | Four lines, no reading ahead | Four lines, reading ahead |
+|---|---|---|---|
+| 12x: none | 5,067 / 5,021 | 18,692 / 18,373 | 19,001 / 18,373 |
+| 12x: 40 us, 0.3 ms, 0.3 ms | 3,504 / 1,249 | 7,175 / 1,524 | 7,443 / 1,524 |
+| 12x: 120 us, 1 ms, 1 ms | 2,153 / 455 | 3,136 / 487 | 3,287 / 487 |
+| 12x: 250 us, 2 ms, 2 ms | 1,330 / 238 | 1,649 / 247 | 1,730 / 247 |
+| 22x: none | 4,682 / 4,645 | 17,764 / 17,390 | 17,970 / 17,390 |
+| 22x: 40 us, 0.3 ms, 0.3 ms | 3,321 / 1,225 | 7,004 / 1,517 | 7,240 / 1,517 |
+| 22x: 120 us, 1 ms, 1 ms | 2,081 / 452 | 3,103 / 486 | 3,247 / 486 |
+| 22x: 250 us, 2 ms, 2 ms | 1,302 / 237 | 1,640 / 246 | 1,719 / 246 |
+
+One line in the own mode with reading ahead is SPI's figure to within 2 % (12x: 5,078 / 5,028 without
+pauses). With a host that waits 30 clocks between two long words the 12x figures without pauses are 4,927
+and 8,399: the host's copy is then the limit.
+
+**Speed with revision 12, the whole design** (Kickstart 3.1, the 68030, 512 KB written and read back through
+the file system by `tools/ide/dspeed`, `tb/ide/speed.sh`; KB/s written and read; "old" is the same netlist's
+source built with `SDC_OWN = 0` and `IDE_RA = 0`: the same engine held to SPI mode, no reading ahead, which
+is what revision 11 does):
+
+| | Old (SPI, one line) | New (four lines, reading ahead) |
+|---|---|---|
+| 22x, a card that never pauses | 2,921 and 3,540 | **5,168 and 8,559** |
+| 22x, a card that pauses 120 us between sectors, 1 ms before a stream, 1 ms busy | 417 and 1,837 | **478 and 2,768** |
+| 12x, the same pausing card | not run | 479 and 2,816 |
+
+Said plainly about the second row: the SPI model counts a pause in bytes that the board clocks, the own
+mode's model in time. A first old run, with the bytes worked out from the unit bench (2,025 bytes for 1 ms
+busy), gave 731 and 2,399, but its card was busy for about 0.5 ms a sector, not 1 ms: in the whole design a
+waiting byte takes the board about 250 ns at 22x where the unit bench measured 494 ns (why they differ was
+not looked into). The row's old figure is from a second run with the bytes set from the whole design's own
+times (4,000 bytes busy, 538 between sectors, 4,484 before a stream); its calls show the pauses meant (a
+sector written takes 1.16 ms where it takes 0.15 ms without pauses, a sector read 0.27 ms against 0.14).
+**With a card that is busy a millisecond after every sector, four lines give 1.15 times the writes** (the
+busy time is nearly all of it) **and 1.5 times the reads.**
+
+**On the board** (given by the coordinator's session, the owner's A500, SanDisk Ultra 64 GB, the 22x file of
+this revision, 0 wrong in every finished compare): without MapROM the file system reads 5.8 to 6.5 MB/s and
+writes 3.7 to 3.9 MB/s, and xSysInfo's drive test shows 12.1 MB/s; with MapROM reads 14.1 to 15.8 MB/s,
+writes 5.9 to 6.1 MB/s, the drive test 16.0 MB/s. Revision 10 on the same board and card at 22x, one line:
+2,712 and 2,730 KB/s read, 2,167 written, the drive test 3.5 MB/s. So this card pauses far less than the
+model's "pausing card" above; how long it does pause in its own mode has still not been measured (bench
+test 0h).

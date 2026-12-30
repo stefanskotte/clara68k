@@ -10,7 +10,8 @@
 # THESE FILES ARE OUTSIDE THE DESIGN RULE, by the owner's decision of 27 December 2026: a placement is not
 # refused because its worst path is longer than the clock's period.  Every seed is placed; for each the script
 # prints the worst path of the system clock and its ratio to the period, and the placement with the lowest
-# ratio is packed.  What is NOT allowed to miss is everything else, and the script fails if it does:
+# ratio is packed (since session T2: where files have run on a board at that speed, the lowest ratio among the
+# placements inside the rule of syn/fast/iside.py; pick.py says which it was).  What is NOT allowed to miss is everything else, and the script fails if it does:
 #   - the 12x clock's own logic (the grid in front of the PLL, the reference): 11.75 ns;
 #   - the name against what was built: syn/fast/idcheck.py reads the id, the grid's settings and every constant
 #     that is a time from Yosys' log and checks the times in nanoseconds;
@@ -50,7 +51,7 @@ esac
 FREQ=$(python3 -c "print('%.2f' % (1000 * $MUL / 140.97))")       # PAL: 113.50, 141.87, 156.06 MHz
 O=$ROOT/$N; mkdir -p "$O"
 sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }
-SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v rtl/cr_fpu.v"
+SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdc.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v rtl/cr_fpu.v"
 DEF="-DB64_FAST -DB64_IDE $CPUDEF -DCR68020_FPU"
 . syn/synth.sh
 # what an earlier call left in this name's own directory under build/ goes first
@@ -60,7 +61,7 @@ if [ $STEP = all ] || [ $STEP = synth ]; then
   for s in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do clean "report_$s.json" "s$s.config"; done
   echo "$CPU" > "$O/cpu.txt"
   git rev-parse HEAD > "$O/commit.txt"; git status --porcelain -- rtl syn tools/ide >> "$O/commit.txt"
-  sed -e 's/"sd_d\[3\]"/"sd_cs_n"/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
+  sed -e '/IOBUF PORT "sd_d\[[012]\]"/s/IO_TYPE=LVCMOS33/IO_TYPE=LVCMOS33 SLEWRATE=FAST/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
   cat >> "$O/pins.lpf" <<'PINS'
 LOCATE COMP "flash_cs_n" SITE "N8" ;
 IOBUF PORT "flash_cs_n" IO_TYPE=LVCMOS33 PULLMODE=UP ;
@@ -106,6 +107,7 @@ grep -q '^pins ok' "$O/pins.txt"
 python3 -I tools/ide/mkflash.py --bit "$O/$N.bit" --rom "$LIDE" -o "$O/${N}_flash.bin"
 python3 -I tools/ide/mkflash.py --check "$O/${N}_flash.bin"
 { echo "name $N"; head -1 "$O/id.txt"; echo "commit $(head -1 "$O/commit.txt")"
+  grep "^chosen by:" "$O/seeds.txt"
   grep "^used:" "$O/seeds.txt"
   grep "^seed $S:" "$O/seeds.txt"
   echo "bit $(sha "$O/$N.bit")"; echo "flash $(sha "$O/${N}_flash.bin")"; } > "$O/result.txt"

@@ -4,7 +4,7 @@
 set -e
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 mkdir -p build/p30/obj
-nice verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68030 +define+CR68030 \
+nice verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Irtl --top-module cr68030 +define+CR68030 ${EQV:++define+TB_EQV -Ibuild/eqv} \
   -CFLAGS "-O2 -std=c++17" ${P30_SRC:-rtl/mmu/cr68030.v rtl/mmu/cr030_mmu.v rtl/mmu/cr_mmu.v rtl/cr68020.v} tb/mmu30/tb_p30.cpp \
   --Mdir ${P30_DIR:-build/p30}/obj -o ../tb_p30 > /dev/null
 [ -n "$P30_DIR" ] && exit 0
@@ -30,7 +30,7 @@ m68k-elf-objcopy -O binary build/p30/probe2z/p.elf build/p30/probe2z/p.bin
 # guessed fetch beside a table search (gw.s), the bus fault frames of session S6 (fr.s), the record of session S7 (rc.s),
 # one page with different code for user and supervisor (us.s, session S9e), and an interrupt that is pending when RTE
 # of a bus fault frame ends (ir.s, session X1)
-for d in c1 fl gw fr rc us ir; do
+for d in c1 fl gw fr rc us ir sx; do
   mkdir -p build/p30/$d
   m68k-elf-as -m68030 tb/mmu30/$d.s -o build/p30/$d/$d.o
   m68k-elf-ld -Ttext 0 -e vec build/p30/$d/$d.o -o build/p30/$d/$d.elf 2>/dev/null

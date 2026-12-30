@@ -1845,6 +1845,70 @@ itself, and the reads behind it are then the 68020's.
   netlists of the same logic differ by several hundred, as the point above says: the repair itself is two
   registers and a few tens of lookup tables.
 
+### 12.8 The instruction side's registers from shorter cones (session T2, revision 11)
+
+**Why.** At 22x (6.41 ns) one placement of revision 10 failed on the board with the instruction cache on and
+another placement of the same netlist ran (29 December 2026). The four registers that `syn/fast/iside.py` shows
+(the instruction cache's acknowledge, and the block's instruction request, address and state) arrived about 1 ns
+later in the one that failed. This section takes logic out of the way to three of them. **Nothing in it changes
+what the block, the core or the cache does in any clock**: each part below is a second way to make a value
+that was made before, and for each the old expression is still in the source, compared in simulation in every
+clock (`$stop` at the first difference). The parameter `ISIDE` of `cr_mmu.v` (default: the macro `CR_ISIDE`,
+1) chooses; with `CR_ISIDE` defined as 0 the block is revision 10's.
+
+**1. The block's address register (`x_iaddr`).** Rule until revision 10: the register is loaded in the idle
+state only when the block decides to bring the fetch itself at once (the address is of a transparent range or of
+one of the last pages), and at the end of a table search. That decision (two transparent compares and the
+compares with the last pages) stood in front of the register's enable. Rule now, with the faster form of the fetch side built
+(`FAST` bit 1):
+
+| Clock | The state in it | What the register takes at the clock's end |
+|---|---|---|
+| any | idle | the core's address of this clock, and the mark "the page is mapped onto itself" is set, whatever the block decides |
+| any | the look-up's answer (I_LOOK) | the physical address the entry gives, and the mark from the entry (as before) |
+| any | a table search (I_WALKING) | the search's address as it stands in this clock; the last clock of the search is the one that counts |
+| any | every other state | nothing: it holds |
+
+Why this is the same: the adapter sees the register only in the two states "the request is with the adapter"
+(I_CHK, I_OWN: `ai_xs`). The only way from idle to I_OWN is the decision above, taken in a clock in which the
+register is loaded with the core's address anyway; the way from idle to the look-up passes I_LOOK, which loads
+it; a search ends in I_OWN or in a fault, and in its last clock the register takes what the search's end loaded
+before. In idle and in the look-up's first clock the value is not used by anything. Without `FAST` bit 1 the
+register is at the adapter in every clock and the old rule stays.
+
+**2. The page mask and the fetch side of the transparent registers.** The mask of the address bits inside a
+page (`pgm`, seven bits, a function of TC's page size) and, for each of TT0 and TT1, the two bits "enabled and
+matching a fetch's function code" for supervisor and for user (`ti0`, `ti1`) are flip-flops, written in the
+clock in which the register they come from is written (PMOVE, reset) with the value the old expression gives
+for the new register value. In every clock they equal the old expressions of the registers.
+
+**3. The supervisor bit at the fetch port.** The core has a flip-flop of its own for it (`sr_u`, 1 for user: the
+inverse of SR's S, written in the same four places with the inverse value; port `i_usr`). The block's
+`ci_super` is its inverse, made outside the core. It is the inverse so that synthesis cannot merge it with
+SR's bit, and it has a port of its own so that no lookup table stands at the boundary of the core, which is
+synthesised as a unit. In every clock `i_usr` is the inverse of `i_super`.
+
+**4. What was judged and not built.**
+- *A registered "the core still shows the address the block took" flag in place of the 31-bit compare
+  (`i_same`).* For the flag to say exactly what the compare says in the clock after the address changes, the
+  new address must be compared in the clock in which the core makes it. After a jump that is the adder's
+  output: a compare behind the adder, or a compare of the operands without the carry chain, for the address
+  the core shows and for the one the block holds: about 200 cells, and a path into the flag that is as long as
+  the one taken away. A flag that only says "changed" is not the same thing: a jump to the long word that is
+  being fetched keeps the block's request today. Not built. Most of what it would give the state register came
+  from part 3: the supervisor bit was the last signal into that compare.
+- *The decision "transparent or one of the last pages" from a register.* It is made in the first clock in which
+  the block sees an address; any register for it needs the address a clock earlier. Without a clock more it
+  cannot be done; it stays in front of the request and the state.
+- *The instruction cache's acknowledge* is the adapter's: `docs/ADAPTER_SPEC.md` 13.7.
+
+**What it gave** (22x, eight placements, against revision 10's): `docs/LOG.md`, the entry of session T2, and
+row A27 of `docs/PLAN.md`.
+
+**Its tests.** The checks named above run in every bench that has the block. `tb/eqv` puts revision 10's block,
+disk board and instruction cache beside the new ones inside any bench (`EQV=1`): every output of each pair is
+compared in every clock, and deliberate faults in the new text must be found (`tb/eqv/README.md`).
+
 ## 13. Verification and the acceptance list
 
 ### 13.1 The reference model

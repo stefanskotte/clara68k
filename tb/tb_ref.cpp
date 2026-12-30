@@ -169,7 +169,7 @@ static void load_state(Vcr68020 *top, const Rec &r) {
     for (int i = 0; i < 18; i++) set_reg(top, rfidx(i), r.regs[i]);
     set_reg(top, 18, r.regs[20]); set_reg(top, 19, r.regs[24]);
     uint32_t sr = r.regs[18];
-    R(sr_t1) = (sr >> 15) & 1; R(sr_t0) = (sr >> 14) & 1; R(sr_s) = (sr >> 13) & 1; R(sr_m) = (sr >> 12) & 1;
+    R(sr_t1) = (sr >> 15) & 1; R(sr_t0) = (sr >> 14) & 1; R(sr_s) = (sr >> 13) & 1; R(sr_u) = !((sr >> 13) & 1); R(sr_m) = (sr >> 12) & 1;
     R(sr_i) = (sr >> 8) & 7;
     R(cc_x) = (sr >> 4) & 1; R(cc_n) = (sr >> 3) & 1; R(cc_z) = (sr >> 2) & 1; R(cc_v) = (sr >> 1) & 1; R(cc_c) = sr & 1;
     R(zn_pend) = 0;

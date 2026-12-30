@@ -41,7 +41,7 @@ CPU=$WANT
 . syn/cpu.sh
 O=$ROOT/$N; mkdir -p "$O"
 sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }
-SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdspi.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v rtl/cr_fpu.v"
+SRC="rtl/cr68020.v $CPUSRC rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_bus.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_flash.v rtl/adapter/b64_sdc.v rtl/adapter/b64_ide.v rtl/adapter/b64_top.v rtl/cr_fpu.v"
 DEF="-DB64_IDE $CPUDEF -DCR68020_FPU"
 case $N in *_rise) E=1 ;; *_fall) E=0 ;; esac
 . syn/synth.sh
@@ -49,7 +49,7 @@ if [ $STEP = all ] || [ $STEP = synth ]; then
   rm -f "$O/id.txt" "$O/result.txt" "$O/$N.bit" "$O/${N}_flash.bin" "$O/pins.txt" "$O/seeds.txt" "$O"/report_*.json "$O"/s*.config
   echo "$CPU" > "$O/cpu.txt"
   git rev-parse HEAD > "$O/commit.txt"; git status --porcelain -- rtl syn tools/ide >> "$O/commit.txt"
-  sed -e 's/"sd_d\[3\]"/"sd_cs_n"/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
+  sed -e '/IOBUF PORT "sd_d\[[012]\]"/s/IO_TYPE=LVCMOS33/IO_TYPE=LVCMOS33 SLEWRATE=FAST/' syn/adapter/base64_revc.lpf > "$O/pins.lpf"
   cat >> "$O/pins.lpf" <<'PINS'
 LOCATE COMP "flash_cs_n" SITE "N8" ;
 IOBUF PORT "flash_cs_n" IO_TYPE=LVCMOS33 PULLMODE=UP ;

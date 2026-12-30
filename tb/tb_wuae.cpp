@@ -180,7 +180,7 @@ static Out run_core(const Regs &t, int ipl) {
             set_reg(RF_USP, t.r[15]); set_reg(RF_ISP, t.ssp); set_reg(RF_MSP, t.msp);
             set_reg(RF_VBR, BENCH); set_reg(RF_CAAR, 0);
             u32 sr = t.sr;
-            R(sr_t1) = (sr >> 15) & 1; R(sr_t0) = (sr >> 14) & 1; R(sr_s) = (sr >> 13) & 1; R(sr_m) = (sr >> 12) & 1;
+            R(sr_t1) = (sr >> 15) & 1; R(sr_t0) = (sr >> 14) & 1; R(sr_s) = (sr >> 13) & 1; R(sr_u) = !((sr >> 13) & 1); R(sr_m) = (sr >> 12) & 1;
             R(sr_i) = (sr >> 8) & 7;
             R(cc_x) = (sr >> 4) & 1; R(cc_n) = (sr >> 3) & 1; R(cc_z) = (sr >> 2) & 1; R(cc_v) = (sr >> 1) & 1; R(cc_c) = sr & 1;
             R(zn_pend) = 0;

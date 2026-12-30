@@ -89,13 +89,19 @@
 // A sector that is on its way to or from the card is finished; then the card's
 // stream is closed.  A command that comes before that is done waits (BSY).
 `default_nettype none
+`ifndef CR_ISIDE
+`define CR_ISIDE 1
+`endif
 
 `ifdef B64_FAST
 module b64_ide #(
-    parameter integer HOLD = 1023        // the most clocks a read of the status is held (b64_top.v: 12.02 us at every speed)
+    parameter integer HOLD = 1023,       // the most clocks a read of the status is held (b64_top.v: 12.02 us at every speed)
+    parameter integer RA = 0             // 1: the read stream stays open and the card's side reads ahead (revision 12)
 ) (
 `else
-module b64_ide (
+module b64_ide #(
+    parameter integer RA = 0
+) (
 `endif
     input  wire        clk,
     input  wire        amiga_rst,        // the RESET line is low
@@ -142,6 +148,9 @@ module b64_ide (
                                          // emptied the ring (one buffer, as before revision 9), 1 the same in a
                                          // write, 2 DRQ comes a sector before the block is complete, 3 DRQ comes in
                                          // a write without room for the block
+    , input  wire [2:0]  fault_a         // ... and for reading ahead (revision 12): 0 a read counts as the next one
+                                         // when the low 16 bits of its address fit, 1 the card's end does not stop
+                                         // it, 2 an error while reading ahead is shown to the host
 );
     // ------------------------------------------------------------ the data port, behind registers
     // (the names without `p_` are what the board works from: one clock after the port)
@@ -316,15 +325,55 @@ module b64_ide (
     wire [15:0] x_word = oa[1] ? x_data[15:0] : x_data[31:16];
 
     // ------------------------------------------------------------ the command
-    localparam [3:0] C_IDLE = 4'd0, C_DEC = 4'd1, C_RW1 = 4'd2, C_RW2 = 4'd3, C_RUN = 4'd4,
+    localparam [3:0] C_IDLE = 4'd0, C_DEC = 4'd1, C_RW1 = 4'd2, C_RW2 = 4'd3, C_RUN = 4'd4, C_RA = 4'd5,
                      C_CLOSE = 4'd9, C_RSTW = 4'd10, C_CLW = 4'd11;
+    // Reading ahead (revision 12, session S4; specification 6).  When the host has taken a read command's last
+    // block, the card's stream stays open (C_RA) and the card's side goes on fetching the sectors that follow into
+    // the ring, eight at most and never past the card's end.  A read command that begins at the sector after the
+    // last one the host took goes on from the ring (`ra_keep`: its decoding leaves the ring, the card's place and
+    // the stream as they are).  Every other command, and RESET, first lets a sector that is on its way finish
+    // (C_RSTW), then the stream is closed (C_CLOSE) and only then is the command decoded: what the ring held is
+    // forgotten, so nothing read ahead can be older than a write.  An error while reading ahead ends the reading
+    // ahead and is not shown: the command that wants that sector reads it again.
+    localparam  RA_ON = RA != 0;
+    reg         ra_keep = 1'b0;          // the command that is being decoded goes on from the ring
+    reg         at_end = 1'b0;           // the card's next sector is past its last
+    reg         ack_d = 1'b0;            // (at_end is a clock behind the card's place)
+    wire        ra_r28 = cmd == 8'h20 || cmd == 8'h21 || (cmd == 8'hC4 && mult != 3'd0);
+    wire        ra_r48 = cmd == 8'h24 || (cmd == 8'h29 && mult != 3'd0);
+    wire [47:0] ra_l   = ra_r48 ? {lba2_p, lba1_p, lba0_p, lba2, lba1, lba0} : {20'd0, dev[3:0], lba2, lba1, lba0};
     reg  [3:0]  cs = C_IDLE;
     reg         c_wr_n, c_ext, c_ver;    // the read or write command: a write, 48 bits, verify only
     reg         hi_nz;
     reg  [33:0] c_end;
+    wire        ra_hit = RA_ON && (ra_r28 || ra_r48) && dev[6] && (fault_a[0] ? ra_l[15:0] == c_end[15:0] : ra_l == {14'd0, c_end});
     wire [47:0] lba48 = c_ext ? {lba2_p, lba1_p, fault[9] ? 8'd0 : lba0_p, lba2, lba1, lba0} : {20'd0, dev[3:0], lba2, lba1, lba0};
     wire [16:0] n_sec = c_ext ? {{cnt_p, cnt} == 16'd0, cnt_p, cnt} : {8'd0, cnt == 8'd0 && !fault[5], cnt[7:1], cnt[0] || (fault[5] && cnt == 8'd0)};
-    wire [2:0]  n_now = left < {14'd0, blk} ? left[2:0] : blk;       // sectors in the host's next block
+    // sectors in the host's next block.  (T2, revision 11; docs/IDE_SPEC.md 2.1) It is a register: the compare of
+    // `left` went on through the ring's sums into the states of the command and was the longest path of the board.
+    //   n_aft  what n_now will be when the host has moved this block: from `left - nblk`, in every clock.  `left`,
+    //          `nblk` and `blk` stand for at least the 255 accesses of a block before its last word, so n_aft is that
+    //          value in the clock of the last word.
+    //   n_q    takes n_aft in the clock that takes the block away from `left` (the one write of `left` that can be
+    //          followed by a clock of C_RUN), and the compare of `left` in every other clock.  n_now is used in
+    //          C_RUN only; every other write of `left` is followed by a clock of another state (C_RW2, C_CLOSE,
+    //          C_IDLE, C_RSTW), in which n_q catches up.  A check in simulation is below.
+    localparam  NQ = `CR_ISIDE;
+    wire [2:0]  n_now_c = left < {14'd0, blk} ? left[2:0] : blk;
+    wire [16:0] l_aft = left - {14'd0, nblk};
+    reg  [2:0]  n_aft = 3'd0, n_q = 3'd0;
+    wire        l_step = (d_rd || d_wrw) && !(fault[2] && second) && d_last && !fault[3];   // `left` loses this block
+    always @(posedge clk) begin
+        n_aft <= l_aft < {14'd0, blk} ? l_aft[2:0] : blk;
+        n_q   <= l_step ? n_aft : n_now_c;
+    end
+    wire [2:0]  n_now = NQ != 0 ? n_q : n_now_c;
+`ifndef SYNTHESIS
+    always @(posedge clk) if (cs == C_RUN && n_q !== n_now_c) begin
+        $display("b64_ide: the registered count of the next block (%d) is not the compare's (%d) (left %d, blk %d)", n_q, n_now_c, left, blk);
+        $stop;
+    end
+`endif
     wire        run   = cs == C_RUN;
     wire        c_ok  = run && sd_req && sd_ack && !sd_err;           // the card's side has moved a sector
     wire        b_end = run && (d_rd || d_wrw) && d_last && !ident && !fault[3];      // the host has moved a block
@@ -333,7 +382,9 @@ module b64_ide (
     wire        r_rdy = ahead + {3'd0, fault_r[2]} >= {1'b0, n_now};  // (a read) the host's next block is all in the ring
     wire [4:0]  w_sum = {1'b0, ahead} + {2'd0, n_now};
     wire        w_rdy = w_sum <= (fault_r[3] ? 5'd12 : 5'd8);        // (a write) the ring has room for the host's next block
-    assign rest    = !sd_req && (!run || cerr || (c_wr_n ? ahead == 4'd0 : (ahead == 4'd8 || left == {13'd0, ahead})));
+    wire        ra_stop = ahead == 4'd8 || at_end;                    // reading ahead has nothing to do
+    assign rest    = !sd_req && (cs == C_RA ? (ra_stop || cerr) :
+                                 (!run || cerr || (c_wr_n ? ahead == 4'd0 : RA_ON ? ra_stop : (ahead == 4'd8 || left == {13'd0, ahead}))));
     assign sd_lba  = cur;
     assign sd_slot = cw;
 
@@ -355,10 +406,14 @@ module b64_ide (
             end
         end
 
+        at_end <= cur == sd_sectors && !fault_a[1];
+        ack_d  <= sd_req && sd_ack;
+
         // ---- the command's state machine
         case (cs)
         C_IDLE: if (cmd_pend && !(ident && drq)) begin cmd_pend <= 1'b0; cs <= C_DEC; end
         C_DEC: begin
+            ra_take;
             c_wr_n <= 1'b0; c_ext <= 1'b0; c_ver <= 1'b0; blk <= 3'd1; cs <= C_RW1;
             case (cmd)
             8'hEC: begin ident <= 1'b1; dir_in <= 1'b1; more <= 1'b0; left <= 17'd0; nblk <= 3'd0; hp <= 11'd0; bs <= 3'd1;
@@ -388,12 +443,18 @@ module b64_ide (
         C_RW1: begin
             hi_nz <= lba48[47:33] != 15'd0;
             c_end <= {1'b0, lba48[32:0]} + {17'd0, n_sec};
-            cur <= lba48[31:0]; left <= n_sec; hp <= 11'd0; cw <= 3'd0; ahead <= 4'd0; cerr <= 1'b0;
-            if (!dev[6] || blk == 3'd0) abort; else cs <= C_RW2;
+            left <= n_sec;
+            if (ra_keep) ra_take;
+            else begin cur <= lba48[31:0]; hp <= 11'd0; cw <= 3'd0; ahead <= 4'd0; cerr <= 1'b0; end
+`ifndef SYNTHESIS
+            if (!ra_keep && (sd_sess != 2'd0 || sd_req)) begin $display("b64_ide: a command begins and the card's stream is open"); $stop; end
+`endif
+            if (!dev[6] || blk == 3'd0) begin abort; if (ra_keep) cs <= C_RSTW; end else cs <= C_RW2;
         end
         C_RW2: begin
+            ra_take; ra_keep <= 1'b0;
             if (hi_nz || c_end > {2'b00, sd_sectors} + {33'd0, fault[10]}) begin
-                bsy <= 1'b0; erf <= 1'b1; error <= 8'h10; cs <= C_IDLE;
+                bsy <= 1'b0; erf <= 1'b1; error <= 8'h10; cs <= ra_keep ? C_RSTW : C_IDLE;
             end else if (c_ver) good;
             else cs <= C_RUN;
         end
@@ -409,13 +470,13 @@ module b64_ide (
                 end
             end else if (!cerr) begin
                 if (!c_wr_n) begin
-                    if (ahead != 4'd8 && left != {13'd0, ahead} && !(fault_r[0] && (drq || r_rdy))) begin sd_req <= 1'b1; sd_kind <= 2'd0; end
+                    if (ahead != 4'd8 && (RA_ON ? (!at_end && !ack_d) : left != {13'd0, ahead}) && !(fault_r[0] && (drq || r_rdy))) begin sd_req <= 1'b1; sd_kind <= 2'd0; end
                 end else if (ahead != 4'd0) begin sd_req <= 1'b1; sd_kind <= 2'd1; end
             end
             // the host: its next block, the command's end, or the card's error
             if (!c_wr_n) begin
                 if (drq) ;
-                else if (left == 17'd0) cs <= C_CLOSE;
+                else if (left == 17'd0) cs <= (RA_ON && !cerr) ? C_RA : C_CLOSE;
                 else if (r_rdy) begin
                     bsy <= 1'b0; drq <= 1'b1; dir_in <= 1'b1; ident <= 1'b0; nblk <= n_now; bs <= n_now; more <= left != {14'd0, n_now};
                 end else if (cerr && !sd_req) begin
@@ -431,6 +492,17 @@ module b64_ide (
                     bsy <= 1'b0; drq <= 1'b1; dir_in <= 1'b0; ident <= 1'b0; nblk <= n_now; bs <= n_now;
                 end
             end
+        end
+        // the read command is over and its stream stays open: the card's side reads ahead until a command comes
+        C_RA: begin
+            ra_take;
+            if (cerr) begin
+                if (!sd_req) cs <= C_CLOSE;
+                if (fault_a[2]) begin erf <= 1'b1; error <= 8'h40; end
+            end else if (cmd_pend) begin
+                if (ra_hit) begin cmd_pend <= 1'b0; ra_keep <= 1'b1; cs <= C_DEC; end
+                else cs <= C_RSTW;
+            end else if (!sd_req && !ra_stop && !ack_d) begin sd_req <= 1'b1; sd_kind <= 2'd0; end
         end
         // the card's stream is closed (in the background, but for the end of a write)
         C_CLOSE: begin
@@ -519,7 +591,7 @@ module b64_ide (
         if (amiga_rst) begin
             signature;
             bsy <= 1'b0; drq <= 1'b0; erf <= 1'b0; df <= 1'b0; mult <= 3'd0; cmd_pend <= 1'b0; fin_bsy <= 1'b0; ident <= 1'b0;
-            more <= 1'b0; left <= 17'd0; ahead <= 4'd0; cerr <= 1'b0;
+            more <= 1'b0; left <= 17'd0; ahead <= 4'd0; cerr <= 1'b0; ra_keep <= 1'b0;
             if (!fault_q[27]) rom_all <= 1'b1;
             if (fault[13]) begin cs <= C_IDLE; sd_req <= 1'b0; end
             else if (cs != C_IDLE && cs != C_CLOSE && cs != C_CLW && cs != C_RSTW) cs <= C_RSTW;
@@ -531,8 +603,22 @@ module b64_ide (
         cnt_p <= 8'd0; lba0_p <= 8'd0; lba1_p <= 8'd0; lba2_p <= 8'd0; feat <= 8'd0;
     end endtask
     task good; begin bsy <= 1'b0; cs <= C_IDLE; end endtask
+    // a sector that was asked for while reading ahead arrives
+    task ra_take; begin
+        if (sd_req && sd_ack) begin
+            sd_req <= 1'b0;
+            if (sd_err) cerr <= 1'b1;
+            else begin cw <= cw + 3'd1; cur <= cur + 32'd1; ahead <= ahead + 4'd1; end
+        end
+    end endtask
     task abort; begin
         bsy <= 1'b0; erf <= 1'b1; error <= 8'h04; cs <= C_IDLE;
     end endtask
+`ifdef TB_EQV
+`include "b64_ide_eqv.vh"         // (T2; tb/eqv/gen.py) revision 10's module beside this one, every output compared in every clock
+`endif
 endmodule
+`ifdef TB_EQV
+`include "b64_ide_old.v"
+`endif
 `default_nettype wire
