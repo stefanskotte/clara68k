@@ -160,6 +160,14 @@ that reach the core inside an instruction line fill.
   instruction line fill 701 times, in 26 different clocks of a fill; 379,221 line fills; no halt, no
   exception other than interrupts. **No design fault was found at either speed**, so the restructure was
   not stopped.
+- **The must-fail case** (`MUSTFAIL=1`, the boot bench built with `FLT=1`, `markfault=139328`: from the
+  program's first mark the instruction cache does not follow writes and ignores both cache clears): **noticed,
+  but only once.** The first run of the program was GOOD with the fault in place (160 calls, none wrong);
+  in the second run an illegal instruction was taken in a piece (at `$080118F8`) and the program never
+  printed its text. So this bench notices a cache that keeps stale lines, but not at every piece: most
+  likely the code that runs between two calls (the file system, the driver, the two tasks' routines of 12 KB
+  each) has by then replaced the lines of the buffer in the cache, so a stale line is seldom still there.
+  That is a limit of the bench, said here plainly (O-508).
 T2-STRESS
 
 T2-RESULTS
