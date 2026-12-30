@@ -28,16 +28,32 @@ libcall3: movem.l %d2-%d7/%a2-%a6,-(%sp)
         movem.l (%sp)+,%d2-%d7/%a2-%a6
         rts
 
-| The interrupt's code, called by the CIA resource with A1 = the two long words (a count, a mix).  It counts, and
-| runs one of eight short pieces that lie 64 bytes apart, so that it takes other lines of the instruction cache
-| from one interrupt to the next.  D0, D1, A0 and A1 are free to use here.
+| The interrupt's code, called by the CIA resource with A1 = four long words (a count, a mix, two tasks).  It
+| counts, and runs one of eight short pieces that lie 64 bytes apart, so that it takes other lines of the
+| instruction cache from one interrupt to the next.  At every eighth interrupt it sends signal 12 to one of the
+| two tasks, in turn (exec's Signal may be called from an interrupt): the task has a higher priority than the
+| program, so exec switches to it when the interrupt ends.  D0, D1, A0 and A1 are free to use here.
 irqh:   addq.l  #1,(%a1)
         move.l  (%a1),%d0
         and.w   #7,%d0
         lsl.w   #6,%d0
         lea     ih0(%pc),%a0
         jsr     (%a0,%d0.w)
-        moveq   #0,%d0
+        move.l  (%a1),%d0
+        moveq   #7,%d1
+        and.l   %d0,%d1
+        bne.s   1f
+        lsr.l   #1,%d0                  | bit 3 of the count chooses the task
+        and.w   #4,%d0
+        move.l  8(%a1,%d0.w),%d0
+        beq.s   1f                      | none yet, or no more
+        move.l  %a6,-(%sp)
+        move.l  %d0,%a1
+        move.l  #0x1000,%d0
+        move.l  execbase,%a6
+        jsr     -324(%a6)               | Signal(A1 = the task, D0 = the signals)
+        move.l  (%sp)+,%a6
+1:      moveq   #0,%d0
         rts
         .balign 64
 ih0:    add.l   #0x01000193,4(%a1)

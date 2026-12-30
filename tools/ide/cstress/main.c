@@ -8,10 +8,14 @@
  *   cstress [FILE]       FILE: the pieces (default DH0:blobs.dat, made by gen.py with this program)
  *
  * What it does:
- *   1. two extra tasks of priority -1 each run a long routine again and again and compare its result; they get
- *      the processor whenever this task waits for the disk, and take turns between themselves;
+ *   0. it switches both caches on (exec's CacheControl: Kickstart 3.1 leaves the 68030's data cache off) and
+ *      puts them back as they were at its end;
+ *   1. two extra tasks of priority 5 each wait for a signal, run a long routine once, compare its result and
+ *      wait again.  The timer's interrupt signals one of them at every eighth interrupt, in turn: so exec
+ *      switches to that task at the end of the interrupt, wherever this task was (in a piece just loaded, in a
+ *      cache clear, in the file system or the driver), and back when the routine is done;
  *   2. a CIA timer (CIA-B timer B, or timer A if B is taken) interrupts about 3,300 times a second; its code
- *      counts and runs one of eight pieces;
+ *      counts, runs one of eight pieces and sends the signal (start.s);
  *   3. PASSES times: every piece of the file is read from the disk into ONE buffer (every fourth into a second
  *      one), the caches are cleared (CacheClearU, or CacheClearE for the odd pieces) and the piece is called at
  *      once with two seeds; each result is compared with the generator's.  A line of the piece before that the
@@ -42,12 +46,15 @@ static void hex(u32 v) { int i; for (i = 28; i >= 0; i -= 4) ch("0123456789ABCDE
 static u32 rol5(u32 v) { return (v << 5) | (v >> 27); }
 
 /* the two extra tasks */
+#define TSIG 0x1000ul
 static volatile u32 stop, rounds[2], twrong[2], parked[2];
 static u32 stk[2][1024]; static u8 tcb[2][92];
 static void bgrun(int i)
 {
     u32 s = 0, r;
-    while (!stop) {
+    for (;;) {
+        X(-318, TSIG, 0, 0, 0);                                               /* Wait(the signal) */
+        if (stop) break;
         r = i ? tk1(s & 7) : tk0(s & 7);
         if (r != twant[i][s & 7]) twrong[i]++;
         rounds[i]++; s++;
@@ -60,14 +67,15 @@ static void bg1(void) { bgrun(1); }
 static void task(int i, const char *name, void (*code)(void))
 {
     u8 *t = tcb[i]; u32 *l = (u32 *)(t + 74);
-    t[8] = 1; t[9] = (u8)-1; *(u32 *)(t + 10) = (u32)name;                    /* NT_TASK, priority -1, the name */
+    t[8] = 1; t[9] = 5; *(u32 *)(t + 10) = (u32)name;                         /* NT_TASK, priority 5, the name */
     *(u32 *)(t + 58) = (u32)stk[i]; *(u32 *)(t + 62) = (u32)(stk[i] + 1024); *(u32 *)(t + 54) = (u32)(stk[i] + 1024);
     l[0] = (u32)(l + 1); l[1] = 0; l[2] = (u32)l;                             /* tc_MemEntry: an empty list */
     libcall3(EXEC, -282, (u32)t, (u32)code, 0);                               /* AddTask */
 }
 
 /* the interrupt: a CIA timer in continuous mode, counting E clocks */
-static volatile u32 irq[2]; static u8 isr[22]; static void *cia; static int tbit = -1;
+static volatile u32 irq[4];                  /* the count, the mix, the two tasks to signal (0: none) */
+static u8 isr[22]; static void *cia; static int tbit = -1;
 #define CIAB(r) (*(volatile u8 *)(0xBFD000ul + ((r) << 8)))
 static void timer_on(void)
 {
@@ -89,7 +97,7 @@ static void timer_off(void)
 u32 cstress_main(void)
 {
     static const char dflt[] = "DH0:blobs.dat"; static char name[64];
-    u8 *buf, *buf2, *p; u32 f, k, pass, r, i, n = 0, wrong = 0, loads = 0, calls = 0, sum = 0, cc, rc = 0, bad;
+    u8 *buf, *buf2, *p; u32 f, k, pass, r, i, n = 0, wrong = 0, loads = 0, calls = 0, sum = 0, cc, cc0, rc = 0, bad;
     dos = (void *)X(-552, 0, 0, 0, "dos.library");
     if (!dos) return 20;
     out = D(-60, 0, 0, 0);
@@ -98,6 +106,7 @@ u32 cstress_main(void)
     name[i] = 0;
     expn = (void *)X(-552, 0, 0, 0, "expansion.library");
     if (expn) { u32 cd = libcall(expn, -72, 5194, 7, 0, 0, 0, 0); if (cd) board = *(volatile u8 **)(cd + 32); }
+    cc0 = X(-648, 0x101, 0x101, 0, 0);                                        /* CacheControl: both caches on; the bits before */
     cc = X(-648, 0, 0, 0, 0);                                                 /* CacheControl(0, 0): the bits as they are */
     str("cstress: instruction cache "); str(cc & 1 ? "on" : "OFF"); str(", data cache "); str(cc & 0x100 ? "on" : "OFF"); ch('\n');
     buf = (u8 *)X(-198, BS, 5, 0, 0); if (!buf) buf = (u8 *)X(-198, BS, 1, 0, 0);   /* fast memory if there is any */
@@ -106,6 +115,7 @@ u32 cstress_main(void)
     if (!buf || !buf2 || !f) { str("cstress: no memory, or the file of pieces is not there: FAIL\n"); flush(); rc = 20; goto end; }
     str("cstress: the buffers are at $"); hex((u32)buf); str(" and $"); hex((u32)buf2); ch('\n'); flush();
     task(0, "cstress.1", bg0); task(1, "cstress.2", bg1);
+    irq[2] = (u32)tcb[0]; irq[3] = (u32)tcb[1];
     timer_on();
     str(tbit < 0 ? "cstress: NO CIA TIMER TO BE HAD\n" : tbit ? "cstress: interrupts from CIA-B timer B\n" : "cstress: interrupts from CIA-B timer A\n"); flush();
     if (board) (void)board[1];
@@ -123,10 +133,12 @@ u32 cstress_main(void)
     }
 stopall:
     if (board) (void)board[5];
-    stop = 1;
+    irq[2] = irq[3] = 0; stop = 1;
+    X(-324, TSIG, 0, 0, tcb[0]); X(-324, TSIG, 0, 0, tcb[1]);                 /* Signal: both see `stop` and park */
     for (i = 0; i < 250 && !(parked[0] && parked[1]); i++) D(-198, 1, 0, 0);  /* Delay(1) until both have seen it */
     timer_off();
-    bad = wrong || twrong[0] || twrong[1] || sum != TOTAL || loads != NB * PASSES || !(parked[0] && parked[1]) || tbit < 0 || rc;
+    bad = wrong || twrong[0] || twrong[1] || sum != TOTAL || loads != NB * PASSES || !(parked[0] && parked[1]) || tbit < 0 || rc
+          || (cc & 0x101) != 0x101;
     if (parked[0]) X(-288, 0, 0, 0, tcb[0]);                                  /* RemTask */
     if (parked[1]) X(-288, 0, 0, 0, tcb[1]);
     str("cstress: loads "); dec(loads); str(", calls "); dec(calls); str(", wrong "); dec(wrong); ch('\n');
@@ -137,6 +149,7 @@ stopall:
     str(bad ? "cstress: FAIL\n" : "cstress: GOOD\n"); flush();
     if (bad) rc = 20;
 end:
+    X(-648, cc0 & 0x101, 0x101, 0, 0);                                        /* the caches as they were */
     if (f) D(-36, f, 0, 0);
     if (buf) X(-210, BS, 0, 0, buf);
     if (buf2) X(-210, BS, 0, 0, buf2);

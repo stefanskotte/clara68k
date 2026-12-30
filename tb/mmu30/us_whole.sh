@@ -17,6 +17,9 @@
 #     nofix_prog     the same, with the bench's own check of the marks switched off (mkchk=0): the PROGRAM must
 #                    fail, by executing a word of the other state's page
 #     super_late6    the core's supervisor bit reaches the instruction port six clocks late (O-281)
+#                    (T2, revision 11: the adapter and the block take the bit from the core's second output
+#                    i_usr, so the copy delays that one too; the first form delayed i_super alone and was no
+#                    longer noticed)
 #     mark_no_space  the instruction cache answers an untranslated fetch from a marked line whatever space the
 #                    mark is for (O-281: "the mark without its space")
 #   One copy that O-281 names is NOT noticed and is not in the list (it can be asked for by name; the script then
@@ -73,8 +76,8 @@ M = {
  'nolast': [('mmu/cr030_mmu.v', "parameter FAST = 15 ", "parameter FAST = 3 ")],
  'fast1': [('mmu/cr030_mmu.v', "parameter FAST = 15 ", "parameter FAST = 1 ")],
  'nofix': [FB], 'nofix_prog': [FB],
- 'super_late3': [(C, "assign i_super = sr_s;", "reg [2:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[1:0], sr_s}; assign i_super = sr_s_late[2];")],
- 'super_late6': [(C, "assign i_super = sr_s;", "reg [5:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[4:0], sr_s}; assign i_super = sr_s_late[5];")],
+ 'super_late3': [(C, "assign i_super = sr_s;", "reg [2:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[1:0], sr_s}; assign i_super = sr_s_late[2];"), (C, "assign i_usr = sr_u;", "assign i_usr = ~i_super;")],
+ 'super_late6': [(C, "assign i_super = sr_s;", "reg [5:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[4:0], sr_s}; assign i_super = sr_s_late[5];"), (C, "assign i_usr = sr_u;", "assign i_usr = ~i_super;")],
  'mark_no_space': [(I, "wire [3:0]  im_q    = {4{!i_pke}} | (im_pk & ~(im_sp ^ {4{i_super}}));", "wire [3:0]  im_q    = {4{!i_pke}} | im_pk;"),
                    (I, "wire        in_q    = !i_pke || (in_pk && in_sp == i_super);", "wire        in_q    = !i_pke || in_pk;")],
 }

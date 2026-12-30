@@ -39,6 +39,8 @@
 #   core_super_late6   SIX clocks late: the same.  The redirect's first request comes three clocks after the write
 #                      of SR and the block's request four clocks after that, in the clock in which the late bit
 #                      turns; the block starts again.
+# (T2, revision 11) the core_super_late copies delay the core's second output i_usr as well: the block and the
+# adapter take the supervisor bit from it (docs/MMU_SPEC.md 12.8).
 set -e
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 [ -f build/p30/us/us.bin ] || { echo "no build/p30/us/us.bin: sh tb/mmu30/build.sh first"; exit 2; }
@@ -53,10 +55,10 @@ import sys
 m, d = sys.argv[1], sys.argv[2]
 B, C = 'rtl/mmu/cr_mmu.v', 'rtl/cr68020.v'
 M = {
- 'core_super_late':    [(C, "assign i_super = sr_s;", "reg sr_s_late; always @(posedge clk) sr_s_late <= sr_s; assign i_super = sr_s_late;")],
- 'core_super_late16':  [(C, "assign i_super = sr_s;", "reg [15:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[14:0], sr_s}; assign i_super = sr_s_late[15];")],
- 'core_super_late6':   [(C, "assign i_super = sr_s;", "reg [5:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[4:0], sr_s}; assign i_super = sr_s_late[5];")],
- 'core_super_late3':   [(C, "assign i_super = sr_s;", "reg [2:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[1:0], sr_s}; assign i_super = sr_s_late[2];")],
+ 'core_super_late':    [(C, "assign i_super = sr_s;", "reg sr_s_late; always @(posedge clk) sr_s_late <= sr_s; assign i_super = sr_s_late;"), (C, "assign i_usr = sr_u;", "assign i_usr = ~i_super;")],
+ 'core_super_late16':  [(C, "assign i_super = sr_s;", "reg [15:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[14:0], sr_s}; assign i_super = sr_s_late[15];"), (C, "assign i_usr = sr_u;", "assign i_usr = ~i_super;")],
+ 'core_super_late6':   [(C, "assign i_super = sr_s;", "reg [5:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[4:0], sr_s}; assign i_super = sr_s_late[5];"), (C, "assign i_usr = sr_u;", "assign i_usr = ~i_super;")],
+ 'core_super_late3':   [(C, "assign i_super = sr_s;", "reg [2:0] sr_s_late; always @(posedge clk) sr_s_late <= {sr_s_late[1:0], sr_s}; assign i_super = sr_s_late[2];"), (C, "assign i_usr = sr_u;", "assign i_usr = ~i_super;")],
  'core_farm_kept':     [(C, "rv <= 4'd0; ird_v <= 1'b0; freq <= ~qtg[0]; farm <= 1'b0; fen <= ~qtg[0];",
                             "rv <= 4'd0; ird_v <= 1'b0; freq <= ~qtg[0]; farm <= freq & ~fraw; fen <= ~qtg[0];")],
  'core_guess_super':   [(C, "((jv | jp) & (reset_out | (sr_s ^ srs_q)))", "((jv | jp) & reset_out)")],
