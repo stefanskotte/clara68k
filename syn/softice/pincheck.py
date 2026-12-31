@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""syn/softice/pincheck.py NAME CONFIG PINS.lpf: the pins of a file for the SoftIce module (session SI1).
+"""syn/softice/pincheck.py NAME CONFIG PINS.lpf [ROUTER.log]: the pins of a file for the SoftIce module (session SI1).
 
 Written for this project, after syn/a7/pincheck.py (the present module's check).  NO SOFTICE BOARD EXISTS.
 
@@ -8,9 +8,14 @@ CONFIG is the router's own text file (sN.config) or the bitstream unpacked again
 its ball with Project Trellis' pad table of the LFE5UM-45F in the CABGA381 package and compared with the
 module's pin file and with what the design does at that port.  Then the rules of this design at this board
 (docs/SOFTICE.md section 2): the pins that must rest, the level of mcu_miso, the lights, the flash, the
-memory's pins and the debug channel."""
+memory's pins and the debug channel.
+
+The pads' directions cannot tell two outputs apart.  So with ROUTER.log (the router's log of that placement)
+every port is also followed by name: the log says which pad cell each port's buffer was put to, the pad table
+says which ball that is, and it must be the pin file's ball for that port, for all 170."""
 import json, re, sys
 name, cfg, LPF = sys.argv[1:4]
+LOG = sys.argv[4] if len(sys.argv) > 4 else None
 raw = cfg.endswith('unpacked.config')
 DB = '/opt/homebrew/share/trellis/database/ECP5/LFE5UM-45F/iodb.json'
 balls = json.load(open(DB))['packages']['CABGA381']
@@ -83,6 +88,28 @@ for b, d in sorted(used.items()):
     if port_of.get(b) not in want and not (raw and b in pair): bad.append('ball %s (%s) is %s but the design does not have it' % (b, port_of.get(b), sorted(d)))
 left = sorted(p for p in table if p not in want)
 if left: bad.append('in the pin file and not in the design: %s' % ' '.join(left))
+
+# by name: the router's own word for where each port's buffer went
+if LOG:
+    bit2port = {}
+    for p, v in top['ports'].items():
+        for i, b in enumerate(v['bits']):
+            if not isinstance(b, str): bit2port[b] = p if len(v['bits']) == 1 else '%s[%d]' % (p, i + v.get('offset', 0))
+    cell2port = {cn: bit2port.get(c['connections']['B'][0]) for cn, c in top['cells'].items() if c['type'] == 'TRELLIS_IO'}
+    at = {(v['col'], v['row'], v['pio']): b for b, v in balls.items()}
+    seen = set()
+    for l in open(LOG):
+        m = re.match(r"Info: pin '(.+)' constrained to Bel 'X(\d+)/Y(\d+)/PIO([A-D])'", l)
+        if not m: continue
+        c = m.group(1)
+        p = c[:-6] if c.endswith('$tr_io') else cell2port.get(c)
+        b = at.get((int(m.group(2)), int(m.group(3)), m.group(4)))
+        if p not in table: bad.append('the router placed %s, which is no port of the pin file' % c); continue
+        seen.add(p)
+        if b != table[p]: bad.append('%s: the router put it to ball %s, the pin file says %s' % (p, b, table[p]))
+    miss = sorted(set(want) - seen)
+    if miss: bad.append('ports the router\'s log does not place: %s' % ' '.join(miss))
+    print('%s: %d ports followed by name to their balls' % (name, len(seen)))
 
 # the rules of this design on this board
 def const(p, v):
