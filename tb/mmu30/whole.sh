@@ -55,6 +55,7 @@ lf)
   m68k-elf-objcopy -O binary $W/lf.elf $W/lf.bin || exit 2
   for ph in 0 3 7; do
     ( nice $W/tb_adapter $W/lf.bin phase=$ph max=400000000 dbg=0 > $W/lf.$ph.txt 2> $W/lf.$ph.err; echo $? > $W/lf.$ph.st ) &
+    [ -z "$WSEQ" ] || wait       # (SI1) WSEQ=1: one run at a time (a shared machine)
   done
   wait
   for ph in 0 3 7; do

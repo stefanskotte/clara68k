@@ -392,6 +392,7 @@ $(A)/ide_%.bin: ide/fw/idetest.c ide/fw/glue.s adapter/rom/ide.s adapter/rom/rom
 IDEBIN := $(A)/tb_adapter_ide $(A)/tb_adapter_ideflt $(A)/tb_adapter_idefpu $(A)/tb_adapter_fpu $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin \
           $(A)/rom.bin $(foreach l,$(PLOADS),$(A)/prof_$(l).bin)
 .PHONY: ide ide-mutants ide-top
+ide-bins: $(IDEBIN)
 ide-top: $(IDEBIN)
 	cd $(ROOT) && sh tb/ide/top.sh
 ide: $(IDEBIN)
