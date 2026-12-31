@@ -54,8 +54,8 @@ module cache_rt #(
     output wire [3:0]  sdram_dqm,
     output wire [31:0] dq_o,
     output wire        dq_oe,
-    input  wire [31:0] dq_i,
     input  wire [2:0]  fault5,
+    input  wire [31:0] dq_i
 `else
     output wire [1:0]  sdram_dqm,
     output wire [15:0] dq_o,

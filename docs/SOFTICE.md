@@ -336,15 +336,68 @@ TESTS_SECTION
 
 ## 7. Size and speed
 
-FIGURES_SECTION
+All figures are the tools' (Yosys `synth_ecp5 -abc9`, nextpnr with the same placer setting as the present
+builds, speed grade 8). **No board exists; none of these files has run.**
+
+### 7.1 The final form (the 32-bit controller), eight placements each
+
+| Speed | Period | Cells of 43,848 | Worst path, seeds 1 to 8 (ns) | Ratio to the period | The same speed on the present module (revision 12) |
+|---|---|---|---|---|---|
+| 12x | 11.75 ns | 23,610 | 8.91 9.71 8.88 8.62 8.52 9.05 8.93 8.78 | 0.726 to 0.827 | 23,908 cells of 24,288; 10.60 to 11.78 ns (one of eight misses 11.75) |
+| 16x | 8.81 ns | 23,642 | 8.48 9.03 8.80 8.62 9.02 8.48 8.35 9.41 | 0.948 to 1.068 | 23,667 cells; ratio 1.175 to 1.291 |
+| 20x | 7.05 ns | 24,134 | 9.24 8.88 8.44 9.34 9.18 8.56 9.34 8.47 | 1.198 to 1.325 | 23,752 cells; ratio 1.472 to 1.557 |
+| 22x | 6.41 ns | 24,206 | 8.71 9.28 8.33 8.82 8.69 8.69 8.43 8.57 | 1.301 to 1.448 | 23,701 cells; ratio 1.641 to 1.701 |
+
+Block RAMs 53 of 108 and multipliers 8 of 72 at every speed, as on the present module (53 of 56, 8 of 28);
+9,629 flip-flops at 12x. Free at 12x: 20,238 cells, 55 block RAMs, 64 multipliers, all four PLLs (12x uses
+none; the other speeds use one).
+
+- **12x: all eight placements meet 11.75 ns**, the worst with 2.04 ns to spare (the rule asks for about 0.5).
+  The file is seed 5's (8.52 ns).
+- **16x: 5 of the eight placements meet the period itself** (8.81 ns); the others miss it by up to 0.6 ns. On
+  the present module no placement of 16x does.
+- **20x and 22x do not meet their periods in the tools**, as on the present module, but by much less: 22x on
+  this FPGA has the ratio that lies between the present module's 16x and 20x.
+- In the tools' terms the design runs at 103 to 120 MHz in this FPGA, whichever speed it is built for (the
+  best placements: 117.3, 119.7, 118.5 and 120.0 MHz), against 85 to 94 MHz in the present one. That is
+  the speed grade and the room together: 14.5 to 16.9 times the Amiga's clock.
+
+### 7.2 What limits 22x, and 24x
+
+The longest paths of the 22x placements are the design's own, inside the core and between the core and its
+MMU: the micro-code's jump register onto itself (ten levels of logic, 8.3 ns of which 5.9 ns are wires), the
+instruction cache's memory into the core's first instruction register (8.4 ns, of which 4.6 ns are the block
+RAM and logic), the core's address into the MMU block's state (8.6 to 8.7 ns, nine levels). The memory
+controller, the pins and the crossing from the 12x clock are not among them: the crossing has 1.46 ns against
+a limit of 2.87 ns, and every register at the memory's pins is in its pin's cell. So nothing of the new board
+limits 22x in the tools; the core does, as before. In most of these paths the wires are two thirds of the
+delay, so room does not shorten them much further: structure would (section 8.2, option i).
+
+Whether a 22x file runs is not the tools' to say: on the present module the 22x files run on the owner's
+machine with a ratio of 1.64 to 1.70. For the board there is one more limit, which the tools do not see: the
+window for the memory's read data (section 3.4), which at 22x is as wide as the estimate of the board's delay
+and no wider.
+
+**24x was not built.** The figures for it: the period would be 5.87 ns (170.2 MHz). The core's own limit in
+the tools is the 8.3 to 9.3 ns of above, a ratio of 1.42 to 1.58: more than this board's 22x and less than
+the present module's 22x that runs. But **the memory forbids 24x by its data sheet**: its shortest clock
+period is 6 ns (166.7 MHz) at CAS latency 3, and the read window would shrink to loop delays of 0.44 to
+3.41 ns, less than the estimate's range. 23x (6.13 ns) would be the last speed inside the memory's limit.
+
+### 7.3 The first form, for comparison (the present 16-bit controller on half the data lines)
+
+M16_TABLE
+
+The 32-bit controller makes the design 340 cells smaller at 12x (23,610 against 23,950) and does not change
+the worst paths, which are the core's.
 
 ## 8. Study: what the free cells and block RAMs could bring
 
 On paper only; nothing of this section was built. The estimates are mine, from this design's own measured
 figures (`docs/SPEED12_STUDY.md`, `docs/PIPELINE_STUDY.md`, section 3.5 above) and not from any other design.
 
-What is free with the present design in the new FPGA: about 19,900 of 43,848 cells, 55 of 108 block RAMs, 64
-of 72 multipliers, and three of the four PLLs.
+What is free with the present design in the new FPGA (section 7.1): 20,238 of 43,848 cells at 12x (19,642 at
+22x), 55 of 108 block RAMs, 64 of 72 multipliers, and three of the four PLLs (all four at 12x).
 
 ### 8.1 Room for a graphics board first
 
@@ -358,7 +411,7 @@ share of the memory's time.
 
 **The figure to keep free: 8,000 cells, 16 block RAMs, one PLL and 8 multipliers**, which is the upper
 estimate with a third on top, and room in the placement so that 12x still closes with margin. That leaves
-about 11,900 cells and 39 block RAMs that speed could use.
+about 12,000 cells and 39 block RAMs that speed could use.
 
 The scan-out's share of the memory matters more than its cells: a picture of 800 by 600 in 16 bits at 60 Hz
 reads 58 MB a second, which is 14 million long words, one clock in six at 12x. The controller's bursts of one
