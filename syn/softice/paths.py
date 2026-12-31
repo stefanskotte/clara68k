@@ -3,7 +3,8 @@
 
 Written for this project.  NO SOFTICE BOARD EXISTS.  The same checks as at the present module's test speeds,
 with this board's numbers (docs/SOFTICE.md sections 3.4 and 5):
-  - the memory has 32 data lines: 54 outputs (13 address, 2 bank, 4 masks, 3 command lines, 32 data), 32 data
+  - the memory has 32 data lines: 53 outputs (12 of the 13 address lines, 2 bank, 4 masks, 3 command lines, 32
+    data; the top address line is a constant low while 32 MB of the 64 are used, so it has no register), 32 data
     enables and 32 data inputs must be registered in the pins' own cells, at EVERY speed, 12x too (the first
     form, m16, has the present controller: 36, 16 and 16 above 12x; at 12x that controller has its data
     enables and inputs outside the pins' cells, as on the present module, so m16 at 12x is listed, not checked);
@@ -18,7 +19,7 @@ st = bool(a) and a[0] == "selftest"
 if st: a = a[1:]
 path, mul = a[0], int(a[1]); m16 = len(a) > 2 and a[2] == "m16"
 P.D_MIN = 1.8
-P.PINS = (54, 32, 32) if not m16 else (36, 16, 16)
+P.PINS = (53, 32, 32) if not m16 else (36, 16, 16)
 if m16 and mul == 12:
     P.run(P.load(path), mul, True); print("paths: listed only (the first form at 12x)"); sys.exit(0)
 at12 = mul == 12

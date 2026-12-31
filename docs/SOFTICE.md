@@ -225,7 +225,38 @@ simulation, in clocks of the timed pass of each load (`tb/softice/forms.py`; the
 - `q2`: data reads in successive clocks, instruction reads two apart;
 - `q2w`: `q2` with one clock of rest behind every write.
 
-FORMS_TABLE
+**At 12x, CAS latency 2** (clocks of the timed pass; in brackets the change against `m16`)
+
+| Load | `m16` (16-bit) | `q0` | `q1` | `q2` | `q2w` |
+|---|---|---|---|---|---|
+| bench c | 32657 | 32668 (+0.0 %) | 32662 (+0.0 %) | 32668 (+0.0 %) | 32669 (+0.0 %) |
+| Dhrystone | 182032 | 182032 (+0.0 %) | 182032 (+0.0 %) | 182032 (+0.0 %) | 182032 (+0.0 %) |
+| compiler load | 86708 | 86706 (-0.0 %) | 86709 (+0.0 %) | 86706 (-0.0 %) | 86706 (-0.0 %) |
+| system load | 129940 | 129939 (-0.0 %) | 129936 (-0.0 %) | 129939 (-0.0 %) | 129939 (-0.0 %) |
+| copy inside the cache | 33851 | 33851 (+0.0 %) | 33851 (+0.0 %) | 33851 (+0.0 %) | 33851 (+0.0 %) |
+| memory load | 247331 | 243424 (-1.6 %) | 233624 (-5.5 %) | 233623 (-5.5 %) | 233656 (-5.5 %) |
+| read fast RAM | 87439 | 85535 (-2.2 %) | 81944 (-6.3 %) | 81944 (-6.3 %) | 81944 (-6.3 %) |
+| write fast RAM | 42027 | 42027 (+0.0 %) | 42027 (+0.0 %) | 42027 (+0.0 %) | 42027 (+0.0 %) |
+| copy fast RAM | 118079 | 116049 (-1.7 %) | 109899 (-6.9 %) | 109895 (-6.9 %) | 109895 (-6.9 %) |
+| code larger than the cache | 55241 | 53443 (-3.3 %) | 53444 (-3.3 %) | 53443 (-3.3 %) | 53442 (-3.3 %) |
+
+**At 22x, CAS latency 3** (clocks of the timed pass; in brackets the change against `m16`)
+
+| Load | `m16` (16-bit) | `q0` | `q1` | `q2` | `q2w` |
+|---|---|---|---|---|---|
+| bench c | 32665 | 32655 (-0.0 %) | 32652 (-0.0 %) | 32655 (-0.0 %) | 32655 (-0.0 %) |
+| Dhrystone | 182032 | 182032 (+0.0 %) | 182032 (+0.0 %) | 182032 (+0.0 %) | 182032 (+0.0 %) |
+| compiler load | 86712 | 86710 (-0.0 %) | 86713 (+0.0 %) | 86710 (-0.0 %) | 86710 (-0.0 %) |
+| system load | 129942 | 129941 (-0.0 %) | 129938 (-0.0 %) | 129941 (-0.0 %) | 129941 (-0.0 %) |
+| copy inside the cache | 33851 | 33851 (+0.0 %) | 33851 (+0.0 %) | 33851 (+0.0 %) | 33851 (+0.0 %) |
+| memory load | 257165 | 251464 (-2.2 %) | 241190 (-6.2 %) | 241096 (-6.2 %) | 241275 (-6.2 %) |
+| read fast RAM | 89585 | 87424 (-2.4 %) | 83342 (-7.0 %) | 83342 (-7.0 %) | 83342 (-7.0 %) |
+| write fast RAM | 42027 | 42027 (+0.0 %) | 42027 (+0.0 %) | 42027 (+0.0 %) | 42027 (+0.0 %) |
+| copy fast RAM | 124432 | 122250 (-1.8 %) | 116326 (-6.5 %) | 116320 (-6.5 %) | 116320 (-6.5 %) |
+| code larger than the cache | 57099 | 55597 (-2.6 %) | 55598 (-2.6 %) | 55597 (-2.6 %) | 55596 (-2.6 %) |
+
+Every load gives the same result on every form. The counts differ by a few clocks between 12x and 22x where
+the memory's waits are longer in clocks.
 
 The form taken is **`q2`** (`SD32_SEQ` = 2, the default). It has the whole gain of `q1` on data, and the
 instruction side keeps the rhythm it has with the 16-bit memory (the instruction cache hands each long word to
@@ -233,7 +264,8 @@ the core as it comes, and the core takes one in two clocks, so long words that c
 there and only change what the lists have covered). The rest behind a write brings nothing. The programs
 (bench c, Dhrystone, the compiler and system loads) do not change by more than a few clocks: they run from the
 caches, which is the design's point. What gains is what misses the data cache: reading and copying memory,
-5 to 7 per cent in clocks.
+5.5 to 7 per cent in clocks at both speeds, and code that misses the instruction cache, about 3 per cent
+(from the first long word's earlier arrival, which every form has).
 
 ## 4. The flash, the disk's ROM and the file for a module
 
@@ -289,7 +321,8 @@ RAMs, multipliers), and after the pack step `NAME.bit` (the file for a module) a
 
 The pack step (`syn/softice/pack.sh`) runs, on the placement taken: the check of the paths that are not the
 system clock's own (`syn/softice/paths.py`: the 7 MHz crossing, the 12x clock's logic in front of the PLL, and
-that the registers at the memory's pins are in the pins' cells: 54 outputs, 32 output enables, 32 inputs),
+that the registers at the memory's pins are in the pins' cells: 53 outputs, 32 output enables, 32 inputs; the
+thirteenth address line is a constant low while 32 MB are used and has no register),
 with its own self-test; the pin check on the router's file and on the bitstream unpacked again; the same pin
 check with two balls exchanged in the pin file, which must refuse; packing the unpacked text again, which must
 give the same bytes; and `mkimage.py` with its check.
