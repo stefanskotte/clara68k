@@ -63,7 +63,10 @@ echo "%cycles_start_while_HALT_is_low phase=0 fault=32 expect=fail" >> $L
 # rising-edge capture from about 3.4 ns
 echo "sdram_loop_delay_2ns phase=3 sdd=2 seed=21" >> $L
 echo "sdram_loop_delay_4ns phase=5 sdd=4 waits=2 seed=22" >> $L
-echo "sdram_loop_delay_6ns phase=8 sdd=6 brrand=20 seed=23" >> $L
+# (SI1) SI=1, the build for the SoftIce module: its memory's access time with latency 2 is 6.0 ns, not 5.4, so
+# the falling edge holds up to 5.75 ns: the run at 6 ns is one at 5.5 there, and 6.5 must fail
+SDF=6; case $A in *si) SDF=5.5; echo "!sdram_loop_delay_6.5ns phase=8 sdd=6.5 expect=any max=9000000" >> $L ;; esac
+echo "sdram_loop_delay_${SDF}ns phase=8 sdd=$SDF brrand=20 seed=23" >> $L
 echo "sdram_slow_access_time_6ns_delay_0 phase=1 tac=6.0 seed=24" >> $L
 echo "!sdram_loop_delay_7ns phase=3 sdd=7 expect=any max=9000000" >> $L
 echo "+rising_edge_capture_loop_delay_4ns phase=2 sdd=4 seed=25 id=13E4" >> $L
@@ -279,7 +282,7 @@ case $A in *030*)
   echo "xlat phase=0 rom=xlat" >> $L
   echo "xlat_random_waits phase=5 waits=3 seed=95 rom=xlat" >> $L
   echo "xlat_second_master phase=9 waits=1 brrand=20 seed=96 rom=xlat" >> $L
-  echo "xlat_sdram_loop_delay_6ns phase=8 sdd=6 brrand=6 seed=97 rom=xlat" >> $L
+  echo "xlat_sdram_loop_delay_${SDF}ns phase=8 sdd=$SDF brrand=6 seed=97 rom=xlat" >> $L
   echo "xlat_fpu_build phase=3 waits=2 seed=98 rom=xlat bin=fpu" >> $L
   echo "x14_xlat phase=7 waits=2 seed=99 rom=xlat bin=14" >> $L ;;
 esac

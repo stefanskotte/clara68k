@@ -49,6 +49,7 @@ module cache_rt #(
     output wire        ready, wb_idle,
     output wire [12:0] sdram_a,
     output wire [1:0]  sdram_ba,
+    output wire        sdram_ras_n, sdram_cas_n, sdram_we_n, sdram_cke, sdram_cs_n,
 `ifdef B64_SD32                           // (SI1) the SoftIce module's memory: 32 data lines, four byte masks
     output wire [3:0]  sdram_dqm,
     output wire [31:0] dq_o,
@@ -57,7 +58,6 @@ module cache_rt #(
     input  wire [2:0]  fault5,
 `else
     output wire [1:0]  sdram_dqm,
-    output wire        sdram_ras_n, sdram_cas_n, sdram_we_n, sdram_cke, sdram_cs_n,
     output wire [15:0] dq_o,
     output wire        dq_oe,
     input  wire [15:0] dq_i
