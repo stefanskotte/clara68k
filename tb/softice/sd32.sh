@@ -1,6 +1,6 @@
 #!/bin/sh
 # tb/softice/sd32.sh: the SoftIce module's memory controller alone against the model of its memory (tb_sd32.cpp),
-# at every speed and read edge, with its must-fail runs (session SI1; docs/SOFTICE.md 3.7).  From the repository
+# at every speed and read edge, with its must-fail runs (session SI1; docs/SOFTICE.md 6.1).  From the repository
 # root: sh tb/softice/sd32.sh [build] [run]     (default: both).  NO SOFTICE BOARD EXISTS: simulation only.
 # A variant is NAME MUL CL EDGE and the controller's waits as b64_top.v sets them at that speed.
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
@@ -23,7 +23,7 @@ esac
 case " $WHAT " in *" run "*) ;; *) exit 0 ;; esac
 L=$B/runs.txt
 : > $L
-# the estimate of the loop delay L on this board is 2.0 to 4.2 ns (docs/SOFTICE.md 3.6); sdd is L in the bench
+# the estimate of the loop delay L on this board is 2.0 to 4.2 ns (docs/SOFTICE.md 3.4); sdd is L in the bench
 for s in 1 2 3; do echo "12_falling_edge_seed_$s 12 seed=$s sdd=$((s + 1))" >> $L; done
 echo "12_falling_edge_L_0 12 sdd=0" >> $L
 echo "12_falling_edge_L_5.5 12 sdd=5.5 seed=4" >> $L

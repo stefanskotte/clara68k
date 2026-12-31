@@ -1,0 +1,387 @@
+# The build for the SoftIce module
+
+Session SI1, row A31 of `docs/PLAN.md`, 31 December 2026.
+
+**No SoftIce board exists.** The board is designed and routed; none has been built or ordered. Everything in
+this document is simulation, synthesis and placement. Nothing here has run on hardware, no delay of the board
+has been measured, and no file was loaded into anything. Every number that depends on the board is an estimate
+and is marked as one.
+
+The build for the present module (the iCESugar-Pro on the Base64) stays the default and is not changed by
+anything here: section 6.4 says how that was checked.
+
+## 1. What this is
+
+The SoftIce module is the project's own FPGA module for the same SO-DIMM socket. What differs for the design:
+
+| | Present module | SoftIce module |
+|---|---|---|
+| FPGA | LFE5U-25F-6BG256C: 24,288 cells, 56 block RAMs, 28 multipliers | LFE5UM-45F-8BG381C: 43,848 cells, 108 block RAMs, 72 multipliers, speed grade 8 |
+| Memory | one 16-bit SDRAM, 32 MB | one 32-bit SDRAM IS42S32160F-6BLI, 64 MB |
+| Lights | lit by a high pin | lit by a LOW pin |
+| Serial port for the debug channel | the module's own | none: `exp[0]` (out) and `exp[1]` (in) of the expansion header, 3.3 V, for now |
+| Flash | 4 MB, the disk's ROM at `$100000` | 32 MB GD25Q256E; the configuration is longer, the ROM is at `$180000` (section 4) |
+| How a file gets in | copied to a USB drive | the board's microcontroller writes a copied file to the flash from address 0, or loads it into the FPGA only |
+| Other parts | | a display transmitter, a radio, an auxiliary channel, a microcontroller link: not used, kept at rest |
+
+The design is the same one: `rtl/adapter/b64_top.v` with the 68030, its MMU, the FPU and the disk on the SD
+card. `rtl/softice/si_top.v` is a wrapper for the pins, and `rtl/softice/b64_sdram32.v` is a memory controller
+for 32 data lines. Three defines choose what differs inside shared files, and none of them is set in any
+build for the present module:
+
+- `B64_SOFTICE`: the ROM's place in the flash, its check, and the flash's read command (`b64_flash.v`,
+  `b64_top.v`);
+- `B64_SD32`: the 32-bit controller in place of the 16-bit one (`b64_top.v`, `b64_ports.v`);
+- no define: the wrapper alone, with the present 16-bit controller on the lower 16 data lines. This was the
+  first form of the session (names ending in `_m16`), kept for its figures.
+
+Sources for the board (allowed by the coordinator for this session, added to `CLAUDE.md`): the module's pin
+file `~/Devel/clara-module/gateware/softice.lpf`, its `docs/SPEC.md`, and the memory's data sheet
+`datasheets/issi_32160f.pdf`. Nothing else of that directory was used and nothing there was changed. The pin
+file is taken by path at build time and is not copied into this repository.
+
+## 2. The pins
+
+`si_top.v` has the port names of the pin file. `syn/softice/pins.py` writes the build's copy of the pin file
+and prints what it changed (one thing, section 2.3). `syn/softice/pincheck.py` checks the result twice, in the
+router's own output and in the bitstream unpacked again (section 6.3).
+
+### 2.1 Signals the design uses
+
+| Signals | What the wrapper does |
+|---|---|
+| The 68000 socket (`cpu_*`, `cfgin_n`, `cfgout_n`, `cbt_oe_*`), `clk_7m`, `clk_12x` | as `b64_top.v` has them; both clocks are on clock inputs of the FPGA |
+| `sdram_*` | 13 address lines, 2 bank lines, 32 data lines, 4 byte masks, RAS, CAS, WE, clock; CKE high, CS low |
+| `led_r`, `led_g`, `led_b` | the design's three lights, inverted: a light is lit by a low pin |
+| `exp[0]` | the debug channel's serial output |
+| `exp[1]` | the debug channel's serial input |
+| `fl_cs_n`, `fl_d[0]`, `fl_d[1]`, the flash's clock through `USRMCLK` | `fl_d[0]` is data to the flash, `fl_d[1]` data from it |
+| `sd_*` | the microSD card: clock, command, four data lines (the design uses them as the present one does); no card detect |
+
+### 2.2 Signals the design does not use
+
+| Signals | Level | Why |
+|---|---|---|
+| `mcu_miso` | driven HIGH | a low level while `mcu_cs_n` is high calls the microcontroller, and the pin file pulls the line down |
+| `mcu_cs_n`, `mcu_mosi`, `mcu_sck` | inputs | the link is not used |
+| `hd_*` (display transmitter) | outputs, driven low | at rest (question O-521) |
+| `wl_clk` | driven low | the radio's clock at rest |
+| `wl_cmd`, `wl_d[*]` | inputs | |
+| `aux_tx_p` | driven low | at rest (question O-521) |
+| `aux_rx_p`, `exp[2]`, `exp[3]`, `clk_25m` | inputs | |
+
+An input that nothing reads has a buffer of its own with a `keep`, so that the pin gets the pin file's settings
+and is not left to the tools' defaults. No port is written as an inout that is only ever high-impedance: the
+synthesis would make a constant low driver of it.
+
+### 2.3 The one change to the pin file's settings
+
+`exp[1]`, the debug channel's input, has a pull-down in the pin file. A serial line rests high, so with nothing
+connected the design would see a break without end. The build's copy gives it a pull-up. The module's own pin
+file is not changed (question O-520).
+
+`MASTER_SPI_PORT=ENABLE` is not in the build's settings, and `pincheck.py` refuses a pin file that has it.
+
+### 2.4 Clocks and the PLL
+
+`b64_clk.v` is used as it is. Its settings are valid in the new FPGA: the oscillator runs between 567 and
+681 MHz at the four speeds (the family allows 400 to 800 MHz), and its phase detector at 14.19 MHz. These limits
+do not depend on the speed grade. `clk_12x` and `clk_7m` reach the design through the FPGA's clock inputs and
+its clock networks (checked in the router's log). `clk_25m`, the module's own oscillator, is not used.
+
+## 3. The 32-bit memory
+
+### 3.1 What changes for the design
+
+The present memory gives 16 bits a clock, so a long word is two words of a burst, and a line of the cache (16
+bytes) is a burst of eight. The new one gives 32 bits a clock. The controller `b64_sdram32.v` keeps the ports
+of `b64_sdram.v` to the rest of the adapter: a read request for 1 to 4 long words of one line, a write buffer
+of eight entries, and the same refresh and power-up. So the caches, the decoder and everything in front of
+them are the same files, and the rules stand as they are: the caches are always coherent (a read is taken only
+when every write before it is in the memory), a core access to ROM space is one bus cycle, and a program sees
+no difference.
+
+What the controller does differently:
+
+- **Bursts of one.** The mode register asks for bursts of one location for reads and writes (`$220` with CAS
+  latency 2, `$230` with 3). Each long word of a read is its own read command with its own column. A line
+  wraps inside itself by the column the controller sends, so no burst stop command is needed and a line can
+  start at any of its four long words.
+- **A read's long words come two clocks apart or in successive clocks**, chosen by the request (`rd_seq`).
+  Section 3.5 says which form the design uses and what was measured.
+- **A write is one command.** The four byte masks choose its bytes. With the row open an entry of the write
+  buffer takes two clocks; the 16-bit controller needs four or five.
+- **Activate to precharge (tRAS) has a counter of its own.** The 16-bit controller keeps that time by a rest
+  behind every write; here a write has none, so a precharge waits until the counter has run out.
+- **Every register at a pin of the memory is in the pin's own cell, at every speed:** addresses, commands,
+  masks, write data, an output enable for each of the 32 data pins, and the register that takes each data pin.
+
+Addresses: the controller takes a long word's address of 23 bits (32 MB of the 64 are used; section 9 is about
+the rest). The row is `{0, la[22:11]}`, the bank `la[10:9]`, the column `la[8:0]`. The four long words of a
+line lie in one row. The byte at the lowest address is on data lines 31 to 24 and has mask 3.
+
+### 3.2 The device's limits, and the clocks that keep them
+
+From the data sheet of the IS42S32160F, speed grade -6, in my own table. `sdram32_model.h` checks every one of
+them in every simulation.
+
+| Limit | Value | 12x (11.75 ns) | 16x (8.81 ns) | 20x (7.05 ns) | 22x (6.41 ns) |
+|---|---|---|---|---|---|
+| Clock period, CAS latency 3 / 2 | 6 / 10 ns at least | latency 2 | latency 3 | latency 3 | latency 3 |
+| Data valid after the clock (tAC), latency 3 / 2 | 5.4 / 6.0 ns at most | | | | |
+| Data held after the clock (tOH) | 2.5 ns at least | | | | |
+| Precharge to activate or refresh (tRP) | 18 ns | 2 clocks | 3 | 3 | 3 |
+| Activate to read or write (tRCD) | 18 ns | 2 | 3 | 3 | 3 |
+| Refresh to the next command (tRC) | 60 ns | 6 | 7 | 9 | 10 |
+| Activate to precharge (tRAS) | 42 ns | 4 | 5 | 7 | 7 |
+| Activate to activate, other bank (tRRD) | 12 ns | kept by the state machine: two activates are never closer than tRCD |
+| Last write data to precharge (tDPL) | 12 ns | 2 clocks: a precharge that would follow a write at once waits one clock |
+| Mode register to the next command (tMRD) | 12 ns | 2 clocks |
+| Refresh | 8,192 in 64 ms | one every 7.5 microseconds or sooner at each speed |
+
+The memory's clock is the system clock inverted, as on the present module: a command that leaves the pins'
+registers at a rising edge of the system clock is taken by the memory half a clock later.
+
+### 3.3 Clock by clock
+
+Clock 0 is the clock in which the controller sees the request (`rd_req`, or an entry at the head of the write
+buffer) in its idle state. "At the pins" means: in the pins' registers, from that clock's end.
+
+**A read of a line, the row open, CAS latency 2, data taken at the rising edge:**
+
+| Clock | Controller | Pins |
+|---|---|---|
+| 0 | idle: takes the request; the row compare is registered | |
+| 1 | select: the row is open | |
+| 2 | | READ, column of long word 0 |
+| 3 | | (two apart: nothing; successive: READ, long word 1) |
+| 4 | | (two apart: READ, long word 1; successive: READ, long word 2) |
+| 5 | long word 0 is on `rd_data` (`rd_beat`) | |
+| 6 | (successive: long word 1) | |
+| 7 | (two apart: long word 1; successive: long word 2) | |
+| 8 | (successive: long word 3, `rd_done`) | |
+| 9, 11 | (two apart: long words 2 and 3; `rd_done` with the last) | |
+
+Measured in the unit bench (`tb/softice/tb_sd32.cpp`), in clocks from the request to each long word:
+
+| Case | Latency 2 (12x), two apart | Latency 2, successive | Latency 3 (16x to 22x), two apart | Latency 3, successive |
+|---|---|---|---|---|
+| The row is open | 5, 7, 9, 11 | 5, 6, 7, 8 | 6, 8, 10, 12 | 6, 7, 8, 9 |
+| No row open in the bank (activate first) | 7, 9, 11, 13 | 7, 8, 9, 10 | 9, 11, 13, 15 | 9, 10, 11, 12 |
+| Another row open in the bank (precharge, activate) | 9, 11, 13, 15 | 9, 10, 11, 12 | 12, 14, 16, 18 | 12, 13, 14, 15 |
+
+With the late edge (section 3.4) every figure of latency 3 is one higher. A precharge that has to wait for
+tRAS (20x and 22x only, and only when a row is closed within seven clocks of being opened) adds the clocks it
+waits.
+
+**A write, the row open:** clock 0 the entry is taken, clock 1 select, clock 2 WRITE at the pins with the data
+and the masks. The controller is idle again in clock 2, so writes to an open row are two clocks apart. With an
+activate first it is tRCD more, with a precharge tRP more than that.
+
+**A refresh** is taken in the idle state before any request: precharge of all banks if a row is open (after
+tRAS, and not straight behind a write), tRP, the refresh, tRC.
+
+### 3.4 Taking the read data: the edge is a build setting
+
+The memory drives its data tAC after its clock's edge and holds them tOH after the next one. When the data
+reach the FPGA depends on the loop delay L: from the system clock's edge in the FPGA out through the clock pin
+to the memory, and from the memory's data pins back into the pin registers. **L is not measured: no board
+exists.** From the ECP5's data sheet figures for speed grade 8 and the board's short traces, my estimate is
+2.0 to 4.2 ns. Because the board's delays are unknown, the edge at which the data are taken is a build setting
+(the last word of a build's name), as the phase is on the present module:
+
+- `fall`: the falling edge of the system clock, half a clock after the memory's own edge;
+- `rise`: the rising edge, a whole clock after it;
+- `late`: the falling edge one clock later (above 12x only).
+
+The windows in which each works, in ns, T the clock period:
+
+| Speed | `fall`: L at most | `rise`: L between | `late`: L at least |
+|---|---|---|---|
+| 12x, latency 2 | 5.75 | 3.38 and 11.6 | - |
+| 16x, latency 3 | 3.41 | 1.91 and 7.8 | 6.31 |
+| 20x, latency 3 | 1.65 | 1.02 and 5.17 | 4.55 |
+| 22x, latency 3 | 1.01 | 0.70 and 4.21 | 3.91 |
+
+So with the estimate, 12x takes `fall` (the whole estimate lies inside its window; `rise` would need more than
+3.38 ns) and 16x, 20x and 22x take `rise`. At 22x the estimate's upper end (4.2 ns) is at the edge of the
+window (4.21 ns): **22x on this memory has no room in the read window if the board is at the slow end of the
+estimate**, whatever the FPGA's own timing says. That is for the first board to show, with the three builds
+side by side (question O-523). The write side has no such question: commands, addresses and data leave pin
+registers half a clock before the memory's edge.
+
+The simulation's model takes the loop delay as a parameter, and the lists run each build inside its window and
+must fail outside it (section 6).
+
+### 3.5 The forms that were measured, and the one taken
+
+Four forms of the controller, against the present 16-bit controller (`m16`), all in the whole design in
+simulation, in clocks of the timed pass of each load (`tb/softice/forms.py`; the loads are the profiler's of
+`bench/loads` and four new ones for the memory in `tb/softice/loads`: `sird` reads fast RAM, `siwr` writes it,
+`sicp` copies it, `sicode` runs code that does not fit the instruction cache):
+
+- `q0`: every read's long words two clocks apart;
+- `q1`: every read's long words in successive clocks;
+- `q2`: data reads in successive clocks, instruction reads two apart;
+- `q2w`: `q2` with one clock of rest behind every write.
+
+FORMS_TABLE
+
+The form taken is **`q2`** (`SD32_SEQ` = 2, the default). It has the whole gain of `q1` on data, and the
+instruction side keeps the rhythm it has with the 16-bit memory (the instruction cache hands each long word to
+the core as it comes, and the core takes one in two clocks, so long words that come faster bring nothing
+there and only change what the lists have covered). The rest behind a write brings nothing. The programs
+(bench c, Dhrystone, the compiler and system loads) do not change by more than a few clocks: they run from the
+caches, which is the design's point. What gains is what misses the data cache: reading and copying memory,
+5 to 7 per cent in clocks.
+
+## 4. The flash, the disk's ROM and the file for a module
+
+### 4.1 Where the ROM lies
+
+The uncompressed configuration of this FPGA is 1,155,180 bytes as `ecppack` writes it (the coordinator's
+figure for the board was about 1.22 MB), so the disk's ROM cannot lie at `$100000` as in the present files. It
+lies at **`$180000`**: 32,768 bytes of `lide.rom` (Release-40.12, unchanged, taken by path with its SHA-256
+checked, never in this repository), then the four characters `CSI1`, then a check word of 32 bits, then the
+GPL notice as text. The check word is a CRC (polynomial `$04C11DB7`, start value `$FFFFFFFF`, the highest bit
+first, no final inversion) over the ROM and the four characters; the remainder over all 32,776 bytes is zero.
+
+The file is `tools/softice/mkimage.py`'s: the configuration from address 0, `$FF` up to `$180000`, the ROM and
+what follows it. It is 1,606,286 bytes, under the 2 MB the microcontroller takes. The tool refuses a
+configuration that does not carry this FPGA's chip number, a ROM with another SHA-256, and a result of 2 MB or
+more; `--check` reads a file back and checks all of it.
+
+### 4.2 Never a wrong ROM
+
+The board can also load a file into the FPGA only, without writing the flash. Then the flash holds another
+file's ROM, or anything, or nothing. So with `B64_SOFTICE` the design checks what it copies: `b64_flash.v`
+reads the 32,776 bytes, and the disk's board is offered to the Amiga only if the ROM's head is the one the
+driver has, the four characters are there, and the CRC's remainder is zero. Otherwise there is no disk board
+at all: the machine starts without it. A ROM of another build with the same layout passes, and that is right:
+it is the same ROM, checked.
+
+The flash is read with command `$03` and a three-byte address, which works for the first 16 MB of this flash
+in its power-up state (question O-524).
+
+Simulated (`tb_adapter`'s `flbad=1` to `6`): a flash that is empty, one with the ROM at the old place only,
+one with a byte of the ROM changed, with the characters changed, with the check word changed, and with a ROM
+cut short: each gives no disk board, and the machine starts.
+
+### 4.3 The bitstream is not compressed
+
+The file's configuration is written uncompressed, so its length is the same for every build and the ROM's
+place is safe whatever the design holds (a compressed one was 664,474 bytes for the first form, and would
+grow with the design). If the microcontroller's loader has a reason to prefer compressed files, the ROM's
+place still holds: `mkimage.py` refuses a configuration that reaches `$180000`.
+
+## 5. Building
+
+```
+syn/softice/build.sh softice_030_fpu_12x_fall        # synthesis, eight placements, the file
+syn/softice/build.sh softice_030_fpu_22x_rise 1 2    # seeds 1 and 2 only
+STEP=synth|place|pack                                # one step
+```
+
+Names: `softice_` `030` or `020`, `_fpu_`, the speed (`12x`, `16x`, `20x`, `22x`), the read edge (`fall`,
+`rise`, `late`), and `_m16` for the first form. The tools' options: `--um-45k --package CABGA381 --speed 8`.
+Output in `build/softice/NAME/`: the placements' reports, `seeds.txt` (every seed's worst path, cells, block
+RAMs, multipliers), and after the pack step `NAME.bit` (the file for a module) and `result.txt`.
+
+The pack step (`syn/softice/pack.sh`) runs, on the placement taken: the check of the paths that are not the
+system clock's own (`syn/softice/paths.py`: the 7 MHz crossing, the 12x clock's logic in front of the PLL, and
+that the registers at the memory's pins are in the pins' cells: 54 outputs, 32 output enables, 32 inputs),
+with its own self-test; the pin check on the router's file and on the bitstream unpacked again; the same pin
+check with two balls exchanged in the pin file, which must refuse; packing the unpacked text again, which must
+give the same bytes; and `mkimage.py` with its check.
+
+**No file made here was loaded into anything, copied to a drive or sent to anyone.** No bitstream is in the
+repository.
+
+## 6. What was tested
+
+TESTS_SECTION
+
+## 7. Size and speed
+
+FIGURES_SECTION
+
+## 8. Study: what the free cells and block RAMs could bring
+
+On paper only; nothing of this section was built. The estimates are mine, from this design's own measured
+figures (`docs/SPEED12_STUDY.md`, `docs/PIPELINE_STUDY.md`, section 3.5 above) and not from any other design.
+
+What is free with the present design in the new FPGA: about 19,900 of 43,848 cells, 55 of 108 block RAMs, 64
+of 72 multipliers, and three of the four PLLs.
+
+### 8.1 Room for a graphics board first
+
+The owner's point for the new board is room for more features, graphics (RTG) first. A graphics board in this
+FPGA needs, as an estimate: a register set and autoconfig (300 cells), a frame buffer in the SDRAM's unused
+32 MB with a scan-out path that shares the memory with the processor (1,200 to 2,000 cells, 2 to 4 block RAMs
+for line buffers), a colour table (1 block RAM, 200 cells), timing generators and the transmitter's pixel bus
+(400 cells), a hardware pointer (300 cells, 1 block RAM), and, if wanted, block fills and copies in logic
+(1,500 to 2,500 cells). That is 2,500 to 6,000 cells and 4 to 6 block RAMs, one PLL for the pixel clock, and a
+share of the memory's time.
+
+**The figure to keep free: 8,000 cells, 16 block RAMs, one PLL and 8 multipliers**, which is the upper
+estimate with a third on top, and room in the placement so that 12x still closes with margin. That leaves
+about 11,900 cells and 39 block RAMs that speed could use.
+
+The scan-out's share of the memory matters more than its cells: a picture of 800 by 600 in 16 bits at 60 Hz
+reads 58 MB a second, which is 14 million long words, one clock in six at 12x. The controller's bursts of one
+with open rows suit it (a line of the picture is one row for 512 long words), but the processor's memory
+reads would wait behind it more often. This belongs in the graphics board's own design.
+
+### 8.2 The table
+
+Gains are for programs that miss the caches unless said otherwise; a program that runs from the caches gains
+from the clock speed alone. "Cells" and "block RAMs" are what the option adds.
+
+| Option | Estimated gain | Cells | Block RAMs | Risk |
+|---|---|---|---|---|
+| a. Bigger caches: 64 KB each, still direct mapped | Large programs and the system's own code: 3 to 8 per cent; bench c and Dhrystone: none (they fit now) | 100 | 48 (24 each) | Low. The index grows by two bits, the tag shrinks; the tag RAMs' paths are in the 12x margin now. Uses most of the free block RAMs, so 32 KB each (16 more block RAMs) is the size that fits beside graphics: about half the gain |
+| b. Two-way caches, 16 KB a way | As (a) at 32 KB for most code, better where two things collide | 500 | 16 | Medium. A way select behind the tag compare is in the path that limits 20x and 22x |
+| c. A bigger translation cache, or two ways | Only under an MMU setup with many pages in use (the MMU libraries' tools): up to 5 per cent there; nothing elsewhere | 200 | 1 to 2 | Low |
+| d. A second write buffer stage or a wider one (16 entries) | Write-heavy loops to fast RAM: 0 to 2 per cent; with the 32-bit controller a write is two clocks, so the buffer rarely fills | 150 | 0 | Low; small gain |
+| e. Read ahead: fetch the next line after a data miss in sequential reads | Memory reads and copies: 10 to 20 per cent on those loops; nothing for code in the caches | 600 | 0 | Medium: the coherence rule (a read behind every write) must hold for the line fetched ahead; needs its own tests |
+| f. The instruction side takes long words in successive clocks (the core's fetch takes one a clock) | Code that misses the instruction cache: up to 5 per cent on such code (`sicode` gained 3.3 per cent from the first long word's earlier arrival alone) | 400 | 0 | High: it changes the core's fetch path, which is where the T2 tests under interrupts were needed |
+| g. Whole lines to the Chip RAM side: a cache for Chip RAM reads | Programs that read Chip RAM much; not safe in general, since the custom chips write it | - | - | Not recommended: it breaks "always coherent" |
+| h. A faster multiplier and divider with more of the 64 free multipliers | Integer multiply-heavy code and the FPU's multiply: 1 to 3 per cent of FPU benchmarks | 300 | 0 (8 to 16 multipliers) | Low to medium: the FPU's multiply path is among the long paths |
+| i. Use the cells for timing only: duplicate the registers that limit 20x and 22x, pipeline the bus decoder | No fewer clocks; raises the speed the tools report, by perhaps 5 per cent | 500 to 1,500 | 0 | Medium: by structure, path by path, each with its tests |
+
+My order, if any of it is wanted: (a) at 32 KB each first, because it is the cheapest in risk and needs no new
+logic; then (e); then (i) if a speed above 22x is the aim. (f) only with the tests of T2 rerun in full. All of
+them wait until a board has shown that the plain build works.
+
+## 9. More of the 64 MB as fast RAM (on paper)
+
+The design offers 24 MB now, as on the present module: 8 MB in the Zorro II space by autoconfig and 16 MB at
+`$08000000` that the boot ROM adds to the system's memory. The memory's map inside the design
+(`docs/ADAPTER_SPEC.md` section 10) uses 32 MB: 8 MB Zorro II, 1 MB for the two MapROM images, 7 MB unused
+but for the disk's ROM, 16 MB for the 32-bit part. The second 32 MB of the new chip are not reached at all:
+the controller's address has 23 bits.
+
+What offering more would take:
+
+- **Address space.** The Zorro II space cannot hold more than its 8 MB. The 32-bit part can grow upward from
+  `$08000000`: with all of the second 32 MB it is 48 MB, `$08000000` to `$0AFFFFFF`, and with the 7 MB that
+  lie unused it could be 55 MB, but that needs a map with two pieces. One piece of 48 MB is the simple form,
+  for 56 MB of fast RAM in all. Nothing else of the design lives above `$08FFFFFF`, and addresses outside the
+  24-bit space make no bus cycle, so the decoder's compare for the 32-bit part changes and that is all there.
+- **The controller and the caches.** The address grows from 23 to 24 bits and the row's top bit is used: a few
+  lines of `b64_sdram32.v` and one bit more in the write buffer. The caches' tags hold the 23-bit address
+  now (11 bits and a valid bit in a memory 12 wide): they grow by one bit, inside the block RAM's width.
+  This is the part that needs the lists again.
+- **The boot ROM.** It adds the memory with exec's `AddMemList` and a size that is a constant of the ROM: the
+  constant changes. It should become a value the ROM reads from the control board, so that one ROM serves
+  both modules.
+- **Kickstart 3.1** (and 1.3, 2.04, 3.2): nothing. The memory is added by a call, not found by a scan, and
+  exec takes a region of any size there. Its free list is one more node of the same kind.
+- **A frame buffer for graphics would want part of the same 32 MB** (section 8.1): 4 to 8 MB.
+
+This is question O-522, with the recommendation to wait for a board and for the graphics board's needs, then
+to offer 40 MB at `$08000000` (56 MB less 8 for graphics would be 48 in all) in one step with its own tests.
+
+## 10. Questions for the owner
+
+QUESTIONS_SECTION

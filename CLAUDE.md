@@ -308,6 +308,21 @@ written from documentation and from jbilander's own Base64 gateware
     download asks for a licence agreement to be accepted, which is the owner's to do (O-75). Don't accept
     it on the owner's behalf.
 
+- **For the build for the SoftIce module** (row A31 of `docs/PLAN.md`, `docs/SOFTICE.md`), since 31 December
+  2026, as supplied by the coordinator for session SI1 (the owner's "Please start that" to the coordinator's
+  proposal of a build for the project's own FPGA module): three files of the module's own design directory,
+  read in place and **never changed or copied into this repository**:
+  - `~/Devel/clara-module/gateware/softice.lpf`: the module's pin file, generated from the routed board. The
+    build takes it by path.
+  - `~/Devel/clara-module/docs/SPEC.md`: the module's specification.
+  - `~/Devel/clara-module/datasheets/issi_32160f.pdf` (and the `.txt` beside it): the data sheet of the
+    IS42S32160F SDRAM, under the same rules as the other data sheets: its text, tables and figures are not
+    copied; the design's documents give its limits in their own tables.
+
+  **Nothing else under `~/Devel/clara-module` is read: no other gateware and no firmware.** If another fact
+  about the board is needed, the question is written in `docs/LOG.md`. **No SoftIce board exists yet**: every
+  text about this build says so, and nothing of it has run on hardware.
+
 **Additional forbidden sources for phase 2:**
 - Any 68k CPU core, as before, including the fx68k and TG68K.C copies in
   jbilander's original repository (they are not in the filtered copy;

@@ -2,7 +2,7 @@
 """syn/softice/paths.py [selftest] REPORT MUL [m16]: syn/fast/paths.py for a placement for the SoftIce module (SI1).
 
 Written for this project.  NO SOFTICE BOARD EXISTS.  The same checks as at the present module's test speeds,
-with this board's numbers (docs/SOFTICE.md sections 3.6 and 4):
+with this board's numbers (docs/SOFTICE.md sections 3.4 and 5):
   - the memory has 32 data lines: 54 outputs (13 address, 2 bank, 4 masks, 3 command lines, 32 data), 32 data
     enables and 32 data inputs must be registered in the pins' own cells, at EVERY speed, 12x too (the first
     form, m16, has the present controller: 36, 16 and 16 above 12x; at 12x that controller has its data

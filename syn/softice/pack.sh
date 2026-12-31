@@ -3,7 +3,7 @@
 # that pick.py chose to the one file a SoftIce module takes.  NO SOFTICE BOARD EXISTS: nothing made here has
 # been loaded into hardware.
 #   - the paths that are not the system clock's own logic, and the registers at the memory's pins (paths.py);
-#   - the bitstream (ecppack; not compressed, see docs/SOFTICE.md 5.3), unpacked again: the pins in the router's
+#   - the bitstream (ecppack; not compressed, see docs/SOFTICE.md 4.3), unpacked again: the pins in the router's
 #     own file and in the bitstream (pincheck.py), which must also refuse a pin file with two balls exchanged;
 #     the unpacked text packed again must give the same bytes;
 #   - the file: the bitstream with lide.rom behind it at $180000 (tools/softice/mkimage.py), checked.

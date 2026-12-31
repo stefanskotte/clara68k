@@ -28,6 +28,12 @@ case $A in build/adapter) O=build/ide/top ;; *) O=$A/idetop ;; esac
 LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
 SHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
 mkdir -p $O
+# (SI1) The build for the SoftIce module (a directory that ends in "si"; docs/SOFTICE.md section 4): the ROM lies
+# at $180000 with its letters and check word behind it and is read with the plain read command, so the fetch
+# is LATE_SI clocks and not 1,055,700, and the flash image is tools/softice/mkimage.py's.  NO SOFTICE BOARD EXISTS.
+LATE=1055700; SI=
+case $A in *si) SI=1; LATE=${LATE_SI:-0} ;; esac
+RPH=$((LATE % 640))
 have=1
 if [ ! -f "$LIDE" ]; then have=0; echo "SKIPPED: no file $LIDE; the runs with lide.rom are left out";
 elif [ "$(shasum -a 256 < "$LIDE" | cut -d' ' -f1)" != "$SHA" ]; then echo "FAIL: $LIDE is not Release-40.12"; exit 1; fi
@@ -144,17 +150,22 @@ for l in bench_c cc copy os; do
   go; run p_${l}_ref tb_adapter     prof_$l.bin &
   go; run p_${l}_ide tb_adapter_ide prof_$l.bin &
   [ $have = 1 ] && { go; run p_${l}_brd tb_adapter_ide prof_$l.bin lide=$LIDE card=8192 & }
-  [ $have = 1 ] && { go; run p_${l}_rph tb_adapter    prof_$l.bin refph=340 & }
+  [ $have = 1 ] && { go; run p_${l}_rph tb_adapter    prof_$l.bin refph=$RPH & }
 done
 go; run p_fp_ref tb_adapter_fpu    prof_fp.bin &
 go; run p_fp_ide tb_adapter_idefpu prof_fp.bin &
 [ $have = 1 ] && { go; run p_fp_brd tb_adapter_idefpu prof_fp.bin lide=$LIDE card=8192 cardkind=1 & }
-[ $have = 1 ] && { go; run p_fp_rph tb_adapter_fpu prof_fp.bin refph=340 & }
+[ $have = 1 ] && { go; run p_fp_rph tb_adapter_fpu prof_fp.bin refph=$RPH & }
 wait
 # ---- 2. the acceptance program
 if [ $have = 1 ]; then
   printf 'not a bitstream: the bench does not load it\n' > $O/fake.bit
+  if [ -n "$SI" ]; then
+    printf 'not a bitstream: the bench does not load it \342\000\000\000\001\021\040\103\n' > $O/fake.bit
+    python3 -I tools/softice/mkimage.py --bit $O/fake.bit --rom "$LIDE" -o $O/flash.img > $O/mkflash.txt 2>&1 || { echo "FAIL: mkimage.py"; cat $O/mkflash.txt; exit 1; }
+  else
   python3 -I tools/ide/mkflash.py --bit $O/fake.bit --rom "$LIDE" -o $O/flash.img > $O/mkflash.txt 2>&1 || { echo "FAIL: mkflash.py"; cat $O/mkflash.txt; exit 1; }
+  fi
   go; run a_card_blocks      tb_adapter_ide    ide_0.bin lide=$LIDE card=8192 cardcheck=1 heldchk=1 max=400e6 &
   go; run a_card_bytes_image tb_adapter_ide    ide_0.bin flashimg=$O/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 heldchk=1 phase=5 waits=2 seed=3 max=400e6 &
   go; run a_card_v1_fpu      tb_adapter_idefpu ide_0.bin lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 heldchk=1 phase=9 seed=4 max=400e6 &
@@ -227,7 +238,7 @@ for l in bench_c cc copy os fp; do
   elif [ $have = 1 ]; then
     cmpclk "load $l, board there and idle" p_${l}_rph p_${l}_brd "grep ^bench"
     d=$(( $(whole p_${l}_brd) - $(whole p_${l}_rph) ))
-    if [ $d = 1055700 ]; then res pass "load $l, board there and idle: the whole run is the reference's, 1055700 clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not 1055700"; fi
+    if [ $d = $LATE ]; then res pass "load $l, board there and idle: the whole run is the reference's, $LATE clocks later"; else res FAIL "load $l, board there and idle: the whole run is $d clocks later, not $LATE"; fi
   fi
 done
 for n in a_card_blocks a_card_bytes_image a_card_v1_fpu a_card_slow a_card_irregular a_card_busmaster a_card_point a_card_refuses a_card_no_cmd6 a_card_no_crc a_card_25mhz a_card_bad_reads a_card_bad_reads20 a_card_bad_writes a_card_bad_writes2 a_card_no_crc_spi a_card_slow_fast a_card_one_line a_card_stuck_line a_card_left_in_spi a_card_found_idle a_card_found_read a_card_found_write a_card_bad_line a_card_early a_no_card a_no_rom a_no_rom_card; do

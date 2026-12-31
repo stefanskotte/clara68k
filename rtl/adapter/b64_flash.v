@@ -31,7 +31,7 @@
 // the rising edge and changes its output after the falling edge.  The output
 // is looked at three system clocks after the falling edge.
 //
-// (SI1) With the define B64_SOFTICE (the build for the SoftIce module, docs/SOFTICE.md section 5; no such board
+// (SI1) With the define B64_SOFTICE (the build for the SoftIce module, docs/SOFTICE.md section 4; no such board
 // exists yet) three things differ, and nothing else:
 //   - the command is $03 with an address of three bytes (the module's flash, a GD25Q256E, starts with
 //     addresses of three bytes, which reach the first 16 MB);

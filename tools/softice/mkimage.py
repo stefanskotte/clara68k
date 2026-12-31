@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """mkimage: the one file a SoftIce module takes: the FPGA's configuration with the disk's ROM behind it
-(session SI1, docs/SOFTICE.md section 5).  Original work for this project.
+(session SI1, docs/SOFTICE.md section 4).  Original work for this project.
 
 NO SOFTICE BOARD EXISTS YET.  Nothing this program writes has been loaded into hardware.
 
