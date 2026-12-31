@@ -28,6 +28,10 @@
 # P1BASE, P2BASE: another place for an image (default: the owner's board's, $08016F30 and $08015F98).
 export PATH="$HOME/Devel/cleanroom-68020/.venv/bin:/opt/homebrew/bin:$PATH"
 W=build/whole
+# (SI1) SI=1: the design as it is built for the SoftIce module (the memory with 32 data lines, rtl/softice/b64_sdram32.v,
+# and its model), in a build directory of its own.  No such board exists; the board's own lines are the present module's.
+SIF=; SIS=
+if [ -n "$SI" ]; then W=${W}_si; SIF='+define+B64_SD32 +define+B64_SOFTICE -CFLAGS -DTB_SD32'; SIS=rtl/softice/b64_sdram32.v; fi
 mkdir -p $W
 P1BASE=${P1BASE:-08016F30}; P2BASE=${P2BASE:-08015F98}
 WHAT=${*:-build lf p1 p2}
@@ -42,7 +46,7 @@ build)
     $R/mmu/cr_mmu.v $R/mmu/cr030_mmu.v $R/cr68020.v $R/adapter/b64_grid.v $R/adapter/b64_clk.v \
     $R/adapter/b64_reset.v $R/adapter/b64_decode.v $R/adapter/b64_sdram.v $R/adapter/b64_zorro.v \
     $R/adapter/b64_ctl.v $R/adapter/b64_bus.v $R/adapter/b64_dcache.v $R/adapter/b64_icache.v \
-    $R/adapter/b64_ports.v $R/a7/a7_uart_tx.v $R/adapter/b64_dbg.v $R/adapter/b64_top.v \
+    $R/adapter/b64_ports.v $R/a7/a7_uart_tx.v $R/adapter/b64_dbg.v $R/adapter/b64_top.v $SIF $SIS \
     tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v tb/adapter/tb_adapter.cpp --Mdir $W/obj -o ../tb_adapter \
     > $W/build.log 2>&1 || { echo "ERROR the bench does not build"; tail -5 $W/build.log; exit 2; } ;;
 lf)

@@ -129,6 +129,9 @@ module b64_ports (
     input  wire        sd_rd_done,
     input  wire [31:0] sd_rd_data,
     input  wire [1:0]  sd_rd_idx,
+`ifdef B64_SD32
+    output wire        sd_rd_d,          // (SI1) with sd_rd_req: the read is the data cache's (b64_sdram32.v's rd_seq)
+`endif
     output wire        wb_push,
     output wire [58:0] wb_din,
     input  wire        wb_room,
@@ -243,6 +246,9 @@ module b64_ports (
     wire        i_go    = ch_free && !d_go && ic_rd_want;
     wire        d_beat  = sd_rd_beat && sd_rd_req && !sd_for_i;
     wire        i_beat  = sd_rd_beat && sd_rd_req && sd_for_i;
+`endif
+`ifdef B64_SD32
+    assign      sd_rd_d = !sd_for_i;      // (the disk ROM's own read is one long word: either way)
 `endif
     wire        dc_ev_fast, dc_ev_hit, dc_ev_fill, dc_ev_upd, dc_ev_one;
     wire [1:0]  dc_rd_n;

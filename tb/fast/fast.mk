@@ -64,7 +64,7 @@ FASTC := $(foreach s,$(FAST),$(A)/tb_cache_rt$(s)) $(if $(filter 22,$(FAST)),$(A
 $(FASTC): $(A)/tb_cache_rt%: $(A)/tb_cache_rt Makefile fast/fast.mk
 	mkdir -p $(A)/obj_crt$*
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -GSD_CL=3 $(FC_$*) \
-	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=$(or $(FM_$*),$*)" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt$* -o ../tb_cache_rt$* >/dev/null
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=$(or $(FM_$*),$*)" $(SIDEF) $(if $(SI),-GSD_TRAS=$(if $(filter 16,$*),5,7)) --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt$* -o ../tb_cache_rt$* >/dev/null
 
 .PHONY: fast fast-bins
 fast-bins: $(FASTB) $(FASTC) $(A)/nogap.bin $(A)/rom.bin $(A)/dbg.bin $(A)/link.bin $(A)/fpu.bin $(if $(MMU),$(A)/xlat.bin) $(A)/ide_0.bin $(A)/ide_1.bin $(A)/ide_2.bin

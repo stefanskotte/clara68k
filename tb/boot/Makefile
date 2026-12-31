@@ -7,12 +7,14 @@
 #   FAST=16 (20, 22)                (B1) a test speed: the design with B64_FAST and MUL, the clock from the PLL, which the
 #                                   bench plays; build/...x16.  Every clock count of the bench is then in clocks of that speed
 #   FLT=1                           with the bench's fault register (B64_FAULTS; the bench's fault2=), build/...flt
+#   SI=1                            (SI1) the build for the SoftIce module: the memory with 32 data lines, its model, the
+#                                   ROM's place and check in the flash (B64_SD32, B64_SOFTICE); build/...si.  No such board exists.
 #   VJ=N                            compilers at once (default 4)
 #   MODEL=path/amiga_model.h        another model of the Amiga side (branch a7-cia's)
 #   SRC=path                        the design of another tree (the worktree of 2247d61); OUT=name: its build directory
 ROOT  := $(abspath ../..)
 SRC   ?= $(ROOT)
-OUT   ?= boot$(if $(MMU),030)$(if $(FPU),fpu)$(if $(IDE),ide)$(if $(FLT),flt)$(if $(FAST),x$(FAST))
+OUT   ?= boot$(if $(MMU),030)$(if $(FPU),fpu)$(if $(IDE),ide)$(if $(FLT),flt)$(if $(FAST),x$(FAST))$(if $(SI),si)
 B     := $(ROOT)/build/$(OUT)
 MODEL ?= $(SRC)/tb/adapter/amiga_model.h
 KICK  ?= $(HOME)/Devel/m68k-docs/rom/kick40063.rom
@@ -51,6 +53,12 @@ endif
 ifdef FAST
 XDEF  += +define+B64_FAST -GMUL=$(FAST) -GLOCK_BIT=4
 BCF   += -DMUL=$(FAST)
+endif
+ifdef SI
+ARTL  += rtl/softice/b64_sdram32.v
+XDEF  += +define+B64_SD32 +define+B64_SOFTICE
+BCF   += -DTB_SD32
+BDEP  += $(ROOT)/tb/softice/sdram32_model.h
 endif
 VJ    ?= 4
 # Which processor a run of this bench has is said in its first line (as tb/Makefile does): without MMU=1 it is the

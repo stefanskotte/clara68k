@@ -180,15 +180,21 @@ est: $(B)/tb_est
 VJ    ?= 8
 # EQV=1: revision 10's MMU block, disk board and instruction cache beside the new ones, every output compared in
 # every clock (tb/eqv/README.md; after python3 tb/eqv/gen.py); a build directory of its own
-AD    := adapter$(if $(MMU),030)$(if $(IDENT),id)$(if $(EQV),eqv)
+# SI=1 (session SI1): the design as it is built for the SoftIce module: the memory with 32 data lines
+# (rtl/softice/b64_sdram32.v, the defines B64_SD32 and B64_SOFTICE) and its model (tb/softice/sdram32_model.h);
+# a build directory of its own.  `make MMU=1 SI=1 adapter`, `fast`, `ide` ...; tb/softice/README.md
+AD    := adapter$(if $(MMU),030)$(if $(IDENT),id)$(if $(EQV),eqv)$(if $(SI),si)
+SIDEF := $(if $(SI),+define+B64_SD32 +define+B64_SOFTICE -CFLAGS "-DTB_SD32")
+SIRTL := $(if $(SI),rtl/softice/b64_sdram32.v)
+SIDEP := $(if $(SI),$(ROOT)/rtl/softice/b64_sdram32.v softice/sdram32_model.h)
 ROMAS := m68k-elf-as -m68020 $(if $(IDENT),--defsym IDENT=1) $(if $(IDENT32K),--defsym IDENT32K=1)
 export ADIR := build/$(AD)
 A     := $(ROOT)/build/$(AD)
 ARTL  := $(if $(MMU),rtl/mmu/cr_mmu.v rtl/mmu/cr030_mmu.v) \
           rtl/cr68020.v rtl/adapter/b64_grid.v rtl/adapter/b64_clk.v rtl/adapter/b64_reset.v rtl/adapter/b64_decode.v rtl/adapter/b64_sdram.v rtl/adapter/b64_zorro.v rtl/adapter/b64_ctl.v \
-         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v
+         rtl/adapter/b64_bus.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v rtl/a7/a7_uart_tx.v rtl/adapter/b64_dbg.v rtl/adapter/b64_top.v tb/adapter/ecp5_sim.v tb/adapter/pll_sim.v $(SIRTL)
 AVF   := -O2 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -Irtl --pins-inout-enables \
-         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF) $(if $(MMU),+define+CR68030 -CFLAGS "-DTB_MMU") $(if $(EQV),+define+TB_EQV -Ibuild/eqv)
+         --public-flat-rw -CFLAGS "-O2 -std=c++17" $(XDEF) $(if $(MMU),+define+CR68030 -CFLAGS "-DTB_MMU") $(if $(EQV),+define+TB_EQV -Ibuild/eqv) $(SIDEF)
 APWR  ?= 10
 # the debug channel in the bench: 8 clocks a bit, a status line every 400,000 clocks
 AGEN  := -GPWRUP_BIT=$(APWR) -GDBG_BAUD=8 -GDBG_SEC=400000
@@ -206,7 +212,7 @@ $(ROOT)/fw/bootrom.hex: $(ROOT)/fw/bootrom.s $(ROOT)/fw/mkhex.py
 $(ROOT)/fw/dbgtext.hex: $(ROOT)/fw/dbgtext.py
 	python3 $< $@
 
-$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/gap_check.h adapter/sdram_model.h $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
+$(A)/tb_adapter: adapter/tb_adapter.cpp adapter/prof.h adapter/amiga_model.h adapter/dbg_check.h adapter/link_check.h adapter/gap_check.h adapter/sdram_model.h $(SIDEP) $(addprefix $(ROOT)/,$(ARTL)) $(wildcard $(ROOT)/rtl/gen/*) $(ROOT)/fw/bootrom.hex $(ROOT)/fw/dbgtext.hex
 	mkdir -p $(A)/obj
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) $(AVF) $(AGEN) --top-module b64_top $(ARTL) \
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj -o ../tb_adapter >/dev/null
@@ -260,17 +266,17 @@ $(V14B): $(A)/tb_adapter_%: $(A)/tb_adapter Makefile
 	  tb/adapter/tb_adapter.cpp --Mdir build/$(AD)/obj_$* -o ../tb_adapter_$* >/dev/null
 
 # the caches without the core: random accesses at both ports against a plain memory model
-CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_ctl.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v tb/adapter/cache_rt.v
+CRTL  := rtl/adapter/b64_decode.v rtl/adapter/b64_ctl.v rtl/adapter/b64_sdram.v rtl/adapter/b64_dcache.v rtl/adapter/b64_icache.v rtl/adapter/b64_ports.v tb/adapter/cache_rt.v $(SIRTL)
 $(A)/tb_cache_rt: adapter/tb_cache_rt.cpp adapter/sdram_model.h $(addprefix $(ROOT)/,$(CRTL)) $(ROOT)/fw/bootrom.hex
 	mkdir -p $(A)/obj_crt
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING \
-	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" $(if $(EQV),+define+TB_EQV -Ibuild/eqv) --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt -o ../tb_cache_rt >/dev/null
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security" $(if $(EQV),+define+TB_EQV -Ibuild/eqv) $(SIDEF) --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt -o ../tb_cache_rt >/dev/null
 
 # ... with the memory of the 14x build: CAS latency 3, the period
 $(A)/tb_cache_rt14: $(A)/tb_cache_rt
 	mkdir -p $(A)/obj_crt14
 	cd $(ROOT) && verilator --cc --exe --build -j $(VJ) -O3 -Wno-fatal -Wno-WIDTH -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINMISSING -GSD_CL=3 -GSD_REF=746 \
-	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=14" --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt14 -o ../tb_cache_rt14 >/dev/null
+	  --public-flat-rw -CFLAGS "-O2 -std=c++17 -Wno-format-security -DMUL=14" $(SIDEF) --top-module cache_rt $(CRTL) tb/adapter/tb_cache_rt.cpp --Mdir build/$(AD)/obj_crt14 -o ../tb_cache_rt14 >/dev/null
 
 $(A)/tb_decode: adapter/tb_decode.cpp $(ROOT)/rtl/adapter/b64_decode.v
 	mkdir -p $(A)/obj_dec
@@ -322,6 +328,7 @@ adapter: $(if $(MMU),$(A)/xlat.bin) $(A)/tb_adapter $(VBIN) $(V14B) $(A)/tb_adap
 	cd $(ROOT) && sh tb/adapter/run.sh
 
 include a7/a7.mk
+include softice/softice.mk
 
 # ---------------------------------------------------------------------------
 # The floating-point unit (session A10, docs/FPU_ARCH.md section 10; a build option of the core, off everywhere else):

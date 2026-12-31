@@ -28,6 +28,7 @@ M7 = re.compile(r'(^|\.)m7(\b|$)')           # m7 by its net's name, or by the f
 M7D = re.compile(r'(^|\.)u_clk\.m7_TRELLIS_FF')
 D_MIN = 2.75
 CLK2Q = 0.52                               # a flip-flop's own delay as nextpnr has it, ns
+PINS = (36, 16, 16)                        # the SDRAM's outputs, data enables and data inputs (syn/softice/paths.py sets its own)
 
 def kind(ev):
     if not ev or '<async>' in ev: return 'async'
@@ -75,9 +76,9 @@ def run(r, mul, memtest, out=print):
             if kind(ev) == '12x' and kind(e.get('event')) == 'sys': cross.append((d, n.get('net', ''), c, port, e.get('event', ''), drv))
             if drv.endswith('$tr_io') and not PAD.match(drv) and kind(e.get('event')) != 'async': pins_in.append((d, drv, c, port))
             if c.endswith('$tr_io') and not PAD.match(c): pins_out.append((d, drv, c, port))
-    ok = (len(tx), len(ts), len(inff)) == (36, 16, 16) and not at_pad; bad += not ok
-    out('MUST SDRAM pins: %d outputs, %d data enables and %d data inputs registered in the pins\' own cells (36, 16, 16), %d nets at a pad itself  %s' % (
-        len(tx), len(ts), len(inff), len(at_pad), 'ok' if ok else 'FAIL'))
+    ok = (len(tx), len(ts), len(inff)) == PINS and not at_pad; bad += not ok
+    out('MUST SDRAM pins: %d outputs, %d data enables and %d data inputs registered in the pins\' own cells (%d, %d, %d), %d nets at a pad itself  %s' % (
+        len(tx), len(ts), len(inff), PINS[0], PINS[1], PINS[2], len(at_pad), 'ok' if ok else 'FAIL'))
     for x in at_pad[:6]: out('     ' + x)
     # the crossing
     if not memtest:

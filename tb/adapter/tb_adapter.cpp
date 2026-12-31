@@ -118,7 +118,11 @@
 #include "verilated.h"
 #include "amiga_model.h"
 #include "prof.h"
+#ifdef TB_SD32
+#include "../softice/sdram32_model.h"      // (SI1) the SoftIce module's memory with 32 data lines
+#else
 #include "sdram_model.h"
+#endif
 #include "dbg_check.h"
 #include "link_check.h"
 #include "gap_check.h"
@@ -188,7 +192,13 @@ int main(int argc, char **argv) {
     m.br_rand = (int)num("brrand", 0); m.br_early = num("brearly", 0) != 0;
     m.iack500 = num("iack500", 0) != 0;
     m.init((uint32_t)num("seed", 1));
-    SdramModel sd; sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
+    SdramModel sd; sd.init((uint32_t)num("seed", 1));
+#ifdef TB_SD32
+    sd.tAC = num("tac", -1);                                     // (the data sheet's own for the latency, unless one is given)
+    sd.pin_fault = (int)num("sdpin", 0);                         // a fault of the board planted at the memory's pins (sdram32_model.h)
+#else
+    sd.tAC = num("tac", 5.4);
+#endif
     const double sdd = num("sdd", MUL == 12 ? 0 : MUL == 14 ? 4 : 3);
     std::deque<std::pair<double, SdPins>> sd_edges;              // clock edges the SDRAM has not seen yet
     auto sd_dq = [&](double t) {                                 // the SDRAM's data pins at time t
@@ -227,6 +237,9 @@ int main(int argc, char **argv) {
     top->rootp->b64_top__DOT__tb_fault = (uint32_t)num("fault", 0);     // (after the first evaluation, which runs the initial values)
     top->rootp->b64_top__DOT__tb_fault3 = (uint32_t)num("fault3", 0);   // the cache switch's fault bits (tb/adapter/README.md)
     top->rootp->b64_top__DOT__tb_fault4 = (uint32_t)num("fault4", 0);   // (F1) the rules of the test speeds; (L1) the disk light's faults in [31:29] (b64_top.v)
+#ifdef TB_SD32
+    top->rootp->b64_top__DOT__tb_fault5 = (uint32_t)num("fault5", 0);   // (SI1) the 32-bit memory's own planted faults (b64_sdram32.v, fault[9:7])
+#endif
     top->eval();
 #else
     if (kv.count("fault") || kv.count("fault3") || kv.count("fault4")) { fprintf(stderr, "fault=, fault3= and fault4= need the build with B64_FAULTS\n"); return 2; }
@@ -246,9 +259,42 @@ int main(int argc, char **argv) {
         for (int c; (c = fgetc(f)) != EOF; ) d.push_back((uint8_t)c);
         fclose(f); return d;
     };
+#ifdef TB_SD32
+    // (SI1) the SoftIce module: the ROM at $180000 of the flash with eight bytes behind it, the letters "CSI1" and
+    // the check word (b64_flash.v with B64_SOFTICE; tools/softice/mkimage.py writes the same), read by command $03.
+    // flbad=N plants a flash that must give NO ROM: 1 one bit of the ROM's middle changed, 2 the letters wrong (the
+    // check word right for them), 3 the ROM alone, nothing behind it, 4 the ROM at the present module's place
+    // ($100000) only, 5 the check word of another start value, 6 one bit of the ROM's last mark changed and the
+    // check word right for that.
+    flash.rd_cmd = 0x03; flash.n_hdr = 4;
+    const int flbad = (int)num("flbad", 0);
+    auto si_tail = [](std::vector<uint8_t> v, const char *tag, uint32_t c) {       // the ROM with its eight bytes
+        for (int i = 0; i < 4; i++) v.push_back((uint8_t)tag[i]);
+        for (uint8_t b : v) for (int j = 7; j >= 0; j--) c = (c << 1) ^ ((((c >> 31) ^ (b >> j)) & 1) ? 0x04C11DB7u : 0);
+        for (int i = 3; i >= 0; i--) v.push_back((uint8_t)(c >> (8 * i)));
+        return v;
+    };
+    bool si_img_ok = true;
+    if (kv.count("flashimg")) {
+        auto d = slurp(kv["flashimg"]); flash.put(0, d.data(), d.size());
+        if (d.size() >= 0x188008) { lide_rom.assign(d.begin() + 0x180000, d.begin() + 0x188000);
+            si_img_ok = si_tail(lide_rom, "CSI1", 0xFFFFFFFFu) == std::vector<uint8_t>(d.begin() + 0x180000, d.begin() + 0x188008); }
+    }
+    if (kv.count("lide")) {
+        lide_rom = slurp(kv["lide"]);
+        std::vector<uint8_t> r = lide_rom;
+        if (flbad == 6 && r.size() == 32768) r[32766] ^= 0x04;
+        std::vector<uint8_t> v = si_tail(r, flbad == 2 ? "CSI2" : "CSI1", flbad == 5 ? 0u : 0xFFFFFFFFu);
+        if (flbad == 1) v[0x4321] ^= 0x10;
+        if (flbad == 3) v.resize(v.size() - 8);
+        flash.put(flbad == 4 ? 0x100000 : 0x180000, v.data(), v.size());
+    }
+    const bool has_rom = lide_rom.size() == 32768 && !memcmp(lide_rom.data(), "LIV2", 4) && !flbad && si_img_ok;
+#else
     if (kv.count("flashimg")) { auto d = slurp(kv["flashimg"]); flash.put(0, d.data(), d.size()); if (d.size() >= 0x108000) lide_rom.assign(d.begin() + 0x100000, d.begin() + 0x108000); }
     if (kv.count("lide")) { lide_rom = slurp(kv["lide"]); flash.put(0x100000, lide_rom.data(), lide_rom.size()); }
     const bool has_rom = lide_rom.size() == 32768 && !memcmp(lide_rom.data(), "LIV2", 4);
+#endif
     const uint64_t card_n = (uint64_t)num("card", 0);
     auto card_byte = [](uint32_t i) { return i < 4 ? (uint8_t)"RDSK"[i] : (uint8_t)((i * 2654435761u) >> 13); };
     card.present = card_n != 0; card.sectors = card_n; card.rs = (uint32_t)num("seed", 1) * 7919u + 1;

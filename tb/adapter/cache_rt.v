@@ -18,6 +18,9 @@ module cache_rt #(
     parameter integer SD_CL = 2, SD_REF = 640,
     // (F1) the controller's read edge and waits, as b64_top.v passes them at the test speeds
     parameter integer SD_RD_EDGE = 0, SD_TRP = 2, SD_TRCD = 2, SD_TRC = 6, SD_TWRX = 0
+`ifdef B64_SD32
+    , parameter integer SD_TRAS = 4, SD32_SEQ = 2, SD32_WHOLD = 0
+`endif
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -46,11 +49,19 @@ module cache_rt #(
     output wire        ready, wb_idle,
     output wire [12:0] sdram_a,
     output wire [1:0]  sdram_ba,
+`ifdef B64_SD32                           // (SI1) the SoftIce module's memory: 32 data lines, four byte masks
+    output wire [3:0]  sdram_dqm,
+    output wire [31:0] dq_o,
+    output wire        dq_oe,
+    input  wire [31:0] dq_i,
+    input  wire [2:0]  fault5,
+`else
     output wire [1:0]  sdram_dqm,
     output wire        sdram_ras_n, sdram_cas_n, sdram_we_n, sdram_cke, sdram_cs_n,
     output wire [15:0] dq_o,
     output wire        dq_oe,
     input  wire [15:0] dq_i
+`endif
 );
     wire        d_none;
     wire        i_bus, i_sd, d_bus, d_sd, d_sdw, d_chipq, d_ami, d_avec;
@@ -81,6 +92,19 @@ module cache_rt #(
     wire [1:0]  sd_rd_n, sd_rd_idx;
     wire [31:0] sd_rd_data;
     wire [58:0] wb_din;
+`ifdef B64_SD32
+    wire        sd_rd_d;
+    wire [31:0] dq_t_nc;
+    b64_sdram32 #(.CL(SD_CL), .REF_CLKS(SD_REF), .RD_EDGE(SD_RD_EDGE), .T_RP(SD_TRP), .T_RCD(SD_TRCD), .T_RC(SD_TRC), .T_RAS(SD_TRAS), .W_HOLD(SD32_WHOLD)) u_sdram (
+        .clk(clk), .ready(ready),
+        .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_seq(SD32_SEQ == 1 || (SD32_SEQ == 2 && sd_rd_d)),
+        .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx), .rd_data(sd_rd_data), .rd_done(sd_rd_done),
+        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room), .dbg_ref(), .wb_idle(wb_idle),
+        .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
+        .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
+        .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+        .dq_o(dq_o), .dq_oe(dq_oe), .dq_t(dq_t_nc), .dq_i(dq_i), .fault({fault5, fault4, fault[10:8]}));
+`else
     b64_sdram #(.CL(SD_CL), .REF_CLKS(SD_REF), .RD_EDGE(SD_RD_EDGE), .T_RP(SD_TRP), .T_RCD(SD_TRCD), .T_RC(SD_TRC), .T_WRX(SD_TWRX)) u_sdram (
         .clk(clk), .ready(ready),
         .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx),
@@ -90,6 +114,7 @@ module cache_rt #(
         .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
         .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
         .dq_o(dq_o), .dq_oe(dq_oe), .dq_i(dq_i), .fault({fault4, fault[10:8]}));
+`endif
 
     // the stand-in for the bus master
     wire        ab_req, ab_we, ab_iack, ab_stl, ipl_gate, quiet, ac_wr;
@@ -127,6 +152,9 @@ module cache_rt #(
         .d_pk(1'b0), .d_pkf(1'b0), .d_pkg(1'b0), .i_pk(1'b0), .i_pkf(1'b0), .i_pke(1'b0), .pk_clr(1'b0),
 `endif
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
+`ifdef B64_SD32
+        .sd_rd_d(sd_rd_d),
+`endif
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
         .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room),
         .ac_rd_w(16'hFFFF), .ac_wr(ac_wr), .ac_wr_byte(ac_wr_byte),

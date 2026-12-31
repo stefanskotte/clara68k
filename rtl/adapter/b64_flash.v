@@ -30,6 +30,17 @@
 // (b64_top.v).  `sck` idles low (the flash's mode 0): the flash takes a bit at
 // the rising edge and changes its output after the falling edge.  The output
 // is looked at three system clocks after the falling edge.
+//
+// (SI1) With the define B64_SOFTICE (the build for the SoftIce module, docs/SOFTICE.md section 5; no such board
+// exists yet) three things differ, and nothing else:
+//   - the command is $03 with an address of three bytes (the module's flash, a GD25Q256E, starts with
+//     addresses of three bytes, which reach the first 16 MB);
+//   - ADDR is given by b64_top.v ($180000: behind the configuration, which is larger than 1 MB on that FPGA);
+//   - behind the ROM's 32,768 bytes the flash holds eight more: the four letters "CSI1" and a check word (the
+//     remainder of all bytes before it by the polynomial $04C11DB7, started with $FFFFFFFF, the first bit of a
+//     byte first; tools/softice/mkimage.py writes it).  `ok` needs the ROM's two marks, the four letters and the
+//     right check word.  So a flash with nothing, with another kind of file or with a damaged ROM behind this
+//     design gives no ROM and no disk board, never a wrong ROM.
 `default_nettype none
 
 module b64_flash #(
@@ -61,6 +72,14 @@ module b64_flash #(
     reg  [7:0]  b0;                      // the first byte of a pair
     reg         body = 1'b0, head_ok = 1'b0;
     (* syn_useioff *) reg miso_q;
+`ifdef B64_SOFTICE
+    localparam [2:0] F_CHK = 3'd7;
+    reg  [31:0] crc = 32'hFFFF_FFFF;     // the remainder of the bits read so far
+    reg         crc_z = 1'b0, e_tag = 1'b0, tag_ok = 1'b0;
+    wire [31:0] crc_nx = {crc[30:0], 1'b0} ^ ((crc[31] ^ miso_q) ? 32'h04C1_1DB7 : 32'd0);
+    always @(posedge clk) begin crc_z <= crc == 32'd0; e_tag <= si[30:0] == 31'h21A9A498; end
+    wire        is_tag = e_tag && miso_q;        // "CSI1" ends in a 1 bit
+`endif
     initial begin done = 1'b0; ok = 1'b0; wb_push = 1'b0; cs_n = 1'b1; mosi = 1'b1; sck = 1'b0; sck_ts = 1'b1; end
 
     wire [31:0] si_nx = {si[30:0], miso_q};
@@ -103,7 +122,12 @@ module b64_flash #(
             F_IDLE8: if (n == 6'd0) st <= F_RDY;
             // (the first command needs no SDRAM; the second waits for it)
             F_RDY: if (!body || sd_ready) begin
+`ifdef B64_SOFTICE
+                cs_n <= 1'b0; so <= {8'h03, ADDR[23:0], 8'hFF}; mosi <= 1'b0; n <= 6'd31; st <= F_CMD;
+                crc <= 32'hFFFF_FFFF;
+`else
                 cs_n <= 1'b0; so <= {8'h13, ADDR}; mosi <= 1'b0; n <= 6'd39; st <= F_CMD;
+`endif
             end
             F_CMD: begin
                 so <= {so[38:0], 1'b1}; mosi <= so[38];
@@ -119,19 +143,36 @@ module b64_flash #(
             end
             F_BODY: begin
                 si <= si_nx;
+`ifdef B64_SOFTICE
+                crc <= crc_nx;
+`endif
                 if (n[2:0] == 3'd0) begin                        // a byte is complete
                     bn <= bn + 16'd1;
                     if (bn == 16'd3) head_ok <= is_liv2;
                     if (!bn[0]) b0 <= si_nx[7:0];
+`ifdef B64_SOFTICE
+                    else if (!bn[15]) begin                      // (the eight bytes behind the ROM are not written)
+`else
                     else begin
+`endif
                         wb_push <= 1'b1;
                         wb_din <= {ROM_LA + {9'd0, bn[14:1]}, 4'b1111, b0, fault[1] ? 8'h00 : b0, si_nx[7:0], fault[1] ? 8'h00 : si_nx[7:0]};
                     end
+`ifdef B64_SOFTICE
+                    if (bn == 16'd32767) head_ok <= head_ok && is_lide;
+                    if (bn == 16'd32771) tag_ok <= is_tag;
+                    if (bn == 16'd32775) begin cs_n <= 1'b1; st <= F_CHK; end
+`else
                     if (bn == 16'd32767) begin
                         cs_n <= 1'b1; done <= 1'b1; ok <= (head_ok && is_lide) || fault[0]; st <= F_END;
                     end
+`endif
                 end
             end
+`ifdef B64_SOFTICE
+            // the remainder of everything read, compared with zero in a register of its own, is looked at here
+            F_CHK: begin done <= 1'b1; ok <= (head_ok && tag_ok && crc_z) || fault[0]; st <= F_END; end
+`endif
             default: ;
             endcase
         end
@@ -141,6 +182,9 @@ module b64_flash #(
             p <= p; sck <= sck; n <= n; st <= st; cs_n <= cs_n; so <= so; mosi <= mosi; bn <= bn; si <= si;
             body <= body; done <= done; ok <= ok; head_ok <= head_ok; b0 <= b0; wb_push <= 1'b0; wb_din <= wb_din;
         end
+`ifdef B64_SOFTICE
+        if (Q != 1) if (!ce) begin crc <= crc; tag_ok <= tag_ok; end
+`endif
     end
 endmodule
 `default_nettype wire

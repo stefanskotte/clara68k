@@ -15,6 +15,9 @@
 // B64_IDE defined, and nothing of it in any other build): the IDE board, an ATA
 // disk on the module's SD card (b64_ide.v, b64_sdspi.v), with its ROM fetched
 // from the configuration flash into the SDRAM (b64_flash.v); docs/IDE_SPEC.md.
+// Session SI1 (a build with B64_SD32, and nothing of it in any other build): the memory with 32 data lines of
+// the SoftIce module (rtl/softice/b64_sdram32.v under rtl/softice/si_top.v; docs/SOFTICE.md).  With B64_SOFTICE
+// the disk's ROM is fetched from another place of the flash and is checked before it is shown.
 `ifndef CR_ISIDE
 `define CR_ISIDE 1     // (T2; docs/MMU_SPEC.md 12.8) 0: the instruction side as it was in revision 10
 `endif
@@ -67,6 +70,14 @@ module b64_top #(
     parameter integer SDC_WFAST = 1,                        // ... 1: sectors are written at the fast clock too, with a card that took CMD59 (D2: 1 since bench test 0g passed on the board, 28 December 2026; 0: writes at the slow clock, as in set 5)
     parameter integer FL_Q = (MUL > 14) ? 2 : 1,            // b64_flash.v: a quarter of a bit, 1 or 2 clocks
 `endif
+`ifdef B64_SD32
+    // (SI1; docs/SOFTICE.md section 3) b64_sdram32.v: clocks from an activate to a precharge (tRAS, 42 ns)
+    parameter integer SD_TRAS = (MUL == 12) ? 4 : (MUL <= 16) ? 5 : 7,
+    // ... how the long words of a read follow each other: 0 two clocks apart, 1 in successive clocks, 2 in
+    // successive clocks for the data cache and two apart for the instruction cache (the form that was kept)
+    parameter integer SD32_SEQ = 2,
+    parameter integer SD32_WHOLD = 0,    // ... 1: a clock of rest behind every write (measured, not used)
+`endif
     parameter integer DBG_WD = (MUL >= 20) ? 27 : 26        // ... its watchdog: 2^26 clocks without a bus cycle (2^27 from 20x on)
 ) (
     input  wire        clk_12x, clk_7m,
@@ -84,8 +95,13 @@ module b64_top #(
     output wire        cbt_oe_d0_7_n, cbt_oe_d8_15_n, cbt_oe_ctl_hi_n, cbt_oe_a8_17_n, cbt_oe_a1_7_n,
     output wire [12:0] sdram_a,
     output wire [1:0]  sdram_ba,
+`ifdef B64_SD32
+    inout  wire [31:0] sdram_dq,
+    output wire [3:0]  sdram_dqm,
+`else
     inout  wire [15:0] sdram_dq,
     output wire [1:0]  sdram_dqm,
+`endif
     output wire        sdram_clk, sdram_cke, sdram_cs_n, sdram_ras_n, sdram_cas_n, sdram_we_n,
 `ifdef B64_IDE
     // the SD socket (revision 12: the card's own mode): the clock, the command line and the four data lines, each
@@ -193,7 +209,9 @@ module b64_top #(
     wire [58:0] p_wb_din, fl_din;
     assign wb_push = p_wb_push | fl_push;
     assign wb_din  = fl_push ? fl_din : p_wb_din;
-`ifdef B64_FAST
+`ifdef B64_SOFTICE                       // (SI1) the SoftIce module: the ROM behind a larger configuration, and checked
+    b64_flash #(.Q(FL_Q), .ADDR(32'h0018_0000)) u_flash (
+`elsif B64_FAST
     b64_flash #(.Q(FL_Q)) u_flash (
 `else
     b64_flash u_flash (
@@ -202,6 +220,31 @@ module b64_top #(
         .cs_n(flash_cs_n), .mosi(flash_mosi), .sck(fl_sck), .sck_ts(fl_ts), .miso(flash_miso), .fault({tb_fault4[4], tb_fault2[19:18]}));
     USRMCLK u_mclk (.USRMCLKI(fl_sck), .USRMCLKTS(fl_ts));
 `endif
+`ifdef B64_SD32
+    // (SI1) the memory with 32 data lines: one controller for every speed, every register at a pin of the memory
+    // in the pin's own cell (docs/SOFTICE.md section 3)
+`ifdef B64_FAULTS
+    reg  [2:0]  tb_fault5 = 3'd0;        // test bench only: b64_sdram32.v's fault[9:7]
+`else
+    wire [2:0]  tb_fault5 = 3'd0;
+`endif
+    wire [31:0] sd_dq_o, sd_dq_t, sd_dq_in;
+    wire        dbg_ref, sd_rd_d;
+    b64_sdram32 #(.INIT_CLKS(SD_INIT), .REF_CLKS(SD_REF), .CL(SD_CL), .RD_EDGE(SD_RD_EDGE),
+                  .T_RP(SD_TRP), .T_RCD(SD_TRCD), .T_RC(SD_TRC), .T_RAS(SD_TRAS), .W_HOLD(SD32_WHOLD)) u_sdram (
+        .clk(clk), .ready(sd_ready),
+        .rd_req(sd_rd_req), .rd_addr(sd_rd_addr), .rd_n(sd_rd_n), .rd_seq(SD32_SEQ == 1 || (SD32_SEQ == 2 && sd_rd_d)),
+        .rd_beat(sd_rd_beat), .rd_idx(sd_rd_idx), .rd_data(sd_rd_data), .rd_done(sd_rd_done),
+        .wb_push(wb_push), .wb_din(wb_din), .wb_room(wb_room), .wb_idle(wb_idle), .dbg_ref(dbg_ref),
+        .sdram_a(sdram_a), .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
+        .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n),
+        .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+        .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_t(sd_dq_t), .dq_i(sd_dq_in), .fault({tb_fault5, tb_fault4[3:0], tb_fault[10:8]}));
+    genvar gdq;
+    generate for (gdq = 0; gdq < 32; gdq = gdq + 1) begin : g_dq
+        BB u_bb (.I(sd_dq_o[gdq]), .T(sd_dq_t[gdq]), .O(sd_dq_in[gdq]), .B(sdram_dq[gdq]));
+    end endgenerate
+`else
     wire [15:0] sd_dq_o;
     wire        dbg_ref;
 `ifdef B64_FAST
@@ -229,6 +272,7 @@ module b64_top #(
 `else
         .dq_o(sd_dq_o), .dq_oe(sd_dq_oe), .dq_i(sdram_dq), .fault({tb_fault4[3:0], tb_fault[10:8]}));
     assign sdram_dq = sd_dq_oe ? sd_dq_o : 16'bz;
+`endif
 `endif
 
     // -------------------------------------------------------------- grid, E
@@ -548,6 +592,9 @@ module b64_top #(
         .hold_new(ri_active), .quiet(q_quiet), .fault({tb_fault[31:28], tb_fault[27], tb_fault[23:0]}), .dbg_qf(dbg_qf), .dbg_fa(dbg_fa), .ev(cache_ev), .own(own),
         .sd_rd_req(sd_rd_req), .sd_rd_addr(sd_rd_addr), .sd_rd_n(sd_rd_n), .sd_rd_beat(sd_rd_beat), .sd_rd_done(sd_rd_done),
         .sd_rd_data(sd_rd_data), .sd_rd_idx(sd_rd_idx),
+`ifdef B64_SD32
+        .sd_rd_d(sd_rd_d),
+`endif
         .strict(mode_strict), .cache_en(cache_en), .cache_frz(cache_frz), .cache_clr(cache_clr), .cache_clre(cache_clre),
         // (C1) the cache switch: every write of CACR, and the RESET instruction while the core executes it
         .cache_wr(cache_wr), .sw_rst(reset_out), .fault_c(tb_fault3),

@@ -108,7 +108,11 @@
 #include "verilated.h"
 #include "boot_model.h"
 #include "irq_check.h"
+#ifdef TB_SD32
+#include "../softice/sdram32_model.h"      // (SI1) the SoftIce module's memory with 32 data lines
+#else
 #include "sdram_model.h"
+#endif
 #ifdef TB_IDE
 #include "../ide/flash_model.h"
 #include "../ide/sdcard4_model.h"
@@ -312,7 +316,12 @@ int main(int argc, char **argv) {
     };
     m.init((uint32_t)num("seed", 1));
     if (num("chipzero", 0)) std::fill(m.chip.begin(), m.chip.end(), 0);
-    sd.init((uint32_t)num("seed", 1)); sd.tAC = num("tac", 5.4);
+    sd.init((uint32_t)num("seed", 1));
+#ifdef TB_SD32
+    sd.tAC = num("tac", -1);
+#else
+    sd.tAC = num("tac", 5.4);
+#endif
     if (num("sdzero", 0)) std::fill(sd.mem.begin(), sd.mem.end(), 0);
     if (num("sdones", 0)) std::fill(sd.mem.begin(), sd.mem.end(), 0xFFFF);
     const double sdd = num("sdd", MUL == 12 ? 0 : 3);          // (the default of tb_adapter.cpp for the test speeds)
@@ -373,8 +382,22 @@ int main(int argc, char **argv) {
         for (int c; (c = fgetc(f)) != EOF; ) d.push_back((uint8_t)c);
         fclose(f); return d;
     };
+#ifdef TB_SD32
+    // (SI1) the SoftIce module: the ROM at $180000 with the letters "CSI1" and the check word behind it, read by $03
+    flash.rd_cmd = 0x03; flash.n_hdr = 4;
+    if (kv.count("flashimg")) { auto d = slurp(kv["flashimg"]); flash.put(0, d.data(), d.size()); }
+    if (kv.count("lide")) {
+        auto d = slurp(kv["lide"]);
+        for (int i = 0; i < 4; i++) d.push_back((uint8_t)"CSI1"[i]);
+        uint32_t c = 0xFFFFFFFFu;
+        for (uint8_t b : d) for (int j = 7; j >= 0; j--) c = (c << 1) ^ ((((c >> 31) ^ (b >> j)) & 1) ? 0x04C11DB7u : 0);
+        for (int i = 3; i >= 0; i--) d.push_back((uint8_t)(c >> (8 * i)));
+        flash.put(0x180000, d.data(), d.size());
+    }
+#else
     if (kv.count("flashimg")) { auto d = slurp(kv["flashimg"]); flash.put(0, d.data(), d.size()); }
     if (kv.count("lide")) { auto d = slurp(kv["lide"]); flash.put(0x100000, d.data(), d.size()); }
+#endif
     if (kv.count("card")) card_mem = slurp(kv["card"]);
     std::vector<std::pair<size_t, uint32_t>> standin;     // (sector, block of the ROM file): see cardrom=
     if (kv.count("cardrom")) {

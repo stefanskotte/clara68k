@@ -62,7 +62,11 @@
 #include "Vcache_rt.h"
 #include "Vcache_rt___024root.h"
 #include "verilated.h"
+#ifdef TB_SD32
+#include "../softice/sdram32_model.h"      // (SI1) the SoftIce module's memory with 32 data lines
+#else
 #include "sdram_model.h"
+#endif
 #include <deque>
 #include <map>
 #include <string>
@@ -165,6 +169,10 @@ int main(int argc, char **argv) {
     Vcache_rt *top = new Vcache_rt;
     top->clk = 0; top->rst = 1; top->i_req = 0; top->d_req = 0; top->amiga_rst = 0; top->fault = (uint32_t)num("fault", 0);
     top->fault4 = (uint32_t)num("fault4", 0);                  // (F1) the waits of the test speeds
+#ifdef TB_SD32
+    top->fault5 = (uint32_t)num("fault5", 0);                  // (SI1) the 32-bit memory's own planted faults
+    sd.pin_fault = (int)num("sdpin", 0);
+#endif
     top->fault_c = (uint32_t)num("faultc", 0); top->cache_wr = 0; top->sw_rst = 0;
     const bool sw_on = num("sw", 1) != 0;
     top->eval();
@@ -220,7 +228,7 @@ int main(int argc, char **argv) {
         {
             SdPins q;
             q.a = top->sdram_a; q.ba = top->sdram_ba; q.cs_n = top->sdram_cs_n; q.ras_n = top->sdram_ras_n; q.cas_n = top->sdram_cas_n;
-            q.we_n = top->sdram_we_n; q.cke = top->sdram_cke; q.dqm = top->sdram_dqm; q.dq = top->dq_o; q.dq_en = top->dq_oe ? 0xFFFF : 0;
+            q.we_n = top->sdram_we_n; q.cke = top->sdram_cke; q.dqm = top->sdram_dqm; q.dq = top->dq_o; q.dq_en = top->dq_oe ? (sizeof(q.dq) == 4 ? 0xFFFFFFFFu : 0xFFFF) : 0;
             sd_edges.push_back({te + P / 2 + sdd, q});
         }
         const In c = x;                  // the inputs of this clock
