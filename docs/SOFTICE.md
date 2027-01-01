@@ -452,10 +452,20 @@ period is 6 ns (166.7 MHz) at CAS latency 3, and the read window would shrink to
 
 ### 7.3 The first form, for comparison (the present 16-bit controller on half the data lines)
 
-M16_TABLE
+| Speed | Cells | Worst path, seeds 1 to 8 (ns) | Ratio to the period |
+|---|---|---|---|
+| 12x | 23,950 | 9.27 8.94 8.80 8.39 8.51 9.00 8.88 8.66 | 0.714 to 0.789 |
+| 16x | 23,765 | 9.32 8.39 8.61 8.66 8.68 8.20 9.12 8.74 | 0.931 to 1.057 |
+| 20x | 23,833 | 8.34 8.79 9.52 9.20 8.59 9.25 8.65 9.13 | 1.183 to 1.351 |
+| 22x | 23,534 | 8.79 9.58 9.02 8.56 8.59 8.80 8.88 8.68 | 1.335 to 1.496 |
 
-The 32-bit controller makes the design 340 cells smaller at 12x (23,610 against 23,950) and does not change
-the worst paths, which are the core's.
+These were the session's first figures: the present RTL with a wrapper for the pins and nothing else changed,
+the upper 16 data lines at rest. At 12x this form has its data inputs and output enables outside the pins'
+cells, as the present module's 12x files have; it is kept for comparison and is not a file for a board.
+
+The 32-bit controller makes the design 340 cells smaller at 12x (23,610 against 23,950; at the other speeds
+it is 120 cells smaller to 670 larger, which is the synthesis' spread) and does not change the worst paths,
+which are the core's.
 
 ## 8. Study: what the free cells and block RAMs could bring
 
