@@ -23,6 +23,7 @@
 # a run that fails goes on to MAX, about 65 minutes (the loader's failure screen alone lasts 2.6 s).
 #   KICK=  LIDE_ROM=  MAX=  IDESTOP=  FULL=1  ARGS="more settings of tb_boot"  BOOT=the build directory
 #   JUDGE=1: no run, the verdict on what build/ide/kick/NAME holds (out.txt, after.hdf) from an earlier run
+#   TWICE=1: two boots in one run, a RESET between them, each judged by the seven points (session SI1; below)
 # The must-fail case: BOOT=build/boot030fpuideflt (make -C tb/boot MMU=1 FPU=1 IDE=1 FLT=1) ARGS=fault2=33554432
 # MAX=520e6, the board as it was on 26 December 2026: points 1 to 6 fail.
 N=${1:-kick}
@@ -51,36 +52,54 @@ mkdir -p $O && rm -f $O/*.hdf $O/out.txt $O/err.txt $O/ide.log
   ( head -c 16384 rdb.hdf; cat part.hdf ) > card.hdf && rm -f rdb.hdf part.hdf ) || { echo "ide-kick: FAIL, the card's image could not be made"; cat $O/mk.txt; exit 1; }
 [ "$(wc -c < $O/card.hdf | tr -d ' ')" = 4194304 ] || { echo "ide-kick: FAIL, the card's image has the wrong size"; exit 1; }
 # ---- the run
-nice $BOOT/tb_boot "$KICK" max=$MAX gary=56 lide="$LIDE" card=$O/card.hdf cardout=$O/after.hdf idelog=$O/ide.log idestop=$IDESTOP $ARGS > $O/out.txt 2> $O/err.txt
+STOP="idestop=$IDESTOP"; [ -z "$TWICE" ] || STOP="rstwr=1,$IDESTOP endboot=2 endwr=$IDESTOP"
+nice $BOOT/tb_boot "$KICK" max=$MAX gary=56 lide="$LIDE" card=$O/card.hdf cardout=$O/after.hdf idelog=$O/ide.log $STOP $ARGS > $O/out.txt 2> $O/err.txt
 rc=$?
 [ $rc = 0 ] || { echo "ide-kick: FAIL, the bench ended with status $rc"; tail -3 $O/err.txt; exit 1; }
 fi
 # ---- the verdict
+# (SI1) TWICE=1: two boots in one run.  The bench pulls RESET IDESTOP clocks after the last sector the first boot
+# wrote, and the run ends IDESTOP clocks after the last sector the second boot wrote.  Each boot is judged by the
+# seven points: the first by the report the bench prints before it pulls RESET, the second by the report at the
+# end, each with the runs of sectors of its own time (the list of sectors is printed once, at the end).
 bad=0
+judge() {
 say() { if [ "$1" = 0 ]; then echo "pass  $2"; else echo "FAIL  $2"; bad=1; fi; }
-num() { grep -m1 "$1" $O/out.txt | sed -e "s/.*$2 \([0-9-]*\).*/\1/"; }
-grep -m1 '^clocks ' $O/out.txt
-grep -m1 '^ExecBase' $O/out.txt; grep -m1 '^AttnFlags' $O/out.txt; grep -m1 '^LastAlert' $O/out.txt
-purple=$(grep -m1 'failure screen' $O/out.txt | sed -e 's/.*(\$F0C) \([0-9]*\) times.*/\1/')
+num() { grep -m1 "$1" $F | sed -e "s/.*$2 \([0-9-]*\).*/\1/"; }
+grep -m1 '^clocks ' $F
+grep -m1 '^ExecBase' $F; grep -m1 '^AttnFlags' $F; grep -m1 '^LastAlert' $F
+purple=$(grep -m1 'failure screen' $F | sed -e 's/.*(\$F0C) \([0-9]*\) times.*/\1/')
 [ "$purple" = 0 ]; say $? "1. the loader's failure screen: the background was its purple $purple times"
-grep -q '^  devices:.* lide\.device' $O/out.txt; say $? "2. lide.device is in exec's device list ($(grep -m1 '^  devices:' $O/out.txt | sed 's/^  devices://' | cut -c1-110))"
-cd=$(grep -m1 'product 7 er_Flags.* manufacturer 5194 ' $O/out.txt)
+grep -q '^  devices:.* lide\.device' $F; say $? "2. lide.device is in exec's device list ($(grep -m1 '^  devices:' $F | sed 's/^  devices://' | cut -c1-110))"
+cd=$(grep -m1 'product 7 er_Flags.* manufacturer 5194 ' $F)
 echo "$cd" | grep -q 'flags \$00 '; say $? "3. the board's ConfigDev was claimed ($(echo "$cd" | sed -e 's/^ *//' -e 's/  type.*boot vector/, boot vector/' | cut -c1-90))"
 # (once AmigaDOS has started from the partition its node has left expansion.library's mount list: then the file
 # system's task, named DH0, is the sign; before that, the node in the list on lide.device)
-dh0task=$(grep -E '^  (the running task|tasks ready|tasks waiting):' $O/out.txt | grep -c ' DH0(')
-{ grep -q '"DH0".* on "lide\.device" unit 0' $O/out.txt || [ "$dh0task" -gt 0 ]; } && grep -q 'IDE:   clock .*: sectors 0 to ' $O/out.txt
-say $? "4. the partition table was read and DH0 was made from it ($(grep -m1 '"DH0"' $O/out.txt | sed 's/^ *//' | cut -c1-100)$( [ "$dh0task" -gt 0 ] && echo "a task DH0"))"
-inpart=$(grep 'IDE:   clock .*: sectors [0-9]* to [0-9]* read' $O/out.txt | awk '$7 >= 32 { n++ } END { print n + 0 }')
-[ "$inpart" -gt 0 ]; say $? "5. sectors inside the partition were read ($inpart runs; the first: $(grep 'IDE:   clock .*: sectors [0-9]* to [0-9]* read' $O/out.txt | awk '$7 >= 32' | head -1 | sed 's/^IDE: *//'))"
-{ [ "$dh0task" -gt 0 ] || { grep -q '"DH0"' $O/out.txt && grep '"DH0"' $O/out.txt | grep -qv 'task \$00000000'; }; }; say $? "6. the file system's task for DH0 is there: the boot from the partition has begun ($(grep -m1 '^  the running task:' $O/out.txt | sed 's/^ *//'))"
+dh0task=$(grep -E '^  (the running task|tasks ready|tasks waiting):' $F | grep -c ' DH0(')
+{ grep -q '"DH0".* on "lide\.device" unit 0' $F || [ "$dh0task" -gt 0 ]; } && grep -q 'IDE:   clock .*: sectors 0 to ' $F
+say $? "4. the partition table was read and DH0 was made from it ($(grep -m1 '"DH0"' $F | sed 's/^ *//' | cut -c1-100)$( [ "$dh0task" -gt 0 ] && echo "a task DH0"))"
+inpart=$(grep 'IDE:   clock .*: sectors [0-9]* to [0-9]* read' $F | awk '$7 >= 32 { n++ } END { print n + 0 }')
+[ "$inpart" -gt 0 ]; say $? "5. sectors inside the partition were read ($inpart runs; the first: $(grep 'IDE:   clock .*: sectors [0-9]* to [0-9]* read' $F | awk '$7 >= 32' | head -1 | sed 's/^IDE: *//'))"
+{ [ "$dh0task" -gt 0 ] || { grep -q '"DH0"' $F && grep '"DH0"' $F | grep -qv 'task \$00000000'; }; }; say $? "6. the file system's task for DH0 is there: the boot from the partition has begun ($(grep -m1 '^  the running task:' $F | sed 's/^ *//'))"
 [ -f $O/after.hdf ] && tail -c 4177920 $O/after.hdf > $O/part_after.hdf
 if xdftool $O/part_after.hdf type proof.txt 2> /dev/null | grep -q 'written through lide.device'; then
-  echo "pass  7. the start-up script ran: proof.txt is on the card ($(grep -m1 '^IDE: card:' $O/out.txt | sed -e 's/.* sectors read, \([0-9]*\) written.*/\1/') sectors written)"
+  echo "pass  7. the start-up script ran: proof.txt is on the card ($(grep -m1 '^IDE: card:' $F | sed -e 's/.* sectors read, \([0-9]*\) written.*/\1/') sectors written)"
 elif [ -n "$FULL" ]; then say 1 "7. the start-up script's file is not on the card"
 else echo "note  7. the start-up script's file is not on the card yet: the run ended before it (not required without FULL=1)"; fi
-grep -m1 '^IDE: accesses' $O/out.txt; grep -m1 '^IDE: card:' $O/out.txt
-grep -q 'IDE: card: .* 0 rule(s) broken' $O/out.txt; say $? "the card model's rules were kept"
-[ "$(grep -c 'exception, vector' $O/out.txt)" = 0 ] || { echo "note  exceptions other than interrupts:"; grep 'exception, vector' $O/out.txt | head -5; }
+grep -m1 '^IDE: accesses' $F; grep -m1 '^IDE: card:' $F
+grep -q 'IDE: card: .* 0 rule(s) broken' $F; say $? "the card model's rules were kept"
+[ "$(grep -c 'exception, vector' $F)" = 0 ] || { echo "note  exceptions other than interrupts:"; grep 'exception, vector' $F | head -5; }
+}
+if [ -n "$TWICE" ]; then
+  rk=$(sed -n 's/^\[clock \([0-9]*\)\] the bench pulls RESET for.*/\1/p' $O/out.txt | head -1)
+  [ -n "$rk" ] || { echo "ide-kick: FAIL, the bench did not pull RESET (the first boot wrote nothing?)"; exit 1; }
+  awk -v rk=$rk '/the bench pulls RESET for/ { exit } { print }' $O/out.txt > $O/out1.txt
+  awk -v rk=$rk 'f { print } /the bench pulls RESET for/ { f = 1 }' $O/out.txt > $O/out2.all
+  grep 'IDE:   clock .*: sectors ' $O/out.txt | awk -v rk=$rk '$3 + 0 < rk' >> $O/out1.txt
+  grep -E '^IDE: (accesses|card:)|failure screen' $O/out.txt >> $O/out1.txt
+  awk -v rk=$rk '!/IDE:   clock .*: sectors / || $3 + 0 > rk' $O/out2.all > $O/out2.txt; rm -f $O/out2.all
+  echo "== the first boot (until the bench pulls RESET at clock $rk)"; F=$O/out1.txt; judge
+  echo "== the second boot"; F=$O/out2.txt; judge
+else F=$O/out.txt; judge; fi
 if [ $bad = 0 ]; then echo "ide-kick: PASS"; else echo "ide-kick: FAIL"; fi
 exit $bad
