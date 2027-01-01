@@ -118,8 +118,13 @@ to 4.2 ns. With it 12x takes the falling edge (good up to 5.75 ns) and 16x, 20x 
 - The fast list at 22x: 143 of 143, one of them run again alone after the list's flash image was made with
   this build's tool (with the present module's image the design rightly found no ROM).
 - The MMU on the whole design: nine runs of `us_whole.sh` and three line-fill phases, all pass.
-- The disk's lists: IDE_RESULT
-- Kickstart 3.1 from the card at 12x: KICK_RESULT
+- The disk's lists: the unit lists pass; the whole design 49 of 49 in the second, complete run (the first had 43, see the
+  mistakes below).
+- Kickstart 3.1 from the card at 12x: passes (run `kick_si3`, 13.6 s of the machine's time). Both boots pass every
+  point: the first writes the start-up script's file through lide.device at 4.44 s, the file system writes its
+  bitmap at 5.23 s, the bench pulls RESET at 8.76 s, the second boot finds the board and the driver again,
+  starts from the partition and writes the file again at 13.2 s. No checker error, the card model's rules kept.
+  See mistake (4) below for the run before it.
 - The present module's build did not change (`sh syn/softice/same.sh`): the three shared design files give
   the same text as revision 12 without the new defines in all 256 combinations of the other defines (768
   comparisons), and the synthesised netlists of the present 12x and 22x files are the same circuits as at
@@ -134,7 +139,15 @@ from the wrong phase that followed, and two runs with planted write faults whose
 fault's random seed (the fall-back needs two refusals in a row; on this build's timing seed 9 gives them and
 seed 8 and 1 do not; the seeds are now per build, with the reason in the script). (3) The first Kickstart
 run was set by the session to reset at a fixed clock that fell after the first boot had ended, and its
-verdict was taken in the middle of the second; the test now runs two boots and judges each.
+verdict was taken in the middle of the second; the test now runs two boots and judges each. (4) The
+first run with two boots (`kick_si2`) pulled RESET 0.35 s after the first boot's file, before the file system
+had written its bitmap (the root block's flag on the card says so), and the script's verdict said PASS
+although the second boot wrote nothing: it took the first boot's file for the second's. The second boot had
+mounted the volume and read its root, then stayed silent for the 7 s the run went on. The same run on the
+present module's build (`kick_p2`) does the same, with ExecBase set at the same clock (691,011,584): it is
+not this build's. The test now waits 3.5 s before the RESET and requires sectors written by each boot; the two
+old runs fail by the new rule, as they must. **Not found out: why Kickstart leaves a volume that is not
+validated silent for that long.** It is the same on both builds and is passed on here for the coordinator.
 
 **Not done, and why.** Not run on the SoftIce build: the lists of the core alone and of the MMU block alone
 (no file they build changed; the text comparison proves it), the two long MMU probes of the whole design

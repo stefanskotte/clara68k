@@ -52,14 +52,18 @@ mkdir -p $O && rm -f $O/*.hdf $O/out.txt $O/err.txt $O/ide.log
   ( head -c 16384 rdb.hdf; cat part.hdf ) > card.hdf && rm -f rdb.hdf part.hdf ) || { echo "ide-kick: FAIL, the card's image could not be made"; cat $O/mk.txt; exit 1; }
 [ "$(wc -c < $O/card.hdf | tr -d ' ')" = 4194304 ] || { echo "ide-kick: FAIL, the card's image has the wrong size"; exit 1; }
 # ---- the run
-STOP="idestop=$IDESTOP"; [ -z "$TWICE" ] || STOP="rstwr=1,$IDESTOP endboot=2 endwr=$IDESTOP"
+STOP="idestop=$IDESTOP"; [ -z "$TWICE" ] || STOP="rstwr=1,${RSTW:-300e6} endboot=2 endwr=$IDESTOP"
 nice $BOOT/tb_boot "$KICK" max=$MAX gary=56 lide="$LIDE" card=$O/card.hdf cardout=$O/after.hdf idelog=$O/ide.log $STOP $ARGS > $O/out.txt 2> $O/err.txt
 rc=$?
 [ $rc = 0 ] || { echo "ide-kick: FAIL, the bench ended with status $rc"; tail -3 $O/err.txt; exit 1; }
 fi
 # ---- the verdict
-# (SI1) TWICE=1: two boots in one run.  The bench pulls RESET IDESTOP clocks after the last sector the first boot
-# wrote, and the run ends IDESTOP clocks after the last sector the second boot wrote.  Each boot is judged by the
+# (SI1) TWICE=1: two boots in one run.  The bench pulls RESET RSTW clocks (default 300e6, 3.5 s) after the last
+# sector the first boot wrote, and the run ends IDESTOP clocks after the last sector the second boot wrote.
+# RSTW must leave the file system the time to write its bitmap (it does so 0.8 s after the script's file): with
+# a RESET 0.35 s after the file (RSTW=30e6) the volume is left not validated, the second boot mounts it, reads
+# its root and then writes nothing in 7 s, on the SoftIce build and on the present module's alike (runs
+# kick_si2 and kick_p2 of 1 January 2027).  So with TWICE each boot must have written sectors of its own (7a).  Each boot is judged by the
 # seven points: the first by the report the bench prints before it pulls RESET, the second by the report at the
 # end, each with the runs of sectors of its own time (the list of sectors is printed once, at the end).
 bad=0
@@ -86,6 +90,7 @@ if xdftool $O/part_after.hdf type proof.txt 2> /dev/null | grep -q 'written thro
   echo "pass  7. the start-up script ran: proof.txt is on the card ($(grep -m1 '^IDE: card:' $F | sed -e 's/.* sectors read, \([0-9]*\) written.*/\1/') sectors written)"
 elif [ -n "$FULL" ]; then say 1 "7. the start-up script's file is not on the card"
 else echo "note  7. the start-up script's file is not on the card yet: the run ended before it (not required without FULL=1)"; fi
+if [ -n "$TWICE" ]; then w=$(grep -c 'IDE:   clock .*: sectors [0-9]* to [0-9]* written' $F); [ "$w" -gt 0 ]; say $? "7a. this boot wrote to the card itself ($w runs of sectors)"; fi
 grep -m1 '^IDE: accesses' $F; grep -m1 '^IDE: card:' $F
 grep -q 'IDE: card: .* 0 rule(s) broken' $F; say $? "the card model's rules were kept"
 [ "$(grep -c 'exception, vector' $F)" = 0 ] || { echo "note  exceptions other than interrupts:"; grep 'exception, vector' $F | head -5; }
