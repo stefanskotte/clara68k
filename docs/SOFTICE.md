@@ -332,7 +332,73 @@ repository.
 
 ## 6. What was tested
 
-TESTS_SECTION
+All of it is simulation on the session's Mac, with Verilator. **No board exists and nothing ran on hardware.**
+The lists are the project's own, run on the design as it is built for the SoftIce module (`SI=1`: the 32-bit
+controller, its memory model, the flash's new layout), in build directories of their own.
+
+### 6.1 The controller alone
+
+`sh tb/softice/sd32.sh`: **all 59 runs as expected.** Eight builds (12x at the falling and the rising edge;
+16x rising and falling; 20x rising; 22x rising, late and falling). Good runs inside each read window with
+random traffic against a reference memory, the latency table of section 3.3 compared to the clock, writes
+across refreshes, reads straight behind writes, the longest gap between refreshes. Must-fail runs: a loop
+delay outside each window; each of the controller's ten planted faults (tRP, tRCD, tRC and tRAS a clock
+short, refresh at half the rate, reads that overtake buffered writes, the late edge counted a clock early, two
+byte masks exchanged, a precharge straight behind a write, the second long word from the first one's
+column); each of seven faults of a board (a byte mask dead, two masks exchanged, data lines joined inside a
+byte and across bytes, a mask stuck high, a data line open, an address line stuck).
+
+The bench found one real fault of the controller while it was written: at 22x a precharge that waited for
+tRAS went on with the row compare of the next access. It was repaired (the compare is held while the state
+waits) before anything else was measured.
+
+### 6.2 The whole design
+
+| List | Command | Result |
+|---|---|---|
+| The adapter's list, 68030 with MMU | `make -C tb MMU=1 SI=1 adapter` | **309 of 309 runs pass** (the second, complete run on the final tree). The first run had 306: the cache bench's 14x variant gave the 32-bit controller a tRAS of 4 clocks (40.3 ns) where the design itself sets 5 at that speed; the model's tRAS check found it, the bench's parameter was corrected |
+| What is only this build's | `sh tb/softice/whole.sh` | WHOLE_RESULT |
+| The disk's lists: the board alone against its model and against lide.rom, then the whole design with cards of every kind, writes, wrong bits, cards that refuse, resets | `make -C tb MMU=1 SI=1 ide` | IDE_RESULT |
+| The list of the test speeds at 22x | `make -C tb MMU=1 SI=1 fast FAST=22` | FAST_RESULT |
+| The MMU on the whole design: one page with other code for user and supervisor, three variants of the translation, three runs each; line fills | `SI=1 sh tb/mmu30/us_whole.sh`, `SI=1 sh tb/mmu30/whole.sh build lf` | **All pass**: nine runs of the first, three phases of the second |
+| Kickstart 3.1 (40.63) from the card at 12x, two boots with a reset between | `TWICE=1 FULL=1 sh tb/ide/kick.sh` with the SoftIce bench | KICK_RESULT |
+
+What these lists hold that matters for this build: the read window of the memory at each speed with runs at
+both ends of it and must-fail runs outside; the memory's timing rules with a must-fail run for each; the
+caches' random test against a reference memory (which is where the coherence rule is tested); one bus cycle
+for a core access to ROM space (the bus checker counts them); the MMU's translation with the memory behind
+it; the disk's ROM fetched from the flash's new place.
+
+**Not run on the SoftIce build**, and why: the lists of the core alone and of the MMU block alone (`make mmu`,
+the first three parts of `make mmu30`, the oracle lists), because no file they build changed (section 6.4
+proves it of every file under `rtl/` outside `rtl/softice`); the two long probes of the MMU on the whole
+design (`make mmu30-whole`, eleven hours); the lists of 16x and 20x (22x was asked for; the controller's own
+list covers 16x and 20x); MapROM's lists, the disk light's and the FPU's; and the 68020.
+
+### 6.3 The files
+
+For each of the four files the pack step (section 5) ran: the path check with its self-test, the pin check on
+the router's file (all 170 ports followed by name to their balls) and on the bitstream unpacked again, the
+pin check with two balls exchanged (refused), the unpacked text packed again (the same bytes), and the image
+tool's check of the finished file. The pin check at first compared directions only and did not notice two
+exchanged outputs; it now follows every port by name.
+
+### 6.4 The present module's build did not change
+
+`syn/softice/same.sh`: **passes.**
+
+- The source. Outside `rtl/softice` the session changed three files of the design, and every changed line is
+  behind `B64_SD32` or `B64_SOFTICE`. Each of the three is run through the preprocessor without those
+  defines, for all 256 combinations of the eight other defines the files ask about, here and in revision 12
+  (`d37ce3b`): 768 comparisons, the text is the same byte for byte. With the two defines set it differs (the
+  check of the check). No other file under `rtl/`, and no build script of the present module, changed (one
+  tool, `syn/fast/paths.py`, has its three pin counts in a tuple now; its results are the same).
+- The netlists. The 12x file (`carol68k_030_fpu_rise`) and the 22x file (`carol68k_030_fpu_22x_rise`) were
+  synthesised here and in revision 12 by their own build scripts and compared as circuits
+  (`syn/fast/isonet.py`): the same cells, parameters and connections. 12x against 22x differs, as it must.
+
+So the placements and the files of revision 12 stand as they are; nothing of the present module was built
+again or touched.
 
 ## 7. Size and speed
 
