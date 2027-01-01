@@ -8,14 +8,18 @@
 A=${ADIR:-build/adapter030si}
 LIDE=${LIDE_ROM:-$HOME/Devel/m68k-docs/ide/lide-release-40.12/lide.rom}
 whole() { grep -E '^phase [0-9]+, waits' | sed -e 's/; cycles.*//' -e 's/.*: \([0-9]*\) clocks$/\1/'; }
-b=$(nice -n 19 $A/tb_adapter_ide $A/prof_copy.bin lide=$LIDE card=8192 2>&1 > /dev/null | whole)
-[ -n "$b" ] || { echo "late: the run with the board failed" >&2; exit 1; }
+# two loads: one alone can agree with a neighbouring number (the copy load's run does not move with the refresh
+# timer, and on 1 January 2027 it agreed with 1,055,952 where the others say 1,055,940)
+b1=$(nice -n 19 $A/tb_adapter_ide $A/prof_bench_c.bin lide=$LIDE card=8192 2>&1 > /dev/null | whole)
+b2=$(nice -n 19 $A/tb_adapter_ide $A/prof_copy.bin lide=$LIDE card=8192 2>&1 > /dev/null | whole)
+[ -n "$b1" ] && [ -n "$b2" ] || { echo "late: a run with the board failed" >&2; exit 1; }
 rph=0
-for i in 1 2 3 4 5; do
-  r=$(nice -n 19 $A/tb_adapter $A/prof_copy.bin refph=$rph 2>&1 > /dev/null | whole)
-  [ -n "$r" ] || { echo "late: the reference run failed" >&2; exit 1; }
-  d=$((b - r))
-  [ $((d % 640)) = $rph ] && { echo $d; exit 0; }
+for i in 1 2 3 4 5 6 7 8; do
+  r1=$(nice -n 19 $A/tb_adapter $A/prof_bench_c.bin refph=$rph 2>&1 > /dev/null | whole)
+  r2=$(nice -n 19 $A/tb_adapter $A/prof_copy.bin refph=$rph 2>&1 > /dev/null | whole)
+  [ -n "$r1" ] && [ -n "$r2" ] || { echo "late: a reference run failed" >&2; exit 1; }
+  d=$((b1 - r1))
+  [ $((d % 640)) = $rph ] && [ $((b2 - r2)) = $d ] && { echo $d; exit 0; }
   rph=$((d % 640))
 done
-echo "late: the two runs do not agree" >&2; exit 1
+echo "late: the runs do not agree" >&2; exit 1
