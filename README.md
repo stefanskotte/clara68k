@@ -72,6 +72,12 @@ Measured on 29 December 2026 on an Amiga 500 (PAL, Kickstart 3.1), at 22x (156 M
 The build in the pictures is on branch **`a28-sd4`** (the four-line SD card), which is still being checked.
 `a27-iside` has more timing room at high clocks. `main` holds what has passed its full checks.
 
+## SoftIce: a build for a larger module
+
+The source also holds a build for SoftIce, this project's own FPGA module (ECP5-45F, 32-bit SDRAM) for the
+same socket. **It has never run on hardware: no SoftIce board exists yet.** It is tested in simulation only,
+and there is no file to download. [docs/SOFTICE.md](docs/SOFTICE.md) has the design and the results.
+
 ## Documents
 
 | | |
