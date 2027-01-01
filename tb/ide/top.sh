@@ -30,9 +30,11 @@ SHA=e151f10b75678537ab93144d80c26bf3dde2aabad1305d64428f95974b893b37
 mkdir -p $O
 # (SI1) The build for the SoftIce module (a directory that ends in "si"; docs/SOFTICE.md section 4): the ROM lies
 # at $180000 with its letters and check word behind it and is read with the plain read command, so the fetch
-# is LATE_SI clocks and not 1,055,700, and the flash image is tools/softice/mkimage.py's.  NO SOFTICE BOARD EXISTS.
+# is 1,055,952 clocks and not 1,055,700 (measured by tb/softice/late.sh: 252 clocks more for the eight bytes behind
+# the ROM, less the dummy byte the plain read command does not have), and the flash image is
+# tools/softice/mkimage.py's.  NO SOFTICE BOARD EXISTS.
 LATE=1055700; SI=
-case $A in *si) SI=1; LATE=${LATE_SI:-0} ;; esac
+case $A in *si) SI=1; LATE=${LATE_SI:-1055952} ;; esac
 RPH=$((LATE % 640))
 have=1
 if [ ! -f "$LIDE" ]; then have=0; echo "SKIPPED: no file $LIDE; the runs with lide.rom are left out";
