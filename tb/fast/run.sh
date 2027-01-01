@@ -111,7 +111,14 @@ for S in ${FAST:-16 20 22}; do
   echo "x${S}_ide_no_rom_card phase=0 rom=ide_2 card=8192 text=PASS bin=${S}i" >> $L
   if [ $have = 1 ]; then
     printf 'not a bitstream: the bench does not load it\n' > $A/fast/fake.bit
+    case $A in
+      *si) # (SI1) the build for the SoftIce module: the ROM at $180000 with its letters and check word (tools/softice/mkimage.py)
+        printf 'not a bitstream: the bench does not load it \342\000\000\000\001\021\040\103\n' > $A/fast/fake.bit
+        python3 -I tools/softice/mkimage.py --bit $A/fast/fake.bit --rom "$LIDE" -o $A/fast/flash.img > $A/fast/mkflash.txt 2>&1 || { echo "FAIL: mkimage.py"; exit 1; } ;;
+      *)
     python3 -I tools/ide/mkflash.py --bit $A/fast/fake.bit --rom "$LIDE" -o $A/fast/flash.img > $A/fast/mkflash.txt 2>&1 || { echo "FAIL: mkflash.py"; exit 1; }
+        ;;
+    esac
     echo "x${S}_ide_card_blocks phase=0 rom=ide_0 lide=$LIDE card=8192 cardcheck=1 max=600e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_card_bytes_whole_flash_image_answers_at_once phase=5 waits=2 seed=3 rom=ide_0 flashimg=$A/fast/flash.img card=8192 cardkind=1 spid=0 cardcheck=1 max=600e6 text=PASS bin=${S}i" >> $L
     echo "x${S}_ide_card_v1_answers_2_clocks_late phase=9 seed=4 rom=ide_0 lide=$LIDE card=8192 cardkind=2 spid=2 cardcheck=1 max=600e6 text=PASS bin=${S}i" >> $L
