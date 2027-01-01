@@ -1,5 +1,168 @@
 # Carol68k: log (newest first)
 
+## 31 December 2026 and 1 January 2027: a build for the SoftIce module (row A31, session SI1; branch a31-softice)
+
+**Said first: no SoftIce board exists. Nothing in this entry ran on hardware.** Every result is simulation,
+synthesis or placement on the session's Mac. The session flashed nothing, sent nothing and copied no file to
+a USB drive. The board's facts are the coordinator's, from the routed design; none is measured.
+
+**Goal (the coordinator's task).** The project gets an FPGA module of its own for the same socket, "SoftIce":
+designed and routed, none built or ordered. The coordinator proposed on 31 December 2026 "getting the
+Clara68k core to build for this board. It would show whether the core fits and how fast it runs on the
+bigger FPGA before you order", and the owner answered "Please start that". The task: the present design
+(revision 12 at main `d37ce3b`: the 68030 with MMU, FPU and the SD card disk) as a build for that board,
+right in simulation, with figures for size and speed, while the build for the present module stays the
+default and comes out unchanged. Steps: first figures quickly; the 32-bit memory (design text first, forms
+measured at 12x and 22x, a model that checks the data sheet's times, planted faults found); the rest of the
+board (lights, debug pins, pins kept at rest, the disk ROM's new place, the file for the microcontroller);
+the regressions on the new build; placements of the final form (12x, 16x, 20x, 22x, eight seeds each); a
+study on paper of what is left for graphics. Questions O-520 to O-529.
+
+**What was read (provenance).**
+
+- This repository: `CLAUDE.md`, `docs/PLAN.md`, the newest entries of `docs/LOG.md`, `docs/ADAPTER_SPEC.md`
+  (the SDRAM path, the clocks, the caches), `docs/IDE_SPEC.md` (the flash's layout and the ROM's fetch),
+  `rtl/adapter/` (`b64_top.v`, `b64_ports.v`, `b64_sdram.v`, `b64_flash.v`, `b64_clk.v`, the board wrapper),
+  the build scripts under `syn/`, the benches and lists under `tb/`.
+- Of the board, as supplied by the coordinator, read in place and not changed:
+  `~/Devel/clara-module/gateware/softice.lpf` (the pin file; the build takes it by path and works on a copy
+  in `build/`), `~/Devel/clara-module/docs/SPEC.md`, and the data sheet of the IS42S32160F
+  (`~/Devel/clara-module/datasheets/issi_32160f.pdf` and the text beside it: the function table, the
+  start-up sequence, the AC table of the -6 grade, the timing figures of read and write with CAS latency 3).
+  Nothing of the data sheet is copied; `docs/SOFTICE.md` 3.2 gives the limits the design uses in its own
+  table.
+- **One thing beyond the three files:** the session listed `~/Devel/clara-module/datasheets/` once (file
+  names only) to find the data sheet. Nothing else there was opened, nothing under `~/Devel/clara-module`
+  was changed. Recorded as O-529.
+- Lattice's ECP5 family data sheet (public): the LFE5UM-45F's resources and the -8 grade's pin timing, for
+  the estimate of the memory's loop delay. A text extract in `build/` was deleted at the end of the session.
+  Project Trellis' pin database as the tools ship it (ball names of the CABGA381 package, for the pin check).
+- Oracles: none. No other 68k core, no other gateware, no firmware was read. `lide.rom` and the Kickstart 3.1
+  image were used as data by path (the flash image, the boot test) and are not in the repository; the
+  Kickstart image was not copied, not disassembled and is on no disk image.
+
+**What was produced.**
+
+- `docs/SOFTICE.md`: the whole of it (the pins, the memory with its limits, clock by clock, the read edge,
+  the forms; the flash, the ROM's place and check, the file; building; tests; size and speed; the study of
+  what is left; more fast RAM on paper; the questions).
+- `rtl/softice/si_top.v`: the board's wrapper. Lights lit when low; the debug channel on `exp[0]` (out) and
+  `exp[1]` (in); `mcu_miso` driven high, the other `mcu_*` inputs; `hd_*` driven low, `wl_*` clock low and
+  the rest inputs, `aux_*`, `exp[2]`, `exp[3]` at rest; no constant z anywhere.
+- `rtl/softice/b64_sdram32.v`: the controller of the one 32-bit memory. Bursts of one; every long word its
+  own READ; a write is one command in an open row; tRAS counted; every pin register in its pin cell. It uses
+  32 MB of the 64 (the top address line is constant low), so the fast RAM stays 24 MB as on the present
+  module.
+- Behind the defines `B64_SOFTICE` and `B64_SD32` only: `rtl/adapter/b64_top.v`, `b64_ports.v`,
+  `b64_flash.v` (the ROM at `$180000` with a mark and a check word; the design offers the disk board only
+  when the check passes).
+- `syn/softice/`: `build.sh`, `pins.py`, `pick.py`, `pincheck.py` (every port followed by name to its ball,
+  on the router's file and on the unpacked bitstream), `paths.py`, `pack.sh`, `same.sh` (the present build
+  unchanged), `deliver.sh` (the hand-over folder). `tools/softice/mkimage.py` (the file for the
+  microcontroller: the uncompressed configuration, `$FF`, the ROM with its check; under 2,000,000 bytes;
+  refuses a configuration for another chip).
+- `tb/softice/`: `sdram32_model.h` (the memory's model; it checks the data sheet's times of every command),
+  `tb_sd32.cpp` and `sd32.sh` (the controller's bench and list), `forms.py` (the forms' measure),
+  `whole.sh` (the whole-design fault list), `late.sh` (how long the ROM's fetch takes), `README.md`.
+  `make -C tb SI=1 ...` builds every list on the SoftIce design, in directories of its own.
+- Smaller changes of the shared benches, all taking effect only with `SI=1`: `tb/Makefile`,
+  `tb/fast/fast.mk`, `tb/fast/run.sh`, `tb/adapter/cache_rt.v`, `tb_adapter.cpp`, `tb_cache_rt.cpp`,
+  `tb/adapter/run.sh`, `tb/ide/flash_model.h`, `tb/ide/top.sh`, `tb/ide/kick.sh` (`TWICE=1`: two boots in
+  one run, each judged), `tb/boot/`, `tb/mmu30/whole.sh` (`WSEQ=1`), `us_whole.sh`; `syn/fast/paths.py`.
+- `CLAUDE.md`: the three files of the board as allowed sources, and that nothing else there is read.
+- Outside the repository, in the gitignored `build/handover/`: `SI1_STATUS.txt` and the folder `softice_1`
+  (four files for the module, their results, the notices that go with `lide.rom`, `READY.txt`). **For a
+  board that does not exist; nobody can load them yet.**
+
+**Results.**
+
+*It fits.* The LFE5UM-45F has 43,848 cells, 108 block RAMs, 72 multipliers. The final form:
+
+| Speed | Build | Cells | Eight placements, ns | Period, ns | Worst / period |
+|---|---|---|---|---|---|
+| 12x | `softice_030_fpu_12x_fall` | 23,610 | 8.91 9.71 8.88 8.62 8.52 9.05 8.93 8.78 | 11.75 | 0.83 |
+| 16x | `softice_030_fpu_16x_rise` | 23,642 | 8.48 9.03 8.80 8.62 9.02 8.48 8.35 9.41 | 8.81 | 1.07 |
+| 20x | `softice_030_fpu_20x_rise` | 24,134 | 9.24 8.88 8.44 9.34 9.18 8.56 9.34 8.47 | 7.05 | 1.33 |
+| 22x | `softice_030_fpu_22x_rise` | 24,206 | 8.71 9.28 8.33 8.82 8.69 8.69 8.43 8.57 | 6.41 | 1.45 |
+
+**12x meets 11.75 ns on all eight placements**, with 2.0 ns or more to spare. 16x meets its period on five
+of eight. 22x is 1.30 to 1.45 times its period, where the present module's revision 12 is 1.64 to 1.70 (12x
+there: 23,908 cells, 10.60 to 11.78 ns). What limits 22x is the core and the MMU (a path of ten levels
+inside the core at 8.34 ns; the instruction cache's RAM to the core; the core's address to the MMU's state),
+not the memory and not the board's pins. 24x was not built, as the task says: its period is 5.87 ns, under
+the memory's shortest clock period; 23x is the last speed inside it. Block RAMs 53, multipliers 8, at every
+speed. All 32 files packed, with the pin check and the path check and their self-tests.
+
+*The memory's form.* Measured at 12x and 22x against the first form (every read 16 bits wide in the
+controller's old order, "m16"): the chosen form, data reads in successive clocks and instruction reads two
+apart with no hold for writes, takes the same clocks on programs that run from the caches and 5.5 to 7 %
+fewer on loads bound by the memory (reads 6.3 and 7.0 %, copies 6.9 and 6.5 %, code outside the cache 3.3
+and 2.6 %; writes unchanged). The tables are in `docs/SOFTICE.md` 3.5.
+
+*The read edge is the open point.* The edge that takes the memory's data depends on the loop delay of the
+board (clock out, the memory's answer, data in), which nobody has measured. The session's estimate is 2.0
+to 4.2 ns. With it 12x takes the falling edge (good up to 5.75 ns) and 16x, 20x and 22x the rising edge;
+**at 22x the window is 0.70 to 4.21 ns, so there is no room at the estimate's slow end** (O-523).
+
+*Tests, all on the SoftIce build, all simulation.*
+
+- The controller's list (`sh tb/softice/sd32.sh`): 59 of 59 as expected, with ten planted faults of the
+  controller and seven of a board all found, and a must-fail run outside each read window. The bench found
+  one real fault while the controller was written (at 22x a precharge that waited for tRAS went on with the
+  next access's row compare); repaired before anything was measured.
+- The adapter's list: 309 of 309 on the final tree. The first run had 306: the cache bench's 14x variant
+  gave the controller a tRAS of 4 clocks where the design sets 5; the model found it; the bench was put
+  right.
+- The whole-design fault list (`sh tb/softice/whole.sh`): 20 of 20. An empty flash, a ROM damaged in four
+  ways and a ROM at the present module's place all give a machine that starts without the disk board.
+- The fast list at 22x: 143 of 143, one of them run again alone after the list's flash image was made with
+  this build's tool (with the present module's image the design rightly found no ROM).
+- The MMU on the whole design: nine runs of `us_whole.sh` and three line-fill phases, all pass.
+- The disk's lists: IDE_RESULT
+- Kickstart 3.1 from the card at 12x: KICK_RESULT
+- The present module's build did not change (`sh syn/softice/same.sh`): the three shared design files give
+  the same text as revision 12 without the new defines in all 256 combinations of the other defines (768
+  comparisons), and the synthesised netlists of the present 12x and 22x files are the same circuits as at
+  `d37ce3b`. The check was itself checked with a changed file.
+
+*Mistakes of the session, and what they cost.* (1) The pin check at first compared directions only and did
+not notice two exchanged outputs; it now follows every port by name, and a test with two balls exchanged is
+refused. (2) The disk list's first run on the new build had 6 of 49 runs failing, none a fault of the
+design: three from the constant that says when the ROM's fetch ends (1,055,940 clocks on this build, 1,055,700
+on the present one; the session's first measure gave 1,055,952 because it used one load only), one timed run
+from the wrong phase that followed, and two runs with planted write faults whose outcome depends on the
+fault's random seed (the fall-back needs two refusals in a row; on this build's timing seed 9 gives them and
+seed 8 and 1 do not; the seeds are now per build, with the reason in the script). (3) The first Kickstart
+run was set by the session to reset at a fixed clock that fell after the first boot had ended, and its
+verdict was taken in the middle of the second; the test now runs two boots and judges each.
+
+**Not done, and why.** Not run on the SoftIce build: the lists of the core alone and of the MMU block alone
+(no file they build changed; the text comparison proves it), the two long MMU probes of the whole design
+(eleven hours), the whole-design lists at 16x and 20x (the controller's own list covers both speeds), the
+lists of MapROM, the disk light and the FPU, and the 68020 (O-528). More of the 64 MB as fast RAM is an
+answer on paper only (`docs/SOFTICE.md` 9, O-522). The identification on the debug line does not yet tell a
+SoftIce file from the present module's (O-527). Nothing was tried on hardware: there is none.
+
+**The study of what is left** (`docs/SOFTICE.md` 8): at 12x 20,238 cells, 55 block RAMs, 64
+multipliers and all four PLLs are free (the other speeds use one PLL). The session's figure to keep free for graphics: 8,000 cells, 16 block
+RAMs, one PLL and 8 multipliers.
+
+**Questions for the owner** (each with the session's recommendation, on which it went on; the full text is
+`docs/SOFTICE.md` 10).
+
+| | Question | Recommendation |
+|---|---|---|
+| O-520 | `exp[1]`, the debug input, has a pull-down in the module's pin file; a serial line rests high | The build's copy pulls it up; change the module's pin file when it is next generated |
+| O-521 | Is low the right rest for `hd_*` and `aux_tx_p`? | Low for both, as built |
+| O-522 | More of the 64 MB as fast RAM | Wait for a board and the graphics board's needs; then 48 MB of fast RAM in one step |
+| O-523 | The memory's read edge depends on a loop delay nobody measured; 22x has no room at the estimate's slow end | Before ordering, turn the trace lengths into a delay; with the first board a memory test with the three edges; if needed a PLL phase for the memory's clock |
+| O-524 | Does the microcontroller leave the flash in its three-byte mode? | Leave it there, or say so and the design reads with `$13`; a wrong mode cannot give a wrong ROM |
+| O-525 | Does the loader take bytes behind the configuration; is "under 2 MB" 2,000,000; where is the chip number read? | As built: under 2,000,000 bytes, the chip named in the configuration's own check command |
+| O-526 | Should 16x become a speed that must meet its period on this board? | Decide when a board runs |
+| O-527 | A SoftIce file reports the same identification as the present module's | A bit of its own with the first hand-over to a board |
+| O-528 | The 68020 for this board is neither built nor tested | When a board exists and somebody wants it |
+| O-529 | The session listed the data sheets' directory once, beyond the three files allowed | Recorded; say if the list itself is a problem |
+
 ## 29 and 30 December 2026: the SD card in its own mode with four data lines, in the Amiga design (row A28, session S4; branch a28-sd4)
 
 **Goal (the coordinator's task).** The owner decided on 29 December 2026: "Start work on four lines directly".
